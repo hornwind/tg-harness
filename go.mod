@@ -3,11 +3,13 @@ module github.com/hornwind/tg-harness
 go 1.24.2
 
 require (
+	github.com/sashabaranov/go-openai v1.40.1
 	github.com/spf13/cobra v1.9.1
 	github.com/spf13/pflag v1.0.6
 	github.com/spf13/viper v1.20.1
 	github.com/stretchr/testify v1.10.0
 	go.uber.org/zap v1.27.0
+	gopkg.in/telebot.v4 v4.0.0-beta.5
 )
 
 require (

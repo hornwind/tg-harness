@@ -27,6 +27,12 @@ go.work.sum
 # env file
 .env
 
+# Binaries
+/bin/
+
 # Editor/IDE
-# .idea/
-# .vscode/
+.idea/
+.vscode/
+
+env.sh
+

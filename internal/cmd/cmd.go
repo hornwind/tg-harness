@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 
+	tgrouter "github.com/hornwind/tg-harness/internal/router"
+	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	"github.com/spf13/viper"
@@ -19,6 +21,9 @@ var (
 )
 
 func NewRootCmd() *cobra.Command {
+	routerOptions := tgrouter.NewRouterOptions()
+	log := logging.GetLogger()
+
 	rootCmd := &cobra.Command{
 		Use:   "tg-bot",
 		Short: "tg-bot is a bot for telegram",
@@ -29,10 +34,18 @@ func NewRootCmd() *cobra.Command {
 		},
 		Run: func(cmd *cobra.Command, args []string) {
 			// Working with OutOrStdout/OutOrStderr allows us to unit test our command easier
-			_ = cmd.OutOrStdout()
+			// _ = cmd.OutOrStdout()
 
+			log.Info("Starting tg-bot")
+			if err := routerOptions.Run(cmd.Context()); err != nil {
+				log.Fatalf("Failed to run router: %v", err)
+			}
 		},
 	}
+
+	rootCmd.Flags().StringVar(&routerOptions.LogLevel, "log-level", "info", "Log level")
+	rootCmd.Flags().StringVar(&routerOptions.TgToken, "tg-token", "", "Telegram bot token")
+
 	return rootCmd
 }
 
