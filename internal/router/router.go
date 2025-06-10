@@ -3,33 +3,41 @@ package tgrouter
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/hornwind/tg-harness/internal/ai"
 	"github.com/hornwind/tg-harness/pkg/logging"
 	openai "github.com/sashabaranov/go-openai"
 	tele "gopkg.in/telebot.v4"
 )
 
-var logger = logging.GetLogger()
+var (
+	logger = logging.GetLogger()
+)
 
 const (
-	defaultMessageLimit = 1000 // Default maximum number of messages to store
+	defaultMessageLimit = 100 // Default maximum number of messages to store
 )
 
 type routerOptions struct {
-	messages     []tele.Message
 	mu           sync.RWMutex // Mutex to protect messages slice
-	messageLimit int          // Maximum number of messages to store
 	TgToken      string
 	LogLevel     string
 	OpenAIApiKey string
+	messages     *[]tele.Message
+	messageLimit int // Maximum number of messages to store
 	Bot          *tele.Bot
+	aiClient     *ai.AIclient
+	mainCr       *openai.ChatCompletionRequest
 }
 
 func NewRouterOptions() *routerOptions {
+	messages := make([]tele.Message, 0, defaultMessageLimit)
+
 	return &routerOptions{
-		messages:     make([]tele.Message, 0),
+		messages:     &messages,
 		messageLimit: defaultMessageLimit,
 	}
 }
@@ -65,33 +73,26 @@ func (o *routerOptions) Run(ctx context.Context) error {
 	o.Bot = bot
 	logger.Info("Bot created")
 
+	o.aiClient = ai.NewClient(o.OpenAIApiKey, "http://192.168.66.148:16800/v1", "unsloth/qwen3/qwen3-32b-ud-q5_k_xl.gguf", "")
+
+	o.mainCr = o.aiClient.GetCompletionRequest(ctx)
+	o.mainCr.Messages = make([]openai.ChatCompletionMessage, 0)
+	// o.mainCr.ChatTemplateKwargs = map[string]any{"enable_thinking": false}
+
+	o.botKeeper(ctx)
+
+	<-ctx.Done()
+	return nil
+}
+
+func (o *routerOptions) botKeeper(ctx context.Context) error {
+	if o.Bot == nil {
+		return fmt.Errorf("bot is nil")
+	}
+	chBotAlive := make(chan struct{}, 1)
+
 	// Handle all messages
-	o.Bot.Handle(tele.OnText, func(c tele.Context) error {
-		msg := c.Message()
-		if msg == nil {
-			return nil
-		}
-
-		// Store the message
-		o.mu.Lock()
-		o.messages = append(o.messages, *msg)
-		// Trim messages if we exceed the limit
-		if len(o.messages) > o.messageLimit {
-			o.messages = o.messages[len(o.messages)-o.messageLimit:]
-		}
-		o.mu.Unlock()
-
-		logger.Infof("Stored message from %s: %s", msg.Sender.Username, msg.Text)
-		return nil
-	})
-
-	o.Bot.Handle(tele.OnAddedToGroup, func(c tele.Context) error {
-		c.Send("Added to group, Hello!")
-		return nil
-	})
-
-	// Handle all other types of messages (photos, documents, etc.)
-	// o.Bot.Handle(tele.OnMedia, func(c tele.Context) error {
+	// o.Bot.Handle(tele.OnText, func(c tele.Context) error {
 	// 	msg := c.Message()
 	// 	if msg == nil {
 	// 		return nil
@@ -99,23 +100,55 @@ func (o *routerOptions) Run(ctx context.Context) error {
 
 	// 	// Store the message
 	// 	o.mu.Lock()
-	// 	o.messages = append(o.messages, *msg)
+	// 	(*o.messages) = append((*o.messages), *msg)
 	// 	// Trim messages if we exceed the limit
-	// 	if len(o.messages) > o.messageLimit {
-	// 		o.messages = o.messages[len(o.messages)-o.messageLimit:]
+	// 	if len(*o.messages) > o.messageLimit {
+	// 		(*o.messages) = (*o.messages)[len(*o.messages)-o.messageLimit:]
 	// 	}
 	// 	o.mu.Unlock()
 
-	// 	logger.Infof("Stored media message from %s", msg.Sender.Username)
+	// 	logger.Infof("Stored message from %s: %s", msg.Sender.Username, msg.Text)
 	// 	return nil
 	// })
+
+	o.Bot.Handle(tele.OnText, o.aiHandler)
+
+	// Handle /getlast
+	// o.Bot.Handle("/getlast", func(c tele.Context) error {
+	// 	lastMessages := o.GetLastMessages(3)
+	// 	for _, msg := range lastMessages {
+	// 		c.Send(msg.Text)
+	// 	}
+	// 	return nil
+	// })
+
+	o.Bot.Handle(tele.OnAddedToGroup, func(c tele.Context) error {
+		c.Send("Added to group, Hello!")
+		return nil
+	})
 
 	o.Bot.Handle("/ping", func(c tele.Context) error {
 		return c.Send("pong")
 	})
 
-	bot.Start()
-	return nil
+	chBotAlive <- struct{}{}
+	for {
+		select {
+		case <-ctx.Done():
+			logger.Debug("Stopping bot")
+			close(chBotAlive)
+			o.Bot.Stop()
+			return nil
+		case <-chBotAlive:
+			go func() {
+				defer func() {
+					logger.Warn("Recovering bot")
+					chBotAlive <- struct{}{}
+				}()
+				o.Bot.Start()
+			}()
+		}
+	}
 }
 
 // GetLastMessages returns the last n messages from the stored messages
@@ -123,20 +156,66 @@ func (o *routerOptions) GetLastMessages(n int) []tele.Message {
 	o.mu.RLock()
 	defer o.mu.RUnlock()
 
-	if n <= 0 || len(o.messages) == 0 {
+	if n <= 0 || len(*o.messages) == 0 {
 		return nil
 	}
 
-	if n > len(o.messages) {
-		n = len(o.messages)
+	if n > len(*o.messages) {
+		n = len(*o.messages)
 	}
 
 	// Return the last n messages
-	return o.messages[len(o.messages)-n:]
+	return (*o.messages)[len(*o.messages)-n:]
 }
 
 func (o *routerOptions) GetModelClient() (*openai.Client, error) {
 	openaiClient := openai.NewClient(o.OpenAIApiKey)
 
 	return openaiClient, nil
+}
+
+// ai handler
+func (o *routerOptions) aiHandler(c tele.Context) error {
+	msg := c.Message()
+	if msg == nil {
+		return nil
+	}
+
+	// Store the message
+	o.mu.Lock()
+	(*o.messages) = append((*o.messages), *msg)
+	// Trim messages if we exceed the limit
+	if len(*o.messages) > o.messageLimit {
+		(*o.messages) = (*o.messages)[len(*o.messages)-o.messageLimit:]
+	}
+	o.mu.Unlock()
+
+	logger.Infof("Stored message from %s: %s", msg.Sender.Username, msg.Text)
+
+	o.mainCr.Messages = append(o.mainCr.Messages, openai.ChatCompletionMessage{
+		Role:    openai.ChatMessageRoleUser,
+		Name:    msg.Sender.Username,
+		Content: c.Message().Text,
+	})
+
+	resp, err := o.aiClient.Client.CreateChatCompletion(context.Background(), *o.mainCr)
+	if err != nil {
+		logger.Errorln("ChatCompletion error:", err)
+		return err
+	}
+	// logger.Debug(resp.Choices[0].Message.Content)
+	cleaned := cleanupThinking(resp.Choices[0].Message.Content)
+
+	return c.Send(cleaned)
+}
+
+func cleanupThinking(msg string) string {
+	start := "<think>"
+	stop := "</think>"
+	startIndex := strings.Index(msg, start)
+	stopIndex := strings.Index(msg, stop) + len(stop)
+	res := msg[:startIndex] + msg[stopIndex:]
+	cleanString := strings.ReplaceAll(res, "\n\n", "")
+
+	return strings.TrimPrefix(cleanString, "\n")
 }

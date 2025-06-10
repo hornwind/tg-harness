@@ -36,7 +36,7 @@ func NewRootCmd() *cobra.Command {
 			// Working with OutOrStdout/OutOrStderr allows us to unit test our command easier
 			// _ = cmd.OutOrStdout()
 
-			log.Info("Starting tg-bot")
+			log.Info("Starting router...")
 			if err := routerOptions.Run(cmd.Context()); err != nil {
 				log.Fatalf("Failed to run router: %v", err)
 			}
