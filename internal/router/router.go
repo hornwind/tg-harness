@@ -3,7 +3,6 @@ package tgrouter
 import (
 	"context"
 	"fmt"
-	"strings"
 	"sync"
 	"time"
 
@@ -29,8 +28,7 @@ type routerOptions struct {
 	messages     *[]tele.Message
 	messageLimit int // Maximum number of messages to store
 	Bot          *tele.Bot
-	aiClient     *ai.AIclient
-	mainCr       *openai.ChatCompletionRequest
+	lmConnection *lmConnection
 }
 
 func NewRouterOptions() *routerOptions {
@@ -40,6 +38,12 @@ func NewRouterOptions() *routerOptions {
 		messages:     &messages,
 		messageLimit: defaultMessageLimit,
 	}
+}
+
+type lmConnection struct {
+	aiClient *ai.AIclient
+	msgIn    chan openai.ChatCompletionMessage
+	msgOut   chan string
 }
 
 // SetMessageLimit sets the maximum number of messages to store
@@ -73,10 +77,17 @@ func (o *routerOptions) Run(ctx context.Context) error {
 	o.Bot = bot
 	logger.Info("Bot created")
 
-	o.aiClient = ai.NewClient(o.OpenAIApiKey, "http://192.168.66.148:16800/v1", "unsloth/qwen3/qwen3-32b-ud-q5_k_xl.gguf", "")
+	o.lmConnection = &lmConnection{
+		msgIn:  make(chan openai.ChatCompletionMessage),
+		msgOut: make(chan string),
+	}
 
-	o.mainCr = o.aiClient.GetCompletionRequest(ctx)
-	o.mainCr.Messages = make([]openai.ChatCompletionMessage, 0)
+	o.lmConnection.aiClient = ai.NewClient(o.OpenAIApiKey, "http://192.168.66.148:16800/v1", "unsloth/qwen3/qwen3-32b-ud-q5_k_xl.gguf", "")
+
+	o.lmConnection.aiClient.SetMainCr(ctx, false)
+
+	go o.lmConnection.aiClient.RunLMConnector(ctx, o.lmConnection.msgIn, o.lmConnection.msgOut)
+
 	// o.mainCr.ChatTemplateKwargs = map[string]any{"enable_thinking": false}
 
 	o.botKeeper(ctx)
@@ -123,8 +134,31 @@ func (o *routerOptions) botKeeper(ctx context.Context) error {
 	// })
 
 	o.Bot.Handle(tele.OnAddedToGroup, func(c tele.Context) error {
-		c.Send("Added to group, Hello!")
-		return nil
+		// c.Send("Added to group, Hello!")
+		c.Notify(tele.Typing)
+		instruction := `
+Тебя добавили в группу. Стоит поприветствовать всех от лица своего перcонажа и представиться.
+Если поприветствуют в ответ, не стоит представляться дважды, просто поддерживай разговор от лица персонажа.
+`
+
+		msgToLLM := fmt.Sprintf("<username>ALL</username>\n<instructions>%s</instructions>\n", instruction)
+		logger.Debug(msgToLLM)
+
+		ccm := openai.ChatCompletionMessage{
+			Role:    openai.ChatMessageRoleUser,
+			Content: msgToLLM,
+		}
+		o.lmConnection.msgIn <- ccm
+
+		//TODO add timeout
+		for {
+			select {
+			case msg := <-o.lmConnection.msgOut:
+				return c.Send(msg)
+			case <-time.After(4 * time.Second):
+				c.Notify(tele.Typing)
+			}
+		}
 	})
 
 	o.Bot.Handle("/ping", func(c tele.Context) error {
@@ -190,32 +224,29 @@ func (o *routerOptions) aiHandler(c tele.Context) error {
 	}
 	o.mu.Unlock()
 
-	logger.Infof("Stored message from %s: %s", msg.Sender.Username, msg.Text)
+	logger.Infof("Stored message from %s", msg.Sender.Username)
+	u := msg.Sender.Usernames
+	logger.Debug("Test Usernames:", u)
 
-	o.mainCr.Messages = append(o.mainCr.Messages, openai.ChatCompletionMessage{
+	c.Notify(tele.Typing)
+
+	msgToLLM := fmt.Sprintf("<username>%s</username>\n%s", msg.Sender.Username, msg.Text)
+	logger.Debug(msgToLLM)
+
+	ccm := openai.ChatCompletionMessage{
 		Role:    openai.ChatMessageRoleUser,
 		Name:    msg.Sender.Username,
-		Content: c.Message().Text,
-	})
-
-	resp, err := o.aiClient.Client.CreateChatCompletion(context.Background(), *o.mainCr)
-	if err != nil {
-		logger.Errorln("ChatCompletion error:", err)
-		return err
+		Content: msgToLLM,
 	}
-	// logger.Debug(resp.Choices[0].Message.Content)
-	cleaned := cleanupThinking(resp.Choices[0].Message.Content)
+	o.lmConnection.msgIn <- ccm
 
-	return c.Send(cleaned)
-}
-
-func cleanupThinking(msg string) string {
-	start := "<think>"
-	stop := "</think>"
-	startIndex := strings.Index(msg, start)
-	stopIndex := strings.Index(msg, stop) + len(stop)
-	res := msg[:startIndex] + msg[stopIndex:]
-	cleanString := strings.ReplaceAll(res, "\n\n", "")
-
-	return strings.TrimPrefix(cleanString, "\n")
+	//TODO add timeout
+	for {
+		select {
+		case msg := <-o.lmConnection.msgOut:
+			return c.Send(msg)
+		case <-time.After(3 * time.Second):
+			c.Notify(tele.Typing)
+		}
+	}
 }

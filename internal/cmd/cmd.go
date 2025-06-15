@@ -45,6 +45,7 @@ func NewRootCmd() *cobra.Command {
 
 	rootCmd.Flags().StringVar(&routerOptions.LogLevel, "log-level", "info", "Log level")
 	rootCmd.Flags().StringVar(&routerOptions.TgToken, "tg-token", "", "Telegram bot token")
+	rootCmd.Flags().StringVar(&routerOptions.OpenAIApiKey, "openai-api-key", "", "OpenAI API key")
 
 	return rootCmd
 }
