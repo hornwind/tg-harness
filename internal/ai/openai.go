@@ -2,6 +2,7 @@ package ai
 
 import (
 	"context"
+	"fmt"
 	"sync"
 
 	"github.com/hornwind/tg-harness/pkg/logging"
@@ -14,97 +15,174 @@ var (
 )
 
 type AIclient struct {
-	contextHeader   []openai.ChatCompletionMessage
-	model           string
+	// contextHeader   []openai.ChatCompletionMessage
+	// model           string
+	// mu              sync.Mutex
+	Client *openai.Client
+	// mainCCR         *openai.ChatCompletionRequest
+	// cleanupThinking bool
+}
+
+type Character struct {
 	mu              sync.Mutex
 	Client          *openai.Client
-	mainCCR         *openai.ChatCompletionRequest
+	ccr             *openai.ChatCompletionRequest
 	cleanupThinking bool
 }
 
-func NewClient(apiKey, url, model, systemPrompt string) *AIclient {
+type CharacterOptions struct {
+	Role         string
+	Name         string
+	SystemPrompt string
+}
+
+type ModelConfig struct {
+	Model     string
+	MaxTokens int `json:"max_tokens,omitempty"`
+	// MaxCompletionTokens An upper bound for the number of tokens that can be generated for a completion,
+	// including visible output tokens and reasoning tokens https://platform.openai.com/docs/guides/reasoning
+	MaxCompletionTokens int                                  `json:"max_completion_tokens,omitempty"`
+	Temperature         float32                              `json:"temperature,omitempty"`
+	TopP                float32                              `json:"top_p,omitempty"`
+	N                   int                                  `json:"n,omitempty"`
+	Stream              bool                                 `json:"stream,omitempty"`
+	Stop                []string                             `json:"stop,omitempty"`
+	PresencePenalty     float32                              `json:"presence_penalty,omitempty"`
+	ResponseFormat      *openai.ChatCompletionResponseFormat `json:"response_format,omitempty"`
+	Seed                *int                                 `json:"seed,omitempty"`
+	FrequencyPenalty    float32                              `json:"frequency_penalty,omitempty"`
+	// LogitBias is must be a token id string (specified by their token ID in the tokenizer), not a word string.
+	// incorrect: `"logit_bias":{"You": 6}`, correct: `"logit_bias":{"1639": 6}`
+	// refs: https://platform.openai.com/docs/api-reference/chat/create#chat/create-logit_bias
+	LogitBias map[string]int `json:"logit_bias,omitempty"`
+	// LogProbs indicates whether to return log probabilities of the output tokens or not.
+	// If true, returns the log probabilities of each output token returned in the content of message.
+	// This option is currently not available on the gpt-4-vision-preview model.
+	LogProbs bool `json:"logprobs,omitempty"`
+	// TopLogProbs is an integer between 0 and 5 specifying the number of most likely tokens to return at each
+	// token position, each with an associated log probability.
+	// logprobs must be set to true if this parameter is used.
+	TopLogProbs int    `json:"top_logprobs,omitempty"`
+	User        string `json:"user,omitempty"`
+	// Deprecated: use Tools instead.
+	Functions []openai.FunctionDefinition `json:"functions,omitempty"`
+	// Deprecated: use ToolChoice instead.
+	FunctionCall any           `json:"function_call,omitempty"`
+	Tools        []openai.Tool `json:"tools,omitempty"`
+	// This can be either a string or an ToolChoice object.
+	ToolChoice any `json:"tool_choice,omitempty"`
+	// Options for streaming response. Only set this when you set stream: true.
+	StreamOptions *openai.StreamOptions `json:"stream_options,omitempty"`
+	// Disable the default behavior of parallel tool calls by setting it: false.
+	ParallelToolCalls any `json:"parallel_tool_calls,omitempty"`
+	// Store can be set to true to store the output of this completion request for use in distillations and evals.
+	// https://platform.openai.com/docs/api-reference/chat/create#chat-create-store
+	Store bool `json:"store,omitempty"`
+	// Controls effort on reasoning for reasoning models. It can be set to "low", "medium", or "high".
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
+	// Metadata to store with the completion.
+	Metadata map[string]string `json:"metadata,omitempty"`
+	// Configuration for a predicted output.
+	Prediction *openai.Prediction `json:"prediction,omitempty"`
+	// ChatTemplateKwargs provides a way to add non-standard parameters to the request body.
+	// Additional kwargs to pass to the template renderer. Will be accessible by the chat template.
+	// Such as think mode for qwen3. "chat_template_kwargs": {"enable_thinking": false}
+	// https://qwen.readthedocs.io/en/latest/deployment/vllm.html#thinking-non-thinking-modes
+	ChatTemplateKwargs map[string]any `json:"chat_template_kwargs,omitempty"`
+}
+
+func NewClient(apiKey, url string) *openai.Client {
 	config := openai.DefaultConfig(apiKey)
 	if url != "" {
 		config.BaseURL = url
 	}
 	client := openai.NewClientWithConfig(config)
+	logger.Infoln(config.BaseURL)
 
-	contextHeader := []openai.ChatCompletionMessage{
+	return client
+}
+
+func GetSimpleLLM(client *openai.Client) *Character {
+	return &Character{
+		Client: client,
+		ccr: &openai.ChatCompletionRequest{
+			Model: "",
+			// Temperature: 0.6,
+			Messages: make([]openai.ChatCompletionMessage, 0, 100),
+		},
+	}
+}
+
+// create Character
+func NewCharacter(client *openai.Client, characterOptions CharacterOptions, model ModelConfig) *Character {
+	switch characterOptions.Role {
+	case openai.ChatMessageRoleAssistant:
+		characterOptions.Role = openai.ChatMessageRoleAssistant
+	case openai.ChatMessageRoleUser:
+		characterOptions.Role = openai.ChatMessageRoleUser
+	case openai.ChatMessageRoleTool:
+		characterOptions.Role = openai.ChatMessageRoleTool
+	default:
+		logger.Warn("Invalid role, defaulting to assistant")
+		characterOptions.Role = openai.ChatMessageRoleAssistant
+	}
+
+	systemHeader := []openai.ChatCompletionMessage{
 		{
 			Role:    openai.ChatMessageRoleSystem,
-			Name:    "agent",
-			Content: systemPrompt,
+			Name:    characterOptions.Name,
+			Content: characterOptions.SystemPrompt,
 		},
 	}
 
-	return &AIclient{
-		contextHeader:   contextHeader,
-		model:           model,
+	req := &openai.ChatCompletionRequest{
+		Model:            model.Model,
+		Messages:         make([]openai.ChatCompletionMessage, 0, 100),
+		Temperature:      model.Temperature,
+		TopP:             model.TopP,
+		FrequencyPenalty: model.FrequencyPenalty,
+	}
+
+	if characterOptions.SystemPrompt != "" {
+		req.Messages = append(req.Messages, systemHeader...)
+	}
+
+	return &Character{
 		Client:          client,
+		ccr:             req,
 		cleanupThinking: true,
 	}
 }
 
 // Set cleanupThinking
-func (a *AIclient) SetCleanupThinking(cleanup bool) {
-	a.cleanupThinking = cleanup
+func (c *Character) SetCleanupThinking(cleanup bool) {
+	c.cleanupThinking = cleanup
 }
 
-func (a *AIclient) GetCompletionRequest(ctx context.Context) *openai.ChatCompletionRequest {
-	req := openai.ChatCompletionRequest{
-		Model: a.model,
-		// Temperature:      0.6,
-		// TopP:             0.95,
-		// FrequencyPenalty: 1.1,
-		Messages: a.contextHeader,
-	}
-
-	return &req
-}
-
-// set mainCr
-func (a *AIclient) SetMainCr(ctx context.Context, setSystemPrompt bool) {
-	req := &openai.ChatCompletionRequest{
-		Model: a.model,
-		// Temperature:      0.6,
-		// TopP:             0.95,
-		// FrequencyPenalty: 1.1,
-	}
-	msgs := make([]openai.ChatCompletionMessage, 0, 100)
-	if setSystemPrompt {
-		logger.Info("Set system prompt")
-		msgs = append(msgs, a.contextHeader...)
-		req.Messages = msgs
-	} else {
-		logger.Info("ContextHeader is empty. Set empty messages list")
-		req.Messages = make([]openai.ChatCompletionMessage, 0, 100)
-	}
-	a.mainCCR = req
-}
-
-func (a *AIclient) RunLMConnector(ctx context.Context, msgIn chan openai.ChatCompletionMessage, msgOut chan string) error {
+func (c *Character) RunLMConnector(ctx context.Context, msgIn chan openai.ChatCompletionMessage, msgOut chan string) error {
 	for {
 		select {
 		case msg := <-msgIn:
-			a.cleanupContext()
-			a.mu.Lock()
-			a.mainCCR.Messages = append(a.mainCCR.Messages, msg)
-			resp, err := a.Client.CreateChatCompletion(ctx, *a.mainCCR)
+			c.cleanupContext()
+			c.mu.Lock()
+			c.ccr.Messages = append(c.ccr.Messages, msg)
+			logger.Debug(fmt.Printf("%#v\n", *c.ccr))
+			resp, err := c.Client.CreateChatCompletion(ctx, *c.ccr)
 			if err != nil {
 				// TODO err chan
 				return err
 			}
 
 			strResp := resp.Choices[0].Message.Content
-			if a.cleanupThinking {
+			if c.cleanupThinking {
 				strResp = utils.CleanupThinking(strResp)
 			}
 			resToStore := openai.ChatCompletionMessage{
 				Role:    openai.ChatMessageRoleAssistant,
 				Content: strResp,
 			}
-			a.mainCCR.Messages = append(a.mainCCR.Messages, resToStore)
-			a.mu.Unlock()
+			c.ccr.Messages = append(c.ccr.Messages, resToStore)
+			c.mu.Unlock()
 
 			msgOut <- strResp
 		case <-ctx.Done():
@@ -113,14 +191,14 @@ func (a *AIclient) RunLMConnector(ctx context.Context, msgIn chan openai.ChatCom
 	}
 }
 
-func (a *AIclient) cleanupContext() {
-	if len(a.mainCCR.Messages) == 0 {
+func (c *Character) cleanupContext() {
+	if len(c.ccr.Messages) == 0 {
 		return
 	}
 	msgList := make([]openai.ChatCompletionMessage, 0, 100)
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	for _, v := range a.mainCCR.Messages {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, v := range c.ccr.Messages {
 		msg := v.Content
 		msg = utils.CleanupUsername(msg)
 		msg = utils.CleanupInstructions(msg)
@@ -132,5 +210,5 @@ func (a *AIclient) cleanupContext() {
 		msgList = append(msgList, v)
 	}
 
-	a.mainCCR.Messages = msgList
+	c.ccr.Messages = msgList
 }

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	tgrouter "github.com/hornwind/tg-harness/internal/router"
+	"github.com/hornwind/tg-harness/internal/tgrouter"
 	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -13,7 +13,7 @@ import (
 
 var (
 	// The name of our config file, without the file extension because viper supports many different config file languages.
-	defaultConfigFilename = "botconfig"
+	defaultConfigFilename = "config"
 	// The prefix for the environment variables
 	envPrefix = "TG_BOT"
 	// Replace hyphenated flag names with camelCase in the config file
@@ -44,8 +44,9 @@ func NewRootCmd() *cobra.Command {
 	}
 
 	rootCmd.Flags().StringVar(&routerOptions.LogLevel, "log-level", "info", "Log level")
-	rootCmd.Flags().StringVar(&routerOptions.TgToken, "tg-token", "", "Telegram bot token")
+	rootCmd.Flags().StringVar(&routerOptions.TgToken, "token", "", "Telegram bot token")
 	rootCmd.Flags().StringVar(&routerOptions.OpenAIApiKey, "openai-api-key", "", "OpenAI API key")
+	rootCmd.Flags().StringVar(&routerOptions.MainSystemPromptFilePath, "main-system-prompt-file-path", "", "Main system prompt file path")
 
 	return rootCmd
 }
@@ -55,16 +56,13 @@ func initializeConfig(cmd *cobra.Command) error {
 
 	// Set the base name of the config file, without the file extension.
 	v.SetConfigName(defaultConfigFilename)
-
-	// Set as many paths as you like where viper should look for the
-	// config file. We are only looking in the current working directory.
+	v.SetConfigType("yaml")
 	v.AddConfigPath(".")
+	v.AddConfigPath("./config")
+	v.AddConfigPath("$HOME/.openai-tgbot")
 
-	// Attempt to read the config file, gracefully ignoring errors
-	// caused by a config file not being found. Return an error
-	// if we cannot parse the config file.
+	// Read config file if it exists
 	if err := v.ReadInConfig(); err != nil {
-		// It's okay if there isn't a config file
 		if _, ok := err.(viper.ConfigFileNotFoundError); !ok {
 			return err
 		}

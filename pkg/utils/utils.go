@@ -1,31 +1,24 @@
 package utils
 
 import (
+	"os"
 	"regexp"
 	"strings"
 )
 
 func CleanupThinking(msg string) string {
-	start := "<think>"
-	stop := "</think>"
-	startIndex := strings.Index(msg, start)
-	stopIndex := strings.Index(msg, stop) + len(stop)
-	res := msg[:startIndex] + msg[stopIndex:]
-	cleanString := strings.ReplaceAll(res, "\n\n", "")
-
-	return strings.TrimPrefix(cleanString, "\n")
+	st := regexp.MustCompile(`<think>`)
+	end := regexp.MustCompile(`</think>`)
+	if st.MatchString(msg) && end.MatchString(msg) {
+		return stringCleaner(msg, "<think>", "</think>")
+	}
+	return msg
 }
 
 func CleanupUsername(msg string) string {
 	r := regexp.MustCompile(`<username>.*</username>`)
 	if r.MatchString(msg) {
-		start := "<username>"
-		stop := "</username>"
-		startIndex := strings.Index(msg, start)
-		stopIndex := strings.Index(msg, stop) + len(stop)
-		res := msg[:startIndex] + msg[stopIndex:]
-		res = strings.ReplaceAll(res, "\n\n", "")
-		return strings.TrimPrefix(res, "\n")
+		return stringCleaner(msg, "<username>", "</username>")
 	}
 
 	return msg
@@ -35,10 +28,33 @@ func CleanupInstructions(msg string) string {
 	st := regexp.MustCompile(`<instructions>`)
 	end := regexp.MustCompile(`</instructions>`)
 	if st.MatchString(msg) && end.MatchString(msg) {
-		start := "<instructions>"
-		stop := "</instructions>"
-		startIndex := strings.Index(msg, start)
-		stopIndex := strings.Index(msg, stop) + len(stop)
+		return stringCleaner(msg, "<instructions>", "</instructions>")
+	}
+	return msg
+}
+
+func ReadFile(path string) (string, error) {
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	return string(content), nil
+}
+
+func stringCleaner(msg, start, stop string) string {
+	startIndex := strings.Index(msg, start)
+	stopIndex := strings.Index(msg, stop) + len(stop)
+	res := msg[:startIndex] + msg[stopIndex:]
+	res = strings.ReplaceAll(res, "\n\n", "")
+	return strings.TrimPrefix(res, "\n")
+}
+
+func CleanupTag(msg, starttag, endtag string) string {
+	st := regexp.MustCompile(starttag)
+	end := regexp.MustCompile(endtag)
+	if st.MatchString(msg) && end.MatchString(msg) {
+		startIndex := strings.Index(msg, starttag)
+		stopIndex := strings.Index(msg, endtag) + len(endtag)
 		res := msg[:startIndex] + msg[stopIndex:]
 		res = strings.ReplaceAll(res, "\n\n", "")
 		return strings.TrimPrefix(res, "\n")

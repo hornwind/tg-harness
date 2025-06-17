@@ -53,7 +53,7 @@ var (
 			Model:       "gpt-3.5-turbo",
 			MaxTokens:   2000,
 			Temperature: 0.7,
-			Timeout:     30 * time.Second,
+			Timeout:     60 * time.Second,
 		},
 		Logging: struct {
 			Level      string

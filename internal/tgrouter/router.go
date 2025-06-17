@@ -3,10 +3,12 @@ package tgrouter
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/hornwind/tg-harness/internal/ai"
+	"github.com/hornwind/tg-harness/internal/utils"
 	"github.com/hornwind/tg-harness/pkg/logging"
 	openai "github.com/sashabaranov/go-openai"
 	tele "gopkg.in/telebot.v4"
@@ -14,6 +16,11 @@ import (
 
 var (
 	logger = logging.GetLogger()
+
+	greetInstruction = `
+Тебя добавили в группу. Стоит поприветствовать всех от лица своего перcонажа и представиться.
+Если поприветствуют в ответ, не стоит представляться дважды, просто поддерживай разговор от лица персонажа.
+`
 )
 
 const (
@@ -21,14 +28,15 @@ const (
 )
 
 type routerOptions struct {
-	mu           sync.RWMutex // Mutex to protect messages slice
-	TgToken      string
-	LogLevel     string
-	OpenAIApiKey string
-	messages     *[]tele.Message
-	messageLimit int // Maximum number of messages to store
-	Bot          *tele.Bot
-	lmConnection *lmConnection
+	mu                       sync.RWMutex // Mutex to protect messages slice
+	TgToken                  string
+	LogLevel                 string
+	OpenAIApiKey             string
+	MainSystemPromptFilePath string
+	messages                 *[]tele.Message
+	messageLimit             int // Maximum number of messages to store
+	Bot                      *tele.Bot
+	lmConnection             *lmConnection
 }
 
 func NewRouterOptions() *routerOptions {
@@ -41,9 +49,9 @@ func NewRouterOptions() *routerOptions {
 }
 
 type lmConnection struct {
-	aiClient *ai.AIclient
-	msgIn    chan openai.ChatCompletionMessage
-	msgOut   chan string
+	character *ai.Character
+	msgIn     chan openai.ChatCompletionMessage
+	msgOut    chan string
 }
 
 // SetMessageLimit sets the maximum number of messages to store
@@ -82,11 +90,28 @@ func (o *routerOptions) Run(ctx context.Context) error {
 		msgOut: make(chan string),
 	}
 
-	o.lmConnection.aiClient = ai.NewClient(o.OpenAIApiKey, "http://192.168.66.148:16800/v1", "unsloth/qwen3/qwen3-32b-ud-q5_k_xl.gguf", "")
+	aiclient := ai.NewClient(o.OpenAIApiKey, "http://192.168.66.148:16800/v1")
+	sysPrompt, err := utils.ReadFile(o.MainSystemPromptFilePath)
+	sysPrompt = strings.TrimPrefix(sysPrompt, "\n")
+	if err != nil {
+		return err
+	}
+	charOpt := ai.CharacterOptions{
+		Role:         "assistant",
+		Name:         "agent",
+		SystemPrompt: sysPrompt,
+	}
+	modelCfg := ai.ModelConfig{
+		Model:            "unsloth/qwen3/qwen3-32b-ud-q5_k_xl.gguf",
+		Temperature:      0.7,
+		TopP:             0.95,
+		FrequencyPenalty: 1.1,
+	}
+	o.lmConnection.character = ai.NewCharacter(aiclient, charOpt, modelCfg)
+	// o.lmConnection.character = ai.GetSimpleLLM(aiclient)
+	o.lmConnection.character.SetCleanupThinking(true)
 
-	o.lmConnection.aiClient.SetMainCr(ctx, false)
-
-	go o.lmConnection.aiClient.RunLMConnector(ctx, o.lmConnection.msgIn, o.lmConnection.msgOut)
+	go o.lmConnection.character.RunLMConnector(ctx, o.lmConnection.msgIn, o.lmConnection.msgOut)
 
 	// o.mainCr.ChatTemplateKwargs = map[string]any{"enable_thinking": false}
 
@@ -136,10 +161,7 @@ func (o *routerOptions) botKeeper(ctx context.Context) error {
 	o.Bot.Handle(tele.OnAddedToGroup, func(c tele.Context) error {
 		// c.Send("Added to group, Hello!")
 		c.Notify(tele.Typing)
-		instruction := `
-Тебя добавили в группу. Стоит поприветствовать всех от лица своего перcонажа и представиться.
-Если поприветствуют в ответ, не стоит представляться дважды, просто поддерживай разговор от лица персонажа.
-`
+		instruction := greetInstruction
 
 		msgToLLM := fmt.Sprintf("<username>ALL</username>\n<instructions>%s</instructions>\n", instruction)
 		logger.Debug(msgToLLM)
