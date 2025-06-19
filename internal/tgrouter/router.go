@@ -49,7 +49,7 @@ func NewRouterOptions() *routerOptions {
 }
 
 type lmConnection struct {
-	character *ai.Character
+	Character *ai.Character
 	msgIn     chan openai.ChatCompletionMessage
 	msgOut    chan string
 }
@@ -106,12 +106,20 @@ func (o *routerOptions) Run(ctx context.Context) error {
 		Temperature:      0.7,
 		TopP:             0.95,
 		FrequencyPenalty: 1.1,
+		PresencePenalty:  1,
+		// N:                10,
 	}
-	o.lmConnection.character = ai.NewCharacter(aiclient, charOpt, modelCfg)
+	o.lmConnection.Character, err = ai.NewCharacter(aiclient, charOpt, modelCfg)
+	if err != nil {
+		return err
+	}
 	// o.lmConnection.character = ai.GetSimpleLLM(aiclient)
-	o.lmConnection.character.SetCleanupThinking(true)
+	o.lmConnection.Character.SetCleanupThinking(true)
 
-	go o.lmConnection.character.RunLMConnector(ctx, o.lmConnection.msgIn, o.lmConnection.msgOut)
+	if o.lmConnection.Character.Name != "" {
+		o.Bot.SetMyName(o.lmConnection.Character.Name, "en")
+	}
+	go o.lmConnection.Character.RunLMConnector(ctx, o.lmConnection.msgIn, o.lmConnection.msgOut)
 
 	// o.mainCr.ChatTemplateKwargs = map[string]any{"enable_thinking": false}
 

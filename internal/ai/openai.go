@@ -5,13 +5,15 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/go-playground/validator/v10"
 	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/hornwind/tg-harness/pkg/utils"
 	"github.com/sashabaranov/go-openai"
 )
 
 var (
-	logger = logging.GetLogger()
+	logger   = logging.GetLogger()
+	validate = validator.New()
 )
 
 type AIclient struct {
@@ -24,9 +26,10 @@ type AIclient struct {
 }
 
 type Character struct {
+	Name            string
 	mu              sync.Mutex
-	Client          *openai.Client
-	ccr             *openai.ChatCompletionRequest
+	Client          *openai.Client                `validate:"required"`
+	ccr             *openai.ChatCompletionRequest `validate:"required"`
 	cleanupThinking bool
 }
 
@@ -114,7 +117,7 @@ func GetSimpleLLM(client *openai.Client) *Character {
 }
 
 // create Character
-func NewCharacter(client *openai.Client, characterOptions CharacterOptions, model ModelConfig) *Character {
+func NewCharacter(client *openai.Client, characterOptions CharacterOptions, model ModelConfig) (*Character, error) {
 	switch characterOptions.Role {
 	case openai.ChatMessageRoleAssistant:
 		characterOptions.Role = openai.ChatMessageRoleAssistant
@@ -141,17 +144,21 @@ func NewCharacter(client *openai.Client, characterOptions CharacterOptions, mode
 		Temperature:      model.Temperature,
 		TopP:             model.TopP,
 		FrequencyPenalty: model.FrequencyPenalty,
+		PresencePenalty:  model.PresencePenalty,
+		// N:                model.N,
 	}
 
 	if characterOptions.SystemPrompt != "" {
 		req.Messages = append(req.Messages, systemHeader...)
 	}
 
-	return &Character{
+	char := &Character{
 		Client:          client,
 		ccr:             req,
 		cleanupThinking: true,
 	}
+
+	return char, validate.Struct(char)
 }
 
 // Set cleanupThinking
@@ -179,6 +186,7 @@ func (c *Character) RunLMConnector(ctx context.Context, msgIn chan openai.ChatCo
 			}
 			resToStore := openai.ChatCompletionMessage{
 				Role:    openai.ChatMessageRoleAssistant,
+				Name:    c.Name,
 				Content: strResp,
 			}
 			c.ccr.Messages = append(c.ccr.Messages, resToStore)
