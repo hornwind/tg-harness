@@ -2,10 +2,10 @@ package ai
 
 import (
 	"context"
-	"fmt"
 	"sync"
 
 	"github.com/go-playground/validator/v10"
+	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/hornwind/tg-harness/pkg/utils"
 	"github.com/sashabaranov/go-openai"
@@ -17,23 +17,22 @@ var (
 )
 
 type AIclient struct {
-	// contextHeader   []openai.ChatCompletionMessage
-	// model           string
-	// mu              sync.Mutex
-	Client *openai.Client
-	// mainCCR         *openai.ChatCompletionRequest
-	// cleanupThinking bool
+	Client *openai.Client `validate:"required"`
 }
 
 type Character struct {
-	Name            string
+	db              models.Repository `validate:"required"`
+	Name            string            `validate:"required"`
+	SystemPrompt    string            `validate:"required"`
 	mu              sync.Mutex
 	Client          *openai.Client                `validate:"required"`
 	ccr             *openai.ChatCompletionRequest `validate:"required"`
+	model           *ModelConfig                  `validate:"required"`
 	cleanupThinking bool
 }
 
 type CharacterOptions struct {
+	DB           models.Repository
 	Role         string
 	Name         string
 	SystemPrompt string
@@ -154,8 +153,12 @@ func NewCharacter(client *openai.Client, characterOptions CharacterOptions, mode
 
 	char := &Character{
 		Client:          client,
+		SystemPrompt:    characterOptions.SystemPrompt,
+		Name:            characterOptions.Name,
+		model:           &model,
 		ccr:             req,
 		cleanupThinking: true,
+		db:              characterOptions.DB,
 	}
 
 	return char, validate.Struct(char)
@@ -166,15 +169,33 @@ func (c *Character) SetCleanupThinking(cleanup bool) {
 	c.cleanupThinking = cleanup
 }
 
-func (c *Character) RunLMConnector(ctx context.Context, msgIn chan openai.ChatCompletionMessage, msgOut chan string) error {
+func (c *Character) RunLMConnector(ctx context.Context, msgIn, msgOut chan models.Message) error {
 	for {
 		select {
 		case msg := <-msgIn:
-			c.cleanupContext()
-			c.mu.Lock()
-			c.ccr.Messages = append(c.ccr.Messages, msg)
-			logger.Debug(fmt.Printf("%#v\n", *c.ccr))
-			resp, err := c.Client.CreateChatCompletion(ctx, *c.ccr)
+			// c.cleanupContext()
+			// c.mu.Lock()
+			// c.ccr.Messages = append(c.ccr.Messages, msg)
+			// logger.Debug(fmt.Printf("%#v\n", *c.ccr))
+			logger.Debug("Message received from channel:", msg.String())
+			req, err := c.BuildContext()
+			if err != nil {
+				return err
+			}
+			if msg.Text != "" {
+				if err := c.db.StoreMessage(msg); err != nil {
+					return err
+				}
+			}
+			lastMsg := openai.ChatCompletionMessage{
+				Role:    msg.Role,
+				Name:    msg.Username,
+				Content: msg.String(),
+			}
+			req.Messages = append(req.Messages, lastMsg)
+			logger.Debug("Context length:", len(req.Messages))
+
+			resp, err := c.Client.CreateChatCompletion(ctx, *req)
 			if err != nil {
 				// TODO err chan
 				return err
@@ -184,15 +205,20 @@ func (c *Character) RunLMConnector(ctx context.Context, msgIn chan openai.ChatCo
 			if c.cleanupThinking {
 				strResp = utils.CleanupThinking(strResp)
 			}
-			resToStore := openai.ChatCompletionMessage{
-				Role:    openai.ChatMessageRoleAssistant,
-				Name:    c.Name,
-				Content: strResp,
+			msgFromLLM := models.NewMessage(c.Name, openai.ChatMessageRoleAssistant, strResp, "")
+			logger.Debug("Message from LLM:", msgFromLLM.String())
+			if err := c.db.StoreMessage(*msgFromLLM); err != nil {
+				return err
 			}
-			c.ccr.Messages = append(c.ccr.Messages, resToStore)
-			c.mu.Unlock()
+			// resToStore := openai.ChatCompletionMessage{
+			// 	Role:    openai.ChatMessageRoleAssistant,
+			// 	Name:    c.Name,
+			// 	Content: strResp,
+			// }
+			// c.ccr.Messages = append(c.ccr.Messages, resToStore)
+			// c.mu.Unlock()
 
-			msgOut <- strResp
+			msgOut <- *msgFromLLM
 		case <-ctx.Done():
 			return nil
 		}
@@ -219,4 +245,50 @@ func (c *Character) cleanupContext() {
 	}
 
 	c.ccr.Messages = msgList
+}
+
+func (c *Character) BuildContext() (*openai.ChatCompletionRequest, error) {
+	req := &openai.ChatCompletionRequest{
+		Model:            c.model.Model,
+		Messages:         make([]openai.ChatCompletionMessage, 0, 100),
+		Temperature:      c.model.Temperature,
+		TopP:             c.model.TopP,
+		FrequencyPenalty: c.model.FrequencyPenalty,
+		PresencePenalty:  c.model.PresencePenalty,
+		// N:                model.N,
+	}
+	systemHeader := []openai.ChatCompletionMessage{
+		{
+			Role:    openai.ChatMessageRoleSystem,
+			Name:    c.Name,
+			Content: c.SystemPrompt,
+		},
+	}
+	if c.SystemPrompt != "" {
+		req.Messages = append(req.Messages, systemHeader...)
+		// logger.Debug("System prompt:", req.Messages[0].Content)
+	}
+	contextFromDB, err := c.db.GetCurrentContext()
+	if err != nil {
+		logger.Error("Error getting context from DB:", err)
+		return nil, err
+	}
+	if len(contextFromDB) == 0 {
+		logger.Debug("Context from DB is empty, using system prompt only")
+		return req, nil
+	}
+
+	for _, v := range contextFromDB {
+		if v.Text == "" {
+			continue
+		}
+		msg := openai.ChatCompletionMessage{
+			Role:    v.Role,
+			Name:    v.Username,
+			Content: v.StringWithoutInstructions(),
+		}
+		req.Messages = append(req.Messages, msg)
+	}
+
+	return req, nil
 }

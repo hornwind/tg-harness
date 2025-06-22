@@ -61,3 +61,15 @@ func CleanupTag(msg, starttag, endtag string) string {
 	}
 	return msg
 }
+func GetTagContent(msg, starttag, endtag string) string {
+	st := regexp.MustCompile(starttag)
+	end := regexp.MustCompile(endtag)
+	if st.MatchString(msg) && end.MatchString(msg) {
+		startIndex := strings.Index(msg, starttag)
+		stopIndex := strings.Index(msg, endtag) + len(endtag)
+		res := msg[startIndex:stopIndex]
+		res = strings.ReplaceAll(res, "\n\n", " ")
+		return strings.TrimPrefix(res, "\n")
+	}
+	return msg
+}

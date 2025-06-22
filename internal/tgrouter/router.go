@@ -3,11 +3,14 @@ package tgrouter
 import (
 	"context"
 	"fmt"
+	"log"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/hornwind/tg-harness/internal/ai"
+	"github.com/hornwind/tg-harness/internal/models"
+	"github.com/hornwind/tg-harness/internal/models/repository/bboltstor"
 	"github.com/hornwind/tg-harness/internal/utils"
 	"github.com/hornwind/tg-harness/pkg/logging"
 	openai "github.com/sashabaranov/go-openai"
@@ -33,6 +36,8 @@ type routerOptions struct {
 	LogLevel                 string
 	OpenAIApiKey             string
 	MainSystemPromptFilePath string
+	DbPath                   string
+	DB                       models.Repository
 	messages                 *[]tele.Message
 	messageLimit             int // Maximum number of messages to store
 	Bot                      *tele.Bot
@@ -50,8 +55,8 @@ func NewRouterOptions() *routerOptions {
 
 type lmConnection struct {
 	Character *ai.Character
-	msgIn     chan openai.ChatCompletionMessage
-	msgOut    chan string
+	msgIn     chan models.Message
+	msgOut    chan models.Message
 }
 
 // SetMessageLimit sets the maximum number of messages to store
@@ -62,10 +67,17 @@ func (o *routerOptions) SetMessageLimit(limit int) {
 	o.messageLimit = limit
 }
 
-func (o *routerOptions) Run(ctx context.Context) error {
+func (o *routerOptions) Run(ctx context.Context) (err error) {
 	if err := logger.SetLogLevel(o.LogLevel); err != nil {
 		return fmt.Errorf("failed to set log level: %w", err)
 	}
+
+	path := fmt.Sprintf("%s/%s", o.DbPath, "data.db") // TODO improve parsing
+	o.DB, err = bboltstor.OpenOrCreateRepository(path, "contexts")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer o.DB.Close()
 
 	settings := tele.Settings{
 		Token:       o.TgToken,
@@ -86,8 +98,8 @@ func (o *routerOptions) Run(ctx context.Context) error {
 	logger.Info("Bot created")
 
 	o.lmConnection = &lmConnection{
-		msgIn:  make(chan openai.ChatCompletionMessage),
-		msgOut: make(chan string),
+		msgIn:  make(chan models.Message),
+		msgOut: make(chan models.Message),
 	}
 
 	aiclient := ai.NewClient(o.OpenAIApiKey, "http://192.168.66.148:16800/v1")
@@ -100,6 +112,7 @@ func (o *routerOptions) Run(ctx context.Context) error {
 		Role:         "assistant",
 		Name:         "agent",
 		SystemPrompt: sysPrompt,
+		DB:           o.DB,
 	}
 	modelCfg := ai.ModelConfig{
 		Model:            "unsloth/qwen3/qwen3-32b-ud-q5_k_xl.gguf",
@@ -171,29 +184,43 @@ func (o *routerOptions) botKeeper(ctx context.Context) error {
 		c.Notify(tele.Typing)
 		instruction := greetInstruction
 
-		msgToLLM := fmt.Sprintf("<username>ALL</username>\n<instructions>%s</instructions>\n", instruction)
-		logger.Debug(msgToLLM)
+		// msgToLLM := fmt.Sprintf("<username>ALL</username>\n<instructions>%s</instructions>", instruction)
+		// logger.Debug(msgToLLM)
 
-		ccm := openai.ChatCompletionMessage{
-			Role:    openai.ChatMessageRoleUser,
-			Content: msgToLLM,
-		}
-		o.lmConnection.msgIn <- ccm
+		instMsg := models.NewMessage("ALL", openai.ChatMessageRoleDeveloper, "", instruction)
+		o.lmConnection.msgIn <- *instMsg
 
 		//TODO add timeout
 		for {
 			select {
 			case msg := <-o.lmConnection.msgOut:
-				return c.Send(msg)
+				return c.Send(msg.Text)
 			case <-time.After(4 * time.Second):
 				c.Notify(tele.Typing)
 			}
 		}
 	})
 
+	o.Bot.Handle(tele.OnReply, o.aiReplyHandler)
+
 	o.Bot.Handle("/ping", func(c tele.Context) error {
 		return c.Send("pong")
 	})
+
+	// TODO TRIGGER
+	// teleCtx := o.Bot.NewContext(tele.Update{
+	// 	Message: &tele.Message{
+	// 		Chat: &tele.Chat{
+	// 			ID:   0,
+	// 			Type: tele.ChatGroup,
+	// 		},
+	// 		Sender: &tele.User{
+	// 			Username: "Developer",
+	// 		},
+	// 		Text: "instructions for new message",
+	// 	},
+	// })
+	// o.Bot.Trigger(tele.OnText, teleCtx)
 
 	chBotAlive <- struct{}{}
 	for {
@@ -246,35 +273,91 @@ func (o *routerOptions) aiHandler(c tele.Context) error {
 	}
 
 	// Store the message
-	o.mu.Lock()
-	(*o.messages) = append((*o.messages), *msg)
+	// o.mu.Lock()
+	// (*o.messages) = append((*o.messages), *msg)
 	// Trim messages if we exceed the limit
-	if len(*o.messages) > o.messageLimit {
-		(*o.messages) = (*o.messages)[len(*o.messages)-o.messageLimit:]
-	}
-	o.mu.Unlock()
+	// if len(*o.messages) > o.messageLimit {
+	// 	(*o.messages) = (*o.messages)[len(*o.messages)-o.messageLimit:]
+	// }
+	// o.mu.Unlock()
 
-	logger.Infof("Stored message from %s", msg.Sender.Username)
-	u := msg.Sender.Usernames
-	logger.Debug("Test Usernames:", u)
+	// logger.Infof("Stored message from %s", msg.Sender.Username)
+	// u := msg.Sender.Usernames
+	// logger.Debug("Test Usernames:", u)
 
 	c.Notify(tele.Typing)
 
-	msgToLLM := fmt.Sprintf("<username>%s</username>\n%s", msg.Sender.Username, msg.Text)
-	logger.Debug(msgToLLM)
+	// msgToLLM := fmt.Sprintf("<username>%s</username>\n%s", msg.Sender.Username, msg.Text)
+	// logger.Debug(msgToLLM)
 
-	ccm := openai.ChatCompletionMessage{
-		Role:    openai.ChatMessageRoleUser,
-		Name:    msg.Sender.Username,
-		Content: msgToLLM,
-	}
-	o.lmConnection.msgIn <- ccm
+	// ccm := openai.ChatCompletionMessage{
+	// 	Role:    openai.ChatMessageRoleUser,
+	// 	Name:    msg.Sender.Username,
+	// 	Content: msgToLLM,
+	// }
+
+	msgToLLM := models.NewMessage(msg.Sender.Username, openai.ChatMessageRoleUser, msg.Text, "")
+	logger.Debug("Sended message to LLM:", msgToLLM.String())
+	o.lmConnection.msgIn <- *msgToLLM
 
 	//TODO add timeout
 	for {
 		select {
 		case msg := <-o.lmConnection.msgOut:
-			return c.Send(msg)
+			return c.Send(msg.Text)
+		case <-time.After(3 * time.Second):
+			c.Notify(tele.Typing)
+		}
+	}
+}
+
+func (o *routerOptions) aiStoreHandler(c tele.Context) error {
+	tgMsg := c.Message()
+	if tgMsg == nil {
+		return nil
+	}
+	msg := models.NewMessage(tgMsg.Sender.Username, openai.ChatMessageRoleUser, tgMsg.Text, "")
+	return o.DB.StoreMessage(*msg)
+}
+
+func (o *routerOptions) aiReplyHandler(c tele.Context) error {
+	msg := c.Message()
+	if msg == nil {
+		return nil
+	}
+
+	// Store the message
+	// o.mu.Lock()
+	// (*o.messages) = append((*o.messages), *msg)
+	// // Trim messages if we exceed the limit
+	// if len(*o.messages) > o.messageLimit {
+	// 	(*o.messages) = (*o.messages)[len(*o.messages)-o.messageLimit:]
+	// }
+	// o.mu.Unlock()
+
+	logger.Infof("Stored message from %s", msg.Sender.Username)
+	// u := msg.Sender.Usernames
+	// logger.Debug("Test Usernames:", u)
+
+	c.Notify(tele.Typing)
+
+	// msgToLLM := fmt.Sprintf("<username>%s</username>\n%s", msg.Sender.Username, msg.Text)
+	// logger.Debug(msgToLLM)
+
+	// ccm := openai.ChatCompletionMessage{
+	// 	Role:    openai.ChatMessageRoleUser,
+	// 	Name:    msg.Sender.Username,
+	// 	Content: msgToLLM,
+	// }
+
+	msgToLLM := models.NewMessage(msg.Sender.Username, openai.ChatMessageRoleUser, msg.Text, "")
+	o.lmConnection.msgIn <- *msgToLLM
+
+	//TODO add timeout
+	for {
+		select {
+		case msg := <-o.lmConnection.msgOut:
+			return c.Reply(msg.Text)
 		case <-time.After(3 * time.Second):
 			c.Notify(tele.Typing)
 		}

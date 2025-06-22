@@ -34,5 +34,6 @@ go.work.sum
 .idea/
 .vscode/
 
+/config.yaml
 env.sh
 

@@ -17,12 +17,13 @@ var (
 	// The prefix for the environment variables
 	envPrefix = "TG_BOT"
 	// Replace hyphenated flag names with camelCase in the config file
-	replaceHyphenWithCamelCase = false
+	replaceHyphenWithCamelCase = true
+	// Logger
+	log = logging.GetLogger()
 )
 
 func NewRootCmd() *cobra.Command {
 	routerOptions := tgrouter.NewRouterOptions()
-	log := logging.GetLogger()
 
 	rootCmd := &cobra.Command{
 		Use:   "tg-bot",
@@ -45,6 +46,7 @@ func NewRootCmd() *cobra.Command {
 
 	rootCmd.Flags().StringVar(&routerOptions.LogLevel, "log-level", "info", "Log level")
 	rootCmd.Flags().StringVar(&routerOptions.TgToken, "token", "", "Telegram bot token")
+	rootCmd.Flags().StringVar(&routerOptions.DbPath, "db-path", "", "path to folder with db")
 	rootCmd.Flags().StringVar(&routerOptions.OpenAIApiKey, "openai-api-key", "", "OpenAI API key")
 	rootCmd.Flags().StringVar(&routerOptions.MainSystemPromptFilePath, "main-system-prompt-file-path", "", "Main system prompt file path")
 
@@ -67,6 +69,8 @@ func initializeConfig(cmd *cobra.Command) error {
 			return err
 		}
 	}
+	v.ConfigFileUsed()
+	log.Infoln("Using config file:", v.ConfigFileUsed())
 
 	// When we bind flags to environment variables expect that the
 	// environment variables are prefixed, e.g. a flag like --number
