@@ -147,6 +147,37 @@ func (r *Repository) GetMessages(bucketName string) ([]*models.Message, error) {
 	return messages, err
 }
 
+// get last message from current context
+func (r *Repository) GetLastMessage() (*models.Message, error) {
+	var lastMsg *models.Message
+	err := r.db.View(func(tx *bbolt.Tx) error {
+		contexts := tx.Bucket([]byte(r.CtxBucketName))
+		if contexts == nil {
+			log.Error("Root bucket not found")
+			return nil
+		}
+		currentContext := contexts.Get([]byte("current"))
+		if currentContext == nil {
+			return fmt.Errorf("current context not found")
+		}
+		curCtxBkt := contexts.Bucket(currentContext)
+		if curCtxBkt == nil {
+			return fmt.Errorf("current context bucket not found")
+		}
+		_, v := curCtxBkt.Cursor().Last()
+		if v == nil {
+			return fmt.Errorf("last message not found")
+		}
+		msg := &models.Message{}
+		if err := msg.UnmarshalJSON(v); err != nil {
+			return err
+		}
+		lastMsg = msg
+		return nil
+	})
+	return lastMsg, err
+}
+
 // get current context
 func (r *Repository) GetCurrentContext() ([]*models.Message, error) {
 	var messages []*models.Message

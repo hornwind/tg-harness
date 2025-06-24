@@ -2,7 +2,9 @@ package ai
 
 import (
 	"context"
+	"fmt"
 	"sync"
+	"time"
 
 	"github.com/go-playground/validator/v10"
 	"github.com/hornwind/tg-harness/internal/models"
@@ -14,6 +16,19 @@ import (
 var (
 	logger   = logging.GetLogger()
 	validate = validator.New()
+)
+
+const (
+	cooldownAnswerPrompt = `You are the character "agent" the dragoness.
+
+Your task is:
+1. Review all messages (from users and other participants) that have appeared since your last reply.
+2. Based on this new context, compose one coherent response in Russian.
+3. Remain fully in character "agent" do not reveal that you are an AI or break character.
+4. Do not include unnecessary greetings or mentions of your own role unless explicitly instructed to do so.
+
+Now generate your reply in Russian from the perspective of your character.
+`
 )
 
 type AIclient struct {
@@ -28,6 +43,7 @@ type Character struct {
 	Client          *openai.Client                `validate:"required"`
 	ccr             *openai.ChatCompletionRequest `validate:"required"`
 	model           *ModelConfig                  `validate:"required"`
+	ContextTokens   int
 	cleanupThinking bool
 }
 
@@ -169,60 +185,114 @@ func (c *Character) SetCleanupThinking(cleanup bool) {
 	c.cleanupThinking = cleanup
 }
 
-func (c *Character) RunLMConnector(ctx context.Context, msgIn, msgOut chan models.Message) error {
+func (c *Character) RunLMConnector(ctx context.Context, msgIn chan models.Carriage, msgOut chan models.Message) error {
 	for {
 		select {
-		case msg := <-msgIn:
-			// c.cleanupContext()
-			// c.mu.Lock()
-			// c.ccr.Messages = append(c.ccr.Messages, msg)
-			// logger.Debug(fmt.Printf("%#v\n", *c.ccr))
-			logger.Debug("Message received from channel:", msg.String())
-			req, err := c.BuildContext()
+		case carriage := <-msgIn:
+			msg := *carriage.Msg
+			switch carriage.MsgType {
+			case "needReply":
+				if err := c.ImmediateAnswer(ctx, msg, msgOut); err != nil {
+					return err
+				}
+			default:
+				if msg.Text != "" {
+					if err := c.db.StoreMessage(msg); err != nil {
+						return err
+					}
+				}
+			}
+		case <-time.After(5 * time.Second):
+			lastContextMsg, err := c.db.GetLastMessage()
 			if err != nil {
+				logger.Error("Error getting last context message:", err)
 				return err
 			}
-			if msg.Text != "" {
-				if err := c.db.StoreMessage(msg); err != nil {
+			if lastContextMsg == nil {
+				logger.Debug("Last context message is nil")
+				continue
+			}
+			if lastContextMsg.Role == openai.ChatMessageRoleUser {
+				if err := c.CooldownAnswer(ctx, msgOut); err != nil {
 					return err
 				}
 			}
-			lastMsg := openai.ChatCompletionMessage{
-				Role:    msg.Role,
-				Name:    msg.Username,
-				Content: msg.String(),
-			}
-			req.Messages = append(req.Messages, lastMsg)
-			logger.Debug("Context length:", len(req.Messages))
-
-			resp, err := c.Client.CreateChatCompletion(ctx, *req)
-			if err != nil {
-				// TODO err chan
-				return err
-			}
-
-			strResp := resp.Choices[0].Message.Content
-			if c.cleanupThinking {
-				strResp = utils.CleanupThinking(strResp)
-			}
-			msgFromLLM := models.NewMessage(c.Name, openai.ChatMessageRoleAssistant, strResp, "")
-			logger.Debug("Message from LLM:", msgFromLLM.String())
-			if err := c.db.StoreMessage(*msgFromLLM); err != nil {
-				return err
-			}
-			// resToStore := openai.ChatCompletionMessage{
-			// 	Role:    openai.ChatMessageRoleAssistant,
-			// 	Name:    c.Name,
-			// 	Content: strResp,
-			// }
-			// c.ccr.Messages = append(c.ccr.Messages, resToStore)
-			// c.mu.Unlock()
-
-			msgOut <- *msgFromLLM
 		case <-ctx.Done():
 			return nil
 		}
 	}
+}
+
+func (c *Character) ImmediateAnswer(ctx context.Context, msg models.Message, msgOut chan models.Message) error {
+	logger.Debug("Message received:", msg.String())
+	req, err := c.BuildContext()
+	if err != nil {
+		return err
+	}
+	if msg.Text != "" {
+		if err := c.db.StoreMessage(msg); err != nil {
+			return err
+		}
+	}
+	lastMsg := openai.ChatCompletionMessage{
+		Role:    msg.Role,
+		Name:    msg.Username,
+		Content: msg.String(),
+	}
+	req.Messages = append(req.Messages, lastMsg)
+	logger.Debug("Context length:", len(req.Messages))
+
+	resp, err := c.Client.CreateChatCompletion(ctx, *req)
+	if err != nil {
+		// TODO err chan
+		return err
+	}
+	c.ContextTokens = resp.Usage.TotalTokens
+	logger.Debug("Context tokens:", c.ContextTokens)
+
+	strResp := resp.Choices[0].Message.Content
+	if c.cleanupThinking {
+		strResp = utils.CleanupThinking(strResp)
+	}
+	msgFromLLM := models.NewMessage(c.Name, openai.ChatMessageRoleAssistant, strResp, "")
+	logger.Debug("Message from LLM:", msgFromLLM.String())
+	if err := c.db.StoreMessage(*msgFromLLM); err != nil {
+		return err
+	}
+
+	msgOut <- *msgFromLLM
+	return nil
+}
+
+func (c *Character) CooldownAnswer(ctx context.Context, msgOut chan models.Message) error {
+	req, err := c.BuildContext()
+	if err != nil {
+		return err
+	}
+	instruction := fmt.Sprintf("<instructions>\n%s.\n</instructions>", cooldownAnswerPrompt)
+	msgToLLM := openai.ChatCompletionMessage{
+		Role:    openai.ChatMessageRoleUser,
+		Content: instruction,
+	}
+	req.Messages = append(req.Messages, msgToLLM)
+	logger.Debug("Context length:", len(req.Messages))
+
+	resp, err := c.Client.CreateChatCompletion(ctx, *req)
+	if err != nil {
+		// TODO err chan
+		return err
+	}
+	c.ContextTokens = resp.Usage.TotalTokens
+	logger.Debug("Context tokens:", c.ContextTokens)
+
+	strResp := resp.Choices[0].Message.Content
+	if c.cleanupThinking {
+		strResp = utils.CleanupThinking(strResp)
+	}
+	msgFromLLM := models.NewMessage(c.Name, openai.ChatMessageRoleAssistant, strResp, "")
+
+	msgOut <- *msgFromLLM
+	return nil
 }
 
 func (c *Character) cleanupContext() {

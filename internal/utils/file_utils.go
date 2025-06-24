@@ -12,4 +12,4 @@ func ReadFile(filePath string) (string, error) {
 		return "", err
 	}
 	return string(content), nil
-} 
+}

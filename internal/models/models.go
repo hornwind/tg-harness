@@ -11,6 +11,7 @@ type Repository interface {
 	StoreMessage(message Message) error
 	GetCurrentContext() ([]*Message, error)
 	StoreAndSwitchContext([]*Message) error
+	GetLastMessage() (*Message, error)
 	Close()
 	// DeleteMessage(bucketName string, message *Message) error
 }
@@ -20,6 +21,11 @@ type Message struct {
 	Role         string `json:"role"`
 	Text         string `json:"text"`
 	Instructions string `json:"instructions"`
+}
+
+type Carriage struct {
+	MsgType string
+	Msg     *Message
 }
 
 func NewMessage(username, role, text, instructions string) *Message {

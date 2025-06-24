@@ -55,8 +55,9 @@ func NewRouterOptions() *routerOptions {
 
 type lmConnection struct {
 	Character *ai.Character
-	msgIn     chan models.Message
+	msgIn     chan models.Carriage
 	msgOut    chan models.Message
+	LLMSend   chan models.Message
 }
 
 // SetMessageLimit sets the maximum number of messages to store
@@ -98,8 +99,9 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 	logger.Info("Bot created")
 
 	o.lmConnection = &lmConnection{
-		msgIn:  make(chan models.Message),
-		msgOut: make(chan models.Message),
+		msgIn:   make(chan models.Carriage),
+		msgOut:  make(chan models.Message),
+		LLMSend: make(chan models.Message),
 	}
 
 	aiclient := ai.NewClient(o.OpenAIApiKey, "http://192.168.66.148:16800/v1")
@@ -168,7 +170,7 @@ func (o *routerOptions) botKeeper(ctx context.Context) error {
 	// 	return nil
 	// })
 
-	o.Bot.Handle(tele.OnText, o.aiHandler)
+	o.Bot.Handle(tele.OnText, o.aiStoreHandler)
 
 	// Handle /getlast
 	// o.Bot.Handle("/getlast", func(c tele.Context) error {
@@ -188,7 +190,9 @@ func (o *routerOptions) botKeeper(ctx context.Context) error {
 		// logger.Debug(msgToLLM)
 
 		instMsg := models.NewMessage("ALL", openai.ChatMessageRoleDeveloper, "", instruction)
-		o.lmConnection.msgIn <- *instMsg
+		o.lmConnection.msgIn <- models.Carriage{
+			Msg: instMsg,
+		}
 
 		//TODO add timeout
 		for {
@@ -208,19 +212,32 @@ func (o *routerOptions) botKeeper(ctx context.Context) error {
 	})
 
 	// TODO TRIGGER
-	// teleCtx := o.Bot.NewContext(tele.Update{
-	// 	Message: &tele.Message{
-	// 		Chat: &tele.Chat{
-	// 			ID:   0,
-	// 			Type: tele.ChatGroup,
-	// 		},
-	// 		Sender: &tele.User{
-	// 			Username: "Developer",
-	// 		},
-	// 		Text: "instructions for new message",
-	// 	},
-	// })
+	teleCtx := o.Bot.NewContext(tele.Update{
+		Message: &tele.Message{
+			Chat: &tele.Chat{
+				ID:   -4954912271,
+				Type: tele.ChatGroup,
+			},
+			Sender: &tele.User{
+				Username: o.Bot.Me.Username,
+			},
+			// Text: "instructions for new message",
+		},
+	})
 	// o.Bot.Trigger(tele.OnText, teleCtx)
+
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case msg := <-o.lmConnection.LLMSend:
+				if err := teleCtx.Send(msg.Text); err != nil {
+					logger.Error(err)
+				}
+			}
+		}
+	}()
 
 	chBotAlive <- struct{}{}
 	for {
@@ -298,7 +315,9 @@ func (o *routerOptions) aiHandler(c tele.Context) error {
 
 	msgToLLM := models.NewMessage(msg.Sender.Username, openai.ChatMessageRoleUser, msg.Text, "")
 	logger.Debug("Sended message to LLM:", msgToLLM.String())
-	o.lmConnection.msgIn <- *msgToLLM
+	o.lmConnection.msgIn <- models.Carriage{
+		Msg: msgToLLM,
+	}
 
 	//TODO add timeout
 	for {
@@ -351,7 +370,10 @@ func (o *routerOptions) aiReplyHandler(c tele.Context) error {
 	// }
 
 	msgToLLM := models.NewMessage(msg.Sender.Username, openai.ChatMessageRoleUser, msg.Text, "")
-	o.lmConnection.msgIn <- *msgToLLM
+	o.lmConnection.msgIn <- models.Carriage{
+		MsgType: "needReply",
+		Msg:     msgToLLM,
+	}
 
 	//TODO add timeout
 	for {
