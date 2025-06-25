@@ -29,9 +29,11 @@ type Message struct {
 	Instructions string `json:"instructions"`
 }
 
+// container for message with additional information
 type Carriage struct {
 	MsgType   string
 	Recipient string
+	ChatID    int64
 	Msg       *Message
 }
 
@@ -45,12 +47,7 @@ func NewMessage(username, role, text, instructions string) *Message {
 }
 
 func (m *Message) MarshalJSON() ([]byte, error) {
-	return json.Marshal(&struct {
-		Username     string `json:"username"`
-		Role         string `json:"role"`
-		Text         string `json:"text"`
-		Instructions string `json:"instructions"`
-	}{
+	return json.Marshal(&Message{
 		Username:     m.Username,
 		Role:         m.Role,
 		Text:         m.Text,
@@ -60,12 +57,7 @@ func (m *Message) MarshalJSON() ([]byte, error) {
 
 // unmarshal Message
 func (m *Message) UnmarshalJSON(data []byte) error {
-	var msg struct {
-		Username     string `json:"username"`
-		Role         string `json:"role"`
-		Text         string `json:"text"`
-		Instructions string `json:"instructions"`
-	}
+	var msg Message
 	if err := json.Unmarshal(data, &msg); err != nil {
 		return err
 	}

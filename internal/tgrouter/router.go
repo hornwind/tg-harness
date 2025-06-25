@@ -198,6 +198,7 @@ func (o *routerOptions) botKeeper(ctx context.Context) error {
 		instMsg := models.NewMessage("ALL", openai.ChatMessageRoleDeveloper, "", instruction)
 		o.lmConnection.msgIn <- models.Carriage{
 			Recipient: c.Chat().Recipient(),
+			ChatID:    c.Chat().ID,
 			Msg:       instMsg,
 		}
 
@@ -328,6 +329,7 @@ func (o *routerOptions) aiHandler(c tele.Context) error {
 	logger.Debug("Sended message to LLM:", msgToLLM.String())
 	o.lmConnection.msgIn <- models.Carriage{
 		Recipient: c.Chat().Recipient(),
+		ChatID:    c.Chat().ID,
 		Msg:       msgToLLM,
 	}
 
@@ -350,6 +352,7 @@ func (o *routerOptions) aiStoreHandler(c tele.Context) error {
 	msg := models.NewMessage(tgMsg.Sender.Username, openai.ChatMessageRoleUser, tgMsg.Text, "")
 	carriage := models.Carriage{
 		Recipient: c.Chat().Recipient(),
+		ChatID:    c.Chat().ID,
 		Msg:       msg,
 	}
 	o.lmConnection.msgIn <- carriage
@@ -390,6 +393,7 @@ func (o *routerOptions) aiReplyHandler(c tele.Context) error {
 	o.lmConnection.msgIn <- models.Carriage{
 		MsgType:   "needReply",
 		Recipient: c.Chat().Recipient(),
+		ChatID:    c.Chat().ID,
 		Msg:       msgToLLM,
 	}
 
