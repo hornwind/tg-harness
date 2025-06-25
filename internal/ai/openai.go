@@ -36,9 +36,10 @@ type AIclient struct {
 }
 
 type Character struct {
-	db              models.Repository `validate:"required"`
-	Name            string            `validate:"required"`
-	SystemPrompt    string            `validate:"required"`
+	db              models.Repository    `validate:"required"`
+	ContextBucket   models.ContextBucket `validate:"required"`
+	Name            string               `validate:"required"`
+	SystemPrompt    string               `validate:"required"`
 	mu              sync.Mutex
 	Client          *openai.Client                `validate:"required"`
 	ccr             *openai.ChatCompletionRequest `validate:"required"`
@@ -48,10 +49,11 @@ type Character struct {
 }
 
 type CharacterOptions struct {
-	DB           models.Repository
-	Role         string
-	Name         string
-	SystemPrompt string
+	DB            models.Repository
+	ContextBucket models.ContextBucket
+	Role          string
+	Name          string
+	SystemPrompt  string
 }
 
 type ModelConfig struct {
@@ -175,6 +177,7 @@ func NewCharacter(client *openai.Client, characterOptions CharacterOptions, mode
 		ccr:             req,
 		cleanupThinking: true,
 		db:              characterOptions.DB,
+		ContextBucket:   characterOptions.ContextBucket,
 	}
 
 	return char, validate.Struct(char)
@@ -197,13 +200,13 @@ func (c *Character) RunLMConnector(ctx context.Context, msgIn chan models.Carria
 				}
 			default:
 				if msg.Text != "" {
-					if err := c.db.StoreMessage(msg); err != nil {
+					if err := c.ContextBucket.StoreMessage(msg); err != nil {
 						return err
 					}
 				}
 			}
 		case <-time.After(5 * time.Second):
-			lastContextMsg, err := c.db.GetLastMessage()
+			lastContextMsg, err := c.ContextBucket.GetLastMessage()
 			if err != nil {
 				logger.Error("Error getting last context message:", err)
 				return err
@@ -230,7 +233,7 @@ func (c *Character) ImmediateAnswer(ctx context.Context, msg models.Message, msg
 		return err
 	}
 	if msg.Text != "" {
-		if err := c.db.StoreMessage(msg); err != nil {
+		if err := c.ContextBucket.StoreMessage(msg); err != nil {
 			return err
 		}
 	}
@@ -256,7 +259,7 @@ func (c *Character) ImmediateAnswer(ctx context.Context, msg models.Message, msg
 	}
 	msgFromLLM := models.NewMessage(c.Name, openai.ChatMessageRoleAssistant, strResp, "")
 	logger.Debug("Message from LLM:", msgFromLLM.String())
-	if err := c.db.StoreMessage(*msgFromLLM); err != nil {
+	if err := c.ContextBucket.StoreMessage(*msgFromLLM); err != nil {
 		return err
 	}
 
@@ -338,7 +341,7 @@ func (c *Character) BuildContext() (*openai.ChatCompletionRequest, error) {
 		req.Messages = append(req.Messages, systemHeader...)
 		// logger.Debug("System prompt:", req.Messages[0].Content)
 	}
-	contextFromDB, err := c.db.GetCurrentContext()
+	contextFromDB, err := c.ContextBucket.GetCurrentContext()
 	if err != nil {
 		logger.Error("Error getting context from DB:", err)
 		return nil, err

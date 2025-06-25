@@ -8,12 +8,18 @@ import (
 type Repository interface {
 	CreateBucket(bucketName string) error
 	DeleteBucket(bucketName string) error
+	GetContextBucket(ctxBucketName string) (ContextBucket, error)
+	InitContextBucket(ctxBucketName string) error
+	Close()
+	// DeleteMessage(bucketName string, message *Message) error
+}
+
+type ContextBucket interface {
+	// *bboltstor.ContextBucket
 	StoreMessage(message Message) error
 	GetCurrentContext() ([]*Message, error)
 	StoreAndSwitchContext([]*Message) error
 	GetLastMessage() (*Message, error)
-	Close()
-	// DeleteMessage(bucketName string, message *Message) error
 }
 
 type Message struct {
@@ -24,8 +30,9 @@ type Message struct {
 }
 
 type Carriage struct {
-	MsgType string
-	Msg     *Message
+	MsgType   string
+	Recipient string
+	Msg       *Message
 }
 
 func NewMessage(username, role, text, instructions string) *Message {

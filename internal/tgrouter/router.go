@@ -10,7 +10,7 @@ import (
 
 	"github.com/hornwind/tg-harness/internal/ai"
 	"github.com/hornwind/tg-harness/internal/models"
-	"github.com/hornwind/tg-harness/internal/models/repository/bboltstor"
+	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/hornwind/tg-harness/internal/utils"
 	"github.com/hornwind/tg-harness/pkg/logging"
 	openai "github.com/sashabaranov/go-openai"
@@ -38,6 +38,7 @@ type routerOptions struct {
 	MainSystemPromptFilePath string
 	DbPath                   string
 	DB                       models.Repository
+	ContextBucket            models.ContextBucket
 	messages                 *[]tele.Message
 	messageLimit             int // Maximum number of messages to store
 	Bot                      *tele.Bot
@@ -57,7 +58,7 @@ type lmConnection struct {
 	Character *ai.Character
 	msgIn     chan models.Carriage
 	msgOut    chan models.Message
-	LLMSend   chan models.Message
+	LLMSend   chan models.Carriage
 }
 
 // SetMessageLimit sets the maximum number of messages to store
@@ -80,6 +81,11 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 	}
 	defer o.DB.Close()
 
+	// o.ContextBucket, err = o.DB.GetContextBucket()
+	// if err != nil {
+	// 	log.Fatal(err)
+	// }
+
 	settings := tele.Settings{
 		Token:       o.TgToken,
 		Synchronous: true,
@@ -101,7 +107,7 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 	o.lmConnection = &lmConnection{
 		msgIn:   make(chan models.Carriage),
 		msgOut:  make(chan models.Message),
-		LLMSend: make(chan models.Message),
+		LLMSend: make(chan models.Carriage),
 	}
 
 	aiclient := ai.NewClient(o.OpenAIApiKey, "http://192.168.66.148:16800/v1")
@@ -191,7 +197,8 @@ func (o *routerOptions) botKeeper(ctx context.Context) error {
 
 		instMsg := models.NewMessage("ALL", openai.ChatMessageRoleDeveloper, "", instruction)
 		o.lmConnection.msgIn <- models.Carriage{
-			Msg: instMsg,
+			Recipient: c.Chat().Recipient(),
+			Msg:       instMsg,
 		}
 
 		//TODO add timeout
@@ -231,8 +238,12 @@ func (o *routerOptions) botKeeper(ctx context.Context) error {
 			select {
 			case <-ctx.Done():
 				return
-			case msg := <-o.lmConnection.LLMSend:
-				if err := teleCtx.Send(msg.Text); err != nil {
+			case carriage := <-o.lmConnection.LLMSend:
+				text := carriage.Msg.Text
+				if text == "" {
+					continue
+				}
+				if err := teleCtx.Send(text); err != nil {
 					logger.Error(err)
 				}
 			}
@@ -316,7 +327,8 @@ func (o *routerOptions) aiHandler(c tele.Context) error {
 	msgToLLM := models.NewMessage(msg.Sender.Username, openai.ChatMessageRoleUser, msg.Text, "")
 	logger.Debug("Sended message to LLM:", msgToLLM.String())
 	o.lmConnection.msgIn <- models.Carriage{
-		Msg: msgToLLM,
+		Recipient: c.Chat().Recipient(),
+		Msg:       msgToLLM,
 	}
 
 	//TODO add timeout
@@ -336,7 +348,12 @@ func (o *routerOptions) aiStoreHandler(c tele.Context) error {
 		return nil
 	}
 	msg := models.NewMessage(tgMsg.Sender.Username, openai.ChatMessageRoleUser, tgMsg.Text, "")
-	return o.DB.StoreMessage(*msg)
+	carriage := models.Carriage{
+		Recipient: c.Chat().Recipient(),
+		Msg:       msg,
+	}
+	o.lmConnection.msgIn <- carriage
+	return nil
 }
 
 func (o *routerOptions) aiReplyHandler(c tele.Context) error {
@@ -371,8 +388,9 @@ func (o *routerOptions) aiReplyHandler(c tele.Context) error {
 
 	msgToLLM := models.NewMessage(msg.Sender.Username, openai.ChatMessageRoleUser, msg.Text, "")
 	o.lmConnection.msgIn <- models.Carriage{
-		MsgType: "needReply",
-		Msg:     msgToLLM,
+		MsgType:   "needReply",
+		Recipient: c.Chat().Recipient(),
+		Msg:       msgToLLM,
 	}
 
 	//TODO add timeout
