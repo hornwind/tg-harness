@@ -15,7 +15,6 @@ type Repository interface {
 }
 
 type ContextBucket interface {
-	// *bboltstor.ContextBucket
 	StoreMessage(message Message) error
 	GetCurrentContext() ([]*Message, error)
 	StoreAndSwitchContext([]*Message) error

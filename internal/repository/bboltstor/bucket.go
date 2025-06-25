@@ -20,6 +20,17 @@ type Repository struct {
 // check interface
 var _ models.Repository = (*Repository)(nil)
 
+func (r *Repository) GetContextBucket(ctxBucketName string) (models.ContextBucket, error) {
+	if err := r.InitContextBucket(ctxBucketName); err != nil {
+		return nil, err
+	}
+	log.Infof("Context bucket %s initialized", ctxBucketName)
+	return &ContextBucket{
+		CtxBucketName: ctxBucketName,
+		DB:            r.db,
+	}, nil
+}
+
 // func NewRepository(db *bbolt.DB) *Repository {
 // 	return &Repository{db: db}
 // }
@@ -43,16 +54,6 @@ func OpenOrCreateRepository(path, ctxBucketName string) (*Repository, error) {
 	// s.CtxBucketName = ctxBucketName
 
 	return s, err
-}
-
-func (r *Repository) GetContextBucket(ctxBucketName string) (models.ContextBucket, error) {
-	if err := r.InitContextBucket(ctxBucketName); err != nil {
-		return nil, err
-	}
-	return &ContextBucket{
-		CtxBucketName: ctxBucketName,
-		db:            r.db,
-	}, nil
 }
 
 func (r *Repository) Close() {

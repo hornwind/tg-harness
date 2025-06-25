@@ -300,7 +300,6 @@ func (o *routerOptions) aiHandler(c tele.Context) error {
 	if msg == nil {
 		return nil
 	}
-
 	// Store the message
 	// o.mu.Lock()
 	// (*o.messages) = append((*o.messages), *msg)
@@ -325,11 +324,15 @@ func (o *routerOptions) aiHandler(c tele.Context) error {
 	// 	Content: msgToLLM,
 	// }
 
+	recipient := c.Chat().Recipient()
+	chatID := c.Chat().ID
+	logger.Debugf("Received message from recipient %s, chat id %d", recipient, chatID)
+
 	msgToLLM := models.NewMessage(msg.Sender.Username, openai.ChatMessageRoleUser, msg.Text, "")
 	logger.Debug("Sended message to LLM:", msgToLLM.String())
 	o.lmConnection.msgIn <- models.Carriage{
-		Recipient: c.Chat().Recipient(),
-		ChatID:    c.Chat().ID,
+		Recipient: recipient,
+		ChatID:    chatID,
 		Msg:       msgToLLM,
 	}
 
@@ -349,10 +352,13 @@ func (o *routerOptions) aiStoreHandler(c tele.Context) error {
 	if tgMsg == nil {
 		return nil
 	}
+	recipient := c.Chat().Recipient()
+	chatID := c.Chat().ID
+	logger.Debugf("Received message from recipient %s, chat id %d", recipient, chatID)
 	msg := models.NewMessage(tgMsg.Sender.Username, openai.ChatMessageRoleUser, tgMsg.Text, "")
 	carriage := models.Carriage{
-		Recipient: c.Chat().Recipient(),
-		ChatID:    c.Chat().ID,
+		Recipient: recipient,
+		ChatID:    chatID,
 		Msg:       msg,
 	}
 	o.lmConnection.msgIn <- carriage
@@ -388,12 +394,14 @@ func (o *routerOptions) aiReplyHandler(c tele.Context) error {
 	// 	Name:    msg.Sender.Username,
 	// 	Content: msgToLLM,
 	// }
-
+	recipient := c.Chat().Recipient()
+	chatID := c.Chat().ID
+	logger.Debugf("Received message from recipient %s, chat id %d", recipient, chatID)
 	msgToLLM := models.NewMessage(msg.Sender.Username, openai.ChatMessageRoleUser, msg.Text, "")
 	o.lmConnection.msgIn <- models.Carriage{
 		MsgType:   "needReply",
-		Recipient: c.Chat().Recipient(),
-		ChatID:    c.Chat().ID,
+		Recipient: recipient,
+		ChatID:    chatID,
 		Msg:       msgToLLM,
 	}
 
