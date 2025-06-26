@@ -181,15 +181,25 @@ func NewCharacter(client *openai.Client, characterOptions CharacterOptions, mode
 		ContextBucket:   characterOptions.ContextBucket,
 	}
 
-	db, ok := characterOptions.DB.(*bboltstor.Repository)
-	if !ok {
-		return nil, fmt.Errorf("invalid db type: %T", characterOptions.DB)
-	}
-	charCtxBkt, err := bboltstor.GetContextBucket(db, "contexts")
+	// db, ok := characterOptions.DB.(*bboltstor.Repository)
+	// if !ok {
+	// 	return nil, fmt.Errorf("invalid db type: %T", characterOptions.DB)
+	// }
+	// charCtxBkt, err := bboltstor.GetContextBucket(db, "contexts")
+	// if err != nil {
+	// 	return nil, err
+	// }
+	// charCtxBkt, err := bboltstor.GetContextBucket(characterOptions.DB, "contexts")
+	// if err != nil {
+	// 	return nil, err
+	// }
+	// char.ContextBucket = charCtxBkt
+
+	ctxBucket, err := char.db.GetCtxBucket("contexts")
 	if err != nil {
 		return nil, err
 	}
-	char.ContextBucket = charCtxBkt
+	char.ContextBucket = ctxBucket
 
 	return char, validate.Struct(char)
 }
@@ -197,6 +207,19 @@ func NewCharacter(client *openai.Client, characterOptions CharacterOptions, mode
 // Set cleanupThinking
 func (c *Character) SetCleanupThinking(cleanup bool) {
 	c.cleanupThinking = cleanup
+}
+
+func (c *Character) GetContextBucket(bucketName string) (models.ContextBucket, error) {
+	db, ok := c.db.(*bboltstor.Repository)
+	if !ok {
+		return nil, fmt.Errorf("invalid db type: %T", c.db)
+	}
+	bucket, err := bboltstor.GetContextBucket(db, bucketName)
+	if err != nil {
+		return nil, err
+	}
+
+	return bucket, nil
 }
 
 func (c *Character) RunLMConnector(ctx context.Context, msgIn chan models.Carriage, msgOut chan models.Message) error {

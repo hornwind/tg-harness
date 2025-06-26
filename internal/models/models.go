@@ -9,6 +9,7 @@ type Repository interface {
 	CreateBucket(bucketName string) error
 	DeleteBucket(bucketName string) error
 	InitContextBucket(ctxBucketName string) error
+	GetCtxBucket(ctxBucketName string) (ContextBucket, error)
 	Close()
 	// GetDB()
 	// DeleteMessage(bucketName string, message *Message) error

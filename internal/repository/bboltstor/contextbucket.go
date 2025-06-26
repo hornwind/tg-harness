@@ -15,15 +15,19 @@ type ContextBucket struct {
 // check interface
 var _ models.ContextBucket = (*ContextBucket)(nil)
 
-func GetContextBucket(repo *Repository, ctxBucketName string) (*ContextBucket, error) {
-	if err := repo.InitContextBucket(ctxBucketName); err != nil {
+func GetContextBucket(repo models.Repository, ctxBucketName string) (*ContextBucket, error) {
+	r, ok := repo.(*Repository)
+	if !ok {
+		return nil, fmt.Errorf("invalid repository type")
+	}
+	if err := r.InitContextBucket(ctxBucketName); err != nil {
 		return nil, err
 	}
 	log.Infof("Context bucket %s initialized", ctxBucketName)
 
 	return &ContextBucket{
 		CtxBucketName: ctxBucketName,
-		db:            repo.db,
+		db:            r.db,
 	}, nil
 }
 
@@ -186,4 +190,29 @@ func (c *ContextBucket) StoreAndSwitchContext(ctxMsgs []*models.Message) error {
 
 		return contexts.Put([]byte("current"), nextContext)
 	})
+}
+
+// set key in bucket
+func (c *ContextBucket) Set(key string, value []byte) error {
+	return c.db.Batch(func(tx *bbolt.Tx) error {
+		bucket := tx.Bucket([]byte(c.CtxBucketName))
+		if bucket == nil {
+			return fmt.Errorf("bucket %s not found", c.CtxBucketName)
+		}
+		return bucket.Put([]byte(key), value)
+	})
+}
+
+// get key from bucket
+func (c *ContextBucket) Get(key string) ([]byte, error) {
+	var value []byte
+	err := c.db.View(func(tx *bbolt.Tx) error {
+		bucket := tx.Bucket([]byte(c.CtxBucketName))
+		if bucket == nil {
+			return fmt.Errorf("bucket %s not found", c.CtxBucketName)
+		}
+		value = bucket.Get([]byte(key))
+		return nil
+	})
+	return value, err
 }
