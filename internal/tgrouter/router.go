@@ -176,7 +176,7 @@ func (o *routerOptions) botKeeper(ctx context.Context) error {
 	// 	return nil
 	// })
 
-	o.Bot.Handle(tele.OnText, o.aiStoreHandler)
+	o.Bot.Handle(tele.OnText, o.aiReplyHandler)
 
 	// Handle /getlast
 	// o.Bot.Handle("/getlast", func(c tele.Context) error {
@@ -197,6 +197,7 @@ func (o *routerOptions) botKeeper(ctx context.Context) error {
 
 		instMsg := models.NewMessage("ALL", openai.ChatMessageRoleDeveloper, "", instruction)
 		o.lmConnection.msgIn <- models.Carriage{
+			MsgType:   "needReply",
 			Recipient: c.Chat().Recipient(),
 			ChatID:    c.Chat().ID,
 			Msg:       instMsg,
@@ -220,18 +221,18 @@ func (o *routerOptions) botKeeper(ctx context.Context) error {
 	})
 
 	// TODO TRIGGER
-	teleCtx := o.Bot.NewContext(tele.Update{
-		Message: &tele.Message{
-			Chat: &tele.Chat{
-				ID:   -4954912271,
-				Type: tele.ChatGroup,
-			},
-			Sender: &tele.User{
-				Username: o.Bot.Me.Username,
-			},
-			// Text: "instructions for new message",
-		},
-	})
+	// teleCtx := o.Bot.NewContext(tele.Update{
+	// 	Message: &tele.Message{
+	// 		Chat: &tele.Chat{
+	// 			ID:   -4954912271,
+	// 			Type: tele.ChatGroup,
+	// 		},
+	// 		Sender: &tele.User{
+	// 			Username: o.Bot.Me.Username,
+	// 		},
+	// 		// Text: "instructions for new message",
+	// 	},
+	// })
 	// o.Bot.Trigger(tele.OnText, teleCtx)
 
 	go func() {
@@ -244,9 +245,10 @@ func (o *routerOptions) botKeeper(ctx context.Context) error {
 				if text == "" {
 					continue
 				}
-				if err := teleCtx.Send(text); err != nil {
-					logger.Error(err)
-				}
+				logger.Debugln("Sending message", text)
+				// if err := teleCtx.Send(text); err != nil {
+				// 	logger.Error(err)
+				// }
 			}
 		}
 	}()

@@ -35,28 +35,31 @@ func GetContextBucket(repo models.Repository, ctxBucketName string) (*ContextBuc
 func (c *ContextBucket) StoreMessage(message models.Message) error {
 	return c.db.Batch(func(tx *bbolt.Tx) error {
 		contexts := tx.Bucket([]byte(c.CtxBucketName))
+		log.Debugln("Storing. Context bucket", c.CtxBucketName)
 		if contexts == nil {
 			return fmt.Errorf("bucket %s not found", c.CtxBucketName)
 		}
-
+		log.Debugln("Storing. getting current context")
 		currentContext := contexts.Get([]byte("current"))
 		if currentContext == nil {
 			return fmt.Errorf("current context not found")
 		}
-
+		log.Debugln("Storing. getting current context bucket")
 		curCtxBkt := contexts.Bucket(currentContext)
 		if curCtxBkt == nil {
 			return fmt.Errorf("current context bucket not found")
 		}
-
+		log.Debugln("Storing. Marshalling message")
 		data, err := message.MarshalJSON()
 		if err != nil {
 			return err
 		}
+		log.Debugln("Storing. Calculating key")
 		key, err := curCtxBkt.NextSequence()
 		if err != nil {
 			return err
 		}
+		log.Debugln("Storing. Storing message")
 		return curCtxBkt.Put([]byte(itob(int(key))), data)
 	})
 }

@@ -3,8 +3,8 @@ package ai
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"sync"
-	"time"
 
 	"github.com/go-playground/validator/v10"
 	"github.com/hornwind/tg-harness/internal/models"
@@ -37,10 +37,10 @@ type AIclient struct {
 }
 
 type Character struct {
-	db              models.Repository    `validate:"required"`
-	ContextBucket   models.ContextBucket `validate:"required"`
-	Name            string               `validate:"required"`
-	SystemPrompt    string               `validate:"required"`
+	db models.Repository `validate:"required"`
+	// ContextBucket   models.ContextBucket `validate:"required"`
+	Name            string `validate:"required"`
+	SystemPrompt    string `validate:"required"`
 	mu              sync.Mutex
 	Client          *openai.Client                `validate:"required"`
 	ccr             *openai.ChatCompletionRequest `validate:"required"`
@@ -178,7 +178,7 @@ func NewCharacter(client *openai.Client, characterOptions CharacterOptions, mode
 		ccr:             req,
 		cleanupThinking: true,
 		db:              characterOptions.DB,
-		ContextBucket:   characterOptions.ContextBucket,
+		// ContextBucket:   characterOptions.ContextBucket,
 	}
 
 	// db, ok := characterOptions.DB.(*bboltstor.Repository)
@@ -195,11 +195,11 @@ func NewCharacter(client *openai.Client, characterOptions CharacterOptions, mode
 	// }
 	// char.ContextBucket = charCtxBkt
 
-	ctxBucket, err := char.db.GetCtxBucket("contexts")
-	if err != nil {
-		return nil, err
-	}
-	char.ContextBucket = ctxBucket
+	// ctxBucket, err := char.db.GetCtxBucket("contexts")
+	// if err != nil {
+	// 	return nil, err
+	// }
+	// char.ContextBucket = ctxBucket
 
 	return char, validate.Struct(char)
 }
@@ -227,56 +227,67 @@ func (c *Character) RunLMConnector(ctx context.Context, msgIn chan models.Carria
 		select {
 		case carriage := <-msgIn:
 			msg := *carriage.Msg
+			ctxBkt, err := c.GetContextBucket(strconv.FormatInt(carriage.ChatID, 10))
+			if err != nil {
+				return err
+			}
 			switch carriage.MsgType {
 			case "needReply":
-				if err := c.ImmediateAnswer(ctx, msg, msgOut); err != nil {
+				if err := c.ImmediateAnswer(ctx, carriage, msgOut); err != nil {
 					return err
 				}
 			default:
 				if msg.Text != "" {
-					if err := c.ContextBucket.StoreMessage(msg); err != nil {
+					if err := ctxBkt.StoreMessage(msg); err != nil {
 						return err
 					}
 				}
 			}
-		case <-time.After(5 * time.Second):
-			lastContextMsg, err := c.ContextBucket.GetLastMessage()
-			if err != nil {
-				logger.Error("Error getting last context message:", err)
-				return err
-			}
-			if lastContextMsg == nil {
-				logger.Debug("Last context message is nil")
-				continue
-			}
-			if lastContextMsg.Role == openai.ChatMessageRoleUser {
-				if err := c.CooldownAnswer(ctx, msgOut); err != nil {
-					return err
-				}
-			}
+		// case <-time.After(5 * time.Second):
+		// 	lastContextMsg, err := c.ContextBucket.GetLastMessage()
+		// 	if err != nil {
+		// 		logger.Error("Error getting last context message:", err)
+		// 		return err
+		// 	}
+		// 	if lastContextMsg == nil {
+		// 		logger.Debug("Last context message is nil")
+		// 		continue
+		// 	}
+		// 	if lastContextMsg.Role == openai.ChatMessageRoleUser {
+		// 		if err := c.CooldownAnswer(ctx, msgOut); err != nil {
+		// 			return err
+		// 		}
+		// 	}
 		case <-ctx.Done():
 			return nil
 		}
 	}
 }
 
-func (c *Character) ImmediateAnswer(ctx context.Context, msg models.Message, msgOut chan models.Message) error {
+func (c *Character) ImmediateAnswer(ctx context.Context, carriage models.Carriage, msgOut chan models.Message) error {
+	msg := *carriage.Msg
+	ctxBktName := strconv.FormatInt(carriage.ChatID, 10)
 	logger.Debug("Message received:", msg.String())
-	req, err := c.BuildContext()
+	req, err := c.BuildContext(ctxBktName)
 	if err != nil {
 		return err
 	}
+	ctxBkt, err := c.GetContextBucket(ctxBktName)
+	if err != nil {
+		return err
+	}
+	logger.Debugln("ImmediateAnswer, msg will be stored in bucket", ctxBktName)
 	if msg.Text != "" {
-		if err := c.ContextBucket.StoreMessage(msg); err != nil {
+		if err := ctxBkt.StoreMessage(msg); err != nil {
 			return err
 		}
 	}
-	lastMsg := openai.ChatCompletionMessage{
+	lastMsg := &openai.ChatCompletionMessage{
 		Role:    msg.Role,
 		Name:    msg.Username,
 		Content: msg.String(),
 	}
-	req.Messages = append(req.Messages, lastMsg)
+	req.Messages = append(req.Messages, *lastMsg)
 	logger.Debug("Context length:", len(req.Messages))
 
 	resp, err := c.Client.CreateChatCompletion(ctx, *req)
@@ -293,7 +304,7 @@ func (c *Character) ImmediateAnswer(ctx context.Context, msg models.Message, msg
 	}
 	msgFromLLM := models.NewMessage(c.Name, openai.ChatMessageRoleAssistant, strResp, "")
 	logger.Debug("Message from LLM:", msgFromLLM.String())
-	if err := c.ContextBucket.StoreMessage(*msgFromLLM); err != nil {
+	if err := ctxBkt.StoreMessage(*msgFromLLM); err != nil {
 		return err
 	}
 
@@ -301,8 +312,8 @@ func (c *Character) ImmediateAnswer(ctx context.Context, msg models.Message, msg
 	return nil
 }
 
-func (c *Character) CooldownAnswer(ctx context.Context, msgOut chan models.Message) error {
-	req, err := c.BuildContext()
+func (c *Character) CooldownAnswer(ctx context.Context, bucketName string, msgOut chan models.Message) error {
+	req, err := c.BuildContext(bucketName)
 	if err != nil {
 		return err
 	}
@@ -329,7 +340,11 @@ func (c *Character) CooldownAnswer(ctx context.Context, msgOut chan models.Messa
 	msgFromLLM := models.NewMessage(c.Name, openai.ChatMessageRoleAssistant, strResp, "")
 
 	logger.Debug("Message from LLM should be sended:", msgFromLLM.String())
-	if err := c.ContextBucket.StoreMessage(*msgFromLLM); err != nil {
+	ctxBkt, err := c.GetContextBucket(bucketName)
+	if err != nil {
+		return err
+	}
+	if err := ctxBkt.StoreMessage(*msgFromLLM); err != nil {
 		return err
 	}
 	// msgOut <- *msgFromLLM
@@ -358,7 +373,7 @@ func (c *Character) cleanupContext() {
 	c.ccr.Messages = msgList
 }
 
-func (c *Character) BuildContext() (*openai.ChatCompletionRequest, error) {
+func (c *Character) BuildContext(bucket string) (*openai.ChatCompletionRequest, error) {
 	req := &openai.ChatCompletionRequest{
 		Model:            c.model.Model,
 		Messages:         make([]openai.ChatCompletionMessage, 0, 100),
@@ -379,7 +394,11 @@ func (c *Character) BuildContext() (*openai.ChatCompletionRequest, error) {
 		req.Messages = append(req.Messages, systemHeader...)
 		// logger.Debug("System prompt:", req.Messages[0].Content)
 	}
-	contextFromDB, err := c.ContextBucket.GetCurrentContext()
+	ctxBkt, err := c.db.GetCtxBucket(bucket)
+	if err != nil {
+		return nil, err
+	}
+	contextFromDB, err := ctxBkt.GetCurrentContext()
 	if err != nil {
 		logger.Error("Error getting context from DB:", err)
 		return nil, err
@@ -393,13 +412,13 @@ func (c *Character) BuildContext() (*openai.ChatCompletionRequest, error) {
 		if v.Text == "" {
 			continue
 		}
-		msg := openai.ChatCompletionMessage{
+		msg := &openai.ChatCompletionMessage{
 			Role:    v.Role,
 			Name:    v.Username,
 			Content: v.StringWithoutInstructions(),
 		}
-		req.Messages = append(req.Messages, msg)
+		req.Messages = append(req.Messages, *msg)
 	}
-
+	logger.Debug("Context length:", len(req.Messages))
 	return req, nil
 }

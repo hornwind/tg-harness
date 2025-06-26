@@ -47,6 +47,19 @@ func NewMessage(username, role, text, instructions string) *Message {
 }
 
 func (m *Message) MarshalJSON() ([]byte, error) {
+	// return json.Marshal(struct {
+	// 	Username     string `json:"username"`
+	// 	Role         string `json:"role"`
+	// 	Text         string `json:"text"`
+	// 	Instructions string `json:"instructions"`
+	// }{
+	// 	Username:     m.Username,
+	// 	Role:         m.Role,
+	// 	Text:         m.Text,
+	// 	Instructions: m.Instructions,
+	// })
+
+	// not work
 	return json.Marshal(&Message{
 		Username:     m.Username,
 		Role:         m.Role,
