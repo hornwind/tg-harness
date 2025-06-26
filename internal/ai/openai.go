@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/go-playground/validator/v10"
 	"github.com/hornwind/tg-harness/internal/models"
+	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/hornwind/tg-harness/pkg/utils"
 	"github.com/sashabaranov/go-openai"
@@ -179,11 +181,14 @@ func NewCharacter(client *openai.Client, characterOptions CharacterOptions, mode
 		ContextBucket:   characterOptions.ContextBucket,
 	}
 
-	charCtxBkt, err := char.db.GetContextBucket("contexts")
+	db, ok := characterOptions.DB.(*bboltstor.Repository)
+	if !ok {
+		return nil, fmt.Errorf("invalid db type: %T", characterOptions.DB)
+	}
+	charCtxBkt, err := bboltstor.GetContextBucket(db, "contexts")
 	if err != nil {
 		return nil, err
 	}
-	// ERROR
 	char.ContextBucket = charCtxBkt
 
 	return char, validate.Struct(char)
@@ -211,21 +216,21 @@ func (c *Character) RunLMConnector(ctx context.Context, msgIn chan models.Carria
 					}
 				}
 			}
-		// case <-time.After(5 * time.Second):
-		// 	lastContextMsg, err := c.ContextBucket.GetLastMessage()
-		// 	if err != nil {
-		// 		logger.Error("Error getting last context message:", err)
-		// 		return err
-		// 	}
-		// 	if lastContextMsg == nil {
-		// 		logger.Debug("Last context message is nil")
-		// 		continue
-		// 	}
-		// 	if lastContextMsg.Role == openai.ChatMessageRoleUser {
-		// 		if err := c.CooldownAnswer(ctx, msgOut); err != nil {
-		// 			return err
-		// 		}
-		// 	}
+		case <-time.After(5 * time.Second):
+			lastContextMsg, err := c.ContextBucket.GetLastMessage()
+			if err != nil {
+				logger.Error("Error getting last context message:", err)
+				return err
+			}
+			if lastContextMsg == nil {
+				logger.Debug("Last context message is nil")
+				continue
+			}
+			if lastContextMsg.Role == openai.ChatMessageRoleUser {
+				if err := c.CooldownAnswer(ctx, msgOut); err != nil {
+					return err
+				}
+			}
 		case <-ctx.Done():
 			return nil
 		}

@@ -8,9 +8,9 @@ import (
 type Repository interface {
 	CreateBucket(bucketName string) error
 	DeleteBucket(bucketName string) error
-	GetContextBucket(ctxBucketName string) (ContextBucket, error)
 	InitContextBucket(ctxBucketName string) error
 	Close()
+	// GetDB()
 	// DeleteMessage(bucketName string, message *Message) error
 }
 
