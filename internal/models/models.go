@@ -22,6 +22,9 @@ type ContextBucket interface {
 	GetLastMessage() (*Message, error)
 }
 
+// Avoid  recursion
+type aliasMessage Message
+
 type Message struct {
 	Username     string `json:"username"`
 	Role         string `json:"role"`
@@ -60,24 +63,16 @@ func (m *Message) MarshalJSON() ([]byte, error) {
 	// })
 
 	// not work
-	return json.Marshal(&Message{
-		Username:     m.Username,
-		Role:         m.Role,
-		Text:         m.Text,
-		Instructions: m.Instructions,
-	})
+	return json.Marshal(aliasMessage(*m))
 }
 
 // unmarshal Message
 func (m *Message) UnmarshalJSON(data []byte) error {
-	var msg Message
+	var msg aliasMessage
 	if err := json.Unmarshal(data, &msg); err != nil {
 		return err
 	}
-	m.Username = msg.Username
-	m.Role = msg.Role
-	m.Text = msg.Text
-	m.Instructions = msg.Instructions
+	*m = Message(msg)
 	return nil
 }
 
