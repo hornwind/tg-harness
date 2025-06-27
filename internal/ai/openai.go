@@ -267,7 +267,7 @@ func (c *Character) RunLMConnector(ctx context.Context, msgIn chan models.Carria
 func (c *Character) ImmediateAnswer(ctx context.Context, carriage models.Carriage, msgOut chan models.Message) error {
 	msg := *carriage.Msg
 	ctxBktName := strconv.FormatInt(carriage.ChatID, 10)
-	logger.Debug("Message received:", msg.String())
+	logger.Debug("Message received:", msg)
 	req, err := c.BuildContext(ctxBktName)
 	if err != nil {
 		return err
@@ -303,7 +303,7 @@ func (c *Character) ImmediateAnswer(ctx context.Context, carriage models.Carriag
 		strResp = utils.CleanupThinking(strResp)
 	}
 	msgFromLLM := models.NewMessage(c.Name, openai.ChatMessageRoleAssistant, strResp, "")
-	logger.Debug("Message from LLM:", msgFromLLM.String())
+	logger.Debug("Message from LLM:", msgFromLLM)
 	if err := ctxBkt.StoreMessage(*msgFromLLM); err != nil {
 		return err
 	}
@@ -339,7 +339,7 @@ func (c *Character) CooldownAnswer(ctx context.Context, bucketName string, msgOu
 	}
 	msgFromLLM := models.NewMessage(c.Name, openai.ChatMessageRoleAssistant, strResp, "")
 
-	logger.Debug("Message from LLM should be sended:", msgFromLLM.String())
+	logger.Debug("Message from LLM should be sended:", msgFromLLM)
 	ctxBkt, err := c.GetContextBucket(bucketName)
 	if err != nil {
 		return err

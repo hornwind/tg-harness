@@ -77,7 +77,7 @@ func (m *Message) UnmarshalJSON(data []byte) error {
 }
 
 // String returns a string representation of the Message
-func (m *Message) String() string {
+func (m Message) String() string {
 	result := ""
 	if m.Username != "" {
 		result += fmt.Sprintf("<username>%s</username>\n", m.Username)
