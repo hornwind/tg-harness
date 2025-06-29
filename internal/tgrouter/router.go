@@ -56,10 +56,10 @@ func NewRouterOptions() *routerOptions {
 }
 
 type lmConnection struct {
-	Character  *ai.Character
-	msgToLLM   chan models.Carriage
-	msgFromLLM chan models.Carriage
-	LLMSend    chan models.Carriage
+	Character        *ai.Character
+	msgToLLM         chan models.Carriage
+	msgFromLLM       chan models.Carriage
+	immediateAnswers chan models.Carriage
 }
 
 // SetMessageLimit sets the maximum number of messages to store
@@ -106,9 +106,9 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 	logger.Info("Bot created")
 
 	o.lmConnection = &lmConnection{
-		msgToLLM:   make(chan models.Carriage),
-		msgFromLLM: make(chan models.Carriage),
-		LLMSend:    make(chan models.Carriage),
+		msgToLLM:         make(chan models.Carriage),
+		msgFromLLM:       make(chan models.Carriage),
+		immediateAnswers: make(chan models.Carriage),
 	}
 
 	aiclient := ai.NewClient(o.OpenAIApiKey, "http://192.168.66.148:16800/v1")
@@ -125,7 +125,7 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 	}
 	modelCfg := ai.ModelConfig{
 		Model:            "unsloth/qwen3/qwen3-32b-ud-q5_k_xl.gguf",
-		Temperature:      0.7,
+		Temperature:      0.67,
 		TopP:             0.95,
 		FrequencyPenalty: 1.1,
 		PresencePenalty:  1,
@@ -145,7 +145,7 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 	eg, egCtx := errgroup.WithContext(ctx)
 
 	eg.Go(func() error {
-		return o.lmConnection.Character.LLMPoolConnector(egCtx, o.lmConnection.msgToLLM, o.lmConnection.msgFromLLM)
+		return o.lmConnection.Character.LLMPoolConnector(egCtx, o.lmConnection.msgToLLM, o.lmConnection.msgFromLLM, o.lmConnection.immediateAnswers)
 	})
 
 	// go o.lmConnection.Character.RunLMConnector(ctx, o.lmConnection.msgIn, o.lmConnection.msgOut)
@@ -170,25 +170,6 @@ func (o *routerOptions) botKeeper(ctx context.Context) error {
 	o.Bot.Handle("/ping", func(c tele.Context) error {
 		return c.Reply("pong")
 	})
-	// Handle all messages
-	// o.Bot.Handle(tele.OnText, func(c tele.Context) error {
-	// 	msg := c.Message()
-	// 	if msg == nil {
-	// 		return nil
-	// 	}
-
-	// 	// Store the message
-	// 	o.mu.Lock()
-	// 	(*o.messages) = append((*o.messages), *msg)
-	// 	// Trim messages if we exceed the limit
-	// 	if len(*o.messages) > o.messageLimit {
-	// 		(*o.messages) = (*o.messages)[len(*o.messages)-o.messageLimit:]
-	// 	}
-	// 	o.mu.Unlock()
-
-	// 	logger.Infof("Stored message from %s: %s", msg.Sender.Username, msg.Text)
-	// 	return nil
-	// })
 
 	logger.Debug("Adding handler for text messages")
 	o.Bot.Handle(tele.OnText, o.aiStoreHandler)
@@ -231,7 +212,7 @@ func (o *routerOptions) botKeeper(ctx context.Context) error {
 		}
 	})
 
-	// o.Bot.Handle(tele.OnReply, o.aiReplyHandler)
+	o.Bot.Handle(tele.OnReply, o.aiReplyHandler)
 
 	// TODO TRIGGER
 	// teleCtx := o.Bot.NewContext(tele.Update{
@@ -255,7 +236,6 @@ func (o *routerOptions) botKeeper(ctx context.Context) error {
 			case <-ctx.Done():
 				return
 			case carriage := <-o.lmConnection.msgFromLLM:
-				logger.Debug("Received message from LLM for", carriage.ChatID)
 				if carriage.Msg == nil && carriage.MsgType == "notifier" {
 					teleCtx := o.Bot.NewContext(tele.Update{
 						Message: &tele.Message{
@@ -274,19 +254,21 @@ func (o *routerOptions) botKeeper(ctx context.Context) error {
 				if text == "" {
 					continue
 				}
-				logger.Debugln("Sending message to", carriage.ChatID)
-				teleCtx := o.Bot.NewContext(tele.Update{
-					Message: &tele.Message{
-						Chat: &tele.Chat{
-							ID: carriage.ChatID,
+				if carriage.MsgType == "answer" {
+					logger.Debugln("Sending message to", carriage.ChatID)
+					teleCtx := o.Bot.NewContext(tele.Update{
+						Message: &tele.Message{
+							Chat: &tele.Chat{
+								ID: carriage.ChatID,
+							},
+							Sender: &tele.User{
+								Username: o.Bot.Me.Username,
+							},
+							Text: text,
 						},
-						Sender: &tele.User{
-							Username: o.Bot.Me.Username,
-						},
-						Text: text,
-					},
-				})
-				teleCtx.Send(text)
+					})
+					teleCtx.Send(text)
+				}
 			}
 		}
 	}()
@@ -398,10 +380,21 @@ func (o *routerOptions) aiStoreHandler(c tele.Context) error {
 	if tgMsg == nil {
 		return nil
 	}
+
+	if c.Message().ReplyTo != nil {
+		logger.Debugln("Check replyTo sender:", c.Message().ReplyTo.Sender.Username, "bot username:", o.Bot.Me.Username)
+		if c.Message().ReplyTo.Sender.Username == o.Bot.Me.Username {
+			logger.Debug("Skip bot message")
+			return nil
+		}
+	}
+	logger.Debug("triggered aiStoreHandler")
+
 	recipient := c.Chat().Recipient()
 	chatID := c.Chat().ID
 	chatType := c.Chat().Type
-	logger.Debugf("Received message from recipient %s, chat id %d", recipient, chatID)
+
+	logger.Debugf("Received message from sender %s, chat id %d, chatUsername %s", tgMsg.Sender.Username, chatID, c.Chat().Username)
 	msg := models.NewMessage(tgMsg.Sender.Username, openai.ChatMessageRoleUser, tgMsg.Text, "")
 	carriage := models.Carriage{
 		Recipient: recipient,
@@ -410,13 +403,18 @@ func (o *routerOptions) aiStoreHandler(c tele.Context) error {
 		Msg:       msg,
 	}
 	o.lmConnection.msgToLLM <- carriage
-	// c.Accept()
+	c.Accept()
 	return nil
 }
 
 func (o *routerOptions) aiReplyHandler(c tele.Context) error {
+	logger.Debug("triggered aiReplyHandler")
 	msg := c.Message()
 	if msg == nil {
+		return nil
+	}
+	if c.Message().ReplyTo.Sender.Username != o.Bot.Me.Username {
+		logger.Debug("Skip reply message")
 		return nil
 	}
 
@@ -438,10 +436,11 @@ func (o *routerOptions) aiReplyHandler(c tele.Context) error {
 	chat := c.Chat().Type
 	recipient := c.Chat().Recipient()
 	chatID := c.Chat().ID
+	repliedMsg := c.Message().ReplyTo
 	logger.Debugf("Received message from recipient %s, chat id %d, chat type %s", recipient, chatID, chat)
-	msgToLLM := models.NewMessage(msg.Sender.Username, openai.ChatMessageRoleUser, msg.Text, "")
+	msgToLLM := models.NewMessage(msg.Sender.Username, openai.ChatMessageRoleUser, msg.Text, repliedMsg.Text)
 	o.lmConnection.msgToLLM <- models.Carriage{
-		MsgType:   fmt.Sprint(chat),
+		MsgType:   "reply",
 		Recipient: recipient,
 		ChatID:    chatID,
 		Msg:       msgToLLM,
@@ -450,7 +449,7 @@ func (o *routerOptions) aiReplyHandler(c tele.Context) error {
 	//TODO add timeout
 	for {
 		select {
-		case msg := <-o.lmConnection.msgFromLLM:
+		case msg := <-o.lmConnection.immediateAnswers:
 			return c.Reply(msg.Msg.Text)
 		case <-time.After(3 * time.Second):
 			c.Notify(tele.Typing)

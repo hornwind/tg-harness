@@ -20,7 +20,7 @@ type Repository interface {
 }
 
 type ContextBucket interface {
-	StoreMessage(message Message) error
+	StoreMessages(messages []Message) error
 	GetCurrentContext() ([]*Message, error)
 	StoreAndSwitchContext([]*Message) error
 	GetLastMessage() (*Message, error)

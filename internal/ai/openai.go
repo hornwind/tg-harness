@@ -31,9 +31,15 @@ Your task is:
 2. Based on this new context, compose one coherent response in Russian.
 3. Remain fully in character "agent" do not reveal that you are an AI or break character.
 4. Do not include unnecessary greetings or mentions of your own role unless explicitly instructed to do so.
+5. Do not include xml tags like <username></username> in your response.
+6. Value brevity. Avoid too long replies. And avoid focus on jetpacks.
+7. Important! Avoid ending every reply with a question; conclude statements confidently and maintain conversational flow.
 
 Now generate your reply in Russian from the perspective of your character.
 `
+	// 6. Responses should be 1-4 sentences long.
+
+	replyPrompt = `Your related message:`
 )
 
 type AIclient struct {
@@ -236,7 +242,7 @@ func (c *Character) RunLMConnector(ctx context.Context, msgIn chan models.Carria
 				return err
 			}
 			if msg.Text != "" {
-				if err := ctxBkt.StoreMessage(msg); err != nil {
+				if err := ctxBkt.StoreMessages([]models.Message{msg}); err != nil {
 					return err
 				}
 			}
@@ -273,8 +279,9 @@ func (c *Character) RunLMConnector(ctx context.Context, msgIn chan models.Carria
 	}
 }
 
-func (c *Character) ImmediateAnswer(ctx context.Context, carriage models.Carriage, msgOut chan models.Message) error {
+func (c *Character) ImmediateAnswer(ctx context.Context, carriage models.Carriage, msgOut chan models.Carriage) error {
 	msg := *carriage.Msg
+	msgsToStore := []models.Message{msg}
 	ctxBktName := strconv.FormatInt(carriage.ChatID, 10)
 	logger.Debug("Message received:", msg)
 	req, err := c.BuildContext(ctxBktName)
@@ -285,19 +292,18 @@ func (c *Character) ImmediateAnswer(ctx context.Context, carriage models.Carriag
 	if err != nil {
 		return err
 	}
-	logger.Debugln("ImmediateAnswer, msg will be stored in bucket", ctxBktName)
-	if msg.Text != "" {
-		if err := ctxBkt.StoreMessage(msg); err != nil {
-			return err
-		}
-	}
+
+	logger.Debugln("Instructions before:", msg.Instructions)
+	msg.Instructions = replyPrompt + "\n" + msg.Instructions
+	logger.Debugln("Instructions after:", msg.Instructions)
 	lastMsg := &openai.ChatCompletionMessage{
 		Role:    msg.Role,
 		Name:    msg.Username,
 		Content: msg.String(),
 	}
+	logger.Debug("Full message:", msg)
 	req.Messages = append(req.Messages, *lastMsg)
-	logger.Debug("Context length:", len(req.Messages))
+	logger.Debug("Context msgs:", len(req.Messages))
 
 	resp, err := c.Client.CreateChatCompletion(ctx, *req)
 	if err != nil {
@@ -311,13 +317,22 @@ func (c *Character) ImmediateAnswer(ctx context.Context, carriage models.Carriag
 	if c.cleanupThinking {
 		strResp = utils.CleanupThinking(strResp)
 	}
+	logger.Debugln("Message from LLM:", strResp)
 	msgFromLLM := models.NewMessage(c.Name, openai.ChatMessageRoleAssistant, strResp, "")
-	logger.Debug("Message from LLM:", msgFromLLM)
-	if err := ctxBkt.StoreMessage(*msgFromLLM); err != nil {
-		return err
+	if msg.Text != "" {
+		msgsToStore = append(msgsToStore, *msgFromLLM)
+		if err := ctxBkt.StoreMessages(msgsToStore); err != nil {
+			return err
+		}
 	}
 
-	msgOut <- *msgFromLLM
+	answerCarriage := models.Carriage{
+		ChatID:  carriage.ChatID,
+		Msg:     msgFromLLM,
+		MsgType: carriage.MsgType,
+	}
+	msgOut <- answerCarriage
+
 	return nil
 }
 
@@ -371,14 +386,14 @@ func (c *Character) CooldownAnswer(ctx context.Context, bucketName string, msgOu
 	msgFromLLM := models.NewMessage(c.Name, openai.ChatMessageRoleAssistant, strResp, "")
 
 	logger.Debugln("CooldownAnswer, msg will be stored in bucket", bucketName)
-	if err := ctxBkt.StoreMessage(*msgFromLLM); err != nil {
+	if err := ctxBkt.StoreMessages([]models.Message{*msgFromLLM}); err != nil {
 		return err
 	}
 
 	carriage := models.Carriage{
 		ChatID:  id,
 		Msg:     msgFromLLM,
-		MsgType: "private",
+		MsgType: "answer",
 	}
 	logger.Debugln("Message from LLM sended to:", id)
 	msgOut <- carriage
@@ -479,7 +494,7 @@ func (c *Character) BuildContext(bucket string) (*openai.ChatCompletionRequest, 
 }
 
 // LLM connector with pools
-func (c *Character) LLMPoolConnector(ctx context.Context, msgIn, msgOut chan models.Carriage) error {
+func (c *Character) LLMPoolConnector(ctx context.Context, msgIn, msgOut, immediateAnswers chan models.Carriage) error {
 	errch := make(chan error)
 	defer close(errch)
 	// local context
@@ -513,17 +528,25 @@ func (c *Character) LLMPoolConnector(ctx context.Context, msgIn, msgOut chan mod
 	for {
 		select {
 		case carriage := <-msgIn:
-			msg := *carriage.Msg
-			ctxBkt, err := c.GetContextBucket(strconv.FormatInt(carriage.ChatID, 10))
-			if err != nil {
-				return err
-			}
-			if msg.Text != "" {
-				ctxBkt.Set("chatType", []byte(carriage.MsgType))
-				if err := ctxBkt.StoreMessage(msg); err != nil {
+			switch carriage.MsgType {
+			case "reply":
+				logger.Debug("Message received:", carriage.Msg)
+				if err := c.ImmediateAnswer(ctx, carriage, immediateAnswers); err != nil {
 					return err
 				}
-				logger.Debugf("%s message stored in bucket %d", carriage.MsgType, carriage.ChatID)
+			default:
+				msg := *carriage.Msg
+				ctxBkt, err := c.GetContextBucket(strconv.FormatInt(carriage.ChatID, 10))
+				if err != nil {
+					return err
+				}
+				if msg.Text != "" {
+					ctxBkt.Set("chatType", []byte(carriage.MsgType))
+					if err := ctxBkt.StoreMessages([]models.Message{msg}); err != nil {
+						return err
+					}
+					logger.Debugf("%s message stored in bucket %d", carriage.MsgType, carriage.ChatID)
+				}
 			}
 		case <-time.After(5 * time.Second):
 			if llmAnswersPool.WaitingTasks() <= uint64(poolParallelAnswers)/2 {
