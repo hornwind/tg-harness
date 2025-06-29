@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"strconv"
 	"sync"
+	"time"
 
+	"github.com/alitto/pond"
 	"github.com/go-playground/validator/v10"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
@@ -15,8 +17,10 @@ import (
 )
 
 var (
-	logger   = logging.GetLogger()
-	validate = validator.New()
+	logger              = logging.GetLogger()
+	validate            = validator.New()
+	poolParallelAnswers = 1
+	poolCapacityAnswers = 8
 )
 
 const (
@@ -231,18 +235,23 @@ func (c *Character) RunLMConnector(ctx context.Context, msgIn chan models.Carria
 			if err != nil {
 				return err
 			}
-			switch carriage.MsgType {
-			case "needReply":
-				if err := c.ImmediateAnswer(ctx, carriage, msgOut); err != nil {
+			if msg.Text != "" {
+				if err := ctxBkt.StoreMessage(msg); err != nil {
 					return err
 				}
-			default:
-				if msg.Text != "" {
-					if err := ctxBkt.StoreMessage(msg); err != nil {
-						return err
-					}
-				}
 			}
+			// switch carriage.MsgType {
+			// case "private":
+			// 	if err := c.ImmediateAnswer(ctx, carriage, msgOut); err != nil {
+			// 		return err
+			// 	}
+			// default:
+			// 	if msg.Text != "" {
+			// 		if err := ctxBkt.StoreMessage(msg); err != nil {
+			// 			return err
+			// 		}
+			// 	}
+			// }
 		// case <-time.After(5 * time.Second):
 		// 	lastContextMsg, err := c.ContextBucket.GetLastMessage()
 		// 	if err != nil {
@@ -312,7 +321,29 @@ func (c *Character) ImmediateAnswer(ctx context.Context, carriage models.Carriag
 	return nil
 }
 
-func (c *Character) CooldownAnswer(ctx context.Context, bucketName string, msgOut chan models.Message) error {
+func (c *Character) CooldownAnswer(ctx context.Context, bucketName string, msgOut chan models.Carriage) error {
+	id, err := strconv.ParseInt(bucketName, 10, 64)
+	if err != nil {
+		return err
+	}
+	tempCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	go c.WritingNotifier(tempCtx, id, msgOut)
+
+	ctxBkt, err := c.GetContextBucket(bucketName)
+	if err != nil {
+		return err
+	}
+
+	lastMsg, err := ctxBkt.GetLastMessage()
+	if err != nil {
+		return err
+	}
+	if lastMsg == nil || lastMsg.Text == "" || lastMsg.Role != openai.ChatMessageRoleUser {
+		return nil
+	}
+
 	req, err := c.BuildContext(bucketName)
 	if err != nil {
 		return err
@@ -339,16 +370,40 @@ func (c *Character) CooldownAnswer(ctx context.Context, bucketName string, msgOu
 	}
 	msgFromLLM := models.NewMessage(c.Name, openai.ChatMessageRoleAssistant, strResp, "")
 
-	logger.Debug("Message from LLM should be sended:", msgFromLLM)
-	ctxBkt, err := c.GetContextBucket(bucketName)
-	if err != nil {
-		return err
-	}
+	logger.Debugln("CooldownAnswer, msg will be stored in bucket", bucketName)
 	if err := ctxBkt.StoreMessage(*msgFromLLM); err != nil {
 		return err
 	}
-	// msgOut <- *msgFromLLM
+
+	carriage := models.Carriage{
+		ChatID:  id,
+		Msg:     msgFromLLM,
+		MsgType: "private",
+	}
+	logger.Debugln("Message from LLM sended to:", id)
+	msgOut <- carriage
 	return nil
+}
+
+func (c *Character) WritingNotifier(ctx context.Context, id int64, msgOut chan models.Carriage) {
+	Notification := models.Carriage{
+		ChatID:  id,
+		Msg:     nil,
+		MsgType: "notifier",
+	}
+	msgOut <- Notification
+	// ticker := time.NewTicker(4 * time.Second)
+	// defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			logger.Debugf("Finish writing notifier due to %s", ctx.Err().Error())
+			return
+		case <-time.After(3 * time.Second):
+			msgOut <- Notification
+			time.Sleep(2 * time.Second)
+		}
+	}
 }
 
 func (c *Character) cleanupContext() {
@@ -421,4 +476,101 @@ func (c *Character) BuildContext(bucket string) (*openai.ChatCompletionRequest, 
 	}
 	logger.Debug("Context length:", len(req.Messages))
 	return req, nil
+}
+
+// LLM connector with pools
+func (c *Character) LLMPoolConnector(ctx context.Context, msgIn, msgOut chan models.Carriage) error {
+	errch := make(chan error)
+	defer close(errch)
+	// local context
+	ctxAnswerPool, cancelAnswerCtx := context.WithCancel(ctx)
+	defer cancelAnswerCtx()
+	llmAnswersPool := pond.New(poolParallelAnswers, poolCapacityAnswers, pond.Strategy(pond.Lazy()), pond.Context(ctxAnswerPool))
+
+	defer llmAnswersPool.StopAndWait()
+	var ouputError error
+
+	// ctx watcher
+	go func(error *error) {
+		for {
+			select {
+			case <-ctx.Done():
+				logger.Debugf("Finish LLM watcher due to %s", ctx.Err().Error())
+				return
+			case <-ctxAnswerPool.Done():
+				logger.Debugf("Finish LLM watcher due to %s", ctxAnswerPool.Err().Error())
+				return
+			case err := <-errch:
+				if err != nil {
+					logger.Errorf("Error in LLM watcher: %s", err.Error())
+					cancelAnswerCtx()
+					return
+				}
+			}
+		}
+	}(&ouputError)
+
+	for {
+		select {
+		case carriage := <-msgIn:
+			msg := *carriage.Msg
+			ctxBkt, err := c.GetContextBucket(strconv.FormatInt(carriage.ChatID, 10))
+			if err != nil {
+				return err
+			}
+			if msg.Text != "" {
+				ctxBkt.Set("chatType", []byte(carriage.MsgType))
+				if err := ctxBkt.StoreMessage(msg); err != nil {
+					return err
+				}
+				logger.Debugf("%s message stored in bucket %d", carriage.MsgType, carriage.ChatID)
+			}
+		case <-time.After(5 * time.Second):
+			if llmAnswersPool.WaitingTasks() <= uint64(poolParallelAnswers)/2 {
+				// logger.Debugln("Routines in pool:", llmAnswersPool.WaitingTasks())
+				err := c.RepoChecker(ctx, llmAnswersPool, msgOut)
+				if err != nil {
+					return err
+				}
+			}
+		case <-ctx.Done():
+			logger.Debugf("Routines in pool: %d", llmAnswersPool.WaitingTasks())
+			logger.Debugf("Finish LLM connector due to %s", ctx.Err().Error())
+			if ouputError != nil {
+				return ouputError
+			}
+			return nil
+		}
+	}
+}
+
+func (c *Character) RepoChecker(ctx context.Context, pool *pond.WorkerPool, msgOut chan models.Carriage) error {
+	buckets, err := c.db.GetTgBuckets()
+	if err != nil {
+		return err
+	}
+	if len(buckets) == 0 {
+		return nil
+	}
+	logger.Debugf("Checking %d buckets", len(buckets))
+	for _, bkt := range buckets {
+		logger.Debugf("Checking bucket %s", bkt)
+		ctxBkt, err := c.db.GetCtxBucket(bkt)
+		if err != nil {
+			return err
+		}
+		lastMsg, err := ctxBkt.GetLastMessage()
+		if err != nil {
+			return err
+		}
+		if lastMsg == nil || lastMsg.Text == "" || lastMsg.Role != openai.ChatMessageRoleUser {
+			continue
+		}
+
+		logger.Debugf("Checking bucket %s", bkt)
+		pool.Submit(func() {
+			c.CooldownAnswer(ctx, bkt, msgOut)
+		})
+	}
+	return nil
 }

@@ -10,6 +10,10 @@ type Repository interface {
 	DeleteBucket(bucketName string) error
 	InitContextBucket(ctxBucketName string) error
 	GetCtxBucket(ctxBucketName string) (ContextBucket, error)
+	// Returns all bucket names
+	GetBuckets() ([]string, error)
+	// Returns all tg bucket names
+	GetTgBuckets() ([]string, error)
 	Close()
 	// GetDB()
 	// DeleteMessage(bucketName string, message *Message) error
@@ -20,9 +24,11 @@ type ContextBucket interface {
 	GetCurrentContext() ([]*Message, error)
 	StoreAndSwitchContext([]*Message) error
 	GetLastMessage() (*Message, error)
+	Set(key string, value []byte) error
+	Get(key string) ([]byte, error)
 }
 
-// Avoid  recursion
+// Avoid recursion
 type aliasMessage Message
 
 type Message struct {
@@ -50,19 +56,6 @@ func NewMessage(username, role, text, instructions string) *Message {
 }
 
 func (m *Message) MarshalJSON() ([]byte, error) {
-	// return json.Marshal(struct {
-	// 	Username     string `json:"username"`
-	// 	Role         string `json:"role"`
-	// 	Text         string `json:"text"`
-	// 	Instructions string `json:"instructions"`
-	// }{
-	// 	Username:     m.Username,
-	// 	Role:         m.Role,
-	// 	Text:         m.Text,
-	// 	Instructions: m.Instructions,
-	// })
-
-	// not work
 	return json.Marshal(aliasMessage(*m))
 }
 

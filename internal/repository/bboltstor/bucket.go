@@ -2,6 +2,7 @@ package bboltstor
 
 import (
 	"encoding/binary"
+	"slices"
 
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/logging"
@@ -9,7 +10,8 @@ import (
 )
 
 var (
-	log = logging.GetLogger()
+	log         = logging.GetLogger()
+	tgChatTypes = []string{"group", "supergroup", "private"}
 )
 
 type Repository struct {
@@ -121,4 +123,44 @@ func (r *Repository) DeleteMessage(bucketName string, id int) error {
 		}
 		return bucket.Delete([]byte(itob(id)))
 	})
+}
+
+// get buckets
+func (r *Repository) GetBuckets() ([]string, error) {
+	var buckets []string
+	err := r.db.View(func(tx *bbolt.Tx) error {
+		c := tx.Cursor()
+		for k, _ := c.First(); k != nil; k, _ = c.Next() {
+			buckets = append(buckets, string(k))
+		}
+		return nil
+	})
+	return buckets, err
+}
+
+// GetGroupBuckets
+func (r *Repository) GetTgBuckets() ([]string, error) {
+	buckets := make([]string, 0, 8)
+	allBuckets, err := r.GetBuckets()
+	if err != nil {
+		return nil, err
+	}
+
+	err = r.db.View(func(tx *bbolt.Tx) error {
+		for _, bucketName := range allBuckets {
+			bucket := tx.Bucket([]byte(bucketName))
+			if bucket == nil {
+				continue
+			}
+			ct := bucket.Get([]byte("chatType"))
+			if len(ct) > 0 {
+				if slices.Contains(tgChatTypes, string(ct)) {
+					buckets = append(buckets, bucketName)
+				}
+			}
+		}
+		return nil
+	})
+
+	return buckets, err
 }

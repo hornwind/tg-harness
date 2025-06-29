@@ -14,6 +14,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/utils"
 	"github.com/hornwind/tg-harness/pkg/logging"
 	openai "github.com/sashabaranov/go-openai"
+	"golang.org/x/sync/errgroup"
 	tele "gopkg.in/telebot.v4"
 )
 
@@ -55,10 +56,10 @@ func NewRouterOptions() *routerOptions {
 }
 
 type lmConnection struct {
-	Character *ai.Character
-	msgIn     chan models.Carriage
-	msgOut    chan models.Message
-	LLMSend   chan models.Carriage
+	Character  *ai.Character
+	msgToLLM   chan models.Carriage
+	msgFromLLM chan models.Carriage
+	LLMSend    chan models.Carriage
 }
 
 // SetMessageLimit sets the maximum number of messages to store
@@ -105,9 +106,9 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 	logger.Info("Bot created")
 
 	o.lmConnection = &lmConnection{
-		msgIn:   make(chan models.Carriage),
-		msgOut:  make(chan models.Message),
-		LLMSend: make(chan models.Carriage),
+		msgToLLM:   make(chan models.Carriage),
+		msgFromLLM: make(chan models.Carriage),
+		LLMSend:    make(chan models.Carriage),
 	}
 
 	aiclient := ai.NewClient(o.OpenAIApiKey, "http://192.168.66.148:16800/v1")
@@ -140,22 +141,35 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 	if o.lmConnection.Character.Name != "" {
 		o.Bot.SetMyName(o.lmConnection.Character.Name, "en")
 	}
-	go o.lmConnection.Character.RunLMConnector(ctx, o.lmConnection.msgIn, o.lmConnection.msgOut)
+
+	eg, egCtx := errgroup.WithContext(ctx)
+
+	eg.Go(func() error {
+		return o.lmConnection.Character.LLMPoolConnector(egCtx, o.lmConnection.msgToLLM, o.lmConnection.msgFromLLM)
+	})
+
+	// go o.lmConnection.Character.RunLMConnector(ctx, o.lmConnection.msgIn, o.lmConnection.msgOut)
 
 	// o.mainCr.ChatTemplateKwargs = map[string]any{"enable_thinking": false}
 
-	o.botKeeper(ctx)
+	// o.botKeeper(ctx)
+	eg.Go(func() error {
+		return o.botKeeper(egCtx)
+	})
 
-	<-ctx.Done()
-	return nil
+	return eg.Wait()
 }
 
 func (o *routerOptions) botKeeper(ctx context.Context) error {
 	if o.Bot == nil {
 		return fmt.Errorf("bot is nil")
 	}
-	chBotAlive := make(chan struct{}, 1)
+	// chBotAlive := make(chan struct{}, 1)
 
+	logger.Debug("Adding ping handler")
+	o.Bot.Handle("/ping", func(c tele.Context) error {
+		return c.Reply("pong")
+	})
 	// Handle all messages
 	// o.Bot.Handle(tele.OnText, func(c tele.Context) error {
 	// 	msg := c.Message()
@@ -176,7 +190,8 @@ func (o *routerOptions) botKeeper(ctx context.Context) error {
 	// 	return nil
 	// })
 
-	o.Bot.Handle(tele.OnText, o.aiReplyHandler)
+	logger.Debug("Adding handler for text messages")
+	o.Bot.Handle(tele.OnText, o.aiStoreHandler)
 
 	// Handle /getlast
 	// o.Bot.Handle("/getlast", func(c tele.Context) error {
@@ -187,6 +202,8 @@ func (o *routerOptions) botKeeper(ctx context.Context) error {
 	// 	return nil
 	// })
 
+	// TODO add specific answer
+	logger.Debug("Adding handler for added to group")
 	o.Bot.Handle(tele.OnAddedToGroup, func(c tele.Context) error {
 		// c.Send("Added to group, Hello!")
 		c.Notify(tele.Typing)
@@ -196,7 +213,7 @@ func (o *routerOptions) botKeeper(ctx context.Context) error {
 		// logger.Debug(msgToLLM)
 
 		instMsg := models.NewMessage("ALL", openai.ChatMessageRoleDeveloper, "", instruction)
-		o.lmConnection.msgIn <- models.Carriage{
+		o.lmConnection.msgToLLM <- models.Carriage{
 			MsgType:   "needReply",
 			Recipient: c.Chat().Recipient(),
 			ChatID:    c.Chat().ID,
@@ -206,19 +223,15 @@ func (o *routerOptions) botKeeper(ctx context.Context) error {
 		//TODO add timeout
 		for {
 			select {
-			case msg := <-o.lmConnection.msgOut:
-				return c.Send(msg.Text)
+			case msg := <-o.lmConnection.msgFromLLM:
+				return c.Send(msg.Msg.Text)
 			case <-time.After(4 * time.Second):
 				c.Notify(tele.Typing)
 			}
 		}
 	})
 
-	o.Bot.Handle(tele.OnReply, o.aiReplyHandler)
-
-	o.Bot.Handle("/ping", func(c tele.Context) error {
-		return c.Send("pong")
-	})
+	// o.Bot.Handle(tele.OnReply, o.aiReplyHandler)
 
 	// TODO TRIGGER
 	// teleCtx := o.Bot.NewContext(tele.Update{
@@ -235,42 +248,73 @@ func (o *routerOptions) botKeeper(ctx context.Context) error {
 	// })
 	// o.Bot.Trigger(tele.OnText, teleCtx)
 
+	logger.Debug("Adding message receiver goroutine")
 	go func() {
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case carriage := <-o.lmConnection.LLMSend:
+			case carriage := <-o.lmConnection.msgFromLLM:
+				logger.Debug("Received message from LLM for", carriage.ChatID)
+				if carriage.Msg == nil && carriage.MsgType == "notifier" {
+					teleCtx := o.Bot.NewContext(tele.Update{
+						Message: &tele.Message{
+							Chat: &tele.Chat{
+								ID: carriage.ChatID,
+							},
+							Sender: &tele.User{
+								Username: o.Bot.Me.Username,
+							},
+						},
+					})
+					teleCtx.Notify(tele.Typing)
+					continue
+				}
 				text := carriage.Msg.Text
 				if text == "" {
 					continue
 				}
-				logger.Debugln("Sending message", text)
-				// if err := teleCtx.Send(text); err != nil {
-				// 	logger.Error(err)
-				// }
+				logger.Debugln("Sending message to", carriage.ChatID)
+				teleCtx := o.Bot.NewContext(tele.Update{
+					Message: &tele.Message{
+						Chat: &tele.Chat{
+							ID: carriage.ChatID,
+						},
+						Sender: &tele.User{
+							Username: o.Bot.Me.Username,
+						},
+						Text: text,
+					},
+				})
+				teleCtx.Send(text)
 			}
 		}
 	}()
 
-	chBotAlive <- struct{}{}
-	for {
-		select {
-		case <-ctx.Done():
-			logger.Debug("Stopping bot")
-			close(chBotAlive)
-			o.Bot.Stop()
-			return nil
-		case <-chBotAlive:
-			go func() {
-				defer func() {
-					logger.Warn("Recovering bot")
-					chBotAlive <- struct{}{}
-				}()
-				o.Bot.Start()
-			}()
-		}
-	}
+	// chBotAlive <- struct{}{}
+	// for {
+	// 	select {
+	// 	case <-ctx.Done():
+	// 		logger.Debug("Stopping bot")
+	// 		close(chBotAlive)
+	// 		o.Bot.Stop()
+	// 		return nil
+	// 	case <-chBotAlive:
+	// 		go func() {
+	// 			defer func() {
+	// 				logger.Warn("Recovering bot")
+	// 				chBotAlive <- struct{}{}
+	// 			}()
+	// 			o.Bot.Start()
+	// 		}()
+	// 	}
+	// }
+	o.Bot.Start()
+
+	<-ctx.Done()
+	logger.Debug("Stopping bot")
+	o.Bot.Stop()
+	return nil
 }
 
 // GetLastMessages returns the last n messages from the stored messages
@@ -332,7 +376,7 @@ func (o *routerOptions) aiHandler(c tele.Context) error {
 
 	msgToLLM := models.NewMessage(msg.Sender.Username, openai.ChatMessageRoleUser, msg.Text, "")
 	logger.Debug("Sended message to LLM:", msgToLLM.String())
-	o.lmConnection.msgIn <- models.Carriage{
+	o.lmConnection.msgToLLM <- models.Carriage{
 		Recipient: recipient,
 		ChatID:    chatID,
 		Msg:       msgToLLM,
@@ -341,8 +385,8 @@ func (o *routerOptions) aiHandler(c tele.Context) error {
 	//TODO add timeout
 	for {
 		select {
-		case msg := <-o.lmConnection.msgOut:
-			return c.Send(msg.Text)
+		case msg := <-o.lmConnection.msgFromLLM:
+			return c.Send(msg.Msg.Text)
 		case <-time.After(3 * time.Second):
 			c.Notify(tele.Typing)
 		}
@@ -356,14 +400,17 @@ func (o *routerOptions) aiStoreHandler(c tele.Context) error {
 	}
 	recipient := c.Chat().Recipient()
 	chatID := c.Chat().ID
+	chatType := c.Chat().Type
 	logger.Debugf("Received message from recipient %s, chat id %d", recipient, chatID)
 	msg := models.NewMessage(tgMsg.Sender.Username, openai.ChatMessageRoleUser, tgMsg.Text, "")
 	carriage := models.Carriage{
 		Recipient: recipient,
 		ChatID:    chatID,
+		MsgType:   fmt.Sprint(chatType),
 		Msg:       msg,
 	}
-	o.lmConnection.msgIn <- carriage
+	o.lmConnection.msgToLLM <- carriage
+	// c.Accept()
 	return nil
 }
 
@@ -372,15 +419,6 @@ func (o *routerOptions) aiReplyHandler(c tele.Context) error {
 	if msg == nil {
 		return nil
 	}
-
-	// Store the message
-	// o.mu.Lock()
-	// (*o.messages) = append((*o.messages), *msg)
-	// // Trim messages if we exceed the limit
-	// if len(*o.messages) > o.messageLimit {
-	// 	(*o.messages) = (*o.messages)[len(*o.messages)-o.messageLimit:]
-	// }
-	// o.mu.Unlock()
 
 	logger.Infof("Stored message from %s", msg.Sender.Username)
 	// u := msg.Sender.Usernames
@@ -396,12 +434,14 @@ func (o *routerOptions) aiReplyHandler(c tele.Context) error {
 	// 	Name:    msg.Sender.Username,
 	// 	Content: msgToLLM,
 	// }
+
+	chat := c.Chat().Type
 	recipient := c.Chat().Recipient()
 	chatID := c.Chat().ID
-	logger.Debugf("Received message from recipient %s, chat id %d", recipient, chatID)
+	logger.Debugf("Received message from recipient %s, chat id %d, chat type %s", recipient, chatID, chat)
 	msgToLLM := models.NewMessage(msg.Sender.Username, openai.ChatMessageRoleUser, msg.Text, "")
-	o.lmConnection.msgIn <- models.Carriage{
-		MsgType:   "needReply",
+	o.lmConnection.msgToLLM <- models.Carriage{
+		MsgType:   fmt.Sprint(chat),
 		Recipient: recipient,
 		ChatID:    chatID,
 		Msg:       msgToLLM,
@@ -410,8 +450,8 @@ func (o *routerOptions) aiReplyHandler(c tele.Context) error {
 	//TODO add timeout
 	for {
 		select {
-		case msg := <-o.lmConnection.msgOut:
-			return c.Reply(msg.Text)
+		case msg := <-o.lmConnection.msgFromLLM:
+			return c.Reply(msg.Msg.Text)
 		case <-time.After(3 * time.Second):
 			c.Notify(tele.Typing)
 		}
