@@ -190,6 +190,51 @@ func (c *ContextBucket) StoreAndSwitchContext(ctxMsgs []*models.Message) error {
 			}
 		}
 
+		// switch current context
+		return contexts.Put([]byte("current"), nextContext)
+	})
+}
+
+// Shrink context
+func (c *ContextBucket) Shrink(keepLastN int) error {
+	return c.db.Update(func(tx *bbolt.Tx) error {
+		contexts := tx.Bucket([]byte(c.CtxBucketName))
+		if contexts == nil {
+			return fmt.Errorf("bucket %s not found", c.CtxBucketName)
+		}
+		currentContext := contexts.Get([]byte("current"))
+		if currentContext == nil {
+			return fmt.Errorf("current context not found")
+		}
+		nextContext := []byte("ctxA")
+		if string(currentContext) == "ctxA" {
+			nextContext = []byte("ctxB")
+		}
+		// cleanup next context
+		if err := contexts.DeleteBucket(nextContext); err != nil {
+			return err
+		}
+		// create next context
+		nextCtxBkt, err := contexts.CreateBucketIfNotExists(nextContext)
+		if err != nil {
+			return err
+		}
+
+		msgs := make([][]byte, 0, keepLastN)
+
+		// insert messages
+		curCtxBkt := contexts.Bucket(currentContext)
+		if curCtxBkt == nil {
+			return fmt.Errorf("current context bucket not found")
+		}
+		cur := curCtxBkt.Cursor()
+		counter := 0
+		for k, v := cur.Last(); (k != nil) && (counter < keepLastN); k, v = cur.Prev() {
+			msgs = append(msgs, v)
+			counter++
+		}
+
+		// switch current context
 		return contexts.Put([]byte("current"), nextContext)
 	})
 }

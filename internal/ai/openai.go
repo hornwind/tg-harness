@@ -21,6 +21,7 @@ var (
 	validate            = validator.New()
 	poolParallelAnswers = 1
 	poolCapacityAnswers = 8
+	contextItemsLimit   = 80
 )
 
 const (
@@ -477,6 +478,10 @@ func (c *Character) BuildContext(bucket string) (*openai.ChatCompletionRequest, 
 		logger.Debug("Context from DB is empty, using system prompt only")
 		return req, nil
 	}
+	if len(contextFromDB) > contextItemsLimit {
+		contextFromDB = contextFromDB[len(contextFromDB)-contextItemsLimit:]
+	}
+	// TODO: add rotation limit and call rotation
 
 	for _, v := range contextFromDB {
 		if v.Text == "" {
