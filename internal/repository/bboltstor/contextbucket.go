@@ -196,7 +196,7 @@ func (c *ContextBucket) StoreAndSwitchContext(ctxMsgs []*models.Message) error {
 }
 
 // Shrink context
-func (c *ContextBucket) Shrink(keepLastN int) error {
+func (c *ContextBucket) ShrinkTo(keepLastN int) error {
 	return c.db.Update(func(tx *bbolt.Tx) error {
 		contexts := tx.Bucket([]byte(c.CtxBucketName))
 		if contexts == nil {
@@ -222,7 +222,7 @@ func (c *ContextBucket) Shrink(keepLastN int) error {
 
 		msgs := make([][]byte, 0, keepLastN)
 
-		// insert messages
+		// collect messages
 		curCtxBkt := contexts.Bucket(currentContext)
 		if curCtxBkt == nil {
 			return fmt.Errorf("current context bucket not found")
@@ -232,6 +232,20 @@ func (c *ContextBucket) Shrink(keepLastN int) error {
 		for k, v := cur.Last(); (k != nil) && (counter < keepLastN); k, v = cur.Prev() {
 			msgs = append(msgs, v)
 			counter++
+		}
+		if len(msgs) == 0 {
+			return fmt.Errorf("no messages found, 0 msgs collected from current context")
+		}
+
+		// insert messages
+		for i := len(msgs) - 1; i >= 0; i-- {
+			key, err := nextCtxBkt.NextSequence()
+			if err != nil {
+				return err
+			}
+			if err := nextCtxBkt.Put([]byte(itob(int(key))), msgs[i]); err != nil {
+				return err
+			}
 		}
 
 		// switch current context

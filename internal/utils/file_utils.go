@@ -2,6 +2,7 @@ package utils
 
 import (
 	"os"
+	"reflect"
 )
 
 // ReadFile reads the contents of a file and returns both the content as a string
@@ -12,4 +13,12 @@ func ReadFile(filePath string) (string, error) {
 		return "", err
 	}
 	return string(content), nil
+}
+
+func Reverse(s interface{}) {
+	n := reflect.ValueOf(s).Len()
+	swap := reflect.Swapper(s)
+	for i, j := 0, n-1; i < j; i, j = i+1, j-1 {
+		swap(i, j)
+	}
 }
