@@ -16,6 +16,7 @@ import (
 	openai "github.com/sashabaranov/go-openai"
 	"golang.org/x/sync/errgroup"
 	tele "gopkg.in/telebot.v4"
+	"gopkg.in/telebot.v4/middleware"
 )
 
 var (
@@ -165,6 +166,8 @@ func (o *routerOptions) botKeeper(ctx context.Context) error {
 		return fmt.Errorf("bot is nil")
 	}
 	// chBotAlive := make(chan struct{}, 1)
+	// security check allowed chats
+	o.Bot.Use(middleware.Whitelist(52894581, -188516338))
 
 	logger.Debug("Adding ping handler")
 	o.Bot.Handle("/ping", func(c tele.Context) error {
