@@ -22,6 +22,7 @@ var (
 	poolParallelAnswers = 1
 	poolCapacityAnswers = 8
 	contextItemsLimit   = 80
+	answerCooldown      = 10 * time.Second
 )
 
 const (
@@ -315,9 +316,10 @@ func (c *Character) ImmediateAnswer(ctx context.Context, carriage models.Carriag
 	logger.Debug("Context tokens:", c.ContextTokens)
 
 	strResp := resp.Choices[0].Message.Content
-	if c.cleanupThinking {
-		strResp = utils.CleanupThinking(strResp)
-	}
+
+	strResp = utils.CleanupThinking(strResp)
+	strResp = utils.CleanupTag(strResp, "<username>", "</username>")
+
 	logger.Debugln("Message from LLM:", strResp)
 	msgFromLLM := models.NewMessage(c.Name, openai.ChatMessageRoleAssistant, strResp, "")
 	if msg.Text != "" {
@@ -381,9 +383,9 @@ func (c *Character) CooldownAnswer(ctx context.Context, bucketName string, msgOu
 	logger.Debug("Context tokens:", c.ContextTokens)
 
 	strResp := resp.Choices[0].Message.Content
-	if c.cleanupThinking {
-		strResp = utils.CleanupThinking(strResp)
-	}
+	strResp = utils.CleanupThinking(strResp)
+	strResp = utils.CleanupTag(strResp, "<username>", "</username>")
+
 	msgFromLLM := models.NewMessage(c.Name, openai.ChatMessageRoleAssistant, strResp, "")
 
 	logger.Debugln("CooldownAnswer, msg will be stored in bucket", bucketName)
@@ -553,7 +555,7 @@ func (c *Character) LLMPoolConnector(ctx context.Context, msgIn, msgOut, immedia
 					logger.Debugf("%s message stored in bucket %d", carriage.MsgType, carriage.ChatID)
 				}
 			}
-		case <-time.After(5 * time.Second):
+		case <-time.After(answerCooldown):
 			if llmAnswersPool.WaitingTasks() <= uint64(poolParallelAnswers)/2 {
 				// logger.Debugln("Routines in pool:", llmAnswersPool.WaitingTasks())
 				err := c.RepoChecker(ctx, llmAnswersPool, msgOut)

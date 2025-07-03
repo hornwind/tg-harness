@@ -16,7 +16,6 @@ import (
 	openai "github.com/sashabaranov/go-openai"
 	"golang.org/x/sync/errgroup"
 	tele "gopkg.in/telebot.v4"
-	"gopkg.in/telebot.v4/middleware"
 )
 
 var (
@@ -124,9 +123,17 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 		SystemPrompt: sysPrompt,
 		DB:           o.DB,
 	}
+	// modelCfg := ai.ModelConfig{
+	// 	Model:            "unsloth/qwen3/qwen3-32b-ud-q5_k_xl.gguf",
+	// 	Temperature:      0.67,
+	// 	TopP:             0.95,
+	// 	FrequencyPenalty: 1.1,
+	// 	PresencePenalty:  1,
+	// 	// N:                10,
+	// }
 	modelCfg := ai.ModelConfig{
-		Model:            "unsloth/qwen3/qwen3-32b-ud-q5_k_xl.gguf",
-		Temperature:      0.67,
+		Model:            "gemma@q8_k_xl",
+		Temperature:      1,
 		TopP:             0.95,
 		FrequencyPenalty: 1.1,
 		PresencePenalty:  1,
@@ -167,7 +174,9 @@ func (o *routerOptions) botKeeper(ctx context.Context) error {
 	}
 	// chBotAlive := make(chan struct{}, 1)
 	// security check allowed chats
-	o.Bot.Use(middleware.Whitelist(52894581, -188516338))
+	// -4954912271 group
+	// 818959511   user
+	// o.Bot.Use(middleware.Whitelist(-4954912271))
 
 	logger.Debug("Adding ping handler")
 	o.Bot.Handle("/ping", func(c tele.Context) error {
