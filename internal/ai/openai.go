@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/alitto/pond"
+	"github.com/cenkalti/backoff/v5"
 	"github.com/go-playground/validator/v10"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
@@ -57,6 +58,7 @@ type Character struct {
 	Client          *openai.Client                `validate:"required"`
 	ccr             *openai.ChatCompletionRequest `validate:"required"`
 	model           *ModelConfig                  `validate:"required"`
+	backoff         *backoff.ExponentialBackOff
 	maxTokens       int
 	cleanupThinking bool
 }
@@ -183,11 +185,16 @@ func NewCharacter(client *openai.Client, characterOptions CharacterOptions, mode
 		req.Messages = append(req.Messages, systemHeader...)
 	}
 
+	backoff := backoff.NewExponentialBackOff()
+	backoff.InitialInterval = answerCooldown
+	backoff.MaxInterval = 60 * time.Second
+
 	char := &Character{
 		Client:          client,
 		SystemPrompt:    characterOptions.SystemPrompt,
 		Name:            characterOptions.Name,
 		model:           &model,
+		backoff:         backoff,
 		ccr:             req,
 		cleanupThinking: true,
 		db:              characterOptions.DB,
@@ -596,7 +603,7 @@ func (c *Character) LLMPoolConnector(ctx context.Context, msgIn, msgOut, immedia
 					logger.Debugf("%s message stored in bucket %d", carriage.MsgType, carriage.ChatID)
 				}
 			}
-		case <-time.After(answerCooldown):
+		case <-time.After(c.backoff.NextBackOff()):
 			if llmAnswersPool.WaitingTasks() <= uint64(poolParallelAnswers)/2 {
 				// logger.Debugln("Routines in pool:", llmAnswersPool.WaitingTasks())
 				err := c.RepoChecker(ctx, llmAnswersPool, msgOut)
@@ -618,12 +625,15 @@ func (c *Character) LLMPoolConnector(ctx context.Context, msgIn, msgOut, immedia
 func (c *Character) RepoChecker(ctx context.Context, pool *pond.WorkerPool, msgOut chan models.Carriage) error {
 	buckets, err := c.db.GetTgBuckets()
 	if err != nil {
+		c.backoff.Reset()
 		return err
 	}
 	if len(buckets) == 0 {
+		c.backoff.Reset()
 		return nil
 	}
 	logger.Debugf("Checking %d buckets", len(buckets))
+	counter := 0
 	for _, bkt := range buckets {
 		logger.Debugf("Checking bucket %s", bkt)
 		ctxBkt, err := c.db.GetCtxBucket(bkt)
@@ -642,6 +652,11 @@ func (c *Character) RepoChecker(ctx context.Context, pool *pond.WorkerPool, msgO
 		pool.Submit(func() {
 			c.CooldownAnswer(ctx, bkt, msgOut)
 		})
+		counter++
+	}
+
+	if counter == 0 {
+		c.backoff.Reset()
 	}
 	return nil
 }
