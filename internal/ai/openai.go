@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strconv"
-	"sync"
 	"time"
 
 	"github.com/alitto/pond"
@@ -17,12 +16,14 @@ import (
 )
 
 var (
-	logger              = logging.GetLogger()
-	validate            = validator.New()
-	poolParallelAnswers = 1
-	poolCapacityAnswers = 8
-	contextItemsLimit   = 80
-	answerCooldown      = 10 * time.Second
+	logger                 = logging.GetLogger()
+	validate               = validator.New()
+	poolParallelAnswers    = 1
+	poolCapacityAnswers    = 8
+	contextItemsLimit      = 80
+	answerCooldown         = 10 * time.Second
+	contextRotateTriggerAt = 88 // percent
+	contextRotationPercent = 75 // percent
 )
 
 const (
@@ -51,22 +52,22 @@ type AIclient struct {
 type Character struct {
 	db models.Repository `validate:"required"`
 	// ContextBucket   models.ContextBucket `validate:"required"`
-	Name            string `validate:"required"`
-	SystemPrompt    string `validate:"required"`
-	mu              sync.Mutex
+	Name            string                        `validate:"required"`
+	SystemPrompt    string                        `validate:"required"`
 	Client          *openai.Client                `validate:"required"`
 	ccr             *openai.ChatCompletionRequest `validate:"required"`
 	model           *ModelConfig                  `validate:"required"`
-	ContextTokens   int
+	maxTokens       int
 	cleanupThinking bool
 }
 
 type CharacterOptions struct {
-	DB            models.Repository
-	ContextBucket models.ContextBucket
-	Role          string
-	Name          string
-	SystemPrompt  string
+	DB               models.Repository
+	ContextBucket    models.ContextBucket
+	Role             string
+	Name             string
+	SystemPrompt     string
+	maxContextTokens int
 }
 
 type ModelConfig struct {
@@ -190,7 +191,12 @@ func NewCharacter(client *openai.Client, characterOptions CharacterOptions, mode
 		ccr:             req,
 		cleanupThinking: true,
 		db:              characterOptions.DB,
-		// ContextBucket:   characterOptions.ContextBucket,
+	}
+
+	if characterOptions.maxContextTokens == 0 {
+		char.maxTokens = (8192 * 100) / contextRotateTriggerAt
+	} else {
+		char.maxTokens = (characterOptions.maxContextTokens * 100) / contextRotateTriggerAt
 	}
 
 	// db, ok := characterOptions.DB.(*bboltstor.Repository)
@@ -312,8 +318,8 @@ func (c *Character) ImmediateAnswer(ctx context.Context, carriage models.Carriag
 		// TODO err chan
 		return err
 	}
-	c.ContextTokens = resp.Usage.TotalTokens
-	logger.Debug("Context tokens:", c.ContextTokens)
+	// c.ContextTokens = resp.Usage.TotalTokens
+	logger.Debug("Context tokens:", resp.Usage.TotalTokens)
 
 	strResp := resp.Choices[0].Message.Content
 
@@ -336,7 +342,38 @@ func (c *Character) ImmediateAnswer(ctx context.Context, carriage models.Carriag
 	}
 	msgOut <- answerCarriage
 
+	if resp.Usage.TotalTokens >= c.maxTokens {
+		return c.contextRotation(ctxBktName, resp.Usage.TotalTokens)
+	}
 	return nil
+}
+
+func (c *Character) contextRotation(bucketName string, currentTokens int) error {
+	if currentTokens <= c.maxTokens {
+		return nil
+	}
+
+	ctxBkt, err := c.GetContextBucket(bucketName)
+	if err != nil {
+		return err
+	}
+
+	context, err := ctxBkt.GetCurrentContext()
+	if err != nil {
+		return err
+	}
+	if context == nil {
+		logger.Debug("Context is nil, skipping rotation")
+		return nil
+	}
+
+	rotateTo := (len(context) * 100) / contextRotationPercent
+	if rotateTo <= 10 {
+		logger.Debug("Context is too small, skipping rotation")
+		return nil
+	}
+
+	return ctxBkt.ShrinkTo(rotateTo)
 }
 
 func (c *Character) CooldownAnswer(ctx context.Context, bucketName string, msgOut chan models.Carriage) error {
@@ -379,8 +416,8 @@ func (c *Character) CooldownAnswer(ctx context.Context, bucketName string, msgOu
 		// TODO err chan
 		return err
 	}
-	c.ContextTokens = resp.Usage.TotalTokens
-	logger.Debug("Context tokens:", c.ContextTokens)
+	// c.ContextTokens = resp.Usage.TotalTokens
+	logger.Debug("Context tokens:", resp.Usage.TotalTokens)
 
 	strResp := resp.Choices[0].Message.Content
 	strResp = utils.CleanupThinking(strResp)
@@ -400,6 +437,10 @@ func (c *Character) CooldownAnswer(ctx context.Context, bucketName string, msgOu
 	}
 	logger.Debugln("Message from LLM sended to:", id)
 	msgOut <- carriage
+
+	if resp.Usage.TotalTokens >= c.maxTokens {
+		return c.contextRotation(bucketName, resp.Usage.TotalTokens)
+	}
 	return nil
 }
 
@@ -424,27 +465,27 @@ func (c *Character) WritingNotifier(ctx context.Context, id int64, msgOut chan m
 	}
 }
 
-func (c *Character) cleanupContext() {
-	if len(c.ccr.Messages) == 0 {
-		return
-	}
-	msgList := make([]openai.ChatCompletionMessage, 0, 100)
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for _, v := range c.ccr.Messages {
-		msg := v.Content
-		msg = utils.CleanupUsername(msg)
-		msg = utils.CleanupInstructions(msg)
-		v.Content = msg
-		logger.Debug("Cleaned history message:", v.Content)
-		if v.Content == "" {
-			continue
-		}
-		msgList = append(msgList, v)
-	}
+// func (c *Character) cleanupContext() {
+// 	if len(c.ccr.Messages) == 0 {
+// 		return
+// 	}
+// 	msgList := make([]openai.ChatCompletionMessage, 0, 100)
+// 	c.mu.Lock()
+// 	defer c.mu.Unlock()
+// 	for _, v := range c.ccr.Messages {
+// 		msg := v.Content
+// 		msg = utils.CleanupUsername(msg)
+// 		msg = utils.CleanupInstructions(msg)
+// 		v.Content = msg
+// 		logger.Debug("Cleaned history message:", v.Content)
+// 		if v.Content == "" {
+// 			continue
+// 		}
+// 		msgList = append(msgList, v)
+// 	}
 
-	c.ccr.Messages = msgList
-}
+// 	c.ccr.Messages = msgList
+// }
 
 func (c *Character) BuildContext(bucket string) (*openai.ChatCompletionRequest, error) {
 	req := &openai.ChatCompletionRequest{

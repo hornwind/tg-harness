@@ -24,6 +24,7 @@ type ContextBucket interface {
 	GetCurrentContext() ([]*Message, error)
 	StoreAndSwitchContext([]*Message) error
 	GetLastMessage() (*Message, error)
+	ShrinkTo(keepLastN int) error
 	Set(key string, value []byte) error
 	Get(key string) ([]byte, error)
 }
