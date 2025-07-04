@@ -293,6 +293,58 @@ func (c *Character) RunLMConnector(ctx context.Context, msgIn chan models.Carria
 		}
 	}
 }
+func (c *Character) groupGreet(ctx context.Context, carriage models.Carriage, msgOut chan models.Carriage) error {
+	msg := *carriage.Msg
+	msgsToStore := make([]models.Message, 0, 1)
+	ctxBktName := strconv.FormatInt(carriage.ChatID, 10)
+	logger.Debug("Prepare greeting message")
+	req, err := c.BuildContext(ctxBktName)
+	if err != nil {
+		return err
+	}
+	ctxBkt, err := c.GetContextBucket(ctxBktName)
+	if err != nil {
+		return err
+	}
+
+	lastMsg := &openai.ChatCompletionMessage{
+		Role:    msg.Role,
+		Name:    msg.Username,
+		Content: msg.String(),
+	}
+	// logger.Debug("Full message:", msg)
+	req.Messages = append(req.Messages, *lastMsg)
+	// logger.Debug("Context msgs:", len(req.Messages))
+
+	resp, err := c.Client.CreateChatCompletion(ctx, *req)
+	if err != nil {
+		// TODO err chan
+		return err
+	}
+	logger.Debug("Context tokens:", resp.Usage.TotalTokens)
+
+	strResp := resp.Choices[0].Message.Content
+
+	strResp = utils.CleanupThinking(strResp)
+	strResp = utils.CleanupTag(strResp, "<username>", "</username>")
+
+	logger.Debugln("Message from LLM:", strResp)
+	msgFromLLM := models.NewMessage(c.Name, openai.ChatMessageRoleAssistant, strResp, "")
+
+	msgsToStore = append(msgsToStore, *msgFromLLM)
+	if err := ctxBkt.StoreMessages(msgsToStore); err != nil {
+		return err
+	}
+
+	answerCarriage := models.Carriage{
+		ChatID:  carriage.ChatID,
+		Msg:     msgFromLLM,
+		MsgType: carriage.MsgType,
+	}
+	msgOut <- answerCarriage
+
+	return nil
+}
 
 func (c *Character) ImmediateAnswer(ctx context.Context, carriage models.Carriage, msgOut chan models.Carriage) error {
 	msg := *carriage.Msg
@@ -528,9 +580,9 @@ func (c *Character) BuildContext(bucket string) (*openai.ChatCompletionRequest, 
 		logger.Debug("Context from DB is empty, using system prompt only")
 		return req, nil
 	}
-	if len(contextFromDB) > contextItemsLimit {
-		contextFromDB = contextFromDB[len(contextFromDB)-contextItemsLimit:]
-	}
+	// if len(contextFromDB) > contextItemsLimit {
+	// 	contextFromDB = contextFromDB[len(contextFromDB)-contextItemsLimit:]
+	// }
 	// TODO: add rotation limit and call rotation
 
 	for _, v := range contextFromDB {
@@ -540,7 +592,7 @@ func (c *Character) BuildContext(bucket string) (*openai.ChatCompletionRequest, 
 		msg := &openai.ChatCompletionMessage{
 			Role:    v.Role,
 			Name:    v.Username,
-			Content: v.StringWithoutInstructions(),
+			Content: v.String(),
 		}
 		req.Messages = append(req.Messages, *msg)
 	}
@@ -587,6 +639,11 @@ func (c *Character) LLMPoolConnector(ctx context.Context, msgIn, msgOut, immedia
 			case "reply":
 				logger.Debug("Message received:", carriage.Msg)
 				if err := c.ImmediateAnswer(ctx, carriage, immediateAnswers); err != nil {
+					return err
+				}
+			case "groupGreet":
+				logger.Debug("Message received:", carriage.Msg)
+				if err := c.groupGreet(ctx, carriage, immediateAnswers); err != nil {
 					return err
 				}
 			default:

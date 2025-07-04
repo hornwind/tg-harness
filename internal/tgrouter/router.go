@@ -197,32 +197,7 @@ func (o *routerOptions) botKeeper(ctx context.Context) error {
 
 	// TODO add specific answer
 	logger.Debug("Adding handler for added to group")
-	o.Bot.Handle(tele.OnAddedToGroup, func(c tele.Context) error {
-		// c.Send("Added to group, Hello!")
-		c.Notify(tele.Typing)
-		instruction := greetInstruction
-
-		// msgToLLM := fmt.Sprintf("<username>ALL</username>\n<instructions>%s</instructions>", instruction)
-		// logger.Debug(msgToLLM)
-
-		instMsg := models.NewMessage("ALL", openai.ChatMessageRoleDeveloper, "", instruction)
-		o.lmConnection.msgToLLM <- models.Carriage{
-			MsgType:   "needReply",
-			Recipient: c.Chat().Recipient(),
-			ChatID:    c.Chat().ID,
-			Msg:       instMsg,
-		}
-
-		//TODO add timeout
-		for {
-			select {
-			case msg := <-o.lmConnection.msgFromLLM:
-				return c.Send(msg.Msg.Text)
-			case <-time.After(4 * time.Second):
-				c.Notify(tele.Typing)
-			}
-		}
-	})
+	o.Bot.Handle(tele.OnAddedToGroup, o.aiNewGroupHandler)
 
 	o.Bot.Handle(tele.OnReply, o.aiReplyHandler)
 
@@ -335,42 +310,23 @@ func (o *routerOptions) GetModelClient() (*openai.Client, error) {
 }
 
 // ai handler
-func (o *routerOptions) aiHandler(c tele.Context) error {
+func (o *routerOptions) aiNewGroupHandler(c tele.Context) error {
+	logger.Debug("Invited to new group")
 	msg := c.Message()
 	if msg == nil {
 		return nil
 	}
-	// Store the message
-	// o.mu.Lock()
-	// (*o.messages) = append((*o.messages), *msg)
-	// Trim messages if we exceed the limit
-	// if len(*o.messages) > o.messageLimit {
-	// 	(*o.messages) = (*o.messages)[len(*o.messages)-o.messageLimit:]
-	// }
-	// o.mu.Unlock()
-
-	// logger.Infof("Stored message from %s", msg.Sender.Username)
-	// u := msg.Sender.Usernames
-	// logger.Debug("Test Usernames:", u)
 
 	c.Notify(tele.Typing)
+	instruction := greetInstruction
 
-	// msgToLLM := fmt.Sprintf("<username>%s</username>\n%s", msg.Sender.Username, msg.Text)
-	// logger.Debug(msgToLLM)
-
-	// ccm := openai.ChatCompletionMessage{
-	// 	Role:    openai.ChatMessageRoleUser,
-	// 	Name:    msg.Sender.Username,
-	// 	Content: msgToLLM,
-	// }
-
+	chat := c.Chat().Type
 	recipient := c.Chat().Recipient()
 	chatID := c.Chat().ID
-	logger.Debugf("Received message from recipient %s, chat id %d", recipient, chatID)
-
-	msgToLLM := models.NewMessage(msg.Sender.Username, openai.ChatMessageRoleUser, msg.Text, "")
-	logger.Debug("Sended message to LLM:", msgToLLM.String())
+	logger.Debugf("Invited to new group, chat id %d, chat type %s", chatID, chat)
+	msgToLLM := models.NewMessage("ALL", openai.ChatMessageRoleUser, "", instruction)
 	o.lmConnection.msgToLLM <- models.Carriage{
+		MsgType:   "groupGreet",
 		Recipient: recipient,
 		ChatID:    chatID,
 		Msg:       msgToLLM,
@@ -379,7 +335,7 @@ func (o *routerOptions) aiHandler(c tele.Context) error {
 	//TODO add timeout
 	for {
 		select {
-		case msg := <-o.lmConnection.msgFromLLM:
+		case msg := <-o.lmConnection.immediateAnswers:
 			return c.Send(msg.Msg.Text)
 		case <-time.After(3 * time.Second):
 			c.Notify(tele.Typing)
@@ -405,9 +361,15 @@ func (o *routerOptions) aiStoreHandler(c tele.Context) error {
 	recipient := c.Chat().Recipient()
 	chatID := c.Chat().ID
 	chatType := c.Chat().Type
+	repliedMsg := c.Message().ReplyTo
+	repliedText := ""
+	if repliedMsg != nil && repliedMsg.Text != "" {
+		logger.Debugf("Received message from sender %s, chat id %d, chatUsername %s, replied message: %s", tgMsg.Sender.Username, chatID, c.Chat().Username, repliedMsg.Text)
+		repliedText = `related message:` + "\n" + repliedMsg.Text
+	}
 
-	logger.Debugf("Received message from sender %s, chat id %d, chatUsername %s", tgMsg.Sender.Username, chatID, c.Chat().Username)
-	msg := models.NewMessage(tgMsg.Sender.Username, openai.ChatMessageRoleUser, tgMsg.Text, "")
+	// logger.Debugf("Received message from sender %s, chat id %d, chatUsername %s", tgMsg.Sender.Username, chatID, c.Chat().Username)
+	msg := models.NewMessage(tgMsg.Sender.Username, openai.ChatMessageRoleUser, tgMsg.Text, repliedText)
 	carriage := models.Carriage{
 		Recipient: recipient,
 		ChatID:    chatID,
