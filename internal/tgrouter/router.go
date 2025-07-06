@@ -132,7 +132,7 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 	// 	// N:                10,
 	// }
 	modelCfg := ai.ModelConfig{
-		Model:            "gemma@q8_k_xl",
+		Model:            "gemma@f16", // "gemma@q8_k_xl",
 		Temperature:      1,
 		TopP:             0.95,
 		FrequencyPenalty: 1.1,
