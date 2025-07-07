@@ -109,7 +109,8 @@ func (c *ContextBucket) GetLastMessage() (*models.Message, error) {
 		}
 		_, v := curCtxBkt.Cursor().Last()
 		if v == nil {
-			return fmt.Errorf("last message not found")
+			log.Error("Last message not found")
+			return nil
 		}
 		msg := &models.Message{}
 		if err := msg.UnmarshalJSON(v); err != nil {

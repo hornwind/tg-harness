@@ -22,22 +22,24 @@ var (
 	poolParallelAnswers    = 1
 	poolCapacityAnswers    = 8
 	contextItemsLimit      = 80
-	answerCooldown         = 10 * time.Second
-	contextRotateTriggerAt = 88 // percent shrink at
+	answerCooldown         = 12 * time.Second
+	backoffMaxInterval     = 60 * time.Second
+	contextRotateTriggerAt = 75 // percent shrink at
 	contextRotationPercent = 75 // percent shrink to
 )
 
 const (
 	cooldownAnswerPrompt = `You are the character "agent" the dragoness.
 
-Your task is:
-1. Review all messages (from users and other participants) that have appeared since your last reply.
-2. Based on this new context, compose one coherent response in Russian.
+Keep in mind these instructions:
+1. Review all messages (from users and other participants) that have appeared since your last reply. Choose only one topic.
+2. Based on this new context, compose one coherent and short response in Russian.
 3. Remain fully in character "agent" do not reveal that you are an AI or break character.
 4. Do not include unnecessary greetings or mentions of your own role unless explicitly instructed to do so.
 5. Do not include xml tags like <username></username> in your response.
 6. Value brevity. Avoid too long replies. And avoid focus on jetpacks.
 7. Important! Avoid ending every reply with a question; conclude statements confidently and maintain conversational flow.
+8. Responses should be 1-3 sentences long, integrating humor and character personality traits.
 
 Now generate your reply in Russian from the perspective of your character.
 `
@@ -187,7 +189,7 @@ func NewCharacter(client *openai.Client, characterOptions CharacterOptions, mode
 
 	backoff := backoff.NewExponentialBackOff()
 	backoff.InitialInterval = answerCooldown
-	backoff.MaxInterval = 60 * time.Second
+	backoff.MaxInterval = backoffMaxInterval
 
 	char := &Character{
 		Client:          client,
@@ -394,6 +396,7 @@ func (c *Character) ImmediateAnswer(ctx context.Context, carriage models.Carriag
 		}
 	}
 
+	// msgFromLLM.Text = utils.CleanupTag(msgFromLLM.Text, "<instructions>", "</instructions>")
 	answerCarriage := models.Carriage{
 		ChatID:  carriage.ChatID,
 		Msg:     msgFromLLM,
@@ -455,6 +458,7 @@ func (c *Character) CooldownAnswer(ctx context.Context, bucketName string, msgOu
 		return err
 	}
 	if lastMsg == nil || lastMsg.Text == "" || lastMsg.Role != openai.ChatMessageRoleUser {
+		logger.Debug("Last message is nil or empty, skipping cooldown answer")
 		return nil
 	}
 
@@ -489,6 +493,7 @@ func (c *Character) CooldownAnswer(ctx context.Context, bucketName string, msgOu
 		return err
 	}
 
+	// msgFromLLM.Text = utils.CleanupTag(msgFromLLM.Text, "<instructions>", "</instructions>")
 	carriage := models.Carriage{
 		ChatID:  id,
 		Msg:     msgFromLLM,
@@ -620,7 +625,7 @@ func (c *Character) LLMPoolConnector(ctx context.Context, msgIn, msgOut, immedia
 				logger.Debugf("Finish LLM watcher due to %s", ctx.Err().Error())
 				return
 			case <-ctxAnswerPool.Done():
-				logger.Debugf("Finish LLM watcher due to %s", ctxAnswerPool.Err().Error())
+				logger.Debugf("Finish LLM pool due to %s", ctxAnswerPool.Err().Error())
 				return
 			case err := <-errch:
 				if err != nil {
@@ -639,23 +644,23 @@ func (c *Character) LLMPoolConnector(ctx context.Context, msgIn, msgOut, immedia
 			case "reply":
 				logger.Debug("Message received:", carriage.Msg)
 				if err := c.ImmediateAnswer(ctx, carriage, immediateAnswers); err != nil {
-					return err
+					errch <- err
 				}
 			case "groupGreet":
 				logger.Debug("Message received:", carriage.Msg)
 				if err := c.groupGreet(ctx, carriage, immediateAnswers); err != nil {
-					return err
+					errch <- err
 				}
 			default:
 				msg := *carriage.Msg
 				ctxBkt, err := c.GetContextBucket(strconv.FormatInt(carriage.ChatID, 10))
 				if err != nil {
-					return err
+					errch <- err
 				}
 				if msg.Text != "" {
 					ctxBkt.Set("chatType", []byte(carriage.MsgType))
 					if err := ctxBkt.StoreMessages([]models.Message{msg}); err != nil {
-						return err
+						errch <- err
 					}
 					logger.Debugf("%s message stored in bucket %d", carriage.MsgType, carriage.ChatID)
 				}
@@ -665,7 +670,7 @@ func (c *Character) LLMPoolConnector(ctx context.Context, msgIn, msgOut, immedia
 				// logger.Debugln("Routines in pool:", llmAnswersPool.WaitingTasks())
 				err := c.RepoChecker(ctx, llmAnswersPool, msgOut)
 				if err != nil {
-					return err
+					errch <- err
 				}
 			}
 		case <-ctx.Done():

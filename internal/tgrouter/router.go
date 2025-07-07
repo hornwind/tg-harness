@@ -132,7 +132,7 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 	// 	// N:                10,
 	// }
 	modelCfg := ai.ModelConfig{
-		Model:            "gemma@f16", // "gemma@q8_k_xl",
+		Model:            "gemma@q8_k_xl", // "gemma@f16",
 		Temperature:      1,
 		TopP:             0.95,
 		FrequencyPenalty: 1.1,
@@ -254,7 +254,9 @@ func (o *routerOptions) botKeeper(ctx context.Context) error {
 							Text: text,
 						},
 					})
-					teleCtx.Send(text)
+					if err := teleCtx.Send(text); err != nil {
+						logger.Errorln("Error sending message:", err)
+					}
 				}
 			}
 		}
@@ -278,6 +280,7 @@ func (o *routerOptions) botKeeper(ctx context.Context) error {
 	// 		}()
 	// 	}
 	// }
+	logger.Debug("Starting bot")
 	o.Bot.Start()
 
 	<-ctx.Done()
@@ -420,7 +423,10 @@ func (o *routerOptions) aiReplyHandler(c tele.Context) error {
 		Msg:       msgToLLM,
 	}
 
-	//TODO add timeout
+	if c.Chat().Type == tele.ChatSuperGroup {
+		logger.Debug("Reset supergroup thread id")
+		c.Message().ThreadID = 0
+	}
 	for {
 		select {
 		case msg := <-o.lmConnection.immediateAnswers:
