@@ -23,8 +23,8 @@ var (
 	poolCapacityAnswers    = 8
 	contextItemsLimit      = 80
 	answerCooldown         = 10 * time.Second
-	contextRotateTriggerAt = 88 // percent
-	contextRotationPercent = 75 // percent
+	contextRotateTriggerAt = 88 // percent shrink at
+	contextRotationPercent = 75 // percent shrink to
 )
 
 const (

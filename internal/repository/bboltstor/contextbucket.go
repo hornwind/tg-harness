@@ -249,6 +249,7 @@ func (c *ContextBucket) ShrinkTo(keepLastN int) error {
 		}
 
 		// switch current context
+		log.Infoln("Context bucket", c.CtxBucketName, "shrunk to", keepLastN, "messages")
 		return contexts.Put([]byte("current"), nextContext)
 	})
 }
