@@ -131,11 +131,19 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 	// 	PresencePenalty:  1,
 	// 	// N:                10,
 	// }
+	// modelCfg := ai.ModelConfig{
+	// 	Model:            "gemma@q8_k_xl", // "gemma@f16",
+	// 	Temperature:      1,
+	// 	TopP:             0.95,
+	// 	FrequencyPenalty: 1.1,
+	// 	PresencePenalty:  1,
+	// 	// N:                10,
+	// }
 	modelCfg := ai.ModelConfig{
-		Model:            "gemma@q8_k_xl", // "gemma@f16",
-		Temperature:      1,
+		Model:            "gemma@q6_k", // "gemma@f16",
+		Temperature:      0.7,
 		TopP:             0.95,
-		FrequencyPenalty: 1.1,
+		FrequencyPenalty: 1.25,
 		PresencePenalty:  1,
 		// N:                10,
 	}
@@ -369,6 +377,10 @@ func (o *routerOptions) aiStoreHandler(c tele.Context) error {
 	if repliedMsg != nil && repliedMsg.Text != "" {
 		logger.Debugf("Received message from sender %s, chat id %d, chatUsername %s, replied message: %s", tgMsg.Sender.Username, chatID, c.Chat().Username, repliedMsg.Text)
 		repliedText = `related message:` + "\n" + repliedMsg.Text
+	}
+	entities := c.Message().Entities
+	if len(entities) > 0 {
+		logger.Debugln("Received entities: ", entities)
 	}
 
 	// logger.Debugf("Received message from sender %s, chat id %d, chatUsername %s", tgMsg.Sender.Username, chatID, c.Chat().Username)

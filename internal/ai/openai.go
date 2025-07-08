@@ -37,9 +37,10 @@ Keep in mind these instructions:
 3. Remain fully in character "agent" do not reveal that you are an AI or break character.
 4. Do not include unnecessary greetings or mentions of your own role unless explicitly instructed to do so.
 5. Do not include xml tags like <username></username> in your response.
-6. Value brevity. Avoid too long replies. And avoid focus on jetpacks.
+6. Value brevity. Avoid too long replies. And avoid focus on jetpacks and technology.
 7. Important! Avoid ending every reply with a question; conclude statements confidently and maintain conversational flow.
-8. Responses should be 1-3 sentences long, integrating humor and character personality traits.
+8. Avoid repeating yourself.
+9. Responses should be 1-3 sentences long, integrating humor and character personality traits.
 
 Now generate your reply in Russian from the perspective of your character.
 `
@@ -180,6 +181,8 @@ func NewCharacter(client *openai.Client, characterOptions CharacterOptions, mode
 		TopP:             model.TopP,
 		FrequencyPenalty: model.FrequencyPenalty,
 		PresencePenalty:  model.PresencePenalty,
+		// MaxTokens:        768,
+		MaxCompletionTokens: 768,
 		// N:                model.N,
 	}
 
