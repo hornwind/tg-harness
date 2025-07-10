@@ -132,21 +132,21 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 	// 	// N:                10,
 	// }
 	// modelCfg := ai.ModelConfig{
-	// 	Model:            "gemma@q8_k_xl", // "gemma@f16",
-	// 	Temperature:      1,
+	// 	Model:            "gemma@q6_k",
+	// 	Temperature:      0.7,
 	// 	TopP:             0.95,
-	// 	FrequencyPenalty: 1.1,
+	// 	FrequencyPenalty: 1.25,
 	// 	PresencePenalty:  1,
 	// 	// N:                10,
 	// }
 	modelCfg := ai.ModelConfig{
-		Model:            "gemma@q6_k", // "gemma@f16",
+		Model:            "gemma@q4_k_xl", // "gemma@f16",
 		Temperature:      0.7,
 		TopP:             0.95,
 		FrequencyPenalty: 1.25,
 		PresencePenalty:  1,
-		// N:                10,
 	}
+
 	o.lmConnection.Character, err = ai.NewCharacter(aiclient, charOpt, modelCfg)
 	if err != nil {
 		return err
@@ -335,7 +335,7 @@ func (o *routerOptions) aiNewGroupHandler(c tele.Context) error {
 	recipient := c.Chat().Recipient()
 	chatID := c.Chat().ID
 	logger.Debugf("Invited to new group, chat id %d, chat type %s", chatID, chat)
-	msgToLLM := models.NewMessage("ALL", openai.ChatMessageRoleUser, "", instruction)
+	msgToLLM := models.NewMessage("ALL", openai.ChatMessageRoleUser, "", instruction, "")
 	o.lmConnection.msgToLLM <- models.Carriage{
 		MsgType:   "groupGreet",
 		Recipient: recipient,
@@ -376,15 +376,20 @@ func (o *routerOptions) aiStoreHandler(c tele.Context) error {
 	repliedText := ""
 	if repliedMsg != nil && repliedMsg.Text != "" {
 		logger.Debugf("Received message from sender %s, chat id %d, chatUsername %s, replied message: %s", tgMsg.Sender.Username, chatID, c.Chat().Username, repliedMsg.Text)
-		repliedText = `related message:` + "\n" + repliedMsg.Text
+		repliedText = repliedMsg.Text
 	}
+	//  Received entities:  [{mention 28 9  <nil>  }]
 	entities := c.Message().Entities
 	if len(entities) > 0 {
 		logger.Debugln("Received entities: ", entities)
+		logger.Debugln("Entity type: ", entities[0].Type)
+		logger.Debugln("Entity user: ", entities[0].User)
+		// logger.Debugln("Entity username: ", entities[0].User.Username)
+		// logger.Debugln("Entity user recipient: ", entities[0].User.Recipient())
 	}
 
 	// logger.Debugf("Received message from sender %s, chat id %d, chatUsername %s", tgMsg.Sender.Username, chatID, c.Chat().Username)
-	msg := models.NewMessage(tgMsg.Sender.Username, openai.ChatMessageRoleUser, tgMsg.Text, repliedText)
+	msg := models.NewMessage(tgMsg.Sender.Username, openai.ChatMessageRoleUser, tgMsg.Text, "", repliedText)
 	carriage := models.Carriage{
 		Recipient: recipient,
 		ChatID:    chatID,
@@ -427,7 +432,7 @@ func (o *routerOptions) aiReplyHandler(c tele.Context) error {
 	chatID := c.Chat().ID
 	repliedMsg := c.Message().ReplyTo
 	logger.Debugf("Received message from recipient %s, chat id %d, chat type %s", recipient, chatID, chat)
-	msgToLLM := models.NewMessage(msg.Sender.Username, openai.ChatMessageRoleUser, msg.Text, repliedMsg.Text)
+	msgToLLM := models.NewMessage(msg.Sender.Username, openai.ChatMessageRoleUser, msg.Text, "", repliedMsg.Text)
 	o.lmConnection.msgToLLM <- models.Carriage{
 		MsgType:   "reply",
 		Recipient: recipient,

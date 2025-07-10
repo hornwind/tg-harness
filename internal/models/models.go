@@ -37,6 +37,7 @@ type Message struct {
 	Role         string `json:"role"`
 	Text         string `json:"text"`
 	Instructions string `json:"instructions"`
+	RelatedMsg   string `json:"related_message"`
 }
 
 // container for message with additional information
@@ -47,12 +48,13 @@ type Carriage struct {
 	Msg       *Message
 }
 
-func NewMessage(username, role, text, instructions string) *Message {
+func NewMessage(username, role, text, instructions, relatedMsg string) *Message {
 	return &Message{
 		Username:     username,
 		Role:         role,
 		Text:         text,
 		Instructions: instructions,
+		RelatedMsg:   relatedMsg,
 	}
 }
 
@@ -76,6 +78,9 @@ func (m Message) String() string {
 	if m.Username != "" {
 		result += fmt.Sprintf("<username>%s</username>\n", m.Username)
 	}
+	if m.RelatedMsg != "" {
+		result += fmt.Sprintf("<related_message>%s</related_message>\n", m.RelatedMsg)
+	}
 	if m.Instructions != "" {
 		result += fmt.Sprintf("<instructions>%s</instructions>\n", m.Instructions)
 	}
@@ -90,6 +95,9 @@ func (m *Message) StringWithoutInstructions() string {
 	result := ""
 	if m.Username != "" {
 		result += fmt.Sprintf("<username>%s</username>\n", m.Username)
+	}
+	if m.RelatedMsg != "" {
+		result += fmt.Sprintf("<related_message>%s</related_message>\n", m.RelatedMsg)
 	}
 	result += m.Text
 	return result

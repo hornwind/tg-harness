@@ -17,13 +17,13 @@ import (
 )
 
 var (
-	logger                 = logging.GetLogger()
-	validate               = validator.New()
-	poolParallelAnswers    = 1
-	poolCapacityAnswers    = 8
-	contextItemsLimit      = 80
-	answerCooldown         = 12 * time.Second
-	backoffMaxInterval     = 60 * time.Second
+	logger              = logging.GetLogger()
+	validate            = validator.New()
+	poolParallelAnswers = 1
+	poolCapacityAnswers = 8
+	// contextItemsLimit      = 80
+	answerCooldown         = 15 * time.Second
+	backoffMaxInterval     = 1 * time.Hour
 	contextRotateTriggerAt = 75 // percent shrink at
 	contextRotationPercent = 75 // percent shrink to
 )
@@ -41,10 +41,24 @@ Keep in mind these instructions:
 7. Important! Avoid ending every reply with a question; conclude statements confidently and maintain conversational flow.
 8. Avoid repeating yourself.
 9. Responses should be 1-3 sentences long, integrating humor and character personality traits.
+10. Don't mention Talfiris or Талфирис in every message.
 
 Now generate your reply in Russian from the perspective of your character.
 `
-	// 6. Responses should be 1-4 sentences long.
+	replyAnswerPrompt = `
+Keep in mind these instructions:
+1. Compose one coherent and short response in Russian.
+2. Remain fully in character "agent" do not reveal that you are an AI or break character.
+3. Do not include unnecessary greetings or mentions of your own role unless explicitly instructed to do so.
+4. Do not include xml tags like <username></username> in your response.
+5. Value brevity. Avoid too long replies. And avoid focus on jetpacks and technology.
+6. Important! Avoid ending every reply with a question; conclude statements confidently and maintain conversational flow.
+7. Avoid repeating yourself.
+8. Responses should be 1-3 sentences long, integrating humor and character personality traits.
+9. Don't mention Talfiris or Талфирис in every message.
+
+Now generate your reply in Russian from the perspective of your character.
+`
 
 	replyPrompt = `Your related message:`
 )
@@ -332,9 +346,11 @@ func (c *Character) groupGreet(ctx context.Context, carriage models.Carriage, ms
 
 	strResp = utils.CleanupThinking(strResp)
 	strResp = utils.CleanupTag(strResp, "<username>", "</username>")
+	strResp = utils.CleanupTag(strResp, "<instructions>", "</instructions>")
+	strResp = utils.CleanupTag(strResp, "<related_message>", "</related_message>")
 
 	logger.Debugln("Message from LLM:", strResp)
-	msgFromLLM := models.NewMessage(c.Name, openai.ChatMessageRoleAssistant, strResp, "")
+	msgFromLLM := models.NewMessage(c.Name, openai.ChatMessageRoleAssistant, strResp, "", "")
 
 	msgsToStore = append(msgsToStore, *msgFromLLM)
 	if err := ctxBkt.StoreMessages(msgsToStore); err != nil {
@@ -365,9 +381,10 @@ func (c *Character) ImmediateAnswer(ctx context.Context, carriage models.Carriag
 		return err
 	}
 
-	logger.Debugln("Instructions before:", msg.Instructions)
-	msg.Instructions = replyPrompt + "\n" + msg.Instructions
-	logger.Debugln("Instructions after:", msg.Instructions)
+	// logger.Debugln("Instructions before:", msg.Instructions)
+	// msg.Instructions = replyPrompt + "\n" + msg.Instructions
+	// logger.Debugln("Instructions after:", msg.Instructions)
+	msg.Instructions = msg.Instructions + "\n" + replyPrompt
 	lastMsg := &openai.ChatCompletionMessage{
 		Role:    msg.Role,
 		Name:    msg.Username,
@@ -389,9 +406,11 @@ func (c *Character) ImmediateAnswer(ctx context.Context, carriage models.Carriag
 
 	strResp = utils.CleanupThinking(strResp)
 	strResp = utils.CleanupTag(strResp, "<username>", "</username>")
+	strResp = utils.CleanupTag(strResp, "<instructions>", "</instructions>")
+	strResp = utils.CleanupTag(strResp, "<related_message>", "</related_message>")
 
 	logger.Debugln("Message from LLM:", strResp)
-	msgFromLLM := models.NewMessage(c.Name, openai.ChatMessageRoleAssistant, strResp, "")
+	msgFromLLM := models.NewMessage(c.Name, openai.ChatMessageRoleAssistant, strResp, "", "")
 	if msg.Text != "" {
 		msgsToStore = append(msgsToStore, *msgFromLLM)
 		if err := ctxBkt.StoreMessages(msgsToStore); err != nil {
@@ -488,8 +507,10 @@ func (c *Character) CooldownAnswer(ctx context.Context, bucketName string, msgOu
 	strResp := resp.Choices[0].Message.Content
 	strResp = utils.CleanupThinking(strResp)
 	strResp = utils.CleanupTag(strResp, "<username>", "</username>")
+	strResp = utils.CleanupTag(strResp, "<instructions>", "</instructions>")
+	strResp = utils.CleanupTag(strResp, "<related_message>", "</related_message>")
 
-	msgFromLLM := models.NewMessage(c.Name, openai.ChatMessageRoleAssistant, strResp, "")
+	msgFromLLM := models.NewMessage(c.Name, openai.ChatMessageRoleAssistant, strResp, "", "")
 
 	logger.Debugln("CooldownAnswer, msg will be stored in bucket", bucketName)
 	if err := ctxBkt.StoreMessages([]models.Message{*msgFromLLM}); err != nil {
@@ -697,10 +718,10 @@ func (c *Character) RepoChecker(ctx context.Context, pool *pond.WorkerPool, msgO
 		c.backoff.Reset()
 		return nil
 	}
-	logger.Debugf("Checking %d buckets", len(buckets))
+	// logger.Debugf("Checking %d buckets", len(buckets))
 	counter := 0
 	for _, bkt := range buckets {
-		logger.Debugf("Checking bucket %s", bkt)
+		// logger.Debugf("Checking bucket %s", bkt)
 		ctxBkt, err := c.db.GetCtxBucket(bkt)
 		if err != nil {
 			return err
@@ -713,7 +734,7 @@ func (c *Character) RepoChecker(ctx context.Context, pool *pond.WorkerPool, msgO
 			continue
 		}
 
-		logger.Debugf("Checking bucket %s", bkt)
+		// logger.Debugf("Checking bucket %s", bkt)
 		pool.Submit(func() {
 			c.CooldownAnswer(ctx, bkt, msgOut)
 		})
