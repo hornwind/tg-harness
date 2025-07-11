@@ -73,3 +73,16 @@ func GetTagContent(msg, starttag, endtag string) string {
 	}
 	return msg
 }
+
+// GetMention returns the mention of the user in the text
+// finds it by the position and length of the mention
+func GetMention(text string, position, length int) string {
+	runes := []rune(text)
+	if position < 0 || length < 0 {
+		return ""
+	}
+	if position+length > len(runes) {
+		return ""
+	}
+	return string(runes[position : position+length])
+}
