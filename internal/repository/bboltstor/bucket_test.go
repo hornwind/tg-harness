@@ -283,3 +283,85 @@ func TestInitContextBucket(t *testing.T) {
 		newRepo.Close()
 	})
 }
+
+func TestGetCtxBucket(t *testing.T) {
+	t.Run("successful retrieval of context bucket with valid name", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+		ctxBucketName := "test_contexts"
+
+		// Open repository
+		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Initialize context bucket
+		err = repo.InitContextBucket(ctxBucketName)
+		assert.NoError(t, err)
+
+		// Get context bucket
+		ctxBucket, err := repo.GetCtxBucket(ctxBucketName)
+		assert.NoError(t, err)
+		assert.NotNil(t, ctxBucket)
+
+		// Verify bucket properties
+		assert.Equal(t, ctxBucketName, ctxBucket.(*bboltstor.ContextBucket).CtxBucketName)
+
+		// Verify the context bucket can access the database by checking if the root bucket exists
+		err = repo.DB.View(func(tx *bbolt.Tx) error {
+			bucket := tx.Bucket([]byte(ctxBucketName))
+			assert.NotNil(t, bucket)
+			return nil
+		})
+		assert.NoError(t, err)
+
+		// Clean up
+		repo.Close()
+	})
+
+	t.Run("error handling for empty bucket name", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+
+		// Open repository
+		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Try to get context bucket with empty name (should fail)
+		ctxBucket, err := repo.GetCtxBucket("")
+		assert.Error(t, err)
+		assert.Nil(t, ctxBucket)
+		assert.Equal(t, "bucket name is empty", err.Error())
+
+		// Clean up
+		repo.Close()
+	})
+
+	t.Run("error handling for bucket initialization failure", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+
+		// Open repository
+		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Close the database to simulate initialization failure
+		repo.Close()
+
+		// Try to get context bucket (should fail due to closed DB)
+		ctxBucket, err := repo.GetCtxBucket("test_bucket")
+		assert.Error(t, err)
+		assert.Nil(t, ctxBucket)
+
+		// Reopen database for cleanup
+		var newRepo *bboltstor.Repository
+		newRepo, err = bboltstor.OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		newRepo.Close()
+	})
+}

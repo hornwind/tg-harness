@@ -50,10 +50,9 @@ func OpenOrCreateRepository(path, ctxBucketName string) (*Repository, error) {
 }
 
 func (r *Repository) GetCtxBucket(bucketName string) (models.ContextBucket, error) {
-	// r, ok := repo.(*Repository)
-	// if !ok {
-	// 	return nil, fmt.Errorf("invalid repository type")
-	// }
+	if bucketName == "" {
+		return nil, fmt.Errorf("bucket name is empty")
+	}
 	if err := r.InitContextBucket(bucketName); err != nil {
 		return nil, err
 	}
