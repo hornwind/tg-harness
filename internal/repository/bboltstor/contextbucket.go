@@ -27,7 +27,7 @@ func GetContextBucket(repo models.Repository, ctxBucketName string) (*ContextBuc
 
 	return &ContextBucket{
 		CtxBucketName: ctxBucketName,
-		db:            r.db,
+		db:            r.DB,
 	}, nil
 }
 

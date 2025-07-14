@@ -16,14 +16,14 @@ var (
 
 type Repository struct {
 	// CtxBucketName string
-	db *bbolt.DB
+	DB *bbolt.DB
 }
 
 // check interface
 var _ models.Repository = (*Repository)(nil)
 
 func (r *Repository) GetDB() *bbolt.DB {
-	return r.db
+	return r.DB
 }
 
 func OpenOrCreateRepository(path, ctxBucketName string) (*Repository, error) {
@@ -37,7 +37,7 @@ func OpenOrCreateRepository(path, ctxBucketName string) (*Repository, error) {
 	}
 
 	s := &Repository{
-		db: db,
+		DB: db,
 	}
 
 	// if err := s.InitContextBucket(ctxBucketName); err != nil {
@@ -60,12 +60,12 @@ func (r *Repository) GetCtxBucket(bucketName string) (models.ContextBucket, erro
 
 	return &ContextBucket{
 		CtxBucketName: bucketName,
-		db:            r.db,
+		db:            r.DB,
 	}, nil
 }
 
 func (r *Repository) Close() {
-	r.db.Close()
+	r.DB.Close()
 }
 
 // itob returns an 8-byte big endian representation of v.
@@ -77,7 +77,7 @@ func itob(v int) []byte {
 
 // create bucket
 func (r *Repository) CreateBucket(bucketName string) error {
-	return r.db.Update(func(tx *bbolt.Tx) error {
+	return r.DB.Update(func(tx *bbolt.Tx) error {
 		_, err := tx.CreateBucketIfNotExists([]byte(bucketName))
 		return err
 	})
@@ -85,7 +85,7 @@ func (r *Repository) CreateBucket(bucketName string) error {
 
 // init context bucket rootBucketName, inner buckets: ctxA, ctxB and "current" key
 func (r *Repository) InitContextBucket(ctxBucketName string) error {
-	return r.db.Update(func(tx *bbolt.Tx) error {
+	return r.DB.Update(func(tx *bbolt.Tx) error {
 		root, err := tx.CreateBucketIfNotExists([]byte(ctxBucketName))
 		if err != nil {
 			return err
@@ -110,14 +110,14 @@ func (r *Repository) InitContextBucket(ctxBucketName string) error {
 
 // delete bucket
 func (r *Repository) DeleteBucket(bucketName string) error {
-	return r.db.Update(func(tx *bbolt.Tx) error {
+	return r.DB.Update(func(tx *bbolt.Tx) error {
 		return tx.DeleteBucket([]byte(bucketName))
 	})
 }
 
 // delete message
 func (r *Repository) DeleteMessage(bucketName string, id int) error {
-	return r.db.Update(func(tx *bbolt.Tx) error {
+	return r.DB.Update(func(tx *bbolt.Tx) error {
 		bucket := tx.Bucket([]byte(bucketName))
 		if bucket == nil {
 			return nil
@@ -129,7 +129,7 @@ func (r *Repository) DeleteMessage(bucketName string, id int) error {
 // get buckets
 func (r *Repository) GetBuckets() ([]string, error) {
 	var buckets []string
-	err := r.db.View(func(tx *bbolt.Tx) error {
+	err := r.DB.View(func(tx *bbolt.Tx) error {
 		c := tx.Cursor()
 		for k, _ := c.First(); k != nil; k, _ = c.Next() {
 			buckets = append(buckets, string(k))
@@ -147,7 +147,7 @@ func (r *Repository) GetTgBuckets() ([]string, error) {
 		return nil, err
 	}
 
-	err = r.db.View(func(tx *bbolt.Tx) error {
+	err = r.DB.View(func(tx *bbolt.Tx) error {
 		for _, bucketName := range allBuckets {
 			bucket := tx.Bucket([]byte(bucketName))
 			if bucket == nil {
