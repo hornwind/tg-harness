@@ -2,6 +2,7 @@ package bboltstor
 
 import (
 	"encoding/binary"
+	"fmt"
 	"slices"
 
 	"github.com/hornwind/tg-harness/internal/models"
@@ -85,6 +86,9 @@ func (r *Repository) CreateBucket(bucketName string) error {
 
 // init context bucket rootBucketName, inner buckets: ctxA, ctxB and "current" key
 func (r *Repository) InitContextBucket(ctxBucketName string) error {
+	if ctxBucketName == "" {
+		return fmt.Errorf("context bucket name is empty")
+	}
 	return r.DB.Update(func(tx *bbolt.Tx) error {
 		root, err := tx.CreateBucketIfNotExists([]byte(ctxBucketName))
 		if err != nil {
@@ -104,7 +108,7 @@ func (r *Repository) InitContextBucket(ctxBucketName string) error {
 			}
 		}
 		log.Infoln("Context bucket initialized. Current context: ", string(root.Get([]byte("current"))))
-		return err
+		return nil
 	})
 }
 

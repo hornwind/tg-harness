@@ -7,6 +7,7 @@ import (
 
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/stretchr/testify/assert"
+	"go.etcd.io/bbolt"
 )
 
 func TestOpenOrCreateRepository(t *testing.T) {
@@ -113,5 +114,167 @@ func TestOpenOrCreateRepository(t *testing.T) {
 
 		// Clean up
 		repo.Close()
+	})
+}
+
+func TestInitContextBucket(t *testing.T) {
+	t.Run("initialize context bucket with default name", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+
+		// Open repository
+		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Initialize context bucket with default name
+		err = repo.InitContextBucket("contexts")
+		assert.NoError(t, err)
+
+		// Verify bucket structure
+		err = repo.GetDB().View(func(tx *bbolt.Tx) error {
+			// Check root bucket exists
+			root := tx.Bucket([]byte("contexts"))
+			assert.NotNil(t, root)
+
+			// Check sub-buckets exist
+			ctxA := root.Bucket([]byte("ctxA"))
+			assert.NotNil(t, ctxA)
+			ctxB := root.Bucket([]byte("ctxB"))
+			assert.NotNil(t, ctxB)
+
+			// Check "current" key points to "ctxA"
+			current := root.Get([]byte("current"))
+			assert.NotNil(t, current)
+			assert.Equal(t, []byte("ctxA"), current)
+
+			return nil
+		})
+
+		// Clean up
+		repo.Close()
+	})
+
+	t.Run("error handling for empty bucket name", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+
+		// Open repository
+		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Try to initialize context bucket with empty name (should fail)
+		err = repo.InitContextBucket("")
+		assert.Error(t, err)
+		assert.Equal(t, "context bucket name is empty", err.Error())
+
+		// Clean up
+		repo.Close()
+	})
+
+	t.Run("initialize context bucket with custom name", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+		customName := "custom_contexts"
+
+		// Open repository
+		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Initialize context bucket with custom name
+		err = repo.InitContextBucket(customName)
+		assert.NoError(t, err)
+
+		// Verify bucket structure
+		err = repo.GetDB().View(func(tx *bbolt.Tx) error {
+			// Check root bucket exists with custom name
+			root := tx.Bucket([]byte(customName))
+			assert.NotNil(t, root)
+
+			// Check sub-buckets exist
+			ctxA := root.Bucket([]byte("ctxA"))
+			assert.NotNil(t, ctxA)
+			ctxB := root.Bucket([]byte("ctxB"))
+			assert.NotNil(t, ctxB)
+
+			// Check "current" key points to "ctxA"
+			current := root.Get([]byte("current"))
+			assert.NotNil(t, current)
+			assert.Equal(t, []byte("ctxA"), current)
+
+			return nil
+		})
+
+		// Clean up
+		repo.Close()
+	})
+
+	t.Run("idempotent behavior - multiple initializations", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+
+		// Open repository
+		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Initialize context bucket multiple times
+		for i := 0; i < 3; i++ {
+			err = repo.InitContextBucket("test_bucket")
+			assert.NoError(t, err)
+		}
+
+		// Verify bucket structure remains consistent
+		err = repo.GetDB().View(func(tx *bbolt.Tx) error {
+			// Check root bucket exists
+			root := tx.Bucket([]byte("test_bucket"))
+			assert.NotNil(t, root)
+
+			// Check sub-buckets exist
+			ctxA := root.Bucket([]byte("ctxA"))
+			assert.NotNil(t, ctxA)
+			ctxB := root.Bucket([]byte("ctxB"))
+			assert.NotNil(t, ctxB)
+
+			// Check "current" key points to "ctxA"
+			current := root.Get([]byte("current"))
+			assert.NotNil(t, current)
+			assert.Equal(t, []byte("ctxA"), current)
+
+			return nil
+		})
+
+		// Clean up
+		repo.Close()
+	})
+
+	t.Run("error handling for database operations", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+
+		// Open repository
+		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Close the database to simulate error condition
+		repo.Close()
+
+		// Try to initialize context bucket (should fail)
+		err = repo.InitContextBucket("test_bucket")
+		assert.Error(t, err)
+
+		// Reopen database for cleanup
+		var newRepo *bboltstor.Repository
+		newRepo, err = bboltstor.OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		newRepo.Close()
 	})
 }
