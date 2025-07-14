@@ -32,7 +32,8 @@ func OpenOrCreateRepository(path, ctxBucketName string) (*Repository, error) {
 	}
 	db, err := bbolt.Open(path, 0600, nil)
 	if err != nil {
-		log.Fatal(err)
+		log.Error(err)
+		return nil, err
 	}
 
 	s := &Repository{
@@ -44,7 +45,7 @@ func OpenOrCreateRepository(path, ctxBucketName string) (*Repository, error) {
 	// }
 	// s.CtxBucketName = ctxBucketName
 
-	return s, err
+	return s, nil
 }
 
 func (r *Repository) GetCtxBucket(bucketName string) (models.ContextBucket, error) {
