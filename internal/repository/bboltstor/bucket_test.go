@@ -133,7 +133,7 @@ func TestInitContextBucket(t *testing.T) {
 		assert.NoError(t, err)
 
 		// Verify bucket structure
-		err = repo.GetDB().View(func(tx *bbolt.Tx) error {
+		err = repo.DB.View(func(tx *bbolt.Tx) error {
 			// Check root bucket exists
 			root := tx.Bucket([]byte("contexts"))
 			assert.NotNil(t, root)
@@ -191,7 +191,7 @@ func TestInitContextBucket(t *testing.T) {
 		assert.NoError(t, err)
 
 		// Verify bucket structure
-		err = repo.GetDB().View(func(tx *bbolt.Tx) error {
+		err = repo.DB.View(func(tx *bbolt.Tx) error {
 			// Check root bucket exists with custom name
 			root := tx.Bucket([]byte(customName))
 			assert.NotNil(t, root)
@@ -231,7 +231,7 @@ func TestInitContextBucket(t *testing.T) {
 		}
 
 		// Verify bucket structure remains consistent
-		err = repo.GetDB().View(func(tx *bbolt.Tx) error {
+		err = repo.DB.View(func(tx *bbolt.Tx) error {
 			// Check root bucket exists
 			root := tx.Bucket([]byte("test_bucket"))
 			assert.NotNil(t, root)
