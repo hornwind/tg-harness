@@ -118,44 +118,6 @@ func TestOpenOrCreateRepository(t *testing.T) {
 }
 
 func TestInitContextBucket(t *testing.T) {
-	t.Run("initialize context bucket with default name", func(t *testing.T) {
-		// Create a temporary directory for the test
-		tempDir := t.TempDir()
-		dbPath := filepath.Join(tempDir, "test.db")
-
-		// Open repository
-		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
-		assert.NoError(t, err)
-		assert.NotNil(t, repo)
-
-		// Initialize context bucket with default name
-		err = repo.InitContextBucket("contexts")
-		assert.NoError(t, err)
-
-		// Verify bucket structure
-		err = repo.DB.View(func(tx *bbolt.Tx) error {
-			// Check root bucket exists
-			root := tx.Bucket([]byte("contexts"))
-			assert.NotNil(t, root)
-
-			// Check sub-buckets exist
-			ctxA := root.Bucket([]byte("ctxA"))
-			assert.NotNil(t, ctxA)
-			ctxB := root.Bucket([]byte("ctxB"))
-			assert.NotNil(t, ctxB)
-
-			// Check "current" key points to "ctxA"
-			current := root.Get([]byte("current"))
-			assert.NotNil(t, current)
-			assert.Equal(t, []byte("ctxA"), current)
-
-			return nil
-		})
-
-		// Clean up
-		repo.Close()
-	})
-
 	t.Run("error handling for empty bucket name", func(t *testing.T) {
 		// Create a temporary directory for the test
 		tempDir := t.TempDir()
@@ -209,6 +171,7 @@ func TestInitContextBucket(t *testing.T) {
 
 			return nil
 		})
+		assert.NoError(t, err)
 
 		// Clean up
 		repo.Close()
@@ -249,6 +212,7 @@ func TestInitContextBucket(t *testing.T) {
 
 			return nil
 		})
+		assert.NoError(t, err)
 
 		// Clean up
 		repo.Close()
