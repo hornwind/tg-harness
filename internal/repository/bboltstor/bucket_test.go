@@ -117,6 +117,47 @@ func TestOpenOrCreateRepository(t *testing.T) {
 	})
 }
 
+func TestCreateBucket(t *testing.T) {
+	t.Run("create bucket", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+
+		// Open repository
+		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Create a bucket
+		bucketName := "test_bucket"
+		err = repo.CreateBucket(bucketName)
+		assert.NoError(t, err)
+
+		// Verify bucket was created
+		err = repo.DB.View(func(tx *bbolt.Tx) error {
+			bucket := tx.Bucket([]byte(bucketName))
+			assert.NotNil(t, bucket)
+			return nil
+		})
+		assert.NoError(t, err)
+
+		// Try to create the same bucket again (should be idempotent)
+		err = repo.CreateBucket(bucketName)
+		assert.NoError(t, err)
+
+		// Verify bucket exists
+		err = repo.DB.View(func(tx *bbolt.Tx) error {
+			bucket := tx.Bucket([]byte(bucketName))
+			assert.NotNil(t, bucket)
+			return nil
+		})
+		assert.NoError(t, err)
+
+		// Clean up
+		repo.Close()
+	})
+}
+
 func TestInitContextBucket(t *testing.T) {
 	t.Run("error handling for empty bucket name", func(t *testing.T) {
 		// Create a temporary directory for the test
