@@ -60,7 +60,7 @@ func (r *Repository) GetCtxBucket(bucketName string) (models.ContextBucket, erro
 
 	return &ContextBucket{
 		CtxBucketName: bucketName,
-		db:            r.DB,
+		DB:            r.DB,
 	}, nil
 }
 

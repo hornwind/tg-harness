@@ -9,7 +9,7 @@ import (
 
 type ContextBucket struct {
 	CtxBucketName string
-	db            *bbolt.DB
+	DB            *bbolt.DB
 }
 
 // check interface
@@ -20,6 +20,9 @@ func GetContextBucket(repo models.Repository, ctxBucketName string) (*ContextBuc
 	if !ok {
 		return nil, fmt.Errorf("invalid repository type")
 	}
+	if ctxBucketName == "" {
+		return nil, fmt.Errorf("context bucket name is empty")
+	}
 	if err := r.InitContextBucket(ctxBucketName); err != nil {
 		return nil, err
 	}
@@ -27,13 +30,13 @@ func GetContextBucket(repo models.Repository, ctxBucketName string) (*ContextBuc
 
 	return &ContextBucket{
 		CtxBucketName: ctxBucketName,
-		db:            r.DB,
+		DB:            r.DB,
 	}, nil
 }
 
 // store message into current context
 func (c *ContextBucket) StoreMessages(messages []models.Message) error {
-	return c.db.Batch(func(tx *bbolt.Tx) error {
+	return c.DB.Batch(func(tx *bbolt.Tx) error {
 		contexts := tx.Bucket([]byte(c.CtxBucketName))
 		if contexts == nil {
 			return fmt.Errorf("bucket %s not found", c.CtxBucketName)
@@ -66,7 +69,7 @@ func (c *ContextBucket) StoreMessages(messages []models.Message) error {
 // get messages
 func (c *ContextBucket) GetMessages(bucketName string) ([]*models.Message, error) {
 	var messages []*models.Message
-	err := c.db.View(func(tx *bbolt.Tx) error {
+	err := c.DB.View(func(tx *bbolt.Tx) error {
 		rootBucket := tx.Bucket([]byte(c.CtxBucketName))
 		if rootBucket == nil {
 			log.Error("Root bucket not found")
@@ -93,7 +96,7 @@ func (c *ContextBucket) GetMessages(bucketName string) ([]*models.Message, error
 // get last message from current context
 func (c *ContextBucket) GetLastMessage() (*models.Message, error) {
 	var lastMsg *models.Message
-	err := c.db.View(func(tx *bbolt.Tx) error {
+	err := c.DB.View(func(tx *bbolt.Tx) error {
 		contexts := tx.Bucket([]byte(c.CtxBucketName))
 		if contexts == nil {
 			log.Error("Root bucket not found")
@@ -125,7 +128,7 @@ func (c *ContextBucket) GetLastMessage() (*models.Message, error) {
 // get current context
 func (c *ContextBucket) GetCurrentContext() ([]*models.Message, error) {
 	var messages []*models.Message
-	err := c.db.View(func(tx *bbolt.Tx) error {
+	err := c.DB.View(func(tx *bbolt.Tx) error {
 		contexts := tx.Bucket([]byte(c.CtxBucketName))
 		if contexts == nil {
 			return fmt.Errorf("bucket %s not found", c.CtxBucketName)
@@ -153,7 +156,7 @@ func (c *ContextBucket) GetCurrentContext() ([]*models.Message, error) {
 
 // Store new context and switch curernt context
 func (c *ContextBucket) StoreAndSwitchContext(ctxMsgs []*models.Message) error {
-	return c.db.Update(func(tx *bbolt.Tx) error {
+	return c.DB.Update(func(tx *bbolt.Tx) error {
 		contexts := tx.Bucket([]byte(c.CtxBucketName))
 		if contexts == nil {
 			return fmt.Errorf("bucket %s not found", c.CtxBucketName)
@@ -198,7 +201,7 @@ func (c *ContextBucket) StoreAndSwitchContext(ctxMsgs []*models.Message) error {
 
 // Shrink context
 func (c *ContextBucket) ShrinkTo(keepLastN int) error {
-	return c.db.Update(func(tx *bbolt.Tx) error {
+	return c.DB.Update(func(tx *bbolt.Tx) error {
 		contexts := tx.Bucket([]byte(c.CtxBucketName))
 		if contexts == nil {
 			return fmt.Errorf("bucket %s not found", c.CtxBucketName)
@@ -257,7 +260,7 @@ func (c *ContextBucket) ShrinkTo(keepLastN int) error {
 
 // set key in bucket
 func (c *ContextBucket) Set(key string, value []byte) error {
-	return c.db.Batch(func(tx *bbolt.Tx) error {
+	return c.DB.Batch(func(tx *bbolt.Tx) error {
 		bucket := tx.Bucket([]byte(c.CtxBucketName))
 		if bucket == nil {
 			return fmt.Errorf("bucket %s not found", c.CtxBucketName)
@@ -269,7 +272,7 @@ func (c *ContextBucket) Set(key string, value []byte) error {
 // get key from bucket
 func (c *ContextBucket) Get(key string) ([]byte, error) {
 	var value []byte
-	err := c.db.View(func(tx *bbolt.Tx) error {
+	err := c.DB.View(func(tx *bbolt.Tx) error {
 		bucket := tx.Bucket([]byte(c.CtxBucketName))
 		if bucket == nil {
 			return fmt.Errorf("bucket %s not found", c.CtxBucketName)
