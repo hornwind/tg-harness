@@ -10,6 +10,88 @@ import (
 	"go.etcd.io/bbolt"
 )
 
+func TestSet(t *testing.T) {
+	t.Run("successful setting of value in bucket", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+		ctxBucketName := "test_contexts"
+
+		// Open repository
+		repo, err := OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Get context bucket
+		ctxBucket, err := GetContextBucket(repo, ctxBucketName)
+		assert.NoError(t, err)
+		assert.NotNil(t, ctxBucket)
+
+		// Set a test value in the bucket
+		testKey := "test_key"
+		testValue := []byte("test_value")
+		err = ctxBucket.Set(testKey, testValue)
+		assert.NoError(t, err)
+
+		// Retrieve the value to verify it was set correctly
+		retrievedValue, err := ctxBucket.Get(testKey)
+		assert.NoError(t, err)
+		assert.Equal(t, testValue, retrievedValue)
+
+		// Clean up
+		repo.Close()
+	})
+
+	t.Run("error handling when bucket does not exist", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+
+		// Open repository
+		repo, err := OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Try to set a value in a non-existent bucket
+		ctxBucket := &ContextBucket{
+			CtxBucketName: "non_existent_bucket",
+			DB:            repo.DB,
+		}
+
+		err = ctxBucket.Set("any_key", []byte("test_value"))
+		assert.Error(t, err)
+		assert.Contains(t, err.Error(), "bucket non_existent_bucket not found")
+
+		// Clean up
+		repo.Close()
+	})
+
+	t.Run("error handling when key is empty", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+		ctxBucketName := "test_contexts"
+
+		// Open repository
+		repo, err := OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Get context bucket
+		ctxBucket, err := GetContextBucket(repo, ctxBucketName)
+		assert.NoError(t, err)
+		assert.NotNil(t, ctxBucket)
+
+		// Try to set a value with an empty key
+		err = ctxBucket.Set("", []byte("test_value"))
+		assert.Error(t, err)
+		assert.Contains(t, err.Error(), "bucket key cannot be empty")
+
+		// Clean up
+		repo.Close()
+	})
+}
+
 func TestGet(t *testing.T) {
 	t.Run("successful retrieval of value from bucket", func(t *testing.T) {
 		// Create a temporary directory for the test

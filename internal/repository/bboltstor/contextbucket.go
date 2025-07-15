@@ -262,6 +262,9 @@ func (c *ContextBucket) ShrinkTo(keepLastN int) error {
 
 // set key in bucket
 func (c *ContextBucket) Set(key string, value []byte) error {
+	if key == "" {
+		return fmt.Errorf("bucket key cannot be empty")
+	}
 	return c.DB.Batch(func(tx *bbolt.Tx) error {
 		bucket := tx.Bucket([]byte(c.CtxBucketName))
 		if bucket == nil {
