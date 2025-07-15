@@ -1,11 +1,10 @@
-package bboltstor_test
+package bboltstor
 
 import (
 	"os"
 	"path/filepath"
 	"testing"
 
-	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/stretchr/testify/assert"
 	"go.etcd.io/bbolt"
 )
@@ -17,7 +16,7 @@ func TestOpenOrCreateRepository(t *testing.T) {
 		dbPath := filepath.Join(tempDir, "test.db")
 
 		// Call the function
-		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
+		repo, err := OpenOrCreateRepository(dbPath, "")
 
 		// Verify the result
 		assert.NoError(t, err)
@@ -39,7 +38,7 @@ func TestOpenOrCreateRepository(t *testing.T) {
 		ctxBucketName := "custom_contexts"
 
 		// Call the function
-		repo, err := bboltstor.OpenOrCreateRepository(dbPath, ctxBucketName)
+		repo, err := OpenOrCreateRepository(dbPath, ctxBucketName)
 
 		// Verify the result
 		assert.NoError(t, err)
@@ -59,7 +58,7 @@ func TestOpenOrCreateRepository(t *testing.T) {
 		invalidPath := "/invalid/path/that/doesnt/exist/test.db"
 
 		// Call the function
-		repo, err := bboltstor.OpenOrCreateRepository(invalidPath, "")
+		repo, err := OpenOrCreateRepository(invalidPath, "")
 
 		// Verify the result
 		assert.Error(t, err)
@@ -76,7 +75,7 @@ func TestOpenOrCreateRepository(t *testing.T) {
 
 		// Try to create a database in the restricted directory
 		dbPath := filepath.Join(tempDir, "test.db")
-		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
+		repo, err := OpenOrCreateRepository(dbPath, "")
 
 		// Verify the result
 		assert.Error(t, err)
@@ -96,7 +95,7 @@ func TestOpenOrCreateRepository(t *testing.T) {
 		ctxBucketName := "test_contexts"
 
 		// Call the function
-		repo, err := bboltstor.OpenOrCreateRepository(dbPath, ctxBucketName)
+		repo, err := OpenOrCreateRepository(dbPath, ctxBucketName)
 
 		// Verify the result
 		assert.NoError(t, err)
@@ -124,7 +123,7 @@ func TestCreateBucket(t *testing.T) {
 		dbPath := filepath.Join(tempDir, "test.db")
 
 		// Open repository
-		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
+		repo, err := OpenOrCreateRepository(dbPath, "")
 		assert.NoError(t, err)
 		assert.NotNil(t, repo)
 
@@ -165,7 +164,7 @@ func TestInitContextBucket(t *testing.T) {
 		dbPath := filepath.Join(tempDir, "test.db")
 
 		// Open repository
-		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
+		repo, err := OpenOrCreateRepository(dbPath, "")
 		assert.NoError(t, err)
 		assert.NotNil(t, repo)
 
@@ -185,7 +184,7 @@ func TestInitContextBucket(t *testing.T) {
 		customName := "custom_contexts"
 
 		// Open repository
-		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
+		repo, err := OpenOrCreateRepository(dbPath, "")
 		assert.NoError(t, err)
 		assert.NotNil(t, repo)
 
@@ -224,7 +223,7 @@ func TestInitContextBucket(t *testing.T) {
 		dbPath := filepath.Join(tempDir, "test.db")
 
 		// Open repository
-		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
+		repo, err := OpenOrCreateRepository(dbPath, "")
 		assert.NoError(t, err)
 		assert.NotNil(t, repo)
 
@@ -265,7 +264,7 @@ func TestInitContextBucket(t *testing.T) {
 		dbPath := filepath.Join(tempDir, "test.db")
 
 		// Open repository
-		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
+		repo, err := OpenOrCreateRepository(dbPath, "")
 		assert.NoError(t, err)
 		assert.NotNil(t, repo)
 
@@ -277,8 +276,8 @@ func TestInitContextBucket(t *testing.T) {
 		assert.Error(t, err)
 
 		// Reopen database for cleanup
-		var newRepo *bboltstor.Repository
-		newRepo, err = bboltstor.OpenOrCreateRepository(dbPath, "")
+		var newRepo *Repository
+		newRepo, err = OpenOrCreateRepository(dbPath, "")
 		assert.NoError(t, err)
 		newRepo.Close()
 	})
@@ -292,7 +291,7 @@ func TestGetCtxBucket(t *testing.T) {
 		ctxBucketName := "test_contexts"
 
 		// Open repository
-		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
+		repo, err := OpenOrCreateRepository(dbPath, "")
 		assert.NoError(t, err)
 		assert.NotNil(t, repo)
 
@@ -306,7 +305,7 @@ func TestGetCtxBucket(t *testing.T) {
 		assert.NotNil(t, ctxBucket)
 
 		// Verify bucket properties
-		assert.Equal(t, ctxBucketName, ctxBucket.(*bboltstor.ContextBucket).CtxBucketName)
+		assert.Equal(t, ctxBucketName, ctxBucket.(*ContextBucket).CtxBucketName)
 
 		// Verify the context bucket can access the database by checking if the root bucket exists
 		err = repo.DB.View(func(tx *bbolt.Tx) error {
@@ -326,7 +325,7 @@ func TestGetCtxBucket(t *testing.T) {
 		dbPath := filepath.Join(tempDir, "test.db")
 
 		// Open repository
-		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
+		repo, err := OpenOrCreateRepository(dbPath, "")
 		assert.NoError(t, err)
 		assert.NotNil(t, repo)
 
@@ -346,7 +345,7 @@ func TestGetCtxBucket(t *testing.T) {
 		dbPath := filepath.Join(tempDir, "test.db")
 
 		// Open repository
-		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
+		repo, err := OpenOrCreateRepository(dbPath, "")
 		assert.NoError(t, err)
 		assert.NotNil(t, repo)
 
@@ -359,8 +358,8 @@ func TestGetCtxBucket(t *testing.T) {
 		assert.Nil(t, ctxBucket)
 
 		// Reopen database for cleanup
-		var newRepo *bboltstor.Repository
-		newRepo, err = bboltstor.OpenOrCreateRepository(dbPath, "")
+		var newRepo *Repository
+		newRepo, err = OpenOrCreateRepository(dbPath, "")
 		assert.NoError(t, err)
 		newRepo.Close()
 	})

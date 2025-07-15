@@ -1,11 +1,10 @@
-package bboltstor_test
+package bboltstor
 
 import (
 	"path/filepath"
 	"testing"
 
 	"github.com/hornwind/tg-harness/internal/models"
-	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/stretchr/testify/assert"
 	"go.etcd.io/bbolt"
 )
@@ -18,12 +17,12 @@ func TestStoreMessages(t *testing.T) {
 		ctxBucketName := "test_contexts"
 
 		// Open repository
-		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
+		repo, err := OpenOrCreateRepository(dbPath, "")
 		assert.NoError(t, err)
 		assert.NotNil(t, repo)
 
 		// Get context bucket
-		ctxBucket, err := bboltstor.GetContextBucket(repo, ctxBucketName)
+		ctxBucket, err := GetContextBucket(repo, ctxBucketName)
 		assert.NoError(t, err)
 		assert.NotNil(t, ctxBucket)
 
@@ -67,12 +66,12 @@ func TestStoreMessages(t *testing.T) {
 		ctxBucketName := "test_contexts"
 
 		// Open repository
-		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
+		repo, err := OpenOrCreateRepository(dbPath, "")
 		assert.NoError(t, err)
 		assert.NotNil(t, repo)
 
 		// Get context bucket
-		ctxBucket, err := bboltstor.GetContextBucket(repo, ctxBucketName)
+		ctxBucket, err := GetContextBucket(repo, ctxBucketName)
 		assert.NoError(t, err)
 		assert.NotNil(t, ctxBucket)
 
@@ -95,7 +94,7 @@ func TestStoreMessages(t *testing.T) {
 		dbPath := filepath.Join(tempDir, "test.db")
 
 		// Open repository
-		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
+		repo, err := OpenOrCreateRepository(dbPath, "")
 		assert.NoError(t, err)
 		assert.NotNil(t, repo)
 
@@ -104,7 +103,7 @@ func TestStoreMessages(t *testing.T) {
 		assert.NoError(t, err)
 
 		// Try to store messages in a non-existent bucket
-		ctxBucket := &bboltstor.ContextBucket{
+		ctxBucket := &ContextBucket{
 			CtxBucketName: "non_existent_bucket",
 			DB:            repo.DB,
 		}
@@ -128,7 +127,7 @@ func TestStoreMessages(t *testing.T) {
 		ctxBucketName := "test_contexts"
 
 		// Open repository
-		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
+		repo, err := OpenOrCreateRepository(dbPath, "")
 		assert.NoError(t, err)
 		assert.NotNil(t, repo)
 
@@ -147,7 +146,7 @@ func TestStoreMessages(t *testing.T) {
 		assert.NoError(t, err)
 
 		// Try to store messages with missing current context
-		ctxBucket := &bboltstor.ContextBucket{
+		ctxBucket := &ContextBucket{
 			CtxBucketName: ctxBucketName,
 			DB:            repo.DB,
 		}
@@ -171,7 +170,7 @@ func TestStoreMessages(t *testing.T) {
 		ctxBucketName := "test_contexts"
 
 		// Open repository
-		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
+		repo, err := OpenOrCreateRepository(dbPath, "")
 		assert.NoError(t, err)
 		assert.NotNil(t, repo)
 
@@ -190,7 +189,7 @@ func TestStoreMessages(t *testing.T) {
 		assert.NoError(t, err)
 
 		// Try to store messages with non-existent current context bucket
-		ctxBucket := &bboltstor.ContextBucket{
+		ctxBucket := &ContextBucket{
 			CtxBucketName: ctxBucketName,
 			DB:            repo.DB,
 		}
@@ -216,12 +215,12 @@ func TestGetContextBucket(t *testing.T) {
 		ctxBucketName := "test_contexts"
 
 		// Open repository
-		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
+		repo, err := OpenOrCreateRepository(dbPath, "")
 		assert.NoError(t, err)
 		assert.NotNil(t, repo)
 
 		// Get context bucket
-		ctxBucket, err := bboltstor.GetContextBucket(repo, ctxBucketName)
+		ctxBucket, err := GetContextBucket(repo, ctxBucketName)
 		assert.NoError(t, err)
 		assert.NotNil(t, ctxBucket)
 
@@ -247,7 +246,7 @@ func TestGetContextBucket(t *testing.T) {
 		dbPath := filepath.Join(tempDir, "test.db")
 
 		// Open repository
-		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
+		repo, err := OpenOrCreateRepository(dbPath, "")
 		assert.NoError(t, err)
 		assert.NotNil(t, repo)
 
@@ -255,13 +254,13 @@ func TestGetContextBucket(t *testing.T) {
 		repo.Close()
 
 		// Try to get context bucket (should fail due to closed DB)
-		ctxBucket, err := bboltstor.GetContextBucket(repo, "test_bucket")
+		ctxBucket, err := GetContextBucket(repo, "test_bucket")
 		assert.Error(t, err)
 		assert.Nil(t, ctxBucket)
 
 		// Reopen database for cleanup
-		var newRepo *bboltstor.Repository
-		newRepo, err = bboltstor.OpenOrCreateRepository(dbPath, "")
+		var newRepo *Repository
+		newRepo, err = OpenOrCreateRepository(dbPath, "")
 		assert.NoError(t, err)
 		newRepo.Close()
 	})
@@ -272,12 +271,12 @@ func TestGetContextBucket(t *testing.T) {
 		dbPath := filepath.Join(tempDir, "test.db")
 
 		// Open repository
-		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
+		repo, err := OpenOrCreateRepository(dbPath, "")
 		assert.NoError(t, err)
 		assert.NotNil(t, repo)
 
 		// Get context bucket with empty name (should use default "contexts")
-		ctxBucket, err := bboltstor.GetContextBucket(repo, "")
+		ctxBucket, err := GetContextBucket(repo, "")
 		assert.NotNil(t, err)
 		assert.Nil(t, ctxBucket)
 		assert.Equal(t, "context bucket name is empty", err.Error())
@@ -293,12 +292,12 @@ func TestGetContextBucket(t *testing.T) {
 		ctxBucketName := "test_bucket"
 
 		// Open repository
-		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
+		repo, err := OpenOrCreateRepository(dbPath, "")
 		assert.NoError(t, err)
 		assert.NotNil(t, repo)
 
 		// Get context bucket (first time)
-		ctxBucket, err := bboltstor.GetContextBucket(repo, ctxBucketName)
+		ctxBucket, err := GetContextBucket(repo, ctxBucketName)
 		assert.NoError(t, err)
 		assert.NotNil(t, ctxBucket)
 
@@ -324,7 +323,7 @@ func TestGetContextBucket(t *testing.T) {
 		assert.NoError(t, err)
 
 		// Get context bucket again (should be idempotent)
-		ctxBucket2, err := bboltstor.GetContextBucket(repo, ctxBucketName)
+		ctxBucket2, err := GetContextBucket(repo, ctxBucketName)
 		assert.NoError(t, err)
 		assert.NotNil(t, ctxBucket2)
 
