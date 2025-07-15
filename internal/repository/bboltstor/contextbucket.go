@@ -72,14 +72,12 @@ func (c *ContextBucket) GetMessages(bucketName string) ([]*models.Message, error
 	err := c.DB.View(func(tx *bbolt.Tx) error {
 		rootBucket := tx.Bucket([]byte(c.CtxBucketName))
 		if rootBucket == nil {
-			log.Error("Root bucket not found")
-			return nil
+			return fmt.Errorf("root bucket not found")
 		}
 		// get subbucket
 		bucket := rootBucket.Bucket([]byte(bucketName))
 		if bucket == nil {
-			log.Error("Bucket not found")
-			return nil
+			return fmt.Errorf("bucket not found")
 		}
 		return bucket.ForEach(func(k, v []byte) error {
 			msg := &models.Message{}
