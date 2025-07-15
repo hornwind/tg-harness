@@ -124,21 +124,23 @@ func (c *ContextBucket) GetLastMessage() (*models.Message, error) {
 	return lastMsg, err
 }
 
-// get current context
+// GetCurrentContext retrieves all messages from the currently active context bucket.
+// It returns a slice of Message pointers and an error if any occurs.
+// The messages are returned in the order they were stored.
 func (c *ContextBucket) GetCurrentContext() ([]*models.Message, error) {
 	var messages []*models.Message
 	err := c.DB.View(func(tx *bbolt.Tx) error {
 		contexts := tx.Bucket([]byte(c.CtxBucketName))
 		if contexts == nil {
-			return fmt.Errorf("bucket %s not found", c.CtxBucketName)
+			return fmt.Errorf("bucket \"%s\" not found", c.CtxBucketName)
 		}
 		currentContext := contexts.Get([]byte("current"))
 		if currentContext == nil {
-			return fmt.Errorf("current context not found")
+			return fmt.Errorf("current context not found in bucket \"%s\"", c.CtxBucketName)
 		}
 		ctxBkt := contexts.Bucket(currentContext)
 		if ctxBkt == nil {
-			return fmt.Errorf("current context bucket not found")
+			return fmt.Errorf("current context bucket not found in bucket \"%s\"", currentContext)
 		}
 
 		return ctxBkt.ForEach(func(k, v []byte) error {
@@ -150,6 +152,7 @@ func (c *ContextBucket) GetCurrentContext() ([]*models.Message, error) {
 			return nil
 		})
 	})
+	log.Debugf("Successfully retrieved %d messages from current context in bucket %s", len(messages), c.CtxBucketName)
 	return messages, err
 }
 
