@@ -16,7 +16,6 @@ var (
 )
 
 type Repository struct {
-	// CtxBucketName string
 	DB *bbolt.DB
 }
 

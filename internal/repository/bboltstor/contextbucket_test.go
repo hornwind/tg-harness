@@ -4,10 +4,209 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/stretchr/testify/assert"
 	"go.etcd.io/bbolt"
 )
+
+func TestStoreMessages(t *testing.T) {
+	t.Run("successful storage of messages in current context", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+		ctxBucketName := "test_contexts"
+
+		// Open repository
+		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Get context bucket
+		ctxBucket, err := bboltstor.GetContextBucket(repo, ctxBucketName)
+		assert.NoError(t, err)
+		assert.NotNil(t, ctxBucket)
+
+		// Create test messages
+		messages := []models.Message{
+			*models.NewMessage("user1", "user", "Hello world!", "", ""),
+			*models.NewMessage("user2", "user", "How are you?", "", ""),
+			*models.NewMessage("bot", "assistant", "I'm fine, thanks!", "", ""),
+		}
+
+		// Store messages
+		err = ctxBucket.StoreMessages(messages)
+		assert.NoError(t, err)
+
+		// Verify messages were stored by retrieving them from current context
+		storedMessages, err := ctxBucket.GetCurrentContext()
+		assert.NoError(t, err)
+		assert.Len(t, storedMessages, 3)
+
+		// Verify each message content
+		assert.Equal(t, messages[0].Username, storedMessages[0].Username)
+		assert.Equal(t, messages[0].Role, storedMessages[0].Role)
+		assert.Equal(t, messages[0].Text, storedMessages[0].Text)
+
+		assert.Equal(t, messages[1].Username, storedMessages[1].Username)
+		assert.Equal(t, messages[1].Role, storedMessages[1].Role)
+		assert.Equal(t, messages[1].Text, storedMessages[1].Text)
+
+		assert.Equal(t, messages[2].Username, storedMessages[2].Username)
+		assert.Equal(t, messages[2].Role, storedMessages[2].Role)
+		assert.Equal(t, messages[2].Text, storedMessages[2].Text)
+
+		// Clean up
+		repo.Close()
+	})
+
+	t.Run("error handling for empty messages slice", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+		ctxBucketName := "test_contexts"
+
+		// Open repository
+		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Get context bucket
+		ctxBucket, err := bboltstor.GetContextBucket(repo, ctxBucketName)
+		assert.NoError(t, err)
+		assert.NotNil(t, ctxBucket)
+
+		// Store empty messages slice (should succeed but store nothing)
+		err = ctxBucket.StoreMessages([]models.Message{})
+		assert.NoError(t, err)
+
+		// Verify no messages were stored
+		storedMessages, err := ctxBucket.GetCurrentContext()
+		assert.NoError(t, err)
+		assert.Len(t, storedMessages, 0)
+
+		// Clean up
+		repo.Close()
+	})
+
+	t.Run("error handling for bucket not found", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+
+		// Open repository
+		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Create a context bucket with a different name than what we'll try to use
+		err = repo.InitContextBucket("different_bucket")
+		assert.NoError(t, err)
+
+		// Try to store messages in a non-existent bucket
+		ctxBucket := &bboltstor.ContextBucket{
+			CtxBucketName: "non_existent_bucket",
+			DB:            repo.DB,
+		}
+
+		messages := []models.Message{
+			*models.NewMessage("user1", "user", "Hello world!", "", ""),
+		}
+
+		err = ctxBucket.StoreMessages(messages)
+		assert.Error(t, err)
+		assert.Equal(t, "bucket non_existent_bucket not found", err.Error())
+
+		// Clean up
+		repo.Close()
+	})
+
+	t.Run("error handling for current context not found", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+		ctxBucketName := "test_contexts"
+
+		// Open repository
+		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Initialize the context bucket
+		err = repo.InitContextBucket(ctxBucketName)
+		assert.NoError(t, err)
+
+		// Manually delete the "current" key to simulate missing current context
+		err = repo.DB.Update(func(tx *bbolt.Tx) error {
+			bucket := tx.Bucket([]byte(ctxBucketName))
+			if bucket != nil {
+				return bucket.Delete([]byte("current"))
+			}
+			return nil
+		})
+		assert.NoError(t, err)
+
+		// Try to store messages with missing current context
+		ctxBucket := &bboltstor.ContextBucket{
+			CtxBucketName: ctxBucketName,
+			DB:            repo.DB,
+		}
+
+		messages := []models.Message{
+			*models.NewMessage("user1", "user", "Hello world!", "", ""),
+		}
+
+		err = ctxBucket.StoreMessages(messages)
+		assert.Error(t, err)
+		assert.Equal(t, "current context not found", err.Error())
+
+		// Clean up
+		repo.Close()
+	})
+
+	t.Run("error handling for current context bucket not found", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+		ctxBucketName := "test_contexts"
+
+		// Open repository
+		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Initialize the context bucket
+		err = repo.InitContextBucket(ctxBucketName)
+		assert.NoError(t, err)
+
+		// Manually change the "current" key to point to a non-existent bucket
+		err = repo.DB.Update(func(tx *bbolt.Tx) error {
+			bucket := tx.Bucket([]byte(ctxBucketName))
+			if bucket != nil {
+				return bucket.Put([]byte("current"), []byte("non_existent"))
+			}
+			return nil
+		})
+		assert.NoError(t, err)
+
+		// Try to store messages with non-existent current context bucket
+		ctxBucket := &bboltstor.ContextBucket{
+			CtxBucketName: ctxBucketName,
+			DB:            repo.DB,
+		}
+
+		messages := []models.Message{
+			*models.NewMessage("user1", "user", "Hello world!", "", ""),
+		}
+
+		err = ctxBucket.StoreMessages(messages)
+		assert.Error(t, err)
+		assert.Equal(t, "current context bucket not found", err.Error())
+
+		// Clean up
+		repo.Close()
+	})
+}
 
 func TestGetContextBucket(t *testing.T) {
 	t.Run("successful creation of context bucket with valid repository and bucket name", func(t *testing.T) {
