@@ -10,6 +10,276 @@ import (
 	"go.etcd.io/bbolt"
 )
 
+func TestShrinkTo(t *testing.T) {
+	t.Run("successful shrinking with different message counts", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+		ctxBucketName := "test_contexts"
+
+		// Open repository
+		repo, err := OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Get context bucket
+		ctxBucket, err := GetContextBucket(repo, ctxBucketName)
+		assert.NoError(t, err)
+		assert.NotNil(t, ctxBucket)
+
+		// Create test messages
+		messages := []models.Message{
+			*models.NewMessage("user1", "user", "Message 1", "", ""),
+			*models.NewMessage("user2", "user", "Message 2", "", ""),
+			*models.NewMessage("bot", "assistant", "Message 3", "", ""),
+			*models.NewMessage("user3", "user", "Message 4", "", ""),
+			*models.NewMessage("bot", "assistant", "Message 5", "", ""),
+		}
+
+		// Store messages in the current context
+		err = ctxBucket.StoreMessages(messages)
+		assert.NoError(t, err)
+
+		// Test shrinking to 3 messages
+		err = ctxBucket.ShrinkTo(3)
+		assert.NoError(t, err)
+
+		// Verify that only the last 3 messages remain
+		currentContextMessages, err := ctxBucket.GetCurrentContext()
+		assert.NoError(t, err)
+		assert.Len(t, currentContextMessages, 3)
+
+		// Verify the correct messages are kept (last 3)
+		assert.Equal(t, "Message 3", currentContextMessages[0].Text)
+		assert.Equal(t, "Message 4", currentContextMessages[1].Text)
+		assert.Equal(t, "Message 5", currentContextMessages[2].Text)
+
+		// Test shrinking to 1 message
+		err = ctxBucket.ShrinkTo(1)
+		assert.NoError(t, err)
+
+		// Verify that only the last message remains
+		currentContextMessages, err = ctxBucket.GetCurrentContext()
+		assert.NoError(t, err)
+		assert.Len(t, currentContextMessages, 1)
+		assert.Equal(t, "Message 5", currentContextMessages[0].Text)
+
+		// Clean up
+		repo.Close()
+	})
+
+	t.Run("error handling when root bucket is not found", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+
+		// Open repository
+		repo, err := OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Try to shrink in a non-existent root bucket
+		ctxBucket := &ContextBucket{
+			CtxBucketName: "non_existent_root_bucket",
+			DB:            repo.DB,
+		}
+
+		err = ctxBucket.ShrinkTo(2)
+		assert.Error(t, err)
+		assert.Contains(t, err.Error(), "bucket non_existent_root_bucket not found")
+
+		// Clean up
+		repo.Close()
+	})
+
+	t.Run("error handling when current context is not found", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+		ctxBucketName := "test_contexts"
+
+		// Open repository
+		repo, err := OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Initialize the context bucket
+		err = repo.InitContextBucket(ctxBucketName)
+		assert.NoError(t, err)
+
+		// Manually delete the "current" key to simulate missing current context
+		err = repo.DB.Update(func(tx *bbolt.Tx) error {
+			bucket := tx.Bucket([]byte(ctxBucketName))
+			if bucket != nil {
+				return bucket.Delete([]byte("current"))
+			}
+			return nil
+		})
+		assert.NoError(t, err)
+
+		// Try to shrink with missing current context
+		ctxBucket := &ContextBucket{
+			CtxBucketName: ctxBucketName,
+			DB:            repo.DB,
+		}
+
+		err = ctxBucket.ShrinkTo(2)
+		assert.Error(t, err)
+		assert.Equal(t, "current context not found", err.Error())
+
+		// Clean up
+		repo.Close()
+	})
+
+	t.Run("error handling when current context bucket is not found", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+		ctxBucketName := "test_contexts"
+
+		// Open repository
+		repo, err := OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Initialize the context bucket
+		err = repo.InitContextBucket(ctxBucketName)
+		assert.NoError(t, err)
+
+		// Manually change the "current" key to point to a non-existent bucket
+		err = repo.DB.Update(func(tx *bbolt.Tx) error {
+			bucket := tx.Bucket([]byte(ctxBucketName))
+			if bucket != nil {
+				return bucket.Put([]byte("current"), []byte("non_existent"))
+			}
+			return nil
+		})
+		assert.NoError(t, err)
+
+		// Try to shrink with non-existent current context bucket
+		ctxBucket := &ContextBucket{
+			CtxBucketName: ctxBucketName,
+			DB:            repo.DB,
+		}
+
+		err = ctxBucket.ShrinkTo(2)
+		assert.Error(t, err)
+		assert.Contains(t, err.Error(), "current context bucket not found")
+
+		// Clean up
+		repo.Close()
+	})
+
+	t.Run("edge case: keeping 0 messages", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+		ctxBucketName := "test_contexts"
+
+		// Open repository
+		repo, err := OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Get context bucket
+		ctxBucket, err := GetContextBucket(repo, ctxBucketName)
+		assert.NoError(t, err)
+		assert.NotNil(t, ctxBucket)
+
+		// Create test messages
+		messages := []models.Message{
+			*models.NewMessage("user1", "user", "Message 1", "", ""),
+			*models.NewMessage("user2", "user", "Message 2", "", ""),
+		}
+
+		// Store messages in the current context
+		err = ctxBucket.StoreMessages(messages)
+		assert.NoError(t, err)
+
+		// Try to shrink to 0 messages (should return error)
+		err = ctxBucket.ShrinkTo(0)
+		assert.Error(t, err)
+		assert.Contains(t, err.Error(), "no messages found, 0 msgs collected from current context")
+
+		// Verify no messages were removed
+		currentContextMessages, err := ctxBucket.GetCurrentContext()
+		assert.NoError(t, err)
+		assert.Len(t, currentContextMessages, 2)
+
+		// Clean up
+		repo.Close()
+	})
+
+	t.Run("edge case: keeping more messages than exist", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+		ctxBucketName := "test_contexts"
+
+		// Open repository
+		repo, err := OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Get context bucket
+		ctxBucket, err := GetContextBucket(repo, ctxBucketName)
+		assert.NoError(t, err)
+		assert.NotNil(t, ctxBucket)
+
+		// Create test messages
+		messages := []models.Message{
+			*models.NewMessage("user1", "user", "Message 1", "", ""),
+			*models.NewMessage("user2", "user", "Message 2", "", ""),
+		}
+
+		// Store messages in the current context
+		err = ctxBucket.StoreMessages(messages)
+		assert.NoError(t, err)
+
+		// Try to shrink to more messages than exist (should keep all)
+		err = ctxBucket.ShrinkTo(5)
+		assert.NoError(t, err)
+
+		// Verify all messages are kept
+		currentContextMessages, err := ctxBucket.GetCurrentContext()
+		assert.NoError(t, err)
+		assert.Len(t, currentContextMessages, 2)
+
+		// Clean up
+		repo.Close()
+	})
+
+	t.Run("successful shrinking with empty context", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+		ctxBucketName := "test_contexts"
+
+		// Open repository
+		repo, err := OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Get context bucket
+		ctxBucket, err := GetContextBucket(repo, ctxBucketName)
+		assert.NoError(t, err)
+		assert.NotNil(t, ctxBucket)
+
+		// Verify current context is empty initially
+		currentContextMessages, err := ctxBucket.GetCurrentContext()
+		assert.NoError(t, err)
+		assert.Len(t, currentContextMessages, 0)
+
+		// Try to shrink empty context (should return error)
+		err = ctxBucket.ShrinkTo(2)
+		assert.Error(t, err)
+		assert.Contains(t, err.Error(), "no messages found, 0 msgs collected from current context")
+
+		// Clean up
+		repo.Close()
+	})
+}
+
 func TestStoreAndSwitchContext(t *testing.T) {
 	t.Run("successful context switching and message storage", func(t *testing.T) {
 		// Create a temporary directory for the test
