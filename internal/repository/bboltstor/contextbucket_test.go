@@ -10,6 +10,88 @@ import (
 	"go.etcd.io/bbolt"
 )
 
+func TestGet(t *testing.T) {
+	t.Run("successful retrieval of value from bucket", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+		ctxBucketName := "test_contexts"
+
+		// Open repository
+		repo, err := OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Get context bucket
+		ctxBucket, err := GetContextBucket(repo, ctxBucketName)
+		assert.NoError(t, err)
+		assert.NotNil(t, ctxBucket)
+
+		// Store a test value in the bucket
+		testKey := "test_key"
+		testValue := []byte("test_value")
+		err = ctxBucket.Set(testKey, testValue)
+		assert.NoError(t, err)
+
+		// Retrieve the value
+		retrievedValue, err := ctxBucket.Get(testKey)
+		assert.NoError(t, err)
+		assert.Equal(t, testValue, retrievedValue)
+
+		// Clean up
+		repo.Close()
+	})
+
+	t.Run("error handling when bucket does not exist", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+
+		// Open repository
+		repo, err := OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Try to get a value from a non-existent bucket
+		ctxBucket := &ContextBucket{
+			CtxBucketName: "non_existent_bucket",
+			DB:            repo.DB,
+		}
+
+		_, err = ctxBucket.Get("any_key")
+		assert.Error(t, err)
+		assert.Contains(t, err.Error(), "bucket non_existent_bucket not found")
+
+		// Clean up
+		repo.Close()
+	})
+
+	t.Run("error handling when key does not exist", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+		ctxBucketName := "test_contexts"
+
+		// Open repository
+		repo, err := OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Get context bucket
+		ctxBucket, err := GetContextBucket(repo, ctxBucketName)
+		assert.NoError(t, err)
+		assert.NotNil(t, ctxBucket)
+
+		// Try to get a non-existent key
+		value, err := ctxBucket.Get("non_existent_key")
+		assert.NoError(t, err)
+		assert.Nil(t, value)
+
+		// Clean up
+		repo.Close()
+	})
+}
+
 func TestShrinkTo(t *testing.T) {
 	t.Run("successful shrinking with different message counts", func(t *testing.T) {
 		// Create a temporary directory for the test
