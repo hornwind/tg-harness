@@ -91,14 +91,16 @@ func (c *ContextBucket) GetMessages(bucketName string) ([]*models.Message, error
 	return messages, err
 }
 
-// get last message from current context
+// GetLastMessage retrieves the last message from the current context bucket.
+// It returns a pointer to the Message and an error if any occurs.
+// If no messages exist in the current context, it returns an error.
 func (c *ContextBucket) GetLastMessage() (*models.Message, error) {
 	var lastMsg *models.Message
 	err := c.DB.View(func(tx *bbolt.Tx) error {
 		contexts := tx.Bucket([]byte(c.CtxBucketName))
 		if contexts == nil {
 			log.Error("Root bucket not found")
-			return nil
+			return fmt.Errorf("bucket \"%s\" not found", c.CtxBucketName)
 		}
 		currentContext := contexts.Get([]byte("current"))
 		if currentContext == nil {
