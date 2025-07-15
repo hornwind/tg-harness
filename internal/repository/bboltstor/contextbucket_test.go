@@ -10,6 +10,277 @@ import (
 	"go.etcd.io/bbolt"
 )
 
+func TestStoreAndSwitchContext(t *testing.T) {
+	t.Run("successful context switching and message storage", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+		ctxBucketName := "test_contexts"
+
+		// Open repository
+		repo, err := OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Get context bucket
+		ctxBucket, err := GetContextBucket(repo, ctxBucketName)
+		assert.NoError(t, err)
+		assert.NotNil(t, ctxBucket)
+
+		// Create test messages
+		messages := []*models.Message{
+			models.NewMessage("user1", "user", "Hello world!", "", ""),
+			models.NewMessage("user2", "user", "How are you?", "", ""),
+			models.NewMessage("bot", "assistant", "I'm fine, thanks!", "", ""),
+		}
+
+		// Store some initial messages in the current context
+		err = ctxBucket.StoreMessages([]models.Message{
+			*models.NewMessage("initial", "user", "Initial message", "", ""),
+		})
+		assert.NoError(t, err)
+
+		// Verify initial context has the message
+		currentContextMessages, err := ctxBucket.GetCurrentContext()
+		assert.NoError(t, err)
+		assert.Len(t, currentContextMessages, 1)
+		assert.Equal(t, "Initial message", currentContextMessages[0].Text)
+
+		// Store and switch context with new messages
+		err = ctxBucket.StoreAndSwitchContext(messages)
+		assert.NoError(t, err)
+
+		// Verify the context switched by checking current context
+		newCurrentContextMessages, err := ctxBucket.GetCurrentContext()
+		assert.NoError(t, err)
+		assert.Len(t, newCurrentContextMessages, 3)
+
+		// Verify the new messages are in the current context
+		for i, msg := range messages {
+			assert.Equal(t, msg.Username, newCurrentContextMessages[i].Username)
+			assert.Equal(t, msg.Role, newCurrentContextMessages[i].Role)
+			assert.Equal(t, msg.Text, newCurrentContextMessages[i].Text)
+		}
+
+		// Verify the old context still exists and has the initial message
+		var oldContextName string
+		err = repo.DB.View(func(tx *bbolt.Tx) error {
+			contexts := tx.Bucket([]byte(ctxBucketName))
+			if contexts == nil {
+				return fmt.Errorf("bucket %s not found", ctxBucketName)
+			}
+			currentContext := contexts.Get([]byte("current"))
+			if currentContext == nil {
+				return fmt.Errorf("current context not found")
+			}
+			if string(currentContext) == "ctxA" {
+				oldContextName = "ctxB"
+			} else {
+				oldContextName = "ctxA"
+			}
+			return nil
+		})
+		assert.NoError(t, err)
+
+		oldContextMessages, err := ctxBucket.GetMessages(oldContextName)
+		assert.NoError(t, err)
+		assert.Len(t, oldContextMessages, 1)
+		assert.Equal(t, "Initial message", oldContextMessages[0].Text)
+
+		// Clean up
+		repo.Close()
+	})
+
+	t.Run("error handling when root bucket is not found", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+
+		// Open repository
+		repo, err := OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Create a context bucket with a different name
+		err = repo.InitContextBucket("different_bucket")
+		assert.NoError(t, err)
+
+		// Try to store and switch context in a non-existent root bucket
+		ctxBucket := &ContextBucket{
+			CtxBucketName: "non_existent_root_bucket",
+			DB:            repo.DB,
+		}
+
+		messages := []*models.Message{
+			models.NewMessage("user1", "user", "Test message", "", ""),
+		}
+
+		err = ctxBucket.StoreAndSwitchContext(messages)
+		assert.Error(t, err)
+		assert.Contains(t, err.Error(), "bucket non_existent_root_bucket not found")
+
+		// Clean up
+		repo.Close()
+	})
+
+	t.Run("error handling when current context is not found", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+		ctxBucketName := "test_contexts"
+
+		// Open repository
+		repo, err := OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Initialize the context bucket
+		err = repo.InitContextBucket(ctxBucketName)
+		assert.NoError(t, err)
+
+		// Manually delete the "current" key to simulate missing current context
+		err = repo.DB.Update(func(tx *bbolt.Tx) error {
+			bucket := tx.Bucket([]byte(ctxBucketName))
+			if bucket != nil {
+				return bucket.Delete([]byte("current"))
+			}
+			return nil
+		})
+		assert.NoError(t, err)
+
+		// Try to store and switch context with missing current context
+		ctxBucket := &ContextBucket{
+			CtxBucketName: ctxBucketName,
+			DB:            repo.DB,
+		}
+
+		messages := []*models.Message{
+			models.NewMessage("user1", "user", "Test message", "", ""),
+		}
+
+		err = ctxBucket.StoreAndSwitchContext(messages)
+		assert.Error(t, err)
+		assert.Equal(t, "current context not found", err.Error())
+
+		// Clean up
+		repo.Close()
+	})
+
+	t.Run("error handling when next context cannot be created", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+		ctxBucketName := "test_contexts"
+
+		// Open repository
+		repo, err := OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Initialize the context bucket
+		err = repo.InitContextBucket(ctxBucketName)
+		assert.NoError(t, err)
+
+		// Manually delete both ctxA and ctxB buckets to force error when trying to delete non-existent bucket
+		err = repo.DB.Update(func(tx *bbolt.Tx) error {
+			bucket := tx.Bucket([]byte(ctxBucketName))
+			if bucket != nil {
+				if ctxA := bucket.Bucket([]byte("ctxA")); ctxA != nil {
+					if err := bucket.DeleteBucket([]byte("ctxA")); err != nil {
+						return err
+					}
+				}
+				if ctxB := bucket.Bucket([]byte("ctxB")); ctxB != nil {
+					if err := bucket.DeleteBucket([]byte("ctxB")); err != nil {
+						return err
+					}
+				}
+				// Set current to ctxA which no longer exists
+				return bucket.Put([]byte("current"), []byte("ctxA"))
+			}
+			return nil
+		})
+		assert.NoError(t, err)
+
+		// Try to store and switch context - this should fail when trying to delete the non-existent next context
+		ctxBucket := &ContextBucket{
+			CtxBucketName: ctxBucketName,
+			DB:            repo.DB,
+		}
+
+		messages := []*models.Message{
+			models.NewMessage("user1", "user", "Test message", "", ""),
+		}
+
+		err = ctxBucket.StoreAndSwitchContext(messages)
+		assert.Error(t, err)
+		assert.Contains(t, err.Error(), "bucket not found")
+
+		// Clean up
+		repo.Close()
+	})
+
+	t.Run("successful context switching with empty message slice", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+		ctxBucketName := "test_contexts"
+
+		// Open repository
+		repo, err := OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Get context bucket
+		ctxBucket, err := GetContextBucket(repo, ctxBucketName)
+		assert.NoError(t, err)
+		assert.NotNil(t, ctxBucket)
+
+		// Store some initial messages in the current context
+		err = ctxBucket.StoreMessages([]models.Message{
+			*models.NewMessage("initial", "user", "Initial message", "", ""),
+		})
+		assert.NoError(t, err)
+
+		// Store and switch context with empty message slice
+		err = ctxBucket.StoreAndSwitchContext([]*models.Message{})
+		assert.NoError(t, err)
+
+		// Verify the context switched by checking current context is empty
+		currentContextMessages, err := ctxBucket.GetCurrentContext()
+		assert.NoError(t, err)
+		assert.Len(t, currentContextMessages, 0)
+
+		// Verify the old context still exists and has the initial message
+		var oldContextName string
+		err = repo.DB.View(func(tx *bbolt.Tx) error {
+			contexts := tx.Bucket([]byte(ctxBucketName))
+			if contexts == nil {
+				return fmt.Errorf("bucket %s not found", ctxBucketName)
+			}
+			currentContext := contexts.Get([]byte("current"))
+			if currentContext == nil {
+				return fmt.Errorf("current context not found")
+			}
+			if string(currentContext) == "ctxA" {
+				oldContextName = "ctxB"
+			} else {
+				oldContextName = "ctxA"
+			}
+			return nil
+		})
+		assert.NoError(t, err)
+
+		oldContextMessages, err := ctxBucket.GetMessages(oldContextName)
+		assert.NoError(t, err)
+		assert.Len(t, oldContextMessages, 1)
+		assert.Equal(t, "Initial message", oldContextMessages[0].Text)
+
+		// Clean up
+		repo.Close()
+	})
+}
+
 func TestGetCurrentContext(t *testing.T) {
 	t.Run("successful retrieval of messages from current context", func(t *testing.T) {
 		// Create a temporary directory for the test

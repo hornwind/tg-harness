@@ -156,7 +156,7 @@ func (c *ContextBucket) GetCurrentContext() ([]*models.Message, error) {
 	return messages, err
 }
 
-// Store new context and switch curernt context
+// Store new context and switch current context
 func (c *ContextBucket) StoreAndSwitchContext(ctxMsgs []*models.Message) error {
 	return c.DB.Update(func(tx *bbolt.Tx) error {
 		contexts := tx.Bucket([]byte(c.CtxBucketName))
