@@ -1,6 +1,7 @@
 package ai
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"strconv"
@@ -57,7 +58,7 @@ Keep in mind these instructions:
 8. Responses should be 1-3 sentences long, integrating humor and character personality traits.
 9. Don't mention Talfiris or Талфирис in every message.
 
-Now generate your reply in Russian from the perspective of your character.
+Now, read next message and generate your reply in Russian from the perspective of your character.
 `
 
 	replyPrompt = `Your related message:`
@@ -384,7 +385,7 @@ func (c *Character) ImmediateAnswer(ctx context.Context, carriage models.Carriag
 	// logger.Debugln("Instructions before:", msg.Instructions)
 	// msg.Instructions = replyPrompt + "\n" + msg.Instructions
 	// logger.Debugln("Instructions after:", msg.Instructions)
-	msg.Instructions = msg.Instructions + "\n" + replyPrompt
+	msg.Instructions = msg.Instructions + "\n" + replyAnswerPrompt
 	lastMsg := &openai.ChatCompletionMessage{
 		Role:    msg.Role,
 		Name:    msg.Username,
@@ -681,6 +682,14 @@ func (c *Character) LLMPoolConnector(ctx context.Context, msgIn, msgOut, immedia
 				if err != nil {
 					errch <- err
 				}
+				silence, err := ctxBkt.Get("silent")
+				if err != nil {
+					errch <- err
+				}
+				if silence != nil && bytes.Equal(silence, []byte("true")) {
+					logger.Debugf("Silence on bucket %d", carriage.ChatID)
+					continue
+				}
 				if msg.Text != "" {
 					ctxBkt.Set("chatType", []byte(carriage.MsgType))
 					if err := ctxBkt.StoreMessages([]models.Message{msg}); err != nil {
@@ -725,6 +734,16 @@ func (c *Character) RepoChecker(ctx context.Context, pool *pond.WorkerPool, msgO
 		ctxBkt, err := c.db.GetCtxBucket(bkt)
 		if err != nil {
 			return err
+		}
+		silence, err := ctxBkt.Get("silent")
+		// s := string(silence)
+		// logger.Debugln(reflect.TypeOf(silence), s)
+		if err != nil {
+			return err
+		}
+		if silence != nil && bytes.Equal(silence, []byte("true")) {
+			logger.Debugf("Silence on bucket %d", bkt)
+			continue
 		}
 		lastMsg, err := ctxBkt.GetLastMessage()
 		if err != nil {

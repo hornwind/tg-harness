@@ -131,21 +131,21 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 	// 	PresencePenalty:  1,
 	// 	// N:                10,
 	// }
-	// modelCfg := ai.ModelConfig{
-	// 	Model:            "gemma@q6_k",
-	// 	Temperature:      0.7,
-	// 	TopP:             0.95,
-	// 	FrequencyPenalty: 1.25,
-	// 	PresencePenalty:  1,
-	// 	// N:                10,
-	// }
 	modelCfg := ai.ModelConfig{
-		Model:            "gemma@q4_k_xl", // "gemma@f16",
-		Temperature:      0.7,
+		Model:            "unsloth/gemma/gemma-3-27b-it-qat-q6_k.gguf",
+		Temperature:      0.8,
 		TopP:             0.95,
 		FrequencyPenalty: 1.25,
 		PresencePenalty:  1,
+		// N:                10,
 	}
+	// modelCfg := ai.ModelConfig{
+	// 	Model:            "gemma@q4_k_xl", // "gemma@f16",
+	// 	Temperature:      0.8,
+	// 	TopP:             0.95,
+	// 	FrequencyPenalty: 1.25,
+	// 	PresencePenalty:  1,
+	// }
 
 	o.lmConnection.Character, err = ai.NewCharacter(aiclient, charOpt, modelCfg)
 	if err != nil {
