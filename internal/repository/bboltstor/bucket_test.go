@@ -9,6 +9,144 @@ import (
 	"go.etcd.io/bbolt"
 )
 
+func TestDeleteMessage(t *testing.T) {
+	t.Run("successful deletion of a message", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+
+		// Open repository
+		repo, err := OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Create a bucket
+		bucketName := "test_bucket"
+		err = repo.CreateBucket(bucketName)
+		assert.NoError(t, err)
+
+		// Store a test message
+		messageID := 1
+		testValue := []byte("test_message")
+		err = repo.DB.Update(func(tx *bbolt.Tx) error {
+			bucket := tx.Bucket([]byte(bucketName))
+			return bucket.Put([]byte(itob(messageID)), testValue)
+		})
+		assert.NoError(t, err)
+
+		// Verify message was stored
+		var storedValue []byte
+		err = repo.DB.View(func(tx *bbolt.Tx) error {
+			bucket := tx.Bucket([]byte(bucketName))
+			storedValue = bucket.Get([]byte(itob(messageID)))
+			return nil
+		})
+		assert.NoError(t, err)
+		assert.Equal(t, testValue, storedValue)
+
+		// Delete the message
+		err = repo.DeleteMessage(bucketName, messageID)
+		assert.NoError(t, err)
+
+		// Verify message was deleted
+		err = repo.DB.View(func(tx *bbolt.Tx) error {
+			bucket := tx.Bucket([]byte(bucketName))
+			value := bucket.Get([]byte(itob(messageID)))
+			assert.Nil(t, value)
+			return nil
+		})
+		assert.NoError(t, err)
+
+		// Clean up
+		repo.Close()
+	})
+
+	t.Run("attempting to delete from non-existent bucket", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+
+		// Open repository
+		repo, err := OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Try to delete from a non-existent bucket (should return error)
+		err = repo.DeleteMessage("non_existent_bucket", 1)
+		assert.Error(t, err)
+		assert.Equal(t, "bucket \"non_existent_bucket\" not found", err.Error())
+
+		// Clean up
+		repo.Close()
+	})
+
+	t.Run("attempting to delete with empty bucket name", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+
+		// Open repository
+		repo, err := OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Try to delete with empty bucket name (should return error)
+		err = repo.DeleteMessage("", 1)
+		assert.Error(t, err)
+		assert.Equal(t, "bucket name is empty", err.Error())
+
+		// Clean up
+		repo.Close()
+	})
+
+	t.Run("attempting to delete non-existent message", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+
+		// Open repository
+		repo, err := OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Create a bucket
+		bucketName := "test_bucket"
+		err = repo.CreateBucket(bucketName)
+		assert.NoError(t, err)
+
+		// Try to delete a non-existent message (should succeed and return nil)
+		err = repo.DeleteMessage(bucketName, 999)
+		assert.NoError(t, err)
+
+		// Clean up
+		repo.Close()
+	})
+
+	t.Run("error handling when database is closed", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+
+		// Open repository
+		repo, err := OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Close the database
+		repo.Close()
+
+		// Try to delete a message (should return error)
+		err = repo.DeleteMessage("test_bucket", 1)
+		assert.Error(t, err)
+
+		// Clean up by reopening and closing
+		var newRepo *Repository
+		newRepo, err = OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		newRepo.Close()
+	})
+}
+
 func TestOpenOrCreateRepository(t *testing.T) {
 	t.Run("successful repository creation with default context bucket name", func(t *testing.T) {
 		// Create a temporary directory for the test

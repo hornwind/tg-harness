@@ -112,6 +112,9 @@ func (r *Repository) InitContextBucket(ctxBucketName string) error {
 
 // delete bucket
 func (r *Repository) DeleteBucket(bucketName string) error {
+	if bucketName == "" {
+		return fmt.Errorf("bucket name is empty")
+	}
 	return r.DB.Update(func(tx *bbolt.Tx) error {
 		return tx.DeleteBucket([]byte(bucketName))
 	})
@@ -119,10 +122,13 @@ func (r *Repository) DeleteBucket(bucketName string) error {
 
 // delete message
 func (r *Repository) DeleteMessage(bucketName string, id int) error {
+	if bucketName == "" {
+		return fmt.Errorf("bucket name is empty")
+	}
 	return r.DB.Update(func(tx *bbolt.Tx) error {
 		bucket := tx.Bucket([]byte(bucketName))
 		if bucket == nil {
-			return nil
+			return fmt.Errorf("bucket \"%s\" not found", bucketName)
 		}
 		return bucket.Delete([]byte(itob(id)))
 	})
