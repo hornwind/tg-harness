@@ -1,6 +1,7 @@
 package bboltstor
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -8,6 +9,116 @@ import (
 	"github.com/stretchr/testify/assert"
 	"go.etcd.io/bbolt"
 )
+
+func TestGetBuckets(t *testing.T) {
+	t.Run("successful retrieval of existing buckets", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+
+		// Open repository
+		repo, err := OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Create some test buckets
+		bucketNames := []string{"bucket1", "bucket2", "test_bucket"}
+		for _, name := range bucketNames {
+			err = repo.CreateBucket(name)
+			assert.NoError(t, err)
+		}
+
+		// Get all buckets
+		buckets, err := repo.GetBuckets()
+		assert.NoError(t, err)
+		assert.Len(t, buckets, 3) // Should have 3 buckets
+
+		// Verify all buckets are returned
+		for _, name := range bucketNames {
+			assert.Contains(t, buckets, name)
+		}
+
+		// Clean up
+		repo.Close()
+	})
+
+	t.Run("empty bucket list when no buckets exist", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+
+		// Open repository
+		repo, err := OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Get buckets when none exist
+		buckets, err := repo.GetBuckets()
+		assert.NoError(t, err)
+		assert.Empty(t, buckets)
+
+		// Clean up
+		repo.Close()
+	})
+
+	t.Run("error handling when database is closed", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+
+		// Open repository
+		repo, err := OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Close the database
+		repo.Close()
+
+		// Try to get buckets (should return error)
+		_, err = repo.GetBuckets()
+		assert.Error(t, err)
+
+		// Clean up by reopening and closing
+		var newRepo *Repository
+		newRepo, err = OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		newRepo.Close()
+	})
+
+	t.Run("large number of buckets", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+
+		// Open repository
+		repo, err := OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Create 100 test buckets
+		const numBuckets = 100
+		bucketNames := make([]string, numBuckets)
+		for i := 0; i < numBuckets; i++ {
+			name := fmt.Sprintf("bucket%d", i)
+			bucketNames[i] = name
+			err = repo.CreateBucket(name)
+			assert.NoError(t, err)
+		}
+
+		// Get all buckets
+		buckets, err := repo.GetBuckets()
+		assert.NoError(t, err)
+		assert.Len(t, buckets, numBuckets)
+
+		// Verify all buckets are returned
+		for _, name := range bucketNames {
+			assert.Contains(t, buckets, name)
+		}
+
+		// Clean up
+		repo.Close()
+	})
+}
 
 func TestDeleteMessage(t *testing.T) {
 	t.Run("successful deletion of a message", func(t *testing.T) {
