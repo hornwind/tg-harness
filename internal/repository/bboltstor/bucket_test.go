@@ -10,6 +10,145 @@ import (
 	"go.etcd.io/bbolt"
 )
 
+func TestGetTgBuckets(t *testing.T) {
+	t.Run("successful retrieval of TG buckets", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+
+		// Open repository
+		repo, err := OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Create some test buckets
+		bucketNames := []string{"bucket1", "bucket2", "test_bucket"}
+		for _, name := range bucketNames {
+			err = repo.CreateBucket(name)
+			assert.NoError(t, err)
+		}
+
+		// Set chatType for some buckets to valid TG chat types
+		err = repo.DB.Update(func(tx *bbolt.Tx) error {
+			bucket1 := tx.Bucket([]byte("bucket1"))
+			if bucket1 == nil {
+				return fmt.Errorf("bucket1 not found")
+			}
+			if err := bucket1.Put([]byte("chatType"), []byte("group")); err != nil {
+				return err
+			}
+
+			bucket2 := tx.Bucket([]byte("bucket2"))
+			if bucket2 == nil {
+				return fmt.Errorf("bucket2 not found")
+			}
+			if err := bucket2.Put([]byte("chatType"), []byte("private")); err != nil {
+				return err
+			}
+
+			return nil
+		})
+		assert.NoError(t, err)
+
+		// Get TG buckets
+		tgBuckets, err := repo.GetTgBuckets()
+		assert.NoError(t, err)
+		assert.Len(t, tgBuckets, 2) // Should have 2 TG buckets (bucket1 and bucket2)
+
+		// Verify correct buckets are returned
+		assert.Contains(t, tgBuckets, "bucket1")
+		assert.Contains(t, tgBuckets, "bucket2")
+		assert.NotContains(t, tgBuckets, "test_bucket")
+
+		// Clean up
+		repo.Close()
+	})
+
+	t.Run("no TG buckets when none exist", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+
+		// Open repository
+		repo, err := OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Create some test buckets without chatType
+		bucketNames := []string{"bucket1", "bucket2"}
+		for _, name := range bucketNames {
+			err = repo.CreateBucket(name)
+			assert.NoError(t, err)
+		}
+
+		// Get TG buckets (should be empty)
+		tgBuckets, err := repo.GetTgBuckets()
+		assert.NoError(t, err)
+		assert.Empty(t, tgBuckets)
+
+		// Clean up
+		repo.Close()
+	})
+
+	t.Run("TG buckets with invalid chat types are not returned", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+
+		// Open repository
+		repo, err := OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Create a test bucket with invalid chat type
+		bucketName := "test_bucket"
+		err = repo.CreateBucket(bucketName)
+		assert.NoError(t, err)
+
+		// Set chatType to an invalid value
+		err = repo.DB.Update(func(tx *bbolt.Tx) error {
+			bucket := tx.Bucket([]byte(bucketName))
+			if bucket == nil {
+				return fmt.Errorf("bucket not found")
+			}
+			return bucket.Put([]byte("chatType"), []byte("invalid_type"))
+		})
+		assert.NoError(t, err)
+
+		// Get TG buckets (should be empty since chatType is invalid)
+		tgBuckets, err := repo.GetTgBuckets()
+		assert.NoError(t, err)
+		assert.Empty(t, tgBuckets)
+
+		// Clean up
+		repo.Close()
+	})
+
+	t.Run("error handling when database is closed", func(t *testing.T) {
+		// Create a temporary directory for the test
+		tempDir := t.TempDir()
+		dbPath := filepath.Join(tempDir, "test.db")
+
+		// Open repository
+		repo, err := OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		assert.NotNil(t, repo)
+
+		// Close the database
+		repo.Close()
+
+		// Try to get TG buckets (should return error)
+		_, err = repo.GetTgBuckets()
+		assert.Error(t, err)
+
+		// Clean up by reopening and closing
+		var newRepo *Repository
+		newRepo, err = OpenOrCreateRepository(dbPath, "")
+		assert.NoError(t, err)
+		newRepo.Close()
+	})
+}
+
 func TestGetBuckets(t *testing.T) {
 	t.Run("successful retrieval of existing buckets", func(t *testing.T) {
 		// Create a temporary directory for the test
