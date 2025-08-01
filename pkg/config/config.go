@@ -3,7 +3,6 @@ package config
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -11,26 +10,37 @@ import (
 
 // Config holds all configuration for the application
 type Config struct {
+	// Logging configuration
+	Logging struct {
+		Level string
+	}
+
 	// Telegram configuration
 	Telegram struct {
 		Token string
-		Debug bool
+	}
+
+	// Database configuration
+	Database struct {
+		Path string
 	}
 
 	// OpenAI configuration
 	OpenAI struct {
-		APIKey      string
-		Model       string
-		MaxTokens   int
-		Temperature float64
-		Timeout     time.Duration
+		APIKey                   string
+		MainSystemPromptFilePath string
+		GreetPrompt              string
+		CooldownAnswerPrompt     string
+		ReplyAnswerPrompt        string
 	}
 
-	// Logging configuration
-	Logging struct {
-		Level      string
-		Format     string
-		OutputPath string
+	// Example dialogue configuration
+	ExampleDialogue []struct {
+		Username     string
+		Role         string
+		Text         string
+		Instructions string
+		RelatedMsg   string
 	}
 }
 
@@ -39,29 +49,31 @@ var (
 	defaultConfig = Config{
 		Telegram: struct {
 			Token string
-			Debug bool
 		}{
-			Debug: false,
+			Token: "",
+		},
+		Database: struct {
+			Path string
+		}{
+			Path: "",
 		},
 		OpenAI: struct {
-			APIKey      string
-			Model       string
-			MaxTokens   int
-			Temperature float64
-			Timeout     time.Duration
+			APIKey                   string
+			MainSystemPromptFilePath string
+			GreetPrompt              string
+			CooldownAnswerPrompt     string
+			ReplyAnswerPrompt        string
 		}{
-			Model:       "gpt-3.5-turbo",
-			MaxTokens:   2000,
-			Temperature: 0.7,
-			Timeout:     60 * time.Second,
+			APIKey:                   "",
+			MainSystemPromptFilePath: "",
+			GreetPrompt:              "",
+			CooldownAnswerPrompt:     "",
+			ReplyAnswerPrompt:        "",
 		},
 		Logging: struct {
-			Level      string
-			Format     string
-			OutputPath string
+			Level string
 		}{
-			Level:  "info",
-			Format: "json",
+			Level: "debug",
 		},
 	}
 )
@@ -100,36 +112,39 @@ func InitConfig(cmd *cobra.Command) (*Config, error) {
 // setDefaults sets default values in Viper
 func setDefaults(v *viper.Viper) {
 	// Telegram defaults
-	v.SetDefault("telegram.debug", defaultConfig.Telegram.Debug)
+	v.SetDefault("tgToken", defaultConfig.Telegram.Token)
+
+	// Database defaults
+	v.SetDefault("dbPath", defaultConfig.Database.Path)
 
 	// OpenAI defaults
-	v.SetDefault("openai.model", defaultConfig.OpenAI.Model)
-	v.SetDefault("openai.max_tokens", defaultConfig.OpenAI.MaxTokens)
-	v.SetDefault("openai.temperature", defaultConfig.OpenAI.Temperature)
-	v.SetDefault("openai.timeout", defaultConfig.OpenAI.Timeout)
+	v.SetDefault("openaiApiKey", defaultConfig.OpenAI.APIKey)
+	v.SetDefault("mainSystemPromptFilePath", defaultConfig.OpenAI.MainSystemPromptFilePath)
+	v.SetDefault("greetPrompt", defaultConfig.OpenAI.GreetPrompt)
+	v.SetDefault("cooldownAnswerPrompt", defaultConfig.OpenAI.CooldownAnswerPrompt)
+	v.SetDefault("replyAnswerPrompt", defaultConfig.OpenAI.ReplyAnswerPrompt)
 
 	// Logging defaults
-	v.SetDefault("logging.level", defaultConfig.Logging.Level)
-	v.SetDefault("logging.format", defaultConfig.Logging.Format)
+	v.SetDefault("logLEvel", defaultConfig.Logging.Level)
 }
 
 // bindFlags binds command line flags to Viper
 func bindFlags(cmd *cobra.Command, v *viper.Viper) {
 	// Telegram flags
-	cmd.Flags().String("telegram-token", "", "Telegram bot token")
-	cmd.Flags().Bool("telegram-debug", false, "Enable Telegram debug mode")
+	cmd.Flags().String("tgToken", "", "Telegram bot token")
+
+	// Database flags
+	cmd.Flags().String("dbPath", "", "Database path")
 
 	// OpenAI flags
-	cmd.Flags().String("openai-api-key", "", "OpenAI API key")
-	cmd.Flags().String("openai-model", defaultConfig.OpenAI.Model, "OpenAI model to use")
-	cmd.Flags().Int("openai-max-tokens", defaultConfig.OpenAI.MaxTokens, "Maximum tokens per request")
-	cmd.Flags().Float64("openai-temperature", defaultConfig.OpenAI.Temperature, "Temperature setting (0-2)")
-	cmd.Flags().Duration("openai-timeout", defaultConfig.OpenAI.Timeout, "Request timeout")
+	cmd.Flags().String("openaiApiKey", "", "OpenAI API key")
+	cmd.Flags().String("mainSystemPromptFilePath", "", "Main system prompt file path")
+	cmd.Flags().String("greetPrompt", "", "Greeting prompt")
+	cmd.Flags().String("cooldownAnswerPrompt", "", "Cooldown answer prompt")
+	cmd.Flags().String("replyAnswerPrompt", "", "Reply answer prompt")
 
 	// Logging flags
-	cmd.Flags().String("log-level", defaultConfig.Logging.Level, "Logging level")
-	cmd.Flags().String("log-format", defaultConfig.Logging.Format, "Log format")
-	cmd.Flags().String("log-output", "", "Log output path")
+	cmd.Flags().String("logLEvel", defaultConfig.Logging.Level, "Logging level")
 
 	// Bind flags to Viper
 	v.BindPFlags(cmd.Flags())
@@ -156,20 +171,20 @@ func readConfigFile(v *viper.Viper) error {
 // loadFromViper loads configuration values from Viper
 func loadFromViper(v *viper.Viper, cfg *Config) error {
 	// Telegram configuration
-	cfg.Telegram.Token = v.GetString("telegram-token")
-	cfg.Telegram.Debug = v.GetBool("telegram-debug")
+	cfg.Telegram.Token = v.GetString("tgToken")
+
+	// Database configuration
+	cfg.Database.Path = v.GetString("dbPath")
 
 	// OpenAI configuration
-	cfg.OpenAI.APIKey = v.GetString("openai-api-key")
-	cfg.OpenAI.Model = v.GetString("openai-model")
-	cfg.OpenAI.MaxTokens = v.GetInt("openai-max-tokens")
-	cfg.OpenAI.Temperature = v.GetFloat64("openai-temperature")
-	cfg.OpenAI.Timeout = v.GetDuration("openai-timeout")
+	cfg.OpenAI.APIKey = v.GetString("openaiApiKey")
+	cfg.OpenAI.MainSystemPromptFilePath = v.GetString("mainSystemPromptFilePath")
+	cfg.OpenAI.GreetPrompt = v.GetString("greetPrompt")
+	cfg.OpenAI.CooldownAnswerPrompt = v.GetString("cooldownAnswerPrompt")
+	cfg.OpenAI.ReplyAnswerPrompt = v.GetString("replyAnswerPrompt")
 
 	// Logging configuration
-	cfg.Logging.Level = v.GetString("log-level")
-	cfg.Logging.Format = v.GetString("log-format")
-	cfg.Logging.OutputPath = v.GetString("log-output")
+	cfg.Logging.Level = v.GetString("logLEvel")
 
 	return nil
 }
@@ -178,14 +193,6 @@ func loadFromViper(v *viper.Viper, cfg *Config) error {
 func (c *Config) validate() error {
 	if c.Telegram.Token == "" {
 		return fmt.Errorf("telegram bot token is required")
-	}
-
-	if c.OpenAI.MaxTokens <= 0 {
-		return fmt.Errorf("openai max tokens must be greater than 0")
-	}
-
-	if c.OpenAI.Temperature < 0 || c.OpenAI.Temperature > 2 {
-		return fmt.Errorf("openai temperature must be between 0 and 2")
 	}
 
 	return nil
@@ -198,19 +205,24 @@ func (c *Config) String() string {
 	sb.WriteString("Configuration:\n")
 	sb.WriteString("Telegram:\n")
 	sb.WriteString(fmt.Sprintf("  Token: %s\n", maskString(c.Telegram.Token)))
-	sb.WriteString(fmt.Sprintf("  Debug: %v\n", c.Telegram.Debug))
+
+	sb.WriteString("Database:\n")
+	sb.WriteString(fmt.Sprintf("  Path: %s\n", c.Database.Path))
 
 	sb.WriteString("OpenAI:\n")
 	sb.WriteString(fmt.Sprintf("  API Key: %s\n", maskString(c.OpenAI.APIKey)))
-	sb.WriteString(fmt.Sprintf("  Model: %s\n", c.OpenAI.Model))
-	sb.WriteString(fmt.Sprintf("  Max Tokens: %d\n", c.OpenAI.MaxTokens))
-	sb.WriteString(fmt.Sprintf("  Temperature: %.2f\n", c.OpenAI.Temperature))
-	sb.WriteString(fmt.Sprintf("  Timeout: %s\n", c.OpenAI.Timeout))
+	sb.WriteString(fmt.Sprintf("  Main System Prompt File Path: %s\n", c.OpenAI.MainSystemPromptFilePath))
+	sb.WriteString(fmt.Sprintf("  Greet Prompt: %s\n", c.OpenAI.GreetPrompt))
+	sb.WriteString(fmt.Sprintf("  Cooldown Answer Prompt: %s\n", c.OpenAI.CooldownAnswerPrompt))
+	sb.WriteString(fmt.Sprintf("  Reply Answer Prompt: %s\n", c.OpenAI.ReplyAnswerPrompt))
 
 	sb.WriteString("Logging:\n")
 	sb.WriteString(fmt.Sprintf("  Level: %s\n", c.Logging.Level))
-	sb.WriteString(fmt.Sprintf("  Format: %s\n", c.Logging.Format))
-	sb.WriteString(fmt.Sprintf("  Output Path: %s\n", c.Logging.OutputPath))
+
+	sb.WriteString("Example Dialogue:\n")
+	for i, dialogue := range c.ExampleDialogue {
+		sb.WriteString(fmt.Sprintf("  [%d] Username: %s, Role: %s, Text: %s\n", i, dialogue.Username, dialogue.Role, dialogue.Text))
+	}
 
 	return sb.String()
 }
