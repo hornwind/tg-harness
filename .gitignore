@@ -37,3 +37,4 @@ go.work.sum
 /config.yaml
 env.sh
 
+.kilocode
