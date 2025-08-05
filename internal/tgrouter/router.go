@@ -25,6 +25,9 @@ var (
 Тебя добавили в группу. Стоит поприветствовать всех от лица своего перcонажа и представиться.
 Если поприветствуют в ответ, не стоит представляться дважды, просто поддерживай разговор от лица персонажа.
 `
+	// TODO:
+	allowUserList = []int64{818959511}
+	allowChatList = []int64{-4954912271, -1001693023046}
 )
 
 const (
@@ -209,21 +212,6 @@ func (o *routerOptions) botKeeper(ctx context.Context) error {
 
 	o.Bot.Handle(tele.OnReply, o.aiReplyHandler)
 
-	// TODO TRIGGER
-	// teleCtx := o.Bot.NewContext(tele.Update{
-	// 	Message: &tele.Message{
-	// 		Chat: &tele.Chat{
-	// 			ID:   -4954912271,
-	// 			Type: tele.ChatGroup,
-	// 		},
-	// 		Sender: &tele.User{
-	// 			Username: o.Bot.Me.Username,
-	// 		},
-	// 		// Text: "instructions for new message",
-	// 	},
-	// })
-	// o.Bot.Trigger(tele.OnText, teleCtx)
-
 	logger.Debug("Adding message receiver goroutine")
 	go func() {
 		for {
@@ -270,24 +258,6 @@ func (o *routerOptions) botKeeper(ctx context.Context) error {
 		}
 	}()
 
-	// chBotAlive <- struct{}{}
-	// for {
-	// 	select {
-	// 	case <-ctx.Done():
-	// 		logger.Debug("Stopping bot")
-	// 		close(chBotAlive)
-	// 		o.Bot.Stop()
-	// 		return nil
-	// 	case <-chBotAlive:
-	// 		go func() {
-	// 			defer func() {
-	// 				logger.Warn("Recovering bot")
-	// 				chBotAlive <- struct{}{}
-	// 			}()
-	// 			o.Bot.Start()
-	// 		}()
-	// 	}
-	// }
 	logger.Debug("Starting bot")
 	o.Bot.Start()
 
