@@ -25,10 +25,56 @@ var (
 Тебя добавили в группу. Стоит поприветствовать всех от лица своего перcонажа и представиться.
 Если поприветствуют в ответ, не стоит представляться дважды, просто поддерживай разговор от лица персонажа.
 `
-	// TODO:
-	allowUserList = []int64{818959511}
-	allowChatList = []int64{-4954912271, -1001693023046}
+	allowUserMap = map[int64]struct{}{
+		818959511: {},
+	}
+	allowChatMap = map[int64]struct{}{
+		-4954912271:    {},
+		-1001693023046: {},
+	}
 )
+
+// ChatWhitelist is a middleware that restricts access to specific chats
+// For group chats, it checks if chat ID is in allowChatList
+// For private chats, it checks if user ID is in allowUserList
+func ChatWhitelist() tele.MiddlewareFunc {
+	return func(next tele.HandlerFunc) tele.HandlerFunc {
+		return func(c tele.Context) error {
+			chat := c.Chat()
+			sender := c.Sender()
+
+			// Check if chat is nil
+			if chat == nil {
+				return fmt.Errorf("chat is nil")
+			}
+
+			// Check if sender is nil
+			if sender == nil {
+				return fmt.Errorf("sender is nil")
+			}
+
+			// For private chats, check if user is in allowUserList
+			if chat.Type == tele.ChatPrivate {
+				userID := sender.ID
+				if _, ok := allowUserMap[userID]; ok {
+					return next(c) // User is allowed, proceed
+				}
+
+				// User not in allow list, skip processing
+				return nil
+			}
+
+			// For group chats, check if chat is in allowChatList
+			chatID := chat.ID
+			if _, ok := allowChatMap[chatID]; ok {
+				return next(c) // Chat is allowed, proceed
+			}
+
+			// Chat not in allow list, skip processing
+			return nil
+		}
+	}
+}
 
 const (
 	defaultMessageLimit = 100 // Default maximum number of messages to store
@@ -195,22 +241,13 @@ func (o *routerOptions) botKeeper(ctx context.Context) error {
 	})
 
 	logger.Debug("Adding handler for text messages")
-	o.Bot.Handle(tele.OnText, o.aiStoreHandler)
+	o.Bot.Handle(tele.OnText, o.aiStoreHandler, ChatWhitelist())
 
-	// Handle /getlast
-	// o.Bot.Handle("/getlast", func(c tele.Context) error {
-	// 	lastMessages := o.GetLastMessages(3)
-	// 	for _, msg := range lastMessages {
-	// 		c.Send(msg.Text)
-	// 	}
-	// 	return nil
-	// })
-
-	// TODO add specific answer
 	logger.Debug("Adding handler for added to group")
-	o.Bot.Handle(tele.OnAddedToGroup, o.aiNewGroupHandler)
+	o.Bot.Handle(tele.OnAddedToGroup, o.aiNewGroupHandler, ChatWhitelist())
 
-	o.Bot.Handle(tele.OnReply, o.aiReplyHandler)
+	logger.Debug("Adding handler for reply messages")
+	o.Bot.Handle(tele.OnReply, o.aiReplyHandler, ChatWhitelist())
 
 	logger.Debug("Adding message receiver goroutine")
 	go func() {
