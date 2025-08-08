@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -42,6 +43,7 @@ type Config struct {
 	Models []ModelConfig `yaml:"models"`
 
 	// OpenAI configuration
+	OpenAIApiKey             string `yaml:"openAIApiKey"`
 	MainSystemPromptFilePath string `yaml:"mainSystemPromptFilePath"`
 	GreetPrompt              string `yaml:"greetPrompt"`
 	CooldownAnswerPrompt     string `yaml:"cooldownAnswerPrompt"`
@@ -57,6 +59,7 @@ var (
 		TgToken:                  "",
 		DbPath:                   "",
 		Models:                   []ModelConfig{},
+		OpenAIApiKey:             "",
 		MainSystemPromptFilePath: "",
 		GreetPrompt:              "",
 		CooldownAnswerPrompt:     "",
@@ -64,7 +67,44 @@ var (
 		LogLevel:                 "debug",
 		ExampleDialogue:          []Message{},
 	}
+
+	// Global config instance with thread-safe access
+	globalConfig *Config
+	configMutex  sync.RWMutex
 )
+
+// GetConfig returns the global configuration instance
+// This function is thread-safe and can be called from anywhere in the program
+func GetConfig() *Config {
+	configMutex.RLock()
+	defer configMutex.RUnlock()
+	return globalConfig
+}
+
+// SetConfig sets the global configuration instance
+// This function is thread-safe and should only be called during initialization
+func SetConfig(cfg *Config) {
+	configMutex.Lock()
+	defer configMutex.Unlock()
+	globalConfig = cfg
+}
+
+// IsInitialized returns true if the global configuration has been initialized
+func IsInitialized() bool {
+	configMutex.RLock()
+	defer configMutex.RUnlock()
+	return globalConfig != nil
+}
+
+// MustGetConfig returns the global configuration instance or panics if not initialized
+// Use this when you're certain the config has been initialized
+func MustGetConfig() *Config {
+	cfg := GetConfig()
+	if cfg == nil {
+		panic("Configuration not initialized. Call config.InitConfig() first.")
+	}
+	return cfg
+}
 
 // InitConfig initializes the configuration using Viper
 func InitConfig(cmd *cobra.Command) (*Config, error) {
@@ -76,9 +116,23 @@ func InitConfig(cmd *cobra.Command) (*Config, error) {
 	// Bind flags
 	bindFlags(cmd, v)
 
-	// Read config file if specified
-	if err := readConfigFile(v); err != nil {
-		return nil, fmt.Errorf("failed to read config file: %w", err)
+	// Check if a specific config file was provided via flag
+	if configFile := cmd.Flag("config"); configFile != nil && configFile.Value.String() != "" {
+		v.SetConfigFile(configFile.Value.String())
+	} else {
+		// Read config file if specified
+		if err := readConfigFile(v); err != nil {
+			return nil, fmt.Errorf("failed to read config file: %w", err)
+		}
+	}
+
+	// Read the config file
+	if err := v.ReadInConfig(); err != nil {
+		if _, ok := err.(viper.ConfigFileNotFoundError); !ok {
+			return nil, fmt.Errorf("failed to read config file: %w", err)
+		}
+		// Config file not found is not an error, just log it
+		// The application will use defaults and environment variables
 	}
 
 	// Create config instance
@@ -89,9 +143,12 @@ func InitConfig(cmd *cobra.Command) (*Config, error) {
 		return nil, fmt.Errorf("failed to load config from viper: %w", err)
 	}
 
+	// Set as global config (even if validation fails)
+	SetConfig(cfg)
+
 	// Validate configuration
 	if err := cfg.validate(); err != nil {
-		return nil, fmt.Errorf("invalid configuration: %w", err)
+		return cfg, fmt.Errorf("invalid configuration: %w", err)
 	}
 
 	return cfg, nil
@@ -109,6 +166,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("models", defaultConfig.Models)
 
 	// OpenAI defaults
+	v.SetDefault("openAIApiKey", defaultConfig.OpenAIApiKey)
 	v.SetDefault("mainSystemPromptFilePath", defaultConfig.MainSystemPromptFilePath)
 	v.SetDefault("greetPrompt", defaultConfig.GreetPrompt)
 	v.SetDefault("cooldownAnswerPrompt", defaultConfig.CooldownAnswerPrompt)
@@ -123,27 +181,44 @@ func setDefaults(v *viper.Viper) {
 
 // bindFlags binds command line flags to Viper
 func bindFlags(cmd *cobra.Command, v *viper.Viper) {
+	// Set environment variable prefix
+	v.SetEnvPrefix("TG_BOT")
+
+	// Environment variables can't have dashes in them, so bind them to their equivalent
+	// keys with underscores, e.g. --favorite-color to TG_BOT_FAVORITE_COLOR
+	v.SetEnvKeyReplacer(strings.NewReplacer("-", "_"))
+
+	// Enable automatic environment variable binding
+	v.AutomaticEnv()
+
 	// Telegram flags
-	cmd.Flags().String("tgToken", "", "Telegram bot token")
+	cmd.Flags().String("token", "", "Telegram bot token")
+	v.BindPFlag("tgToken", cmd.Flags().Lookup("token"))
 
 	// Database flags
-	cmd.Flags().String("dbPath", "", "Database path")
+	cmd.Flags().String("db-path", "", "Database path")
+	v.BindPFlag("dbPath", cmd.Flags().Lookup("db-path"))
 
 	// OpenAI flags
-	cmd.Flags().String("mainSystemPromptFilePath", "", "Main system prompt file path")
-	cmd.Flags().String("greetPrompt", "", "Greeting prompt")
-	cmd.Flags().String("cooldownAnswerPrompt", "", "Cooldown answer prompt")
-	cmd.Flags().String("replyAnswerPrompt", "", "Reply answer prompt")
+	cmd.Flags().String("openai-api-key", "", "OpenAI API key")
+	v.BindPFlag("openAIApiKey", cmd.Flags().Lookup("openai-api-key"))
+	cmd.Flags().String("main-system-prompt-file-path", "", "Main system prompt file path")
+	v.BindPFlag("mainSystemPromptFilePath", cmd.Flags().Lookup("main-system-prompt-file-path"))
+	cmd.Flags().String("greet-prompt", "", "Greeting prompt")
+	v.BindPFlag("greetPrompt", cmd.Flags().Lookup("greet-prompt"))
+	cmd.Flags().String("cooldown-answer-prompt", "", "Cooldown answer prompt")
+	v.BindPFlag("cooldownAnswerPrompt", cmd.Flags().Lookup("cooldown-answer-prompt"))
+	cmd.Flags().String("reply-answer-prompt", "", "Reply answer prompt")
+	v.BindPFlag("replyAnswerPrompt", cmd.Flags().Lookup("reply-answer-prompt"))
 
 	// Logging flags
-	cmd.Flags().String("logLEvel", defaultConfig.LogLevel, "Logging level")
-
-	// Bind flags to Viper
-	v.BindPFlags(cmd.Flags())
+	cmd.Flags().String("log-level", defaultConfig.LogLevel, "Logging level")
+	v.BindPFlag("logLEvel", cmd.Flags().Lookup("log-level"))
 }
 
 // readConfigFile reads configuration from file if specified
 func readConfigFile(v *viper.Viper) error {
+	// Set default config file name and type
 	v.SetConfigName("config")
 	v.SetConfigType("yaml")
 	v.AddConfigPath(".")
@@ -155,6 +230,8 @@ func readConfigFile(v *viper.Viper) error {
 		if _, ok := err.(viper.ConfigFileNotFoundError); !ok {
 			return err
 		}
+		// Config file not found is not an error, just log it
+		// The application will use defaults and environment variables
 	}
 
 	return nil
@@ -174,6 +251,7 @@ func loadFromViper(v *viper.Viper, cfg *Config) error {
 	}
 
 	// OpenAI configuration
+	cfg.OpenAIApiKey = v.GetString("openAIApiKey")
 	cfg.MainSystemPromptFilePath = v.GetString("mainSystemPromptFilePath")
 	cfg.GreetPrompt = v.GetString("greetPrompt")
 	cfg.CooldownAnswerPrompt = v.GetString("cooldownAnswerPrompt")
@@ -216,6 +294,7 @@ func (c *Config) String() string {
 	}
 
 	sb.WriteString("OpenAI:\n")
+	sb.WriteString(fmt.Sprintf("  API Key: %s\n", maskString(c.OpenAIApiKey)))
 	sb.WriteString(fmt.Sprintf("  Main System Prompt File Path: %s\n", c.MainSystemPromptFilePath))
 	sb.WriteString(fmt.Sprintf("  Greet Prompt: %s\n", c.GreetPrompt))
 	sb.WriteString(fmt.Sprintf("  Cooldown Answer Prompt: %s\n", c.CooldownAnswerPrompt))
