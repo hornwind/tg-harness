@@ -55,7 +55,6 @@ func TestInitConfig(t *testing.T) {
 		v := viper.New()
 		v.Set("tgToken", "test-token")
 		v.Set("dbPath", "/tmp/test.db")
-		v.Set("openaiApiKey", "test-api-key")
 		v.Set("mainSystemPromptFilePath", "/tmp/prompt.txt")
 		v.Set("greetPrompt", "Hello there!")
 		v.Set("cooldownAnswerPrompt", "Cooldown message")
@@ -74,14 +73,13 @@ func TestInitConfig(t *testing.T) {
 		assert.NoError(t, err)
 
 		// Assert values from viper
-		assert.Equal(t, "test-token", cfg.Telegram.Token)
-		assert.Equal(t, "/tmp/test.db", cfg.Database.Path)
-		assert.Equal(t, "test-api-key", cfg.OpenAI.APIKey)
-		assert.Equal(t, "/tmp/prompt.txt", cfg.OpenAI.MainSystemPromptFilePath)
-		assert.Equal(t, "Hello there!", cfg.OpenAI.GreetPrompt)
-		assert.Equal(t, "Cooldown message", cfg.OpenAI.CooldownAnswerPrompt)
-		assert.Equal(t, "Reply message", cfg.OpenAI.ReplyAnswerPrompt)
-		assert.Equal(t, "info", cfg.Logging.Level)
+		assert.Equal(t, "test-token", cfg.TgToken)
+		assert.Equal(t, "/tmp/test.db", cfg.DbPath)
+		assert.Equal(t, "/tmp/prompt.txt", cfg.MainSystemPromptFilePath)
+		assert.Equal(t, "Hello there!", cfg.GreetPrompt)
+		assert.Equal(t, "Cooldown message", cfg.CooldownAnswerPrompt)
+		assert.Equal(t, "Reply message", cfg.ReplyAnswerPrompt)
+		assert.Equal(t, "info", cfg.LogLevel)
 	})
 }
 
@@ -93,7 +91,6 @@ func TestSetDefaults(t *testing.T) {
 		// Check default values
 		assert.Equal(t, "", v.GetString("tgToken"))
 		assert.Equal(t, "", v.GetString("dbPath"))
-		assert.Equal(t, "", v.GetString("openaiApiKey"))
 		assert.Equal(t, "", v.GetString("mainSystemPromptFilePath"))
 		assert.Equal(t, "", v.GetString("greetPrompt"))
 		assert.Equal(t, "", v.GetString("cooldownAnswerPrompt"))
@@ -132,10 +129,8 @@ func TestReadConfigFile(t *testing.T) {
 		tempDir := t.TempDir()
 		configFile := filepath.Join(tempDir, "config.yaml")
 		configContent := `
-telegram:
-  token: "test-token"
-database:
-  path: invalid yaml: [unclosed bracket
+tgToken: "test-token"
+dbPath: invalid yaml: [unclosed bracket
 `
 		err := os.WriteFile(configFile, []byte(configContent), 0644)
 		require.NoError(t, err)
@@ -159,7 +154,6 @@ func TestLoadFromViper(t *testing.T) {
 		v := viper.New()
 		v.Set("tgToken", "test-token")
 		v.Set("dbPath", "/tmp/test.db")
-		v.Set("openaiApiKey", "test-api-key")
 		v.Set("mainSystemPromptFilePath", "/tmp/prompt.txt")
 		v.Set("greetPrompt", "Hello there!")
 		v.Set("cooldownAnswerPrompt", "Cooldown message")
@@ -173,25 +167,106 @@ func TestLoadFromViper(t *testing.T) {
 		assert.NoError(t, err)
 
 		// Assert all values loaded correctly
-		assert.Equal(t, "test-token", cfg.Telegram.Token)
-		assert.Equal(t, "/tmp/test.db", cfg.Database.Path)
-		assert.Equal(t, "test-api-key", cfg.OpenAI.APIKey)
-		assert.Equal(t, "/tmp/prompt.txt", cfg.OpenAI.MainSystemPromptFilePath)
-		assert.Equal(t, "Hello there!", cfg.OpenAI.GreetPrompt)
-		assert.Equal(t, "Cooldown message", cfg.OpenAI.CooldownAnswerPrompt)
-		assert.Equal(t, "Reply message", cfg.OpenAI.ReplyAnswerPrompt)
-		assert.Equal(t, "info", cfg.Logging.Level)
+		assert.Equal(t, "test-token", cfg.TgToken)
+		assert.Equal(t, "/tmp/test.db", cfg.DbPath)
+		assert.Equal(t, "/tmp/prompt.txt", cfg.MainSystemPromptFilePath)
+		assert.Equal(t, "Hello there!", cfg.GreetPrompt)
+		assert.Equal(t, "Cooldown message", cfg.CooldownAnswerPrompt)
+		assert.Equal(t, "Reply message", cfg.ReplyAnswerPrompt)
+		assert.Equal(t, "info", cfg.LogLevel)
+	})
+
+	t.Run("loads models configuration correctly", func(t *testing.T) {
+		v := viper.New()
+		modelsData := []map[string]interface{}{
+			{
+				"name":             "gpt-4",
+				"key":              "sk-test-key-1",
+				"model":            "gpt-4",
+				"maxTokens":        1000,
+				"temperature":      0.7,
+				"topP":             0.9,
+				"frequencyPenalty": 0.0,
+				"presencePenalty":  0.0,
+			},
+			{
+				"name":             "gpt-3.5",
+				"key":              "sk-test-key-2",
+				"model":            "gpt-3.5-turbo",
+				"maxTokens":        500,
+				"temperature":      0.5,
+				"topP":             0.8,
+				"frequencyPenalty": 0.1,
+				"presencePenalty":  0.1,
+			},
+		}
+		v.Set("models", modelsData)
+
+		cfg := &Config{}
+		err := loadFromViper(v, cfg)
+
+		// Assert no error
+		assert.NoError(t, err)
+
+		// Assert models loaded correctly
+		assert.Len(t, cfg.Models, 2)
+		assert.Equal(t, "gpt-4", cfg.Models[0].Name)
+		assert.Equal(t, "sk-test-key-1", cfg.Models[0].Key)
+		assert.Equal(t, "gpt-4", cfg.Models[0].Model)
+		assert.Equal(t, 1000, cfg.Models[0].MaxTokens)
+		assert.Equal(t, 0.7, cfg.Models[0].Temperature)
+		assert.Equal(t, 0.9, cfg.Models[0].TopP)
+		assert.Equal(t, 0.0, cfg.Models[0].FrequencyPenalty)
+		assert.Equal(t, 0.0, cfg.Models[0].PresencePenalty)
+
+		assert.Equal(t, "gpt-3.5", cfg.Models[1].Name)
+		assert.Equal(t, "sk-test-key-2", cfg.Models[1].Key)
+		assert.Equal(t, "gpt-3.5-turbo", cfg.Models[1].Model)
+		assert.Equal(t, 500, cfg.Models[1].MaxTokens)
+		assert.Equal(t, 0.5, cfg.Models[1].Temperature)
+		assert.Equal(t, 0.8, cfg.Models[1].TopP)
+		assert.Equal(t, 0.1, cfg.Models[1].FrequencyPenalty)
+		assert.Equal(t, 0.1, cfg.Models[1].PresencePenalty)
+	})
+
+	t.Run("loads example dialogue configuration correctly", func(t *testing.T) {
+		v := viper.New()
+		dialogueData := []map[string]interface{}{
+			{
+				"username": "user1",
+				"role":     "user",
+				"text":     "Hello",
+			},
+			{
+				"username": "assistant1",
+				"role":     "assistant",
+				"text":     "Hi there!",
+			},
+		}
+		v.Set("exampleDialogue", dialogueData)
+
+		cfg := &Config{}
+		err := loadFromViper(v, cfg)
+
+		// Assert no error
+		assert.NoError(t, err)
+
+		// Assert example dialogue loaded correctly
+		assert.Len(t, cfg.ExampleDialogue, 2)
+		assert.Equal(t, "user1", cfg.ExampleDialogue[0].Username)
+		assert.Equal(t, "user", cfg.ExampleDialogue[0].Role)
+		assert.Equal(t, "Hello", cfg.ExampleDialogue[0].Text)
+
+		assert.Equal(t, "assistant1", cfg.ExampleDialogue[1].Username)
+		assert.Equal(t, "assistant", cfg.ExampleDialogue[1].Role)
+		assert.Equal(t, "Hi there!", cfg.ExampleDialogue[1].Text)
 	})
 }
 
 func TestValidate(t *testing.T) {
 	t.Run("returns no error for valid configuration", func(t *testing.T) {
 		cfg := &Config{
-			Telegram: struct {
-				Token string
-			}{
-				Token: "valid-token",
-			},
+			TgToken: "valid-token",
 		}
 
 		err := cfg.validate()
@@ -200,11 +275,7 @@ func TestValidate(t *testing.T) {
 
 	t.Run("returns error for missing telegram token", func(t *testing.T) {
 		cfg := &Config{
-			Telegram: struct {
-				Token string
-			}{
-				Token: "",
-			},
+			TgToken: "",
 		}
 
 		err := cfg.validate()
@@ -216,47 +287,30 @@ func TestValidate(t *testing.T) {
 func TestString(t *testing.T) {
 	t.Run("returns formatted string representation", func(t *testing.T) {
 		cfg := &Config{
-			Telegram: struct {
-				Token string
-			}{
-				Token: "test-token",
-			},
-			Database: struct {
-				Path string
-			}{
-				Path: "/tmp/test.db",
-			},
-			OpenAI: struct {
-				APIKey                   string
-				MainSystemPromptFilePath string
-				GreetPrompt              string
-				CooldownAnswerPrompt     string
-				ReplyAnswerPrompt        string
-			}{
-				APIKey:                   "secret-key",
-				MainSystemPromptFilePath: "/tmp/prompt.txt",
-				GreetPrompt:              "Hello!",
-				CooldownAnswerPrompt:     "Cooldown",
-				ReplyAnswerPrompt:        "Reply",
-			},
-			Logging: struct {
-				Level string
-			}{
-				Level: "debug",
-			},
-			ExampleDialogue: []struct {
-				Username     string
-				Role         string
-				Text         string
-				Instructions string
-				RelatedMsg   string
-			}{
+			TgToken:                  "test-token",
+			DbPath:                   "/tmp/test.db",
+			MainSystemPromptFilePath: "/tmp/prompt.txt",
+			GreetPrompt:              "Hello!",
+			CooldownAnswerPrompt:     "Cooldown",
+			ReplyAnswerPrompt:        "Reply",
+			LogLevel:                 "debug",
+			Models: []ModelConfig{
 				{
-					Username:     "user1",
-					Role:         "user",
-					Text:         "Hello",
-					Instructions: "greet",
-					RelatedMsg:   "msg1",
+					Name:             "gpt-4",
+					Key:              "secret-key",
+					Model:            "gpt-4",
+					MaxTokens:        1000,
+					Temperature:      0.7,
+					TopP:             0.9,
+					FrequencyPenalty: 0.0,
+					PresencePenalty:  0.0,
+				},
+			},
+			ExampleDialogue: []Message{
+				{
+					Username: "user1",
+					Role:     "user",
+					Text:     "Hello",
 				},
 			},
 		}
@@ -267,8 +321,9 @@ func TestString(t *testing.T) {
 		assert.Contains(t, result, "Token: test****oken")
 		assert.Contains(t, result, "Database:")
 		assert.Contains(t, result, "Path: /tmp/test.db")
+		assert.Contains(t, result, "Models:")
+		assert.Contains(t, result, "[0] Name: gpt-4, Model: gpt-4, MaxTokens: 1000")
 		assert.Contains(t, result, "OpenAI:")
-		assert.Contains(t, result, "API Key: secr****-key")
 		assert.Contains(t, result, "Main System Prompt File Path: /tmp/prompt.txt")
 		assert.Contains(t, result, "Greet Prompt: Hello!")
 		assert.Contains(t, result, "Cooldown Answer Prompt: Cooldown")
@@ -288,8 +343,8 @@ func TestString(t *testing.T) {
 		assert.Contains(t, result, "Token: ****")
 		assert.Contains(t, result, "Database:")
 		assert.Contains(t, result, "Path: ")
+		assert.Contains(t, result, "Models:")
 		assert.Contains(t, result, "OpenAI:")
-		assert.Contains(t, result, "API Key: ****")
 		assert.Contains(t, result, "Logging:")
 		assert.Contains(t, result, "Level: ")
 		assert.Contains(t, result, "Example Dialogue:")
@@ -345,32 +400,22 @@ func TestConfigStruct(t *testing.T) {
 		assert.NotNil(t, cfg)
 		// Just verify that we can access the fields without panic
 		_ = cfg.ExampleDialogue
-		// The struct fields are anonymous structs, so we can't easily test them directly
-		// but we know they exist from the struct definition
+		_ = cfg.Models
+		// The struct fields are properly defined
 	})
 
 	t.Run("ExampleDialogue slice can be populated", func(t *testing.T) {
 		cfg := &Config{
-			ExampleDialogue: []struct {
-				Username     string
-				Role         string
-				Text         string
-				Instructions string
-				RelatedMsg   string
-			}{
+			ExampleDialogue: []Message{
 				{
-					Username:     "user1",
-					Role:         "user",
-					Text:         "Hello",
-					Instructions: "greet",
-					RelatedMsg:   "msg1",
+					Username: "user1",
+					Role:     "user",
+					Text:     "Hello",
 				},
 				{
-					Username:     "user2",
-					Role:         "assistant",
-					Text:         "Hi there!",
-					Instructions: "respond",
-					RelatedMsg:   "msg2",
+					Username: "assistant1",
+					Role:     "assistant",
+					Text:     "Hi there!",
 				},
 			},
 		}
@@ -379,13 +424,55 @@ func TestConfigStruct(t *testing.T) {
 		assert.Equal(t, "user1", cfg.ExampleDialogue[0].Username)
 		assert.Equal(t, "user", cfg.ExampleDialogue[0].Role)
 		assert.Equal(t, "Hello", cfg.ExampleDialogue[0].Text)
-		assert.Equal(t, "greet", cfg.ExampleDialogue[0].Instructions)
-		assert.Equal(t, "msg1", cfg.ExampleDialogue[0].RelatedMsg)
-		assert.Equal(t, "user2", cfg.ExampleDialogue[1].Username)
+		assert.Equal(t, "assistant1", cfg.ExampleDialogue[1].Username)
 		assert.Equal(t, "assistant", cfg.ExampleDialogue[1].Role)
 		assert.Equal(t, "Hi there!", cfg.ExampleDialogue[1].Text)
-		assert.Equal(t, "respond", cfg.ExampleDialogue[1].Instructions)
-		assert.Equal(t, "msg2", cfg.ExampleDialogue[1].RelatedMsg)
+	})
+
+	t.Run("Models slice can be populated", func(t *testing.T) {
+		cfg := &Config{
+			Models: []ModelConfig{
+				{
+					Name:             "gpt-4",
+					Key:              "sk-test-key-1",
+					Model:            "gpt-4",
+					MaxTokens:        1000,
+					Temperature:      0.7,
+					TopP:             0.9,
+					FrequencyPenalty: 0.0,
+					PresencePenalty:  0.0,
+				},
+				{
+					Name:             "gpt-3.5",
+					Key:              "sk-test-key-2",
+					Model:            "gpt-3.5-turbo",
+					MaxTokens:        500,
+					Temperature:      0.5,
+					TopP:             0.8,
+					FrequencyPenalty: 0.1,
+					PresencePenalty:  0.1,
+				},
+			},
+		}
+
+		assert.Len(t, cfg.Models, 2)
+		assert.Equal(t, "gpt-4", cfg.Models[0].Name)
+		assert.Equal(t, "sk-test-key-1", cfg.Models[0].Key)
+		assert.Equal(t, "gpt-4", cfg.Models[0].Model)
+		assert.Equal(t, 1000, cfg.Models[0].MaxTokens)
+		assert.Equal(t, 0.7, cfg.Models[0].Temperature)
+		assert.Equal(t, 0.9, cfg.Models[0].TopP)
+		assert.Equal(t, 0.0, cfg.Models[0].FrequencyPenalty)
+		assert.Equal(t, 0.0, cfg.Models[0].PresencePenalty)
+
+		assert.Equal(t, "gpt-3.5", cfg.Models[1].Name)
+		assert.Equal(t, "sk-test-key-2", cfg.Models[1].Key)
+		assert.Equal(t, "gpt-3.5-turbo", cfg.Models[1].Model)
+		assert.Equal(t, 500, cfg.Models[1].MaxTokens)
+		assert.Equal(t, 0.5, cfg.Models[1].Temperature)
+		assert.Equal(t, 0.8, cfg.Models[1].TopP)
+		assert.Equal(t, 0.1, cfg.Models[1].FrequencyPenalty)
+		assert.Equal(t, 0.1, cfg.Models[1].PresencePenalty)
 	})
 }
 
@@ -395,7 +482,6 @@ func TestConfigWithVariousScenarios(t *testing.T) {
 		v := viper.New()
 		v.Set("tgToken", "valid-token")
 		v.Set("dbPath", "/tmp/db")
-		v.Set("openaiApiKey", "valid-api-key")
 		v.Set("mainSystemPromptFilePath", "/tmp/prompt.txt")
 		v.Set("greetPrompt", "Hello")
 		v.Set("cooldownAnswerPrompt", "Cooldown")
