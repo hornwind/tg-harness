@@ -343,12 +343,7 @@ func (c *Character) groupGreet(ctx context.Context, carriage models.Carriage, ms
 	}
 	logger.Debug("Context tokens:", resp.Usage.TotalTokens)
 
-	strResp := resp.Choices[0].Message.Content
-
-	strResp = utils.CleanupThinking(strResp)
-	strResp = utils.CleanupTag(strResp, "<username>", "</username>")
-	strResp = utils.CleanupTag(strResp, "<instructions>", "</instructions>")
-	strResp = utils.CleanupTag(strResp, "<related_message>", "</related_message>")
+	strResp := combinedCleanup(resp.Choices[0].Message.Content)
 
 	logger.Debugln("Message from LLM:", strResp)
 	msgFromLLM := models.NewMessage(c.Name, openai.ChatMessageRoleAssistant, strResp, "", "")
@@ -403,12 +398,7 @@ func (c *Character) ImmediateAnswer(ctx context.Context, carriage models.Carriag
 	// c.ContextTokens = resp.Usage.TotalTokens
 	logger.Debug("Context tokens:", resp.Usage.TotalTokens)
 
-	strResp := resp.Choices[0].Message.Content
-
-	strResp = utils.CleanupThinking(strResp)
-	strResp = utils.CleanupTag(strResp, "<username>", "</username>")
-	strResp = utils.CleanupTag(strResp, "<instructions>", "</instructions>")
-	strResp = utils.CleanupTag(strResp, "<related_message>", "</related_message>")
+	strResp := combinedCleanup(resp.Choices[0].Message.Content)
 
 	logger.Debugln("Message from LLM:", strResp)
 	msgFromLLM := models.NewMessage(c.Name, openai.ChatMessageRoleAssistant, strResp, "", "")
@@ -505,11 +495,7 @@ func (c *Character) CooldownAnswer(ctx context.Context, bucketName string, msgOu
 	// c.ContextTokens = resp.Usage.TotalTokens
 	logger.Debug("Context tokens:", resp.Usage.TotalTokens)
 
-	strResp := resp.Choices[0].Message.Content
-	strResp = utils.CleanupThinking(strResp)
-	strResp = utils.CleanupTag(strResp, "<username>", "</username>")
-	strResp = utils.CleanupTag(strResp, "<instructions>", "</instructions>")
-	strResp = utils.CleanupTag(strResp, "<related_message>", "</related_message>")
+	strResp := combinedCleanup(resp.Choices[0].Message.Content)
 
 	msgFromLLM := models.NewMessage(c.Name, openai.ChatMessageRoleAssistant, strResp, "", "")
 
@@ -524,7 +510,7 @@ func (c *Character) CooldownAnswer(ctx context.Context, bucketName string, msgOu
 		Msg:     msgFromLLM,
 		MsgType: "answer",
 	}
-	logger.Debugln("Message from LLM sended to:", id)
+	logger.Debugln("Message from LLM sent to:", id)
 	msgOut <- carriage
 
 	if resp.Usage.TotalTokens >= c.maxTokens {
@@ -640,7 +626,7 @@ func (c *Character) LLMPoolConnector(ctx context.Context, msgIn, msgOut, immedia
 	llmAnswersPool := pond.New(poolParallelAnswers, poolCapacityAnswers, pond.Strategy(pond.Lazy()), pond.Context(ctxAnswerPool))
 
 	defer llmAnswersPool.StopAndWait()
-	var ouputError error
+	var outputError error
 
 	// ctx watcher
 	go func(error *error) {
@@ -660,7 +646,7 @@ func (c *Character) LLMPoolConnector(ctx context.Context, msgIn, msgOut, immedia
 				}
 			}
 		}
-	}(&ouputError)
+	}(&outputError)
 
 	for {
 		select {
@@ -709,8 +695,8 @@ func (c *Character) LLMPoolConnector(ctx context.Context, msgIn, msgOut, immedia
 		case <-ctx.Done():
 			logger.Debugf("Routines in pool: %d", llmAnswersPool.WaitingTasks())
 			logger.Debugf("Finish LLM connector due to %s", ctx.Err().Error())
-			if ouputError != nil {
-				return ouputError
+			if outputError != nil {
+				return outputError
 			}
 			return nil
 		}
@@ -764,4 +750,12 @@ func (c *Character) RepoChecker(ctx context.Context, pool *pond.WorkerPool, msgO
 		c.backoff.Reset()
 	}
 	return nil
+}
+
+func combinedCleanup(msg string) string {
+	msg = utils.CleanupThinking(msg)
+	msg = utils.CleanupTag(msg, "<username>", "</username>")
+	msg = utils.CleanupTag(msg, "<instructions>", "</instructions>")
+	msg = utils.CleanupTag(msg, "<related_message>", "</related_message>")
+	return msg
 }
