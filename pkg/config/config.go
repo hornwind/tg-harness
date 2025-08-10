@@ -12,13 +12,14 @@ import (
 // ModelConfig holds configuration for an AI model
 type ModelConfig struct {
 	Name             string  `yaml:"name"`
-	Key              string  `yaml:"key"`
+	Url              string  `yaml:"url"`
+	ApiKey           string  `yaml:"apiKey"`
 	Model            string  `yaml:"model"`
 	MaxTokens        int     `yaml:"maxTokens"`
-	Temperature      float64 `yaml:"temperature"`
-	TopP             float64 `yaml:"topP"`
-	FrequencyPenalty float64 `yaml:"frequencyPenalty"`
-	PresencePenalty  float64 `yaml:"presencePenalty"`
+	Temperature      float32 `yaml:"temperature"`
+	TopP             float32 `yaml:"topP"`
+	FrequencyPenalty float32 `yaml:"frequencyPenalty"`
+	PresencePenalty  float32 `yaml:"presencePenalty"`
 }
 
 // Message represents a message in the example dialogue
@@ -31,7 +32,7 @@ type Message struct {
 // Config holds all configuration for the application
 type Config struct {
 	// Logging configuration
-	LogLevel string `yaml:"logLEvel"`
+	LogLevel string `yaml:"logLevel"`
 
 	// Telegram configuration
 	TgToken string `yaml:"tgToken"`
@@ -51,6 +52,11 @@ type Config struct {
 
 	// Example dialogue configuration
 	ExampleDialogue []Message `yaml:"exampleDialogue"`
+
+	// Allowed users configuration
+	AllowUsers []int64 `yaml:"allowUsers"`
+	// Allowed groups configuration
+	AllowGroups []int64 `yaml:"allowGroups"`
 }
 
 var (
@@ -66,6 +72,8 @@ var (
 		ReplyAnswerPrompt:        "",
 		LogLevel:                 "debug",
 		ExampleDialogue:          []Message{},
+		AllowUsers:               []int64{},
+		AllowGroups:              []int64{},
 	}
 
 	// Global config instance with thread-safe access
@@ -116,24 +124,26 @@ func InitConfig(cmd *cobra.Command) (*Config, error) {
 	// Bind flags
 	bindFlags(cmd, v)
 
-	// Check if a specific config file was provided via flag
-	if configFile := cmd.Flag("config"); configFile != nil && configFile.Value.String() != "" {
-		v.SetConfigFile(configFile.Value.String())
-	} else {
-		// Read config file if specified
-		if err := readConfigFile(v); err != nil {
-			return nil, fmt.Errorf("failed to read config file: %w", err)
-		}
+	if err := readConfigFile(v); err != nil {
+		return nil, fmt.Errorf("failed to read config file: %w", err)
 	}
 
+	// Check if a specific config file was provided via flag
+	// if configFile := cmd.Flag("config"); configFile != nil && configFile.Value.String() != "" {
+	// 	// Read config file if specified
+	// 	if err := readConfigFile(v); err != nil {
+	// 		return nil, fmt.Errorf("failed to read config file: %w", err)
+	// 	}
+	// }
+
 	// Read the config file
-	if err := v.ReadInConfig(); err != nil {
-		if _, ok := err.(viper.ConfigFileNotFoundError); !ok {
-			return nil, fmt.Errorf("failed to read config file: %w", err)
-		}
-		// Config file not found is not an error, just log it
-		// The application will use defaults and environment variables
-	}
+	// if err := v.ReadInConfig(); err != nil {
+	// 	if _, ok := err.(viper.ConfigFileNotFoundError); !ok {
+	// 		return nil, fmt.Errorf("failed to read config file: %w", err)
+	// 	}
+	// 	// Config file not found is not an error, just log it
+	// 	// The application will use defaults and environment variables
+	// }
 
 	// Create config instance
 	cfg := &Config{}
@@ -143,13 +153,19 @@ func InitConfig(cmd *cobra.Command) (*Config, error) {
 		return nil, fmt.Errorf("failed to load config from viper: %w", err)
 	}
 
+	// Unmarshal the config file into the AppConfig struct
+	err := v.Unmarshal(&cfg)
+	if err != nil {
+		return nil, fmt.Errorf("unable to decode into struct, %v", err)
+	}
+
 	// Set as global config (even if validation fails)
 	SetConfig(cfg)
 
 	// Validate configuration
-	if err := cfg.validate(); err != nil {
-		return cfg, fmt.Errorf("invalid configuration: %w", err)
-	}
+	// if err := cfg.validate(); err != nil {
+	// 	return cfg, fmt.Errorf("invalid configuration: %w", err)
+	// }
 
 	return cfg, nil
 }
@@ -173,16 +189,48 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("replyAnswerPrompt", defaultConfig.ReplyAnswerPrompt)
 
 	// Logging defaults
-	v.SetDefault("logLEvel", defaultConfig.LogLevel)
+	v.SetDefault("logLevel", defaultConfig.LogLevel)
 
 	// Example dialogue defaults
 	v.SetDefault("exampleDialogue", defaultConfig.ExampleDialogue)
+}
+
+func SetFlags(cmd *cobra.Command) {
+	cmd.PersistentFlags().String("config", "", "config file (default is ./config.yaml)")
+
+	cmd.Flags().String("openai-api-key", "", "OpenAI API key")
+	cmd.Flags().String("main-system-prompt-file-path", "", "Main system prompt file path")
+	cmd.Flags().String("token", "", "Telegram bot token")
+	cmd.Flags().String("greet-prompt", "", "Greeting prompt")
+	cmd.Flags().String("db-path", "", "Database path")
+	cmd.Flags().String("cooldown-answer-prompt", "", "Cooldown answer prompt")
+	cmd.Flags().String("reply-answer-prompt", "", "Reply answer prompt")
+	cmd.Flags().String("log-level", defaultConfig.LogLevel, "Logging level")
 }
 
 // bindFlags binds command line flags to Viper
 func bindFlags(cmd *cobra.Command, v *viper.Viper) {
 	// Set environment variable prefix
 	v.SetEnvPrefix("TG_BOT")
+
+	v.BindPFlag("config", cmd.PersistentFlags().Lookup("config"))
+	// v.AddConfigPath(v.GetString("config"))
+
+	// Telegram flags
+	v.BindPFlag("tgToken", cmd.PersistentFlags().Lookup("token"))
+
+	// Database flags
+	v.BindPFlag("dbPath", cmd.PersistentFlags().Lookup("db-path"))
+
+	// OpenAI flags
+	v.BindPFlag("openAIApiKey", cmd.PersistentFlags().Lookup("openai-api-key"))
+	v.BindPFlag("mainSystemPromptFilePath", cmd.PersistentFlags().Lookup("main-system-prompt-file-path"))
+	v.BindPFlag("greetPrompt", cmd.PersistentFlags().Lookup("greet-prompt"))
+	v.BindPFlag("cooldownAnswerPrompt", cmd.PersistentFlags().Lookup("cooldown-answer-prompt"))
+	v.BindPFlag("replyAnswerPrompt", cmd.PersistentFlags().Lookup("reply-answer-prompt"))
+
+	// Logging flags
+	v.BindPFlag("logLevel", cmd.PersistentFlags().Lookup("log-level"))
 
 	// Environment variables can't have dashes in them, so bind them to their equivalent
 	// keys with underscores, e.g. --favorite-color to TG_BOT_FAVORITE_COLOR
@@ -191,39 +239,34 @@ func bindFlags(cmd *cobra.Command, v *viper.Viper) {
 	// Enable automatic environment variable binding
 	v.AutomaticEnv()
 
-	// Telegram flags
-	cmd.Flags().String("token", "", "Telegram bot token")
-	v.BindPFlag("tgToken", cmd.Flags().Lookup("token"))
+	// cmd.Flags().VisitAll(func(f *pflag.Flag) {
+	// 	// Determine the naming convention of the flags when represented in the config file
+	// 	configName := f.Name
 
-	// Database flags
-	cmd.Flags().String("db-path", "", "Database path")
-	v.BindPFlag("dbPath", cmd.Flags().Lookup("db-path"))
-
-	// OpenAI flags
-	cmd.Flags().String("openai-api-key", "", "OpenAI API key")
-	v.BindPFlag("openAIApiKey", cmd.Flags().Lookup("openai-api-key"))
-	cmd.Flags().String("main-system-prompt-file-path", "", "Main system prompt file path")
-	v.BindPFlag("mainSystemPromptFilePath", cmd.Flags().Lookup("main-system-prompt-file-path"))
-	cmd.Flags().String("greet-prompt", "", "Greeting prompt")
-	v.BindPFlag("greetPrompt", cmd.Flags().Lookup("greet-prompt"))
-	cmd.Flags().String("cooldown-answer-prompt", "", "Cooldown answer prompt")
-	v.BindPFlag("cooldownAnswerPrompt", cmd.Flags().Lookup("cooldown-answer-prompt"))
-	cmd.Flags().String("reply-answer-prompt", "", "Reply answer prompt")
-	v.BindPFlag("replyAnswerPrompt", cmd.Flags().Lookup("reply-answer-prompt"))
-
-	// Logging flags
-	cmd.Flags().String("log-level", defaultConfig.LogLevel, "Logging level")
-	v.BindPFlag("logLEvel", cmd.Flags().Lookup("log-level"))
+	// 	// Apply the viper config value to the flag when the flag is not set and viper has a value
+	// 	if !f.Changed && v.IsSet(configName) {
+	// 		val := v.Get(configName)
+	// 		cmd.Flags().Set(f.Name, fmt.Sprintf("%v", val))
+	// 	}
+	// })
 }
 
 // readConfigFile reads configuration from file if specified
 func readConfigFile(v *viper.Viper) error {
+
 	// Set default config file name and type
-	v.SetConfigName("config")
-	v.SetConfigType("yaml")
-	v.AddConfigPath(".")
-	v.AddConfigPath("./config")
-	v.AddConfigPath("$HOME/.openai-tgbot")
+	if cfgFile := v.GetString("config"); cfgFile != "" {
+		fmt.Println("Using config file:", cfgFile)
+		v.SetConfigFile(cfgFile)
+	} else {
+		// otherwise, use default
+		fmt.Println("Using default config file")
+		v.SetConfigName("config")
+		v.SetConfigType("yaml")
+		v.AddConfigPath(".")
+		v.AddConfigPath("./config")
+		v.AddConfigPath("$HOME/.openai-tgbot")
+	}
 
 	// Read config file if it exists
 	if err := v.ReadInConfig(); err != nil {
@@ -233,7 +276,7 @@ func readConfigFile(v *viper.Viper) error {
 		// Config file not found is not an error, just log it
 		// The application will use defaults and environment variables
 	}
-
+	v.ConfigFileUsed()
 	return nil
 }
 
@@ -258,7 +301,7 @@ func loadFromViper(v *viper.Viper, cfg *Config) error {
 	cfg.ReplyAnswerPrompt = v.GetString("replyAnswerPrompt")
 
 	// Logging configuration
-	cfg.LogLevel = v.GetString("logLEvel")
+	cfg.LogLevel = v.GetString("logLevel")
 
 	// Example dialogue configuration
 	if err := v.UnmarshalKey("exampleDialogue", &cfg.ExampleDialogue); err != nil {
@@ -306,6 +349,16 @@ func (c *Config) String() string {
 	sb.WriteString("Example Dialogue:\n")
 	for i, dialogue := range c.ExampleDialogue {
 		sb.WriteString(fmt.Sprintf("  [%d] Username: %s, Role: %s, Text: %s\n", i, dialogue.Username, dialogue.Role, dialogue.Text))
+	}
+
+	sb.WriteString("Allowed users:\n")
+	for _, user := range c.AllowUsers {
+		sb.WriteString(fmt.Sprintf("  %v\n", user))
+	}
+
+	sb.WriteString("Allowed groups:\n")
+	for _, group := range c.AllowGroups {
+		sb.WriteString(fmt.Sprintf("  %v\n", group))
 	}
 
 	return sb.String()

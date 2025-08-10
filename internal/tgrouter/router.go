@@ -11,8 +11,9 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
-	"github.com/hornwind/tg-harness/internal/utils"
+	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/logging"
+	"github.com/hornwind/tg-harness/pkg/utils"
 	openai "github.com/sashabaranov/go-openai"
 	"golang.org/x/sync/errgroup"
 	tele "gopkg.in/telebot.v4"
@@ -25,13 +26,8 @@ var (
 Тебя добавили в группу. Стоит поприветствовать всех от лица своего перcонажа и представиться.
 Если поприветствуют в ответ, не стоит представляться дважды, просто поддерживай разговор от лица персонажа.
 `
-	allowUserMap = map[int64]struct{}{
-		818959511: {},
-	}
-	allowChatMap = map[int64]struct{}{
-		-4954912271:    {},
-		-1001693023046: {},
-	}
+	allowUserMap = map[int64]struct{}{}
+	allowChatMap = map[int64]struct{}{}
 )
 
 // ChatWhitelist is a middleware that restricts access to specific chats
@@ -135,6 +131,10 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 	// if err != nil {
 	// 	log.Fatal(err)
 	// }
+	cfg := config.GetConfig()
+
+	allowUserMap = utils.ListToMap(cfg.AllowUsers)
+	allowChatMap = utils.ListToMap(cfg.AllowGroups)
 
 	settings := tele.Settings{
 		Token:       o.TgToken,
@@ -160,7 +160,7 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 		immediateAnswers: make(chan models.Carriage),
 	}
 
-	aiclient := ai.NewClient(o.OpenAIApiKey, "http://192.168.66.148:16800/v1")
+	aiclient := ai.NewClient(cfg.Models[0].ApiKey, cfg.Models[0].Url)
 	sysPrompt, err := utils.ReadFile(o.MainSystemPromptFilePath)
 	sysPrompt = strings.TrimPrefix(sysPrompt, "\n")
 	if err != nil {
@@ -180,14 +180,14 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 	// 	PresencePenalty:  1,
 	// 	// N:                10,
 	// }
-	modelCfg := ai.ModelConfig{
-		Model:            "unsloth/gemma/gemma-3-27b-it-qat-q6_k.gguf",
-		Temperature:      0.8,
-		TopP:             0.95,
-		FrequencyPenalty: 1.25,
-		PresencePenalty:  1,
-		// N:                10,
-	}
+	// modelCfg := ai.ModelConfig{
+	// 	Model:            "unsloth/gemma/gemma-3-27b-it-qat-q6_k.gguf",
+	// 	Temperature:      0.8,
+	// 	TopP:             0.95,
+	// 	FrequencyPenalty: 1.25,
+	// 	PresencePenalty:  1,
+	// 	// N:                10,
+	// }
 	// modelCfg := ai.ModelConfig{
 	// 	Model:            "gemma@q4_k_xl", // "gemma@f16",
 	// 	Temperature:      0.8,
@@ -195,6 +195,14 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 	// 	FrequencyPenalty: 1.25,
 	// 	PresencePenalty:  1,
 	// }
+
+	modelCfg := ai.ModelConfig{
+		Model:            cfg.Models[0].Model,
+		Temperature:      cfg.Models[0].Temperature,
+		TopP:             cfg.Models[0].TopP,
+		FrequencyPenalty: cfg.Models[0].FrequencyPenalty,
+		PresencePenalty:  cfg.Models[0].PresencePenalty,
+	}
 
 	o.lmConnection.Character, err = ai.NewCharacter(aiclient, charOpt, modelCfg)
 	if err != nil {

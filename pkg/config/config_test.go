@@ -49,12 +49,12 @@ func TestConfigValidation(t *testing.T) {
 	cmd := &cobra.Command{}
 
 	// Test with empty token (should fail validation)
-	cfg, err := InitConfig(cmd)
+	_, err := InitConfig(cmd)
 	assert.Error(t, err) // InitConfig should fail because token is required
 	assert.Contains(t, err.Error(), "telegram bot token is required")
 
 	// Test validation directly
-	cfg = &Config{
+	cfg := &Config{
 		TgToken: "valid-token",
 	}
 	err = cfg.validate()
@@ -74,7 +74,8 @@ func TestConfigString(t *testing.T) {
 		Models: []ModelConfig{
 			{
 				Name:      "test-model",
-				Key:       "test-key",
+				Url:       "https://api.openai.com/v1/completions",
+				ApiKey:    "test-key",
 				Model:     "gpt-4",
 				MaxTokens: 4096,
 			},
