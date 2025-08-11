@@ -22,7 +22,7 @@ import (
 var (
 	logger = logging.GetLogger()
 
-	greetInstruction = config.GetConfig().GreetPrompt
+	greetInstruction = ""
 	// 	`
 	// Тебя добавили в группу. Стоит поприветствовать всех от лица своего перcонажа и представиться.
 	// Если поприветствуют в ответ, не стоит представляться дважды, просто поддерживай разговор от лица персонажа.
@@ -133,6 +133,7 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 	// 	log.Fatal(err)
 	// }
 	cfg := config.GetConfig()
+	greetInstruction = cfg.GreetPrompt
 
 	allowUserMap = utils.ListToMap(cfg.AllowUsers)
 	allowChatMap = utils.ListToMap(cfg.AllowGroups)

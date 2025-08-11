@@ -28,8 +28,8 @@ var (
 	backoffMaxInterval     = 1 * time.Hour
 	contextRotateTriggerAt = 75 // percent shrink at
 	contextRotationPercent = 75 // percent shrink to
-	cooldownAnswerPrompt   = config.GetConfig().CooldownAnswerPrompt
-	replyAnswerPrompt      = config.GetConfig().ReplyAnswerPrompt
+	cooldownAnswerPrompt   = ""
+	replyAnswerPrompt      = ""
 )
 
 const (
@@ -149,12 +149,12 @@ type ModelConfig struct {
 }
 
 func NewClient(apiKey, url string) *openai.Client {
-	config := openai.DefaultConfig(apiKey)
+	cfg := openai.DefaultConfig(apiKey)
 	if url != "" {
-		config.BaseURL = url
+		cfg.BaseURL = url
 	}
-	client := openai.NewClientWithConfig(config)
-	logger.Infoln(config.BaseURL)
+	client := openai.NewClientWithConfig(cfg)
+	logger.Infoln(cfg.BaseURL)
 
 	return client
 }
@@ -184,6 +184,9 @@ func NewCharacter(client *openai.Client, characterOptions CharacterOptions, mode
 		characterOptions.Role = openai.ChatMessageRoleAssistant
 	}
 
+	cooldownAnswerPrompt = config.GetConfig().CooldownAnswerPrompt
+	replyAnswerPrompt = config.GetConfig().ReplyAnswerPrompt
+
 	systemHeader := []openai.ChatCompletionMessage{
 		{
 			Role:    openai.ChatMessageRoleSystem,
@@ -199,8 +202,9 @@ func NewCharacter(client *openai.Client, characterOptions CharacterOptions, mode
 		TopP:             model.TopP,
 		FrequencyPenalty: model.FrequencyPenalty,
 		PresencePenalty:  model.PresencePenalty,
+		ReasoningEffort:  "high",
 		// MaxTokens:        768,
-		MaxCompletionTokens: 768,
+		// MaxCompletionTokens: 768,
 		// N:                model.N,
 	}
 
@@ -224,7 +228,7 @@ func NewCharacter(client *openai.Client, characterOptions CharacterOptions, mode
 	}
 
 	if characterOptions.maxContextTokens == 0 {
-		char.maxTokens = (8192 * 100) / contextRotateTriggerAt
+		char.maxTokens = (16384 * 100) / contextRotateTriggerAt
 	} else {
 		char.maxTokens = (characterOptions.maxContextTokens * 100) / contextRotateTriggerAt
 	}
@@ -466,11 +470,13 @@ func (c *Character) CooldownAnswer(ctx context.Context, bucketName string, msgOu
 
 	ctxBkt, err := c.GetContextBucket(bucketName)
 	if err != nil {
+		logger.Debugln("Error in CooldownAnswer, getting context bucket:", err)
 		return err
 	}
 
 	lastMsg, err := ctxBkt.GetLastMessage()
 	if err != nil {
+		logger.Debugln("Error in CooldownAnswer, getting last context message:", err)
 		return err
 	}
 	if lastMsg == nil || lastMsg.Text == "" || lastMsg.Role != openai.ChatMessageRoleUser {
@@ -492,13 +498,15 @@ func (c *Character) CooldownAnswer(ctx context.Context, bucketName string, msgOu
 
 	resp, err := c.Client.CreateChatCompletion(ctx, *req)
 	if err != nil {
-		// TODO err chan
+		logger.Debugln("Error in CooldownAnswer, creating chat completion:", err)
 		return err
 	}
 	// c.ContextTokens = resp.Usage.TotalTokens
 	logger.Debug("Context tokens:", resp.Usage.TotalTokens)
 
 	strResp := combinedCleanup(resp.Choices[0].Message.Content)
+	logger.Debugln("Usage:", resp.Usage.TotalTokens)
+	logger.Debugln("Cached tokens:", resp.Usage.PromptTokensDetails.CachedTokens)
 
 	msgFromLLM := models.NewMessage(c.Name, openai.ChatMessageRoleAssistant, strResp, "", "")
 
@@ -573,6 +581,7 @@ func (c *Character) BuildContext(bucket string) (*openai.ChatCompletionRequest, 
 		TopP:             c.model.TopP,
 		FrequencyPenalty: c.model.FrequencyPenalty,
 		PresencePenalty:  c.model.PresencePenalty,
+		ReasoningEffort:  "high",
 		// N:                model.N,
 	}
 	systemHeader := []openai.ChatCompletionMessage{

@@ -105,7 +105,7 @@ func (r *Repository) InitContextBucket(ctxBucketName string) error {
 				return err
 			}
 		}
-		log.Infoln("Context bucket initialized. Current context: ", string(root.Get([]byte("current"))))
+		// log.Infoln("Context bucket initialized. Current context: ", string(root.Get([]byte("current"))))
 		return nil
 	})
 }
