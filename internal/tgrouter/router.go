@@ -398,11 +398,19 @@ func (o *routerOptions) aiStoreHandler(c tele.Context) error {
 	//  Received entities:  [{mention 28 9  <nil>  }]
 	entities := c.Message().Entities
 	if len(entities) > 0 {
-		logger.Debugln("Received entities: ", entities)
-		logger.Debugln("Entity type: ", entities[0].Type)
-		logger.Debugln("Entity user: ", entities[0].User)
-		// logger.Debugln("Entity username: ", entities[0].User.Username)
-		// logger.Debugln("Entity user recipient: ", entities[0].User.Recipient())
+		if o.myMention(tgMsg.Text, entities) {
+			// logger.Debugf(
+			// 	"Received message from sender %s, chat id %d, chatUsername %s, my mention %s, replied message: %s",
+			// 	tgMsg.Sender.Username,
+			// 	chatID, c.Chat().Username,
+			// 	utils.GetMention(tgMsg.Text, entities[0].Offset, entities[0].Length),
+			// 	repliedMsg.Text,
+			// )
+			o.Bot.Trigger(o.aiAnswerByMention(c), c)
+			return nil
+		}
+		// o.Bot.Trigger(o.aiAnswerByMention(c), c)
+		// return nil
 	}
 
 	// logger.Debugf("Received message from sender %s, chat id %d, chatUsername %s", tgMsg.Sender.Username, chatID, c.Chat().Username)
@@ -418,6 +426,68 @@ func (o *routerOptions) aiStoreHandler(c tele.Context) error {
 	return nil
 }
 
+func (o *routerOptions) myMention(msg string, entities tele.Entities) bool {
+	if entities == nil {
+		return false
+	}
+	if len(entities) <= 0 {
+		return false
+	}
+
+	for _, e := range entities {
+		if e.Type == "mention" {
+			mentionText := utils.GetMention(msg, e.Offset, e.Length)
+			if mentionText == "@"+o.Bot.Me.Username {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+func (o *routerOptions) aiAnswerByMention(c tele.Context) error {
+	msg := c.Message()
+	if msg == nil {
+		return nil
+	}
+	c.Notify(tele.Typing)
+
+	if c.Chat().Type == tele.ChatSuperGroup {
+		logger.Debug("Reset supergroup thread id")
+		c.Message().ThreadID = 0
+	}
+
+	chat := c.Chat().Type
+	recipient := c.Chat().Recipient()
+	chatID := c.Chat().ID
+	repliedMsg := ""
+	if c.Message().ReplyTo != nil {
+		repliedMsg = c.Message().ReplyTo.Text
+	}
+	logger.Debugf("Received message from recipient %s, chat id %d, chat type %s", recipient, chatID, chat)
+	msgToLLM := models.NewMessage(msg.Sender.Username, openai.ChatMessageRoleUser, msg.Text, "", repliedMsg)
+	o.lmConnection.msgToLLM <- models.Carriage{
+		MsgType:   "reply",
+		Recipient: recipient,
+		ChatID:    chatID,
+		Msg:       msgToLLM,
+	}
+
+	if c.Chat().Type == tele.ChatSuperGroup {
+		logger.Debug("Reset supergroup thread id")
+		c.Message().ThreadID = 0
+	}
+	for {
+		select {
+		case msg := <-o.lmConnection.immediateAnswers:
+			return c.Reply(msg.Msg.Text)
+		case <-time.After(3 * time.Second):
+			c.Notify(tele.Typing)
+		}
+	}
+}
+
 func (o *routerOptions) aiReplyHandler(c tele.Context) error {
 	logger.Debug("triggered aiReplyHandler")
 	msg := c.Message()
@@ -429,7 +499,7 @@ func (o *routerOptions) aiReplyHandler(c tele.Context) error {
 		return nil
 	}
 
-	logger.Infof("Stored message from %s", msg.Sender.Username)
+	// logger.Infof("Stored message from %s", msg.Sender.Username)
 	// u := msg.Sender.Usernames
 	// logger.Debug("Test Usernames:", u)
 
@@ -447,9 +517,12 @@ func (o *routerOptions) aiReplyHandler(c tele.Context) error {
 	chat := c.Chat().Type
 	recipient := c.Chat().Recipient()
 	chatID := c.Chat().ID
-	repliedMsg := c.Message().ReplyTo
+	repliedMsg := ""
+	if c.Message().ReplyTo != nil {
+		repliedMsg = c.Message().ReplyTo.Text
+	}
 	logger.Debugf("Received message from recipient %s, chat id %d, chat type %s", recipient, chatID, chat)
-	msgToLLM := models.NewMessage(msg.Sender.Username, openai.ChatMessageRoleUser, msg.Text, "", repliedMsg.Text)
+	msgToLLM := models.NewMessage(msg.Sender.Username, openai.ChatMessageRoleUser, msg.Text, "", repliedMsg)
 	o.lmConnection.msgToLLM <- models.Carriage{
 		MsgType:   "reply",
 		Recipient: recipient,

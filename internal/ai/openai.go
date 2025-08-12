@@ -502,11 +502,11 @@ func (c *Character) CooldownAnswer(ctx context.Context, bucketName string, msgOu
 		return err
 	}
 	// c.ContextTokens = resp.Usage.TotalTokens
-	logger.Debug("Context tokens:", resp.Usage.TotalTokens)
-
 	strResp := combinedCleanup(resp.Choices[0].Message.Content)
-	logger.Debugln("Usage:", resp.Usage.TotalTokens)
-	logger.Debugln("Cached tokens:", resp.Usage.PromptTokensDetails.CachedTokens)
+	logger.Debugln("Usage total tokens:", resp.Usage.TotalTokens)
+	if resp.Usage.PromptTokensDetails != nil {
+		logger.Debugln("Cached tokens:", resp.Usage.PromptTokensDetails.CachedTokens)
+	}
 
 	msgFromLLM := models.NewMessage(c.Name, openai.ChatMessageRoleAssistant, strResp, "", "")
 
@@ -595,6 +595,18 @@ func (c *Character) BuildContext(bucket string) (*openai.ChatCompletionRequest, 
 		req.Messages = append(req.Messages, systemHeader...)
 		// logger.Debug("System prompt:", req.Messages[0].Content)
 	}
+	dialodueStarter := config.GetConfig().ExampleDialogue
+	if len(dialodueStarter) > 0 {
+		for _, v := range dialodueStarter {
+			msg := &openai.ChatCompletionMessage{
+				Role:    v.Role,
+				Name:    v.Username,
+				Content: v.String(),
+			}
+			req.Messages = append(req.Messages, *msg)
+		}
+	}
+
 	ctxBkt, err := c.db.GetCtxBucket(bucket)
 	if err != nil {
 		return nil, err

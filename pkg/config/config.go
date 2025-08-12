@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 )
@@ -23,11 +24,11 @@ type ModelConfig struct {
 }
 
 // Message represents a message in the example dialogue
-type Message struct {
-	Username string `yaml:"username"`
-	Role     string `yaml:"role"`
-	Text     string `yaml:"text"`
-}
+// type Message struct {
+// 	Username string `yaml:"username"`
+// 	Role     string `yaml:"role"`
+// 	Text     string `yaml:"text"`
+// }
 
 // Config holds all configuration for the application
 type Config struct {
@@ -51,7 +52,7 @@ type Config struct {
 	ReplyAnswerPrompt        string `yaml:"replyAnswerPrompt"`
 
 	// Example dialogue configuration
-	ExampleDialogue []Message `yaml:"exampleDialogue"`
+	ExampleDialogue []models.Message `yaml:"exampleDialogue"`
 
 	// Allowed users configuration
 	AllowUsers []int64 `yaml:"allowUsers"`
@@ -71,7 +72,7 @@ var (
 		CooldownAnswerPrompt:     "",
 		ReplyAnswerPrompt:        "",
 		LogLevel:                 "debug",
-		ExampleDialogue:          []Message{},
+		ExampleDialogue:          []models.Message{},
 		AllowUsers:               []int64{},
 		AllowGroups:              []int64{},
 	}
