@@ -3,6 +3,7 @@ package config
 import (
 	"testing"
 
+	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 )
@@ -80,7 +81,7 @@ func TestConfigString(t *testing.T) {
 				MaxTokens: 4096,
 			},
 		},
-		ExampleDialogue: []Message{
+		ExampleDialogue: []models.Message{
 			{
 				Username: "user1",
 				Role:     "user",
