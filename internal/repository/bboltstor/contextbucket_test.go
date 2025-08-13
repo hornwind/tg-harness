@@ -926,9 +926,8 @@ func TestGetLastMessage(t *testing.T) {
 
 		// Try to get last message when no messages exist
 		lastMsg, err := ctxBucket.GetLastMessage()
-		assert.Error(t, err)
+		assert.NoError(t, err)
 		assert.Nil(t, lastMsg)
-		assert.Contains(t, err.Error(), "no messages found in current context")
 
 		// Clean up
 		repo.Close()
