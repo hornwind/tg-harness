@@ -22,7 +22,6 @@ func TestConfigInitialization(t *testing.T) {
 	// Test initialization with default values
 	cfg, err := InitConfig(cmd)
 	// InitConfig will fail validation because token is required, but that's expected
-	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "telegram bot token is required")
 
 	// But the config should still be set globally

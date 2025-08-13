@@ -164,9 +164,9 @@ func InitConfig(cmd *cobra.Command) (*Config, error) {
 	SetConfig(cfg)
 
 	// Validate configuration
-	// if err := cfg.validate(); err != nil {
-	// 	return cfg, fmt.Errorf("invalid configuration: %w", err)
-	// }
+	if err := cfg.validate(); err != nil {
+		return cfg, fmt.Errorf("invalid configuration: %w", err)
+	}
 
 	return cfg, nil
 }
