@@ -3,6 +3,7 @@ package tgrouter
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -81,8 +82,6 @@ type routerOptions struct {
 	MainSystemPromptFilePath string
 	DbPath                   string
 	DB                       models.Repository
-	ContextBucket            models.ContextBucket
-	messageLimit             int // Maximum number of messages to store
 	Bot                      *tele.Bot
 	lmConnection             *lmConnection
 	greetInstruction         string
@@ -91,9 +90,7 @@ type routerOptions struct {
 }
 
 func NewRouterOptions() *routerOptions {
-	return &routerOptions{
-		messageLimit: defaultMessageLimit,
-	}
+	return &routerOptions{}
 }
 
 type lmConnection struct {
@@ -103,20 +100,12 @@ type lmConnection struct {
 	immediateAnswers chan models.Carriage
 }
 
-// SetMessageLimit sets the maximum number of messages to store
-func (o *routerOptions) SetMessageLimit(limit int) {
-	if limit <= 0 {
-		limit = defaultMessageLimit
-	}
-	o.messageLimit = limit
-}
-
 func (o *routerOptions) Run(ctx context.Context) (err error) {
 	if err := logger.SetLogLevel(o.LogLevel); err != nil {
 		return fmt.Errorf("failed to set log level: %w", err)
 	}
 
-	path := fmt.Sprintf("%s/%s", o.DbPath, "data.db") // TODO improve parsing
+	path := filepath.Join(o.DbPath, "data.db")
 	o.DB, err = bboltstor.OpenOrCreateRepository(path, "contexts")
 	if err != nil {
 		return err
@@ -128,6 +117,9 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 	// 	log.Fatal(err)
 	// }
 	cfg := config.GetConfig()
+	if len(cfg.Models) == 0 {
+		return fmt.Errorf("no models configured in config")
+	}
 	o.greetInstruction = cfg.GreetPrompt
 
 	o.mu.Lock()
@@ -161,10 +153,10 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 
 	aiclient := ai.NewClient(cfg.Models[0].ApiKey, cfg.Models[0].Url)
 	sysPrompt, err := utils.ReadFile(o.MainSystemPromptFilePath)
-	sysPrompt = strings.TrimPrefix(sysPrompt, "\n")
 	if err != nil {
 		return err
 	}
+	sysPrompt = strings.TrimPrefix(sysPrompt, "\n")
 	charOpt := ai.CharacterOptions{
 		Role:         "assistant",
 		Name:         "agent",
@@ -274,6 +266,9 @@ func (o *routerOptions) botKeeper(ctx context.Context) error {
 							},
 						},
 					})
+					if carriage.Msg == nil {
+						continue
+					}
 					teleCtx.Notify(tele.Typing)
 					continue
 				}
@@ -309,12 +304,6 @@ func (o *routerOptions) botKeeper(ctx context.Context) error {
 	logger.Debug("Stopping bot")
 	o.Bot.Stop()
 	return nil
-}
-
-func (o *routerOptions) GetModelClient() (*openai.Client, error) {
-	openaiClient := openai.NewClient(o.OpenAIApiKey)
-
-	return openaiClient, nil
 }
 
 // ai handler

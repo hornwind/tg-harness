@@ -70,5 +70,4 @@ func TestRouterOptions_Initialization(t *testing.T) {
 func TestRouterOptions_NewRouterOptions(t *testing.T) {
 	router := NewRouterOptions()
 	assert.NotNil(t, router)
-	assert.Equal(t, 100, router.messageLimit)
 }
