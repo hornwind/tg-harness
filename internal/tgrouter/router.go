@@ -3,7 +3,6 @@ package tgrouter
 import (
 	"context"
 	"fmt"
-	"log"
 	"strings"
 	"sync"
 	"time"
@@ -21,20 +20,12 @@ import (
 
 var (
 	logger = logging.GetLogger()
-
-	greetInstruction = ""
-	// 	`
-	// Тебя добавили в группу. Стоит поприветствовать всех от лица своего перcонажа и представиться.
-	// Если поприветствуют в ответ, не стоит представляться дважды, просто поддерживай разговор от лица персонажа.
-	// `
-	allowUserMap = map[int64]struct{}{}
-	allowChatMap = map[int64]struct{}{}
 )
 
 // ChatWhitelist is a middleware that restricts access to specific chats
 // For group chats, it checks if chat ID is in allowChatList
 // For private chats, it checks if user ID is in allowUserList
-func ChatWhitelist() tele.MiddlewareFunc {
+func (o *routerOptions) ChatWhitelist() tele.MiddlewareFunc {
 	return func(next tele.HandlerFunc) tele.HandlerFunc {
 		return func(c tele.Context) error {
 			chat := c.Chat()
@@ -50,24 +41,29 @@ func ChatWhitelist() tele.MiddlewareFunc {
 				return fmt.Errorf("sender is nil")
 			}
 
+			o.mu.RLock()
 			// For private chats, check if user is in allowUserList
 			if chat.Type == tele.ChatPrivate {
 				userID := sender.ID
-				if _, ok := allowUserMap[userID]; ok {
+				if _, ok := o.allowUserMap[userID]; ok {
+					o.mu.RUnlock()
 					return next(c) // User is allowed, proceed
 				}
 
 				// User not in allow list, skip processing
+				o.mu.RUnlock()
 				return nil
 			}
 
 			// For group chats, check if chat is in allowChatList
 			chatID := chat.ID
-			if _, ok := allowChatMap[chatID]; ok {
+			if _, ok := o.allowChatMap[chatID]; ok {
+				o.mu.RUnlock()
 				return next(c) // Chat is allowed, proceed
 			}
 
 			// Chat not in allow list, skip processing
+			o.mu.RUnlock()
 			return nil
 		}
 	}
@@ -86,17 +82,16 @@ type routerOptions struct {
 	DbPath                   string
 	DB                       models.Repository
 	ContextBucket            models.ContextBucket
-	messages                 *[]tele.Message
 	messageLimit             int // Maximum number of messages to store
 	Bot                      *tele.Bot
 	lmConnection             *lmConnection
+	greetInstruction         string
+	allowUserMap             map[int64]struct{}
+	allowChatMap             map[int64]struct{}
 }
 
 func NewRouterOptions() *routerOptions {
-	messages := make([]tele.Message, 0, defaultMessageLimit)
-
 	return &routerOptions{
-		messages:     &messages,
 		messageLimit: defaultMessageLimit,
 	}
 }
@@ -124,7 +119,7 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 	path := fmt.Sprintf("%s/%s", o.DbPath, "data.db") // TODO improve parsing
 	o.DB, err = bboltstor.OpenOrCreateRepository(path, "contexts")
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	defer o.DB.Close()
 
@@ -133,10 +128,12 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 	// 	log.Fatal(err)
 	// }
 	cfg := config.GetConfig()
-	greetInstruction = cfg.GreetPrompt
+	o.greetInstruction = cfg.GreetPrompt
 
-	allowUserMap = utils.ListToMap(cfg.AllowUsers)
-	allowChatMap = utils.ListToMap(cfg.AllowGroups)
+	o.mu.Lock()
+	o.allowUserMap = utils.ListToMap(cfg.AllowUsers)
+	o.allowChatMap = utils.ListToMap(cfg.AllowGroups)
+	o.mu.Unlock()
 
 	settings := tele.Settings{
 		Token:       o.TgToken,
@@ -157,9 +154,9 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 	logger.Info("Bot created")
 
 	o.lmConnection = &lmConnection{
-		msgToLLM:         make(chan models.Carriage),
-		msgFromLLM:       make(chan models.Carriage),
-		immediateAnswers: make(chan models.Carriage),
+		msgToLLM:         make(chan models.Carriage, 10),
+		msgFromLLM:       make(chan models.Carriage, 10),
+		immediateAnswers: make(chan models.Carriage, 10),
 	}
 
 	aiclient := ai.NewClient(cfg.Models[0].ApiKey, cfg.Models[0].Url)
@@ -251,13 +248,13 @@ func (o *routerOptions) botKeeper(ctx context.Context) error {
 	})
 
 	logger.Debug("Adding handler for text messages")
-	o.Bot.Handle(tele.OnText, o.aiStoreHandler, ChatWhitelist())
+	o.Bot.Handle(tele.OnText, o.aiStoreHandler, o.ChatWhitelist())
 
 	logger.Debug("Adding handler for added to group")
-	o.Bot.Handle(tele.OnAddedToGroup, o.aiNewGroupHandler, ChatWhitelist())
+	o.Bot.Handle(tele.OnAddedToGroup, o.aiNewGroupHandler, o.ChatWhitelist())
 
 	logger.Debug("Adding handler for reply messages")
-	o.Bot.Handle(tele.OnReply, o.aiReplyHandler, ChatWhitelist())
+	o.Bot.Handle(tele.OnReply, o.aiReplyHandler, o.ChatWhitelist())
 
 	logger.Debug("Adding message receiver goroutine")
 	go func() {
@@ -314,23 +311,6 @@ func (o *routerOptions) botKeeper(ctx context.Context) error {
 	return nil
 }
 
-// GetLastMessages returns the last n messages from the stored messages
-func (o *routerOptions) GetLastMessages(n int) []tele.Message {
-	o.mu.RLock()
-	defer o.mu.RUnlock()
-
-	if n <= 0 || len(*o.messages) == 0 {
-		return nil
-	}
-
-	if n > len(*o.messages) {
-		n = len(*o.messages)
-	}
-
-	// Return the last n messages
-	return (*o.messages)[len(*o.messages)-n:]
-}
-
 func (o *routerOptions) GetModelClient() (*openai.Client, error) {
 	openaiClient := openai.NewClient(o.OpenAIApiKey)
 
@@ -346,7 +326,7 @@ func (o *routerOptions) aiNewGroupHandler(c tele.Context) error {
 	}
 
 	c.Notify(tele.Typing)
-	instruction := greetInstruction
+	instruction := o.greetInstruction
 
 	chat := c.Chat().Type
 	recipient := c.Chat().Recipient()
@@ -494,6 +474,13 @@ func (o *routerOptions) aiReplyHandler(c tele.Context) error {
 	if msg == nil {
 		return nil
 	}
+
+	// Check if ReplyTo is nil to prevent panic
+	if c.Message().ReplyTo == nil {
+		logger.Debug("Skip reply message - no ReplyTo found")
+		return nil
+	}
+
 	if c.Message().ReplyTo.Sender.Username != o.Bot.Me.Username {
 		logger.Debug("Skip reply message")
 		return nil
