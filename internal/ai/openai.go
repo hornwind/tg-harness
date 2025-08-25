@@ -25,7 +25,7 @@ var (
 	poolCapacityAnswers = 8
 	// contextItemsLimit      = 80
 	answerCooldown         = 15 * time.Second
-	backoffMaxInterval     = 1 * time.Hour
+	backoffMaxInterval     = 15 * time.Minute
 	contextRotateTriggerAt = 75 // percent shrink at
 	contextRotationPercent = 75 // percent shrink to
 	cooldownAnswerPrompt   = ""
