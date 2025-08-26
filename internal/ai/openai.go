@@ -32,40 +32,9 @@ var (
 	replyAnswerPrompt      = ""
 )
 
-const (
-	// 	cooldownAnswerPrompt = `You are the character "agent" the dragoness.
-
-	// Keep in mind these instructions:
-	// 1. Review all messages (from users and other participants) that have appeared since your last reply. Choose only one topic.
-	// 2. Based on this new context, compose one coherent and short response in Russian.
-	// 3. Remain fully in character "agent" do not reveal that you are an AI or break character.
-	// 4. Do not include unnecessary greetings or mentions of your own role unless explicitly instructed to do so.
-	// 5. Do not include xml tags like <username></username> in your response.
-	// 6. Value brevity. Avoid too long replies. And avoid focus on jetpacks and technology.
-	// 7. Important! Avoid ending every reply with a question; conclude statements confidently and maintain conversational flow.
-	// 8. Avoid repeating yourself.
-	// 9. Responses should be 1-3 sentences long, integrating humor and character personality traits.
-	// 10. Don't mention Talfiris or Талфирис in every message.
-
-	// Now generate your reply in Russian from the perspective of your character.
-	// `
-	// 	replyAnswerPrompt = `
-	// Keep in mind these instructions:
-	// 1. Compose one coherent and short response in Russian.
-	// 2. Remain fully in character "agent" do not reveal that you are an AI or break character.
-	// 3. Do not include unnecessary greetings or mentions of your own role unless explicitly instructed to do so.
-	// 4. Do not include xml tags like <username></username> in your response.
-	// 5. Value brevity. Avoid too long replies. And avoid focus on jetpacks and technology.
-	// 6. Important! Avoid ending every reply with a question; conclude statements confidently and maintain conversational flow.
-	// 7. Avoid repeating yourself.
-	// 8. Responses should be 1-3 sentences long, integrating humor and character personality traits.
-	// 9. Don't mention Talfiris or Талфирис in every message.
-
-	// Now, read next message and generate your reply in Russian from the perspective of your character.
-	// `
-
-	replyPrompt = `Your related message:`
-)
+// const (
+// 	replyPrompt = `Your related message:`
+// )
 
 type AIclient struct {
 	Client *openai.Client `validate:"required"`
