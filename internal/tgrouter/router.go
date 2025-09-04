@@ -375,8 +375,7 @@ func (o *routerOptions) aiStoreHandler(c tele.Context) error {
 			// 	utils.GetMention(tgMsg.Text, entities[0].Offset, entities[0].Length),
 			// 	repliedMsg.Text,
 			// )
-			o.Bot.Trigger(o.aiAnswerByMention(c), c)
-			return nil
+			return o.Bot.Trigger(o.aiAnswerByMention(c), c)
 		}
 		// o.Bot.Trigger(o.aiAnswerByMention(c), c)
 		// return nil
