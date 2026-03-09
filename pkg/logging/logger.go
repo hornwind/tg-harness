@@ -42,6 +42,48 @@ func (l *Logger) GetLoggerWithFields(fields map[string]any) *Logger {
 	return &Logger{l.With(args...)}
 }
 
+// Typed field methods for better type safety and fluent interface
+func (l *Logger) WithString(key, value string) *Logger {
+	return &Logger{l.With(zap.String(key, value))}
+}
+
+func (l *Logger) WithFloat32(key string, value float32) *Logger {
+	return &Logger{l.With(zap.Float32(key, value))}
+}
+
+func (l *Logger) WithFloat64(key string, value float64) *Logger {
+	return &Logger{l.With(zap.Float64(key, value))}
+}
+
+func (l *Logger) WithInt(key string, value int) *Logger {
+	return &Logger{l.With(zap.Int(key, value))}
+}
+
+func (l *Logger) WithInt64(key string, value int64) *Logger {
+	return &Logger{l.With(zap.Int64(key, value))}
+}
+
+func (l *Logger) WithBool(key string, value bool) *Logger {
+	return &Logger{l.With(zap.Bool(key, value))}
+}
+
+func (l *Logger) WithAny(key string, value interface{}) *Logger {
+	return &Logger{l.With(zap.Any(key, value))}
+}
+
+func (l *Logger) WithError(err error) *Logger {
+	return &Logger{l.With(zap.Error(err))}
+}
+
+func (l *Logger) Write(b []byte) (int, error) {
+	n := len(b)
+	if n > 0 && b[n-1] == '\n' {
+		b = b[:n-1]
+	}
+	l.Info(string(b))
+	return n, nil
+}
+
 func (l *Logger) SetLogLevel(level string) error {
 	var zapLevel zapcore.Level
 	if err := zapLevel.UnmarshalText([]byte(level)); err != nil {
@@ -55,7 +97,7 @@ func (l *Logger) SetLogLevel(level string) error {
 	config.EncoderConfig.EncodeTime = zapcore.ISO8601TimeEncoder
 	config.EncoderConfig.LevelKey = zapcore.OmitKey
 	config.DisableStacktrace = true
-	config.DisableCaller = true
+	config.DisableCaller = false
 
 	// Create new logger
 	newLogger, err := config.Build(
@@ -77,7 +119,7 @@ func init() {
 	config.DisableStacktrace = true
 	config.Level = zap.NewAtomicLevelAt(zap.InfoLevel)
 	config.Encoding = "console"
-	config.DisableCaller = true
+	config.DisableCaller = false
 
 	// Build the logger
 	logger, err := config.Build(

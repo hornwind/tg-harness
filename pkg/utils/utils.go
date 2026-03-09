@@ -1,10 +1,14 @@
 package utils
 
 import (
+	"fmt"
 	"os"
 	"reflect"
 	"regexp"
 	"strings"
+
+	"github.com/hornwind/tg-harness/internal/models"
+	"github.com/hornwind/tg-harness/pkg/config"
 )
 
 func CleanupThinking(msg string) string {
@@ -16,12 +20,21 @@ func CleanupThinking(msg string) string {
 	return msg
 }
 
-func CleanupUsername(msg string) string {
+func OldCleanupUsername(msg string) string {
 	r := regexp.MustCompile(`<username>.*</username>`)
 	if r.MatchString(msg) {
 		return stringCleaner(msg, "<username>", "</username>")
 	}
 
+	return msg
+}
+
+func CleanupUsername(msg string) string {
+	st := regexp.MustCompile(`<username>`)
+	end := regexp.MustCompile(`</username>`)
+	if st.MatchString(msg) && end.MatchString(msg) {
+		return stringCleaner(msg, "<username>", "</username>")
+	}
 	return msg
 }
 
@@ -31,6 +44,23 @@ func CleanupInstructions(msg string) string {
 	if st.MatchString(msg) && end.MatchString(msg) {
 		return stringCleaner(msg, "<instructions>", "</instructions>")
 	}
+	return msg
+}
+
+func CleanupTimestamp(msg string) string {
+	st := regexp.MustCompile(`<timestamp>`)
+	end := regexp.MustCompile(`</timestamp>`)
+	if st.MatchString(msg) && end.MatchString(msg) {
+		return stringCleaner(msg, "<timestamp>", "</timestamp>")
+	}
+	return msg
+}
+
+func CleanupMessage(msg string) string {
+	msg = CleanupThinking(msg)
+	msg = CleanupUsername(msg)
+	msg = CleanupInstructions(msg)
+	msg = CleanupTimestamp(msg)
 	return msg
 }
 
@@ -54,6 +84,7 @@ func CleanupTag(msg, starttag, endtag string) string {
 	}
 	return msg
 }
+
 func GetTagContent(msg, starttag, endtag string) string {
 	st := regexp.MustCompile(starttag)
 	end := regexp.MustCompile(endtag)
@@ -104,4 +135,36 @@ func Reverse(s interface{}) {
 	for i, j := 0, n-1; i < j; i, j = i+1, j-1 {
 		swap(i, j)
 	}
+}
+
+// type MsgConverter interface {
+// 	MarshalJSON() ([]byte, error)
+// 	String() string
+// 	StringForSummarization() string
+// 	StringWithoutInstructions() string
+// 	ToLangChainMsgString() string
+// 	UnmarshalJSON(data []byte) error
+// }
+
+// var _ MsgConverter = (*models.Message)(nil)
+
+func MessageToStringWithMeta(message models.Message) string {
+	var builder strings.Builder
+	if message.RelatedMsg != "" {
+		builder.WriteString(fmt.Sprintf("<related_message>\n%s\n</related_message>\n", message.RelatedMsg))
+		builder.WriteString("\n---\n")
+	}
+	if message.Instructions != "" {
+		builder.WriteString(fmt.Sprintf("<instructions>%s</instructions>\n", message.Instructions))
+	}
+	if message.Timestamp != "" {
+		builder.WriteString(fmt.Sprintf("<timestamp>%s</timestamp>\n", message.Timestamp))
+	}
+	if message.Username != "" && config.GetConfig().CharacterName != message.Username {
+		builder.WriteString(fmt.Sprintf("<username>%s</username>\n", message.Username))
+	}
+	if message.Text != "" {
+		builder.WriteString(message.Text)
+	}
+	return builder.String()
 }

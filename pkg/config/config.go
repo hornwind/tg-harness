@@ -1,9 +1,42 @@
+// ============================================================================
+// WARNING: CONFIGURATION PACKAGE - CLI FLAGS STRICTLY PROHIBITED TO MODIFY
+// ============================================================================
+//
+// This package manages the centralized configuration system including CLI flags,
+// environment variable binding, and configuration file loading. CLI flag
+// definitions are critical to the application initialization flow and affect:
+//
+// - Application startup and configuration loading
+// - Environment variable integration and binding
+// - Cobra command system integration
+// - Configuration validation and defaults
+// - User configuration workflows and expectations
+//
+// CURRENTLY SUPPORTED FLAGS (DO NOT ADD WITHOUT EXPLICIT REQUEST):
+// - config: Path to configuration file
+// - token: Telegram bot token (mapped to tgToken)
+// - db-path: Database file path (mapped to dbPath)
+//
+// CLI FLAG MODIFICATIONS (SetFlags, bindFlags) ARE STRICTLY PROHIBITED WITHOUT:
+// 1. Full architectural review and approval
+// 2. Comprehensive impact analysis across initialization flow
+// 3. Updated test coverage for all configuration loading scenarios
+//
+// VIOLATIONS MAY RESULT IN:
+// - Configuration loading failures
+// - Runtime initialization errors
+// - Environment variable binding issues
+// - Command-line argument parsing failures
+// - Breaking changes to user configuration workflows
+// ============================================================================
+
 package config
 
 import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/spf13/cobra"
@@ -12,18 +45,173 @@ import (
 
 // ModelConfig holds configuration for an AI model
 type ModelConfig struct {
-	Name             string  `yaml:"name"`
-	Url              string  `yaml:"url"`
-	ApiKey           string  `yaml:"apiKey"`
-	Model            string  `yaml:"model"`
-	MaxTokens        int     `yaml:"maxTokens"`
 	Temperature      float32 `yaml:"temperature"`
 	TopP             float32 `yaml:"topP"`
 	FrequencyPenalty float32 `yaml:"frequencyPenalty"`
 	PresencePenalty  float32 `yaml:"presencePenalty"`
+	MaxTokens        int     `yaml:"maxTokens"`
+	Name             string  `yaml:"name"`
+	Url              string  `yaml:"url"`
+	ApiKey           string  `yaml:"apiKey"`
+	Model            string  `yaml:"model"`
+	ContextLength    int     `yaml:"contextLength"`
+
+	// HealthCheck configuration for this model (optional)
+	HealthCheck *HealthCheckConfig `yaml:"healthCheck,omitempty"`
+
+	Purpose models.ModelPurpose `yaml:"purpose"`
+
+	// Parameter scaling configuration (optional)
+	// Dynamically adjusts parameters based on context utilization
+	Scaling *ScalingConfig `yaml:"scaling,omitempty"`
 }
 
-// Message represents a message in the example dialogue
+// ScalingRange defines the scaling behavior for a single parameter.
+// Values transition from StartVal (0% utilization) to EndVal (100% utilization).
+// Default is used when no stored tokens exist (new conversation).
+type ScalingRange struct {
+	StartVal float32 `yaml:"startVal"` // Value at 0% utilization (new chat)
+	EndVal   float32 `yaml:"endVal"`   // Value at 100% utilization (near compaction)
+	Default  float32 `yaml:"default"`  // Value when no stored tokens (first message)
+}
+
+// ScalingConfig holds scaling configuration for all LLM sampling parameters.
+// Each parameter can be independently configured with its own scaling range.
+type ScalingConfig struct {
+	Temperature      ScalingRange `yaml:"temperature"`
+	TopP             ScalingRange `yaml:"topP"`
+	FrequencyPenalty ScalingRange `yaml:"frequencyPenalty"`
+	PresencePenalty  ScalingRange `yaml:"presencePenalty"`
+}
+
+// LangChainConfig holds configuration for LangChainGo integration
+type LangChainConfig struct {
+	// Chat history settings
+	ChatHistory ChatHistoryConfig `yaml:"chatHistory"`
+	// Memory management settings
+	Memory MemoryConfig `yaml:"memory"`
+	// Message conversion settings
+	Conversion ConversionConfig `yaml:"conversion"`
+}
+
+// ChatHistoryConfig holds chat history specific configuration
+type ChatHistoryConfig struct {
+	MaxMessagesPerSession int    `yaml:"maxMessagesPerSession"`
+	MaxConcurrentSessions int    `yaml:"maxConcurrentSessions"`
+	OperationTimeout      string `yaml:"operationTimeout"`
+}
+
+// MemoryConfig holds memory management configuration
+type MemoryConfig struct {
+	ConversationBuffer ConversationBufferConfig `yaml:"conversationBuffer"`
+}
+
+// ConversationBufferConfig holds conversation buffer memory configuration
+type ConversationBufferConfig struct {
+	MaxTokenLimit int                 `yaml:"maxTokenLimit"`
+	SummaryBuffer SummaryBufferConfig `yaml:"summaryBuffer"`
+}
+
+// SummaryBufferConfig holds summary buffer memory configuration
+type SummaryBufferConfig struct {
+	MaxTokenLimit int `yaml:"maxTokenLimit"`
+}
+
+// ConversionConfig holds message conversion configuration
+type ConversionConfig struct {
+	PreserveUnknownTypes bool `yaml:"preserveUnknownTypes"`
+	LogUnsupportedTypes  bool `yaml:"logUnsupportedTypes"`
+	SanitizeContent      bool `yaml:"sanitizeContent"`
+}
+
+// HealthCheckConfig holds health check configuration
+type HealthCheckConfig struct {
+	// Enabled determines if health checks are active
+	Enabled bool `yaml:"enabled"`
+	// Interval is the time between health checks (e.g., "60s", "5m")
+	Interval string `yaml:"interval"`
+	// Timeout is the maximum time to wait for a health check response (e.g., "10s")
+	Timeout string `yaml:"timeout"`
+	// Headers are custom HTTP headers to include in health check requests
+	Headers map[string]string `yaml:"headers"`
+	// MaxFailures is the number of consecutive failures before marking as unhealthy
+	MaxFailures int `yaml:"maxFailures"`
+}
+
+// GetInterval returns the parsed interval duration
+func (h *HealthCheckConfig) GetInterval() (time.Duration, error) {
+	if h.Interval == "" {
+		return 60 * time.Second, nil // default
+	}
+	return time.ParseDuration(h.Interval)
+}
+
+// GetTimeout returns the parsed timeout duration
+func (h *HealthCheckConfig) GetTimeout() (time.Duration, error) {
+	if h.Timeout == "" {
+		return 10 * time.Second, nil // default
+	}
+	return time.ParseDuration(h.Timeout)
+}
+
+// DefaultHealthCheckConfig returns the default health check configuration
+func DefaultHealthCheckConfig() HealthCheckConfig {
+	return HealthCheckConfig{
+		Enabled:     false,
+		Interval:    "60s",
+		Timeout:     "10s",
+		Headers:     make(map[string]string),
+		MaxFailures: 3,
+	}
+}
+
+// MCPServerConfig defines the configuration for a single MCP server.
+// This struct follows the MCP server configuration specification and
+// can be unmarshaled from YAML configuration files.
+type MCPServerConfig struct {
+	// Command is the executable to run for the MCP server
+	// This can be an absolute path or a command in PATH
+	// Example: "npx", "python", "/path/to/server"
+	Command string `yaml:"command" mapstructure:"command" json:"command"`
+
+	// Args are the command-line arguments to pass to the MCP server
+	// Each argument is a separate string in the slice
+	// Example: []string{"-y", "task-master-ai"}
+	Args []string `yaml:"args" mapstructure:"args" json:"args"`
+
+	// Env contains environment variables to pass to the MCP server process
+	// Keys are environment variable names, values are their values
+	// Use this for passing sensitive data like API keys
+	Env map[string]string `yaml:"env" mapstructure:"env" json:"env"`
+
+	// Timeout specifies the maximum duration to wait for server responses
+	// If zero or unspecified, defaults to 30 seconds
+	Timeout time.Duration `yaml:"timeout" mapstructure:"timeout" json:"timeout"`
+}
+
+// GetTimeout returns the timeout duration, defaulting to 30 seconds if not set or zero
+func (mc *MCPServerConfig) GetTimeout() time.Duration {
+	if mc.Timeout == 0 {
+		return 30 * time.Second
+	}
+	return mc.Timeout
+}
+
+// MCPConfig defines the top-level configuration for all MCP servers.
+// This struct can be unmarshaled from a YAML configuration file and
+// is used to initialize the MCP client registry.
+type MCPConfig struct {
+	// Enabled determines whether MCP integration is active
+	// When false, no MCP servers will be initialized or connected
+	Enabled bool `yaml:"enabled" mapstructure:"enabled" json:"enabled"`
+
+	// Servers is a map of server names to their configurations
+	// The server name is used as a unique identifier for logging and management
+	// Example: map[string]*MCPServerConfig{"task-master": {...}}
+	Servers map[string]*MCPServerConfig `yaml:"servers" mapstructure:"servers" json:"servers"`
+}
+
+// Message represents a message in the example dialog
 // type Message struct {
 // 	Username string `yaml:"username"`
 // 	Role     string `yaml:"role"`
@@ -32,6 +220,9 @@ type ModelConfig struct {
 
 // Config holds all configuration for the application
 type Config struct {
+	// Character configuration
+	CharacterName string `yaml:"characterName"`
+
 	// Logging configuration
 	LogLevel string `yaml:"logLevel"`
 
@@ -41,6 +232,9 @@ type Config struct {
 	// Database configuration
 	DbPath string `yaml:"dbPath"`
 
+	// Telegram configuration
+	ParseMode string `yaml:"parseMode"`
+
 	// AI Models configuration
 	Models []ModelConfig `yaml:"models"`
 
@@ -49,15 +243,36 @@ type Config struct {
 	MainSystemPromptFilePath string `yaml:"mainSystemPromptFilePath"`
 	GreetPrompt              string `yaml:"greetPrompt"`
 	CooldownAnswerPrompt     string `yaml:"cooldownAnswerPrompt"`
+	ContextCompactionPrompt  string `yaml:"contextCompactionPrompt"`
+	SummarizationPrompt      string `yaml:"summarizationPrompt"`
 	ReplyAnswerPrompt        string `yaml:"replyAnswerPrompt"`
 
-	// Example dialogue configuration
+	// LangChainGo configuration
+	LangChain LangChainConfig `yaml:"langchain"`
+
+	// Health check configuration (global defaults)
+	HealthCheck HealthCheckConfig `yaml:"healthCheck"`
+
+	// Example dialog configuration
 	ExampleDialogue []models.Message `yaml:"exampleDialogue"`
 
 	// Allowed users configuration
 	AllowUsers []int64 `yaml:"allowUsers"`
 	// Allowed groups configuration
 	AllowGroups []int64 `yaml:"allowGroups"`
+
+	ImageGenerationEndpoint string `yaml:"imageGenerationEndpoint"`
+
+	ImagesDir string `yaml:"imagesDir"`
+
+	// MCP configuration
+	MCP MCPConfig `yaml:"mcp" mapstructure:"mcp"`
+
+	// Aletheia verification system configuration
+	Aletheia AletheiaConfig `yaml:"aletheia" mapstructure:"aletheia"`
+
+	// AgentPool configuration
+	AgentPool AgentPoolConfig `yaml:"agentPool" mapstructure:"agentPool"`
 }
 
 var (
@@ -70,11 +285,40 @@ var (
 		MainSystemPromptFilePath: "",
 		GreetPrompt:              "",
 		CooldownAnswerPrompt:     "",
+		ContextCompactionPrompt:  "",
+		SummarizationPrompt:      "",
 		ReplyAnswerPrompt:        "",
 		LogLevel:                 "debug",
-		ExampleDialogue:          []models.Message{},
-		AllowUsers:               []int64{},
-		AllowGroups:              []int64{},
+		LangChain: LangChainConfig{
+			ChatHistory: ChatHistoryConfig{
+				MaxMessagesPerSession: 1000,
+				MaxConcurrentSessions: 10000,
+				OperationTimeout:      "30s",
+			},
+			Memory: MemoryConfig{
+				ConversationBuffer: ConversationBufferConfig{
+					MaxTokenLimit: 2000,
+					SummaryBuffer: SummaryBufferConfig{
+						MaxTokenLimit: 4000,
+					},
+				},
+			},
+			Conversion: ConversionConfig{
+				PreserveUnknownTypes: true,
+				LogUnsupportedTypes:  true,
+				SanitizeContent:      true,
+			},
+		},
+		ExampleDialogue: []models.Message{},
+		AllowUsers:      []int64{},
+		AllowGroups:     []int64{},
+		HealthCheck:     DefaultHealthCheckConfig(),
+		MCP: MCPConfig{
+			Enabled: false,
+			Servers: make(map[string]*MCPServerConfig),
+		},
+		Aletheia:  DefaultAletheiaConfig(),
+		AgentPool: DefaultAgentPoolConfig(),
 	}
 
 	// Global config instance with thread-safe access
@@ -123,7 +367,9 @@ func InitConfig(cmd *cobra.Command) (*Config, error) {
 	setDefaults(v)
 
 	// Bind flags
-	bindFlags(cmd, v)
+	if err := bindFlags(cmd, v); err != nil {
+		return nil, fmt.Errorf("failed to bind flags: %w", err)
+	}
 
 	if err := readConfigFile(v); err != nil {
 		return nil, fmt.Errorf("failed to read config file: %w", err)
@@ -187,51 +433,97 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("mainSystemPromptFilePath", defaultConfig.MainSystemPromptFilePath)
 	v.SetDefault("greetPrompt", defaultConfig.GreetPrompt)
 	v.SetDefault("cooldownAnswerPrompt", defaultConfig.CooldownAnswerPrompt)
+	v.SetDefault("summarizationPrompt", defaultConfig.SummarizationPrompt)
 	v.SetDefault("replyAnswerPrompt", defaultConfig.ReplyAnswerPrompt)
+
+	// LangChainGo defaults
+	v.SetDefault("langchain.chatHistory.maxMessagesPerSession", defaultConfig.LangChain.ChatHistory.MaxMessagesPerSession)
+	v.SetDefault("langchain.chatHistory.maxConcurrentSessions", defaultConfig.LangChain.ChatHistory.MaxConcurrentSessions)
+	v.SetDefault("langchain.chatHistory.operationTimeout", defaultConfig.LangChain.ChatHistory.OperationTimeout)
+	v.SetDefault("langchain.memory.conversationBuffer.maxTokenLimit", defaultConfig.LangChain.Memory.ConversationBuffer.MaxTokenLimit)
+	v.SetDefault("langchain.memory.conversationBuffer.summaryBuffer.maxTokenLimit", defaultConfig.LangChain.Memory.ConversationBuffer.SummaryBuffer.MaxTokenLimit)
+	v.SetDefault("langchain.conversion.preserveUnknownTypes", defaultConfig.LangChain.Conversion.PreserveUnknownTypes)
+	v.SetDefault("langchain.conversion.logUnsupportedTypes", defaultConfig.LangChain.Conversion.LogUnsupportedTypes)
+	v.SetDefault("langchain.conversion.sanitizeContent", defaultConfig.LangChain.Conversion.SanitizeContent)
+
+	// Health check defaults
+	v.SetDefault("healthCheck.enabled", defaultConfig.HealthCheck.Enabled)
+	v.SetDefault("healthCheck.interval", defaultConfig.HealthCheck.Interval)
+	v.SetDefault("healthCheck.timeout", defaultConfig.HealthCheck.Timeout)
+	v.SetDefault("healthCheck.maxFailures", defaultConfig.HealthCheck.MaxFailures)
 
 	// Logging defaults
 	v.SetDefault("logLevel", defaultConfig.LogLevel)
 
-	// Example dialogue defaults
+	// Example dialog defaults
 	v.SetDefault("exampleDialogue", defaultConfig.ExampleDialogue)
+
+	// MCP defaults
+	v.SetDefault("mcp.enabled", false)
+	// Note: mcp.timeout default is handled by MCPServerConfig.GetTimeout() method (30s)
+
+	// Aletheia defaults
+	v.SetDefault("aletheia.max_attempts", defaultConfig.Aletheia.MaxAttempts)
+	v.SetDefault("aletheia.verifier_threshold", defaultConfig.Aletheia.VerifierThreshold)
+	v.SetDefault("aletheia.timeout", defaultConfig.Aletheia.Timeout)
+	v.SetDefault("aletheia.generator_backend", defaultConfig.Aletheia.GeneratorBackend)
+	v.SetDefault("aletheia.verifier_backend", defaultConfig.Aletheia.VerifierBackend)
+	v.SetDefault("aletheia.reviser_backend", defaultConfig.Aletheia.ReviserBackend)
+	v.SetDefault("aletheia.enabled", defaultConfig.Aletheia.Enabled)
+
+	// AgentPool defaults
+	v.SetDefault("agentPool.maxWorkers", defaultConfig.AgentPool.MaxWorkers)
+	v.SetDefault("agentPool.queueSize", defaultConfig.AgentPool.QueueSize)
+	v.SetDefault("agentPool.nonBlocking", defaultConfig.AgentPool.NonBlocking)
+	v.SetDefault("agentPool.taskTimeout", defaultConfig.AgentPool.TaskTimeout)
 }
 
 func SetFlags(cmd *cobra.Command) {
 	cmd.PersistentFlags().String("config", "", "config file (default is ./config.yaml)")
-
-	cmd.Flags().String("openai-api-key", "", "OpenAI API key")
-	cmd.Flags().String("main-system-prompt-file-path", "", "Main system prompt file path")
-	cmd.Flags().String("token", "", "Telegram bot token")
-	cmd.Flags().String("greet-prompt", "", "Greeting prompt")
-	cmd.Flags().String("db-path", "", "Database path")
-	cmd.Flags().String("cooldown-answer-prompt", "", "Cooldown answer prompt")
-	cmd.Flags().String("reply-answer-prompt", "", "Reply answer prompt")
-	cmd.Flags().String("log-level", defaultConfig.LogLevel, "Logging level")
+	cmd.PersistentFlags().String("token", "", "Telegram bot token")
+	cmd.PersistentFlags().String("db-path", "", "Database path")
+	cmd.PersistentFlags().String("log-level", defaultConfig.LogLevel, "Logging level")
 }
 
 // bindFlags binds command line flags to Viper
-func bindFlags(cmd *cobra.Command, v *viper.Viper) {
+func bindFlags(cmd *cobra.Command, v *viper.Viper) error {
 	// Set environment variable prefix
 	v.SetEnvPrefix("TG_BOT")
 
-	v.BindPFlag("config", cmd.PersistentFlags().Lookup("config"))
-	// v.AddConfigPath(v.GetString("config"))
+	// Check if cmd is nil to prevent panics
+	if cmd == nil {
+		return fmt.Errorf("command cannot be nil")
+	}
 
-	// Telegram flags
-	v.BindPFlag("tgToken", cmd.PersistentFlags().Lookup("token"))
+	// Check if persistent flag exist before binding
+	if configFlag := cmd.PersistentFlags().Lookup("config"); configFlag != nil {
+		if err := v.BindPFlag("config", configFlag); err != nil {
+			return fmt.Errorf("failed to bind config flag: %w", err)
+		}
+	}
 
-	// Database flags
-	v.BindPFlag("dbPath", cmd.PersistentFlags().Lookup("db-path"))
+	// Telegram flag
+	if tokenFlag := cmd.PersistentFlags().Lookup("token"); tokenFlag != nil {
+		if err := v.BindPFlag("tgToken", tokenFlag); err != nil {
+			return fmt.Errorf("failed to bind tgToken flag: %w", err)
+		}
+	} else {
+		return fmt.Errorf("token flag not found")
+	}
 
-	// OpenAI flags
-	v.BindPFlag("openAIApiKey", cmd.PersistentFlags().Lookup("openai-api-key"))
-	v.BindPFlag("mainSystemPromptFilePath", cmd.PersistentFlags().Lookup("main-system-prompt-file-path"))
-	v.BindPFlag("greetPrompt", cmd.PersistentFlags().Lookup("greet-prompt"))
-	v.BindPFlag("cooldownAnswerPrompt", cmd.PersistentFlags().Lookup("cooldown-answer-prompt"))
-	v.BindPFlag("replyAnswerPrompt", cmd.PersistentFlags().Lookup("reply-answer-prompt"))
+	// Database flag
+	if dbPathFlag := cmd.PersistentFlags().Lookup("db-path"); dbPathFlag != nil {
+		if err := v.BindPFlag("dbPath", dbPathFlag); err != nil {
+			return fmt.Errorf("failed to bind dbPath flag: %w", err)
+		}
+	}
 
-	// Logging flags
-	v.BindPFlag("logLevel", cmd.PersistentFlags().Lookup("log-level"))
+	// Logging flag
+	if logLevelFlag := cmd.PersistentFlags().Lookup("log-level"); logLevelFlag != nil {
+		if err := v.BindPFlag("logLevel", logLevelFlag); err != nil {
+			return fmt.Errorf("failed to bind logLevel flag: %w", err)
+		}
+	}
 
 	// Environment variables can't have dashes in them, so bind them to their equivalent
 	// keys with underscores, e.g. --favorite-color to TG_BOT_FAVORITE_COLOR
@@ -250,11 +542,12 @@ func bindFlags(cmd *cobra.Command, v *viper.Viper) {
 	// 		cmd.Flags().Set(f.Name, fmt.Sprintf("%v", val))
 	// 	}
 	// })
+
+	return nil
 }
 
 // readConfigFile reads configuration from file if specified
 func readConfigFile(v *viper.Viper) error {
-
 	// Set default config file name and type
 	if cfgFile := v.GetString("config"); cfgFile != "" {
 		fmt.Println("Using config file:", cfgFile)
@@ -301,12 +594,37 @@ func loadFromViper(v *viper.Viper, cfg *Config) error {
 	cfg.CooldownAnswerPrompt = v.GetString("cooldownAnswerPrompt")
 	cfg.ReplyAnswerPrompt = v.GetString("replyAnswerPrompt")
 
+	// LangChainGo configuration
+	if err := v.UnmarshalKey("langchain", &cfg.LangChain); err != nil {
+		return fmt.Errorf("failed to unmarshal langchain: %w", err)
+	}
+
+	// Health check configuration
+	if err := v.UnmarshalKey("healthCheck", &cfg.HealthCheck); err != nil {
+		return fmt.Errorf("failed to unmarshal healthCheck: %w", err)
+	}
+
 	// Logging configuration
 	cfg.LogLevel = v.GetString("logLevel")
 
-	// Example dialogue configuration
+	// Example dialog configuration
 	if err := v.UnmarshalKey("exampleDialogue", &cfg.ExampleDialogue); err != nil {
 		return fmt.Errorf("failed to unmarshal exampleDialogue: %w", err)
+	}
+
+	// MCP configuration
+	if err := v.UnmarshalKey("mcp", &cfg.MCP); err != nil {
+		return fmt.Errorf("failed to unmarshal mcp: %w", err)
+	}
+
+	// Aletheia configuration
+	if err := v.UnmarshalKey("aletheia", &cfg.Aletheia); err != nil {
+		return fmt.Errorf("failed to unmarshal aletheia: %w", err)
+	}
+
+	// AgentPool configuration
+	if err := v.UnmarshalKey("agentPool", &cfg.AgentPool); err != nil {
+		return fmt.Errorf("failed to unmarshal agentPool: %w", err)
 	}
 
 	return nil
@@ -335,6 +653,9 @@ func (c *Config) String() string {
 	sb.WriteString("Models:\n")
 	for i, model := range c.Models {
 		sb.WriteString(fmt.Sprintf("  [%d] Name: %s, Model: %s, MaxTokens: %d\n", i, model.Name, model.Model, model.MaxTokens))
+		if model.HealthCheck != nil {
+			sb.WriteString(fmt.Sprintf("      HealthCheck: %s\n", formatHealthCheck(model.HealthCheck)))
+		}
 	}
 
 	sb.WriteString("OpenAI:\n")
@@ -344,12 +665,48 @@ func (c *Config) String() string {
 	sb.WriteString(fmt.Sprintf("  Cooldown Answer Prompt: %s\n", c.CooldownAnswerPrompt))
 	sb.WriteString(fmt.Sprintf("  Reply Answer Prompt: %s\n", c.ReplyAnswerPrompt))
 
+	sb.WriteString("HealthCheck:\n")
+	sb.WriteString(fmt.Sprintf("  Enabled: %v\n", c.HealthCheck.Enabled))
+	sb.WriteString(fmt.Sprintf("  Interval: %s\n", c.HealthCheck.Interval))
+	sb.WriteString(fmt.Sprintf("  Timeout: %s\n", c.HealthCheck.Timeout))
+	sb.WriteString(fmt.Sprintf("  MaxFailures: %d\n", c.HealthCheck.MaxFailures))
+	if len(c.HealthCheck.Headers) > 0 {
+		sb.WriteString("  Headers:\n")
+		for key, value := range c.HealthCheck.Headers {
+			sb.WriteString(fmt.Sprintf("    %s: %s\n", key, maskString(value)))
+		}
+	}
+
+	sb.WriteString("MCP:\n")
+	sb.WriteString(fmt.Sprintf("  Enabled: %v\n", c.MCP.Enabled))
+	if c.MCP.Servers != nil {
+		sb.WriteString(fmt.Sprintf("  Servers: %d configured\n", len(c.MCP.Servers)))
+		for name, server := range c.MCP.Servers {
+			sb.WriteString(fmt.Sprintf("    [%s] Command: %s, Timeout: %v\n", name, server.Command, server.Timeout))
+		}
+	}
+
+	sb.WriteString("Aletheia:\n")
+	sb.WriteString(fmt.Sprintf("  Enabled: %v\n", c.Aletheia.Enabled))
+	sb.WriteString(fmt.Sprintf("  MaxAttempts: %d\n", c.Aletheia.MaxAttempts))
+	sb.WriteString(fmt.Sprintf("  VerifierThreshold: %.2f\n", c.Aletheia.VerifierThreshold))
+	sb.WriteString(fmt.Sprintf("  Timeout: %s\n", c.Aletheia.Timeout))
+	sb.WriteString(fmt.Sprintf("  GeneratorBackend: %s\n", c.Aletheia.GeneratorBackend))
+	sb.WriteString(fmt.Sprintf("  VerifierBackend: %s\n", c.Aletheia.VerifierBackend))
+	sb.WriteString(fmt.Sprintf("  ReviserBackend: %s\n", c.Aletheia.ReviserBackend))
+
+	sb.WriteString("AgentPool:\n")
+	sb.WriteString(fmt.Sprintf("  MaxWorkers: %d\n", c.AgentPool.MaxWorkers))
+	sb.WriteString(fmt.Sprintf("  QueueSize: %d\n", c.AgentPool.QueueSize))
+	sb.WriteString(fmt.Sprintf("  NonBlocking: %v\n", c.AgentPool.NonBlocking))
+	sb.WriteString(fmt.Sprintf("  TaskTimeout: %s\n", c.AgentPool.TaskTimeout))
+
 	sb.WriteString("Logging:\n")
 	sb.WriteString(fmt.Sprintf("  Level: %s\n", c.LogLevel))
 
-	sb.WriteString("Example Dialogue:\n")
-	for i, dialogue := range c.ExampleDialogue {
-		sb.WriteString(fmt.Sprintf("  [%d] Username: %s, Role: %s, Text: %s\n", i, dialogue.Username, dialogue.Role, dialogue.Text))
+	sb.WriteString("Example Dialog:\n")
+	for i, dialog := range c.ExampleDialogue {
+		sb.WriteString(fmt.Sprintf("  [%d] Username: %s, Role: %s, Text: %s\n", i, dialog.Username, dialog.Role, dialog.Text))
 	}
 
 	sb.WriteString("Allowed users:\n")
@@ -371,4 +728,33 @@ func maskString(s string) string {
 		return "****"
 	}
 	return s[:4] + "****" + s[len(s)-4:]
+}
+
+// formatHealthCheck returns a formatted string representation of health check configuration
+// with sensitive header values masked
+func formatHealthCheck(hc *HealthCheckConfig) string {
+	if hc == nil {
+		return ""
+	}
+
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("Enabled:%v", hc.Enabled))
+	sb.WriteString(fmt.Sprintf(" Interval:%s", hc.Interval))
+	sb.WriteString(fmt.Sprintf(" Timeout:%s", hc.Timeout))
+	sb.WriteString(fmt.Sprintf(" MaxFailures:%d", hc.MaxFailures))
+
+	if len(hc.Headers) > 0 {
+		sb.WriteString(" Headers:{")
+		first := true
+		for k, v := range hc.Headers {
+			if !first {
+				sb.WriteString(", ")
+			}
+			sb.WriteString(fmt.Sprintf("%s:%s", k, maskString(v)))
+			first = false
+		}
+		sb.WriteString("}")
+	}
+
+	return sb.String()
 }

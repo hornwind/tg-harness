@@ -1,6 +1,7 @@
 package tgrouter
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"path/filepath"
@@ -8,13 +9,18 @@ import (
 	"sync"
 	"time"
 
-	"github.com/hornwind/tg-harness/internal/ai"
+	"github.com/hornwind/tg-harness/internal/ai/core"
+	"github.com/hornwind/tg-harness/internal/ai/msghandler"
+	"github.com/hornwind/tg-harness/internal/ai/notifier"
+	"github.com/hornwind/tg-harness/internal/ai/worker"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/hornwind/tg-harness/pkg/config"
+	tgmd "github.com/hornwind/tg-harness/pkg/goldmark-tgmd"
 	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/hornwind/tg-harness/pkg/utils"
-	openai "github.com/sashabaranov/go-openai"
+	goopenai "github.com/sashabaranov/go-openai"
+	"github.com/tmc/langchaingo/textsplitter"
 	"golang.org/x/sync/errgroup"
 	tele "gopkg.in/telebot.v4"
 )
@@ -53,7 +59,7 @@ func (o *routerOptions) ChatWhitelist() tele.MiddlewareFunc {
 
 				// User not in allow list, skip processing
 				o.mu.RUnlock()
-				return nil
+				return c.Accept()
 			}
 
 			// For group chats, check if chat is in allowChatList
@@ -65,14 +71,10 @@ func (o *routerOptions) ChatWhitelist() tele.MiddlewareFunc {
 
 			// Chat not in allow list, skip processing
 			o.mu.RUnlock()
-			return nil
+			return c.Accept()
 		}
 	}
 }
-
-const (
-	defaultMessageLimit = 100 // Default maximum number of messages to store
-)
 
 type routerOptions struct {
 	mu                       sync.RWMutex // Mutex to protect messages slice
@@ -83,21 +85,29 @@ type routerOptions struct {
 	DbPath                   string
 	DB                       models.Repository
 	Bot                      *tele.Bot
-	lmConnection             *lmConnection
 	greetInstruction         string
 	allowUserMap             map[int64]struct{}
 	allowChatMap             map[int64]struct{}
+	// New fields for QueuePool integration
+	queueIntegration *QueueIntegration
 }
 
 func NewRouterOptions() *routerOptions {
 	return &routerOptions{}
 }
 
-type lmConnection struct {
-	Character        *ai.Character
-	msgToLLM         chan models.Carriage
-	msgFromLLM       chan models.Carriage
-	immediateAnswers chan models.Carriage
+func getTelegramParseMode() tele.ParseMode {
+	parseMode := config.GetConfig().ParseMode
+	switch parseMode {
+	case "MarkdownV2":
+		return tele.ModeMarkdownV2
+	case "Markdown":
+		return tele.ModeMarkdown
+	case "HTML":
+		return tele.ModeHTML
+	default:
+		return tele.ModeDefault
+	}
 }
 
 func (o *routerOptions) Run(ctx context.Context) (err error) {
@@ -112,10 +122,6 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 	}
 	defer o.DB.Close()
 
-	// o.ContextBucket, err = o.DB.GetContextBucket()
-	// if err != nil {
-	// 	log.Fatal(err)
-	// }
 	cfg := config.GetConfig()
 	if len(cfg.Models) == 0 {
 		return fmt.Errorf("no models configured in config")
@@ -133,6 +139,8 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 		Poller: &tele.LongPoller{
 			Timeout: 10 * time.Second,
 		},
+		ParseMode: getTelegramParseMode(),
+		// ParseMode: tele.ModeMarkdownV2,
 	}
 
 	logger.Info("Bot settings prepared")
@@ -145,86 +153,43 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 	o.Bot = bot
 	logger.Info("Bot created")
 
-	o.lmConnection = &lmConnection{
-		msgToLLM:         make(chan models.Carriage, 10),
-		msgFromLLM:       make(chan models.Carriage, 10),
-		immediateAnswers: make(chan models.Carriage, 10),
-	}
-
-	aiclient := ai.NewClient(cfg.Models[0].ApiKey, cfg.Models[0].Url)
-	sysPrompt, err := utils.ReadFile(o.MainSystemPromptFilePath)
-	if err != nil {
-		return err
-	}
-	sysPrompt = strings.TrimPrefix(sysPrompt, "\n")
-	charOpt := ai.CharacterOptions{
-		Role:         "assistant",
-		Name:         "agent",
-		SystemPrompt: sysPrompt,
-		DB:           o.DB,
-	}
-	// modelCfg := ai.ModelConfig{
-	// 	Model:            "unsloth/qwen3/qwen3-32b-ud-q5_k_xl.gguf",
-	// 	Temperature:      0.67,
-	// 	TopP:             0.95,
-	// 	FrequencyPenalty: 1.1,
-	// 	PresencePenalty:  1,
-	// 	// N:                10,
-	// }
-	// modelCfg := ai.ModelConfig{
-	// 	Model:            "unsloth/gemma/gemma-3-27b-it-qat-q6_k.gguf",
-	// 	Temperature:      0.8,
-	// 	TopP:             0.95,
-	// 	FrequencyPenalty: 1.25,
-	// 	PresencePenalty:  1,
-	// 	// N:                10,
-	// }
-	// modelCfg := ai.ModelConfig{
-	// 	Model:            "gemma@q4_k_xl", // "gemma@f16",
-	// 	Temperature:      0.8,
-	// 	TopP:             0.95,
-	// 	FrequencyPenalty: 1.25,
-	// 	PresencePenalty:  1,
-	// }
-
-	modelCfg := ai.ModelConfig{
-		Model:            cfg.Models[0].Model,
-		Temperature:      cfg.Models[0].Temperature,
-		TopP:             cfg.Models[0].TopP,
-		FrequencyPenalty: cfg.Models[0].FrequencyPenalty,
-		PresencePenalty:  cfg.Models[0].PresencePenalty,
-	}
-
-	o.lmConnection.Character, err = ai.NewCharacter(aiclient, charOpt, modelCfg)
-	if err != nil {
-		return err
-	}
-	// o.lmConnection.character = ai.GetSimpleLLM(aiclient)
-	o.lmConnection.Character.SetCleanupThinking(true)
-
-	if o.lmConnection.Character.Name != "" {
-		o.Bot.SetMyName(o.lmConnection.Character.Name, "en")
-	}
-
+	// Initialize queue integration
+	o.queueIntegration = NewQueueIntegration()
 	eg, egCtx := errgroup.WithContext(ctx)
 
+	// Register backends from configuration using new package structure
+	core.FillRegistry(cfg)
+
+	// Initialize message handler
+	// Tool factories are registered internally in MessageHandler constructor,
+	// eliminating the need for manual deferred registration.
+	msghandler.NewMessageHandler(o.DB)
+	logger.Info("Message handler initialized with tool factories")
+
+	// Initialize and start AI receiver with supervisor using new worker package
+	supervisor := worker.NewSupervisor(egCtx, 10, 100)
+	supervisor.Start(0) // Start with 0 generic workers, dedicated workers will be spawned as needed
+
+	// Configure consumer system using new worker package
+	consumerConfig := &worker.ConsumerConfig{
+		Repository:       o.DB,
+		ResponseInterval: 30 * time.Second, // Generate interval responses every 30 seconds
+	}
+	worker.SetConsumerConfig(consumerConfig)
+
+	// Start response monitoring from queue
 	eg.Go(func() error {
-		return o.lmConnection.Character.LLMPoolConnector(egCtx, o.lmConnection.msgToLLM, o.lmConnection.msgFromLLM, o.lmConnection.immediateAnswers)
+		return o.queueIntegration.StartResponseMonitoring(egCtx, o.handleQueueResponse)
 	})
 
-	// go o.lmConnection.Character.RunLMConnector(ctx, o.lmConnection.msgIn, o.lmConnection.msgOut)
-
-	// o.mainCr.ChatTemplateKwargs = map[string]any{"enable_thinking": false}
-
-	// o.botKeeper(ctx)
 	eg.Go(func() error {
-		return o.botKeeper(egCtx)
+		return o.botKeeper(egCtx, supervisor)
 	})
 
 	return eg.Wait()
 }
 
-func (o *routerOptions) botKeeper(ctx context.Context) error {
+func (o *routerOptions) botKeeper(ctx context.Context, supervisor *worker.Supervisor) error {
 	if o.Bot == nil {
 		return fmt.Errorf("bot is nil")
 	}
@@ -240,62 +205,30 @@ func (o *routerOptions) botKeeper(ctx context.Context) error {
 	})
 
 	logger.Debug("Adding handler for text messages")
-	o.Bot.Handle(tele.OnText, o.aiStoreHandler, o.ChatWhitelist())
+	o.Bot.Handle(tele.OnText, func(c tele.Context) error {
+		return o.aiStoreHandler(ctx, c)
+	}, o.ChatWhitelist())
 
 	logger.Debug("Adding handler for added to group")
-	o.Bot.Handle(tele.OnAddedToGroup, o.aiNewGroupHandler, o.ChatWhitelist())
+	o.Bot.Handle(tele.OnAddedToGroup, func(c tele.Context) error {
+		return o.aiNewGroupHandler(ctx, c)
+	}, o.ChatWhitelist())
 
 	logger.Debug("Adding handler for reply messages")
-	o.Bot.Handle(tele.OnReply, o.aiReplyHandler, o.ChatWhitelist())
+	o.Bot.Handle(tele.OnReply, func(c tele.Context) error {
+		return o.aiReplyHandler(ctx, c)
+	}, o.ChatWhitelist())
 
-	logger.Debug("Adding message receiver goroutine")
-	go func() {
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case carriage := <-o.lmConnection.msgFromLLM:
-				if carriage.Msg == nil && carriage.MsgType == "notifier" {
-					teleCtx := o.Bot.NewContext(tele.Update{
-						Message: &tele.Message{
-							Chat: &tele.Chat{
-								ID: carriage.ChatID,
-							},
-							Sender: &tele.User{
-								Username: o.Bot.Me.Username,
-							},
-						},
-					})
-					if carriage.Msg == nil {
-						continue
-					}
-					teleCtx.Notify(tele.Typing)
-					continue
-				}
-				text := carriage.Msg.Text
-				if text == "" {
-					continue
-				}
-				if carriage.MsgType == "answer" {
-					logger.Debugln("Sending message to", carriage.ChatID)
-					teleCtx := o.Bot.NewContext(tele.Update{
-						Message: &tele.Message{
-							Chat: &tele.Chat{
-								ID: carriage.ChatID,
-							},
-							Sender: &tele.User{
-								Username: o.Bot.Me.Username,
-							},
-							Text: text,
-						},
-					})
-					if err := teleCtx.Send(text); err != nil {
-						logger.Errorln("Error sending message:", err)
-					}
-				}
-			}
-		}
-	}()
+	// o.Bot.Handle("/compactContextPercentage", func(c tele.Context) error {
+	// 	args := c.Args()
+	// 	percentStr := args[0]
+	// 	percentage, err := strconv.ParseUint(percentStr, 10, 64)
+	// 	if err != nil {
+	// 		return err
+	// 	}
+	// 	// TODO: implement context compaction trigger
+	// 	return nil
+	// }, o.ChatWhitelist())
 
 	logger.Debug("Starting bot")
 	o.Bot.Start()
@@ -303,17 +236,39 @@ func (o *routerOptions) botKeeper(ctx context.Context) error {
 	<-ctx.Done()
 	logger.Debug("Stopping bot")
 	o.Bot.Stop()
+
+	logger.Debug("Stopping supervisor")
+	supervisor.Stop()
+
+	// Close ToolExecutor and MCP connections
+	logger.Debug("Closing tool executor")
+	if err := msghandler.CloseToolExecutor(); err != nil {
+		logger.WithError(err).Error("Failed to close tool executor")
+	}
+
+	// Stop the health checker if it's running
+	hc := core.GetHealthChecker()
+	if hc.IsRunning() {
+		logger.Info("Stopping health checker")
+		if err := hc.Stop(); err != nil {
+			logger.WithError(err).Warn("health checker stopped with error")
+		} else {
+			logger.Info("health checker stopped successfully")
+		}
+	}
+
 	return nil
 }
 
 // ai handler
-func (o *routerOptions) aiNewGroupHandler(c tele.Context) error {
+func (o *routerOptions) aiNewGroupHandler(ctx context.Context, c tele.Context) error {
 	logger.Debug("Invited to new group")
 	msg := c.Message()
 	if msg == nil {
 		return nil
 	}
 
+	//nolint:errcheck // Notify error is not critical for typing indicator
 	c.Notify(tele.Typing)
 	instruction := o.greetInstruction
 
@@ -321,26 +276,23 @@ func (o *routerOptions) aiNewGroupHandler(c tele.Context) error {
 	recipient := c.Chat().Recipient()
 	chatID := c.Chat().ID
 	logger.Debugf("Invited to new group, chat id %d, chat type %s", chatID, chat)
-	msgToLLM := models.NewMessage("ALL", openai.ChatMessageRoleUser, "", instruction, "")
-	o.lmConnection.msgToLLM <- models.Carriage{
-		MsgType:   "groupGreet",
+	msgToLLM := models.NewMessage(true, c.Message().ID, "ALL", goopenai.ChatMessageRoleUser, "", instruction, "")
+	// Send to queue instead of lmConnection
+	carriage := models.Carriage{
+		MsgType:   "mention",
 		Recipient: recipient,
 		ChatID:    chatID,
 		Msg:       msgToLLM,
 	}
-
-	//TODO add timeout
-	for {
-		select {
-		case msg := <-o.lmConnection.immediateAnswers:
-			return c.Send(msg.Msg.Text)
-		case <-time.After(3 * time.Second):
-			c.Notify(tele.Typing)
-		}
+	if err := o.queueIntegration.SendMessageToQueue(ctx, &carriage); err != nil {
+		logger.Errorf("Failed to send message to queue: %v", err)
+		return err
 	}
+
+	return c.Accept()
 }
 
-func (o *routerOptions) aiStoreHandler(c tele.Context) error {
+func (o *routerOptions) aiStoreHandler(ctx context.Context, c tele.Context) error {
 	tgMsg := c.Message()
 	if tgMsg == nil {
 		return nil
@@ -368,30 +320,27 @@ func (o *routerOptions) aiStoreHandler(c tele.Context) error {
 	entities := c.Message().Entities
 	if len(entities) > 0 {
 		if o.myMention(tgMsg.Text, entities) {
-			// logger.Debugf(
-			// 	"Received message from sender %s, chat id %d, chatUsername %s, my mention %s, replied message: %s",
-			// 	tgMsg.Sender.Username,
-			// 	chatID, c.Chat().Username,
-			// 	utils.GetMention(tgMsg.Text, entities[0].Offset, entities[0].Length),
-			// 	repliedMsg.Text,
-			// )
-			return o.Bot.Trigger(o.aiAnswerByMention(c), c)
+			return o.Bot.Trigger(o.aiAnswerByMention(ctx, c), c)
 		}
 		// o.Bot.Trigger(o.aiAnswerByMention(c), c)
 		// return nil
 	}
 
-	// logger.Debugf("Received message from sender %s, chat id %d, chatUsername %s", tgMsg.Sender.Username, chatID, c.Chat().Username)
-	msg := models.NewMessage(tgMsg.Sender.Username, openai.ChatMessageRoleUser, tgMsg.Text, "", repliedText)
+	logger.Debugf("Received message from sender %s, chat id %d, chatUsername %s", tgMsg.Sender.Username, chatID, c.Chat().Username)
+	msg := models.NewMessage(true, c.Message().ID, tgMsg.Sender.Username, goopenai.ChatMessageRoleUser, tgMsg.Text, "", repliedText)
 	carriage := models.Carriage{
 		Recipient: recipient,
 		ChatID:    chatID,
 		MsgType:   fmt.Sprint(chatType),
 		Msg:       msg,
 	}
-	o.lmConnection.msgToLLM <- carriage
-	c.Accept()
-	return nil
+	// Send to queue instead of lmConnection
+	if err := o.queueIntegration.SendMessageToQueue(ctx, &carriage); err != nil {
+		logger.Errorf("Failed to send message to queue: %v", err)
+		return err
+	}
+	//nolint:errcheck // Accept error is not critical for message processing
+	return c.Accept()
 }
 
 func (o *routerOptions) myMention(msg string, entities tele.Entities) bool {
@@ -414,12 +363,11 @@ func (o *routerOptions) myMention(msg string, entities tele.Entities) bool {
 	return false
 }
 
-func (o *routerOptions) aiAnswerByMention(c tele.Context) error {
+func (o *routerOptions) aiAnswerByMention(ctx context.Context, c tele.Context) error {
 	msg := c.Message()
 	if msg == nil {
 		return nil
 	}
-	c.Notify(tele.Typing)
 
 	if c.Chat().Type == tele.ChatSuperGroup {
 		logger.Debug("Reset supergroup thread id")
@@ -433,30 +381,33 @@ func (o *routerOptions) aiAnswerByMention(c tele.Context) error {
 	if c.Message().ReplyTo != nil {
 		repliedMsg = c.Message().ReplyTo.Text
 	}
-	logger.Debugf("Received message from recipient %s, chat id %d, chat type %s", recipient, chatID, chat)
-	msgToLLM := models.NewMessage(msg.Sender.Username, openai.ChatMessageRoleUser, msg.Text, "", repliedMsg)
-	o.lmConnection.msgToLLM <- models.Carriage{
-		MsgType:   "reply",
-		Recipient: recipient,
-		ChatID:    chatID,
-		Msg:       msgToLLM,
-	}
 
 	if c.Chat().Type == tele.ChatSuperGroup {
 		logger.Debug("Reset supergroup thread id")
 		c.Message().ThreadID = 0
 	}
-	for {
-		select {
-		case msg := <-o.lmConnection.immediateAnswers:
-			return c.Reply(msg.Msg.Text)
-		case <-time.After(3 * time.Second):
-			c.Notify(tele.Typing)
-		}
+	logger.Debugf("Received message from recipient %s, chat id %d, chat type %s", recipient, chatID, chat)
+
+	msgText := strings.ReplaceAll(msg.Text, "@"+o.Bot.Me.Username, o.Bot.Me.FirstName)
+	logger.Debugf("Mention %s replaced to \"%s\"", "@"+o.Bot.Me.Username, o.Bot.Me.FirstName)
+	msgToLLM := models.NewMessage(true, c.Message().ID, msg.Sender.Username, goopenai.ChatMessageRoleUser, msgText, "", repliedMsg)
+	// Send to queue instead of lmConnection
+	carriage := models.Carriage{
+		MsgType:   "mention",
+		ReplyTo:   c.Message().ID,
+		Recipient: recipient,
+		ChatID:    chatID,
+		Msg:       msgToLLM,
 	}
+	if err := o.queueIntegration.SendMessageToQueue(ctx, &carriage); err != nil {
+		logger.Errorf("Failed to send message to queue: %v", err)
+		return err
+	}
+
+	return c.Accept()
 }
 
-func (o *routerOptions) aiReplyHandler(c tele.Context) error {
+func (o *routerOptions) aiReplyHandler(ctx context.Context, c tele.Context) error {
 	logger.Debug("triggered aiReplyHandler")
 	msg := c.Message()
 	if msg == nil {
@@ -474,21 +425,6 @@ func (o *routerOptions) aiReplyHandler(c tele.Context) error {
 		return nil
 	}
 
-	// logger.Infof("Stored message from %s", msg.Sender.Username)
-	// u := msg.Sender.Usernames
-	// logger.Debug("Test Usernames:", u)
-
-	c.Notify(tele.Typing)
-
-	// msgToLLM := fmt.Sprintf("<username>%s</username>\n%s", msg.Sender.Username, msg.Text)
-	// logger.Debug(msgToLLM)
-
-	// ccm := openai.ChatCompletionMessage{
-	// 	Role:    openai.ChatMessageRoleUser,
-	// 	Name:    msg.Sender.Username,
-	// 	Content: msgToLLM,
-	// }
-
 	chat := c.Chat().Type
 	recipient := c.Chat().Recipient()
 	chatID := c.Chat().ID
@@ -496,25 +432,194 @@ func (o *routerOptions) aiReplyHandler(c tele.Context) error {
 	if c.Message().ReplyTo != nil {
 		repliedMsg = c.Message().ReplyTo.Text
 	}
-	logger.Debugf("Received message from recipient %s, chat id %d, chat type %s", recipient, chatID, chat)
-	msgToLLM := models.NewMessage(msg.Sender.Username, openai.ChatMessageRoleUser, msg.Text, "", repliedMsg)
-	o.lmConnection.msgToLLM <- models.Carriage{
-		MsgType:   "reply",
-		Recipient: recipient,
-		ChatID:    chatID,
-		Msg:       msgToLLM,
-	}
 
 	if c.Chat().Type == tele.ChatSuperGroup {
 		logger.Debug("Reset supergroup thread id")
 		c.Message().ThreadID = 0
 	}
-	for {
-		select {
-		case msg := <-o.lmConnection.immediateAnswers:
-			return c.Reply(msg.Msg.Text)
-		case <-time.After(3 * time.Second):
-			c.Notify(tele.Typing)
+	logger.Debugf("Received message from recipient %s, chat id %d, chat type %s", recipient, chatID, chat)
+	msgToLLM := models.NewMessage(true, c.Message().ID, msg.Sender.Username, goopenai.ChatMessageRoleUser, msg.Text, "", repliedMsg)
+	// Send to queue instead of lmConnection
+	carriage := models.Carriage{
+		ReplyTo:   c.Message().ID,
+		MsgType:   "reply",
+		Recipient: recipient,
+		ChatID:    chatID,
+		Msg:       msgToLLM,
+	}
+	if err := o.queueIntegration.SendMessageToQueue(ctx, &carriage); err != nil {
+		logger.Errorf("Failed to send message to queue: %v", err)
+		return err
+	}
+
+	return c.Accept()
+}
+
+// handleQueueResponse handles responses from the queue and sends them to Telegram
+func (o *routerOptions) handleQueueResponse(carriage *models.Carriage) {
+	if carriage == nil || (carriage.Msg == nil && carriage.MsgType != "image") {
+		logger.Debug("Skipping empty message send")
+		return
+	}
+	var text string
+
+	if carriage.Msg != nil {
+		text = utils.CleanupMessage(carriage.Msg.Text)
+	}
+	notifier := notifier.GetNotifier()
+	if tgParseMode := getTelegramParseMode(); tgParseMode != tele.ModeDefault && tgParseMode != tele.ModeHTML {
+		var buf bytes.Buffer
+		md := tgmd.TGMD()
+		err := md.Convert([]byte(text), &buf)
+		if err != nil {
+			logger.Error(err)
 		}
+		text = buf.String()
+	}
+
+	splitter := textsplitter.NewMarkdownTextSplitter(
+		textsplitter.WithChunkSize(3800),
+		// textsplitter.WithChunkOverlap(0),
+		textsplitter.WithKeepSeparator(true),
+	)
+
+	chunks, err := splitter.SplitText(text)
+	if err != nil {
+		logger.Error(err)
+	}
+
+	// Send message based on message type
+	switch carriage.MsgType {
+	case "response", "reply_response":
+		for _, chunk := range chunks {
+			if chunk == "" {
+				logger.Debug("Skipping empty message send")
+				return
+			}
+			logger.Debugf("Sending %s message to chat %d", carriage.MsgType, carriage.ChatID)
+			teleCtx := o.Bot.NewContext(tele.Update{
+				Message: &tele.Message{
+					Chat: &tele.Chat{
+						ID: carriage.ChatID,
+					},
+					Sender: &tele.User{
+						Username: o.Bot.Me.Username,
+					},
+					Text: chunk,
+				},
+			})
+			notifier.NotifyStop(carriage.ChatID)
+			logger.Debugf("Sending reply message to msg %d", carriage.ReplyTo)
+			if carriage.ReplyTo != 0 {
+				replyCtx := o.Bot.NewContext(tele.Update{
+					Message: &tele.Message{
+						ID: carriage.ReplyTo,
+						Chat: &tele.Chat{
+							ID: carriage.ChatID,
+						},
+						Sender: &tele.User{
+							Username: o.Bot.Me.Username,
+						},
+						Text: chunk,
+					},
+				})
+				// sendOpts := telebot.SendOptions{
+				// 	ReplyTo: &tele.Message{
+				// 		ID: carriage.ReplyTo,
+				// 		Chat: &tele.Chat{
+				// 			ID: carriage.ChatID,
+				// 		},
+				// 	},
+				// }
+				// if _, err := o.Bot.Reply(&tele.Message{ID: carriage.ReplyTo, Chat: &tele.Chat{ID: carriage.ChatID}}, text); err != nil {
+				// 	logger.Errorf("Error sending reply: %v", err)
+				// }
+				// if _, err := o.Bot.Reply(&tele.Chat{ID: carriage.ChatID}, text, sendOpts); err != nil {
+				// 	logger.Errorf("Error sending reply: %v", err)
+				// }
+				if err := replyCtx.Reply(chunk); err != nil {
+					logger.Errorf("Error sending message: %v", err)
+				}
+				// } else {
+				// 	if err := teleCtx.Send(text); err != nil {
+				// 		logger.Errorf("Error sending message: %v", err)
+				// 	}
+			} else {
+				if err := teleCtx.Send(chunk); err != nil {
+					logger.Errorf("Error sending message: %v", err)
+				}
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	case "interval_response":
+		for _, chunk := range chunks {
+			// text := utils.CleanupMessage(carriage.Msg.Text)
+			if chunk == "" {
+				logger.Debug("Skipping empty message send")
+				return
+			}
+			logger.Debugf("Sending %s message to chat %d", carriage.MsgType, carriage.ChatID)
+			teleCtx := o.Bot.NewContext(tele.Update{
+				Message: &tele.Message{
+					Chat: &tele.Chat{
+						ID: carriage.ChatID,
+					},
+					Sender: &tele.User{
+						Username: o.Bot.Me.Username,
+					},
+					Text: chunk,
+				},
+			})
+			notifier.NotifyStop(carriage.ChatID)
+			if err := teleCtx.Send(chunk); err != nil {
+				logger.Errorf("Error sending message: %v", err)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	case "image":
+		text := "generated image"
+		// if carriage.Msg != nil {
+		// 	text = utils.CleanupMessage(carriage.Msg.Text)
+		// }
+		file := tele.FromDisk(carriage.Images[0])
+
+		logger.WithString("FilePath", file.FileLocal).
+			Debugf("Sending %s message to chat %d", carriage.MsgType, carriage.ChatID)
+
+		teleCtx := o.Bot.NewContext(tele.Update{
+			Message: &tele.Message{
+				Chat: &tele.Chat{
+					ID: carriage.ChatID,
+				},
+				Sender: &tele.User{
+					Username: o.Bot.Me.Username,
+				},
+				Text: text,
+			},
+		})
+		p := &tele.Photo{File: file}
+		album := tele.Album{p}
+		// album.SetCaption(text)
+		notifier.NotifyStop(carriage.ChatID)
+		if err := teleCtx.SendAlbum(album); err != nil {
+			logger.Errorf("Error sending message: %v", err)
+		}
+
+	case "notifier":
+		// Handle typing notification
+		teleCtx := o.Bot.NewContext(tele.Update{
+			Message: &tele.Message{
+				Chat: &tele.Chat{
+					ID: carriage.ChatID,
+				},
+				Sender: &tele.User{
+					Username: o.Bot.Me.Username,
+				},
+			},
+		})
+		//nolint:errcheck // Notify error is not critical for typing indicator
+		teleCtx.Notify(tele.Typing)
+	default:
+		logger.Warnf("Unknown message type: %s", carriage.MsgType)
 	}
 }

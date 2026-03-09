@@ -5,11 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/hornwind/tg-harness/pkg/logging"
 	tele "gopkg.in/telebot.v4"
 )
-
-var logger = logging.GetLogger()
 
 func GetBot(ctx context.Context, token string) (*tele.Bot, error) {
 	settings := tele.Settings{

@@ -47,22 +47,22 @@ func TestRouterOptions_Initialization(t *testing.T) {
 	assert.NoError(t, err)
 
 	// Test that we can store and retrieve messages
-	testMessage := models.NewMessage("testuser", "user", "test message", "", "")
-	err = contextBucket.StoreMessages([]models.Message{*testMessage})
+	testMessage := models.NewMessage(false, 0, "testuser", "user", "test message", "", "")
+	err = contextBucket.StoreMessages("", []models.Message{*testMessage})
 	assert.NoError(t, err)
 
 	// Get the current context
-	messages, err := contextBucket.GetCurrentContext()
+	messages, err := contextBucket.GetCurrentContext("")
 	assert.NoError(t, err)
 	assert.Len(t, messages, 1)
 	assert.Equal(t, "test message", messages[0].Text)
 
 	// Test context rotation functionality
-	err = contextBucket.ShrinkTo(1)
+	err = contextBucket.ShrinkTo("", 1)
 	assert.NoError(t, err)
 
 	// Verify the context was shrunk
-	messages, err = contextBucket.GetCurrentContext()
+	messages, err = contextBucket.GetCurrentContext("")
 	assert.NoError(t, err)
 	assert.Len(t, messages, 1)
 }

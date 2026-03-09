@@ -28,10 +28,10 @@ func ExampleUsage() {
 		fmt.Printf("Model %d: %s (%s)\n", i, model.Name, model.Model)
 	}
 
-	// Example dialogue
-	for i, dialogue := range cfg.ExampleDialogue {
-		fmt.Printf("Dialogue %d: %s (%s): %s\n",
-			i, dialogue.Username, dialogue.Role, dialogue.Text)
+	// Example dialog
+	for i, dialog := range cfg.ExampleDialogue {
+		fmt.Printf("Dialog %d: %s (%s): %s\n",
+			i, dialog.Username, dialog.Role, dialog.Text)
 	}
 }
 

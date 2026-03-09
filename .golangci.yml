@@ -1,0 +1,51 @@
+# golangci-lint configuration for MCP Code Indexer
+version: "2"
+run:
+  go: '1.25'
+  timeout: 5m
+  issues-exit-code: 1
+  tests: true
+
+formatters:
+  settings:
+    gci:
+      sections:
+        - standard
+        - default
+        - prefix(github.com/bank-vaults/vault-env)
+    goimports:
+      local-prefixes:
+        - github.com/bank-vaults/vault-env
+    gofmt:
+      simplify: true
+    gofumpt:
+      extra-rules: false
+
+linters:
+  exclusions:
+    paths:
+      - vendor
+      - test/mocks
+      - tests
+      - "./churn"
+      - ".*\\.pb\\.go$"
+      - ".*_generated\\.go$"
+  settings:
+    misspell:
+      locale: US
+    nolintlint:
+      allow-unused: false # report any unused nolint directives
+      require-specific: false # don't require nolint directives to be specific about which linter is being skipped
+    revive:
+      confidence: 0.1
+  enable:
+    - bodyclose
+    - errcheck
+    - ineffassign
+    - misspell
+    - nolintlint
+    - revive
+    - unconvert
+    - unparam
+    - unused
+    - whitespace

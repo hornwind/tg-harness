@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"context"
+
 	"github.com/hornwind/tg-harness/internal/tgrouter"
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/logging"
@@ -10,6 +12,9 @@ import (
 var (
 	// Logger
 	log = logging.GetLogger()
+
+	// Stored context for graceful shutdown
+	rootCtx context.Context
 )
 
 func NewRootCmd() *cobra.Command {
@@ -17,17 +22,13 @@ func NewRootCmd() *cobra.Command {
 		Use:   "tg-bot",
 		Short: "tg-bot is a bot for telegram",
 		Long:  `tg-bot is a bot for telegram`,
-		// PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-		// 	// Initialize configuration using the centralized config package
-		// 	cfg := config.GetConfig()
-
-		// 	// Log the configuration being used
-		// 	log.Infoln("Using config file:", cmd.Flag("config").Value.String())
-		// 	log.Debugf("Configuration loaded: %s", cfg.String())
-
-		// 	return nil
-		// },
 		Run: func(cmd *cobra.Command, args []string) {
+			// Use the provided context from ExecuteContext, falling back to cmd.Context()
+			// ctx := rootCtx
+			// if ctx == nil {
+			// 	ctx = cmd.Context()
+			// }
+
 			// Get the configuration from the global instance
 			cfg := config.GetConfig()
 			if cfg == nil {
@@ -54,12 +55,6 @@ func NewRootCmd() *cobra.Command {
 	}
 
 	// Add configuration flags
-	// rootCmd.PersistentFlags().String("config", "", "config file (default is ./config.yaml)")
-	// rootCmd.Flags().String("log-level", "info", "Log level")
-	// rootCmd.Flags().String("token", "", "Telegram bot token")
-	// rootCmd.Flags().String("db-path", "", "path to folder with db")
-	// rootCmd.Flags().String("openai-api-key", "", "OpenAI API key")
-	// rootCmd.Flags().String("main-system-prompt-file-path", "", "Main system prompt file path")
 	config.SetFlags(rootCmd)
 
 	// Initialize configuration
@@ -69,7 +64,12 @@ func NewRootCmd() *cobra.Command {
 		}
 	})
 
-	// log.Infoln(cfg.String())
-
 	return rootCmd
+}
+
+// ExecuteContext executes the command with the provided context for graceful shutdown
+func ExecuteContext(ctx context.Context) error {
+	rootCtx = ctx
+	cmd := NewRootCmd()
+	return cmd.Execute()
 }
