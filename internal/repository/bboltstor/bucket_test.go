@@ -280,7 +280,7 @@ func TestDeleteMessage(t *testing.T) {
 		testValue := []byte("test_message")
 		err = repo.DB.Update(func(tx *bbolt.Tx) error {
 			bucket := tx.Bucket([]byte(bucketName))
-			return bucket.Put([]byte(itob(messageID)), testValue)
+			return bucket.Put(itob(messageID), testValue)
 		})
 		assert.NoError(t, err)
 
@@ -288,7 +288,7 @@ func TestDeleteMessage(t *testing.T) {
 		var storedValue []byte
 		err = repo.DB.View(func(tx *bbolt.Tx) error {
 			bucket := tx.Bucket([]byte(bucketName))
-			storedValue = bucket.Get([]byte(itob(messageID)))
+			storedValue = bucket.Get(itob(messageID))
 			return nil
 		})
 		assert.NoError(t, err)
@@ -301,7 +301,7 @@ func TestDeleteMessage(t *testing.T) {
 		// Verify message was deleted
 		err = repo.DB.View(func(tx *bbolt.Tx) error {
 			bucket := tx.Bucket([]byte(bucketName))
-			value := bucket.Get([]byte(itob(messageID)))
+			value := bucket.Get(itob(messageID))
 			assert.Nil(t, value)
 			return nil
 		})

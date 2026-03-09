@@ -1,0 +1,76 @@
+package core
+
+import (
+	"fmt"
+	"slices"
+
+	"github.com/hornwind/tg-harness/internal/models"
+	"github.com/hornwind/tg-harness/pkg/config"
+	"github.com/tmc/langchaingo/llms/openai"
+)
+
+// env "log" already exported
+
+func FillRegistry(cfg *config.Config) error {
+	if cfg == nil {
+		return fmt.Errorf("config is nil")
+	}
+	if len(cfg.Models) == 0 {
+		return fmt.Errorf("no models configured in config")
+	}
+	registry := GetBackendRegistry()
+	for _, model := range cfg.Models {
+		backend, err := openai.New(
+			openai.WithModel(model.Model),
+			openai.WithBaseURL(model.Url),
+			openai.WithToken(model.ApiKey),
+		)
+		if err != nil {
+			log.WithError(err).WithString("model", model.Name).Error("Failed to create OpenAI backend")
+			continue // Skip registration of invalid backend
+		}
+
+		registry.RegisterBackend(model.Name, model, true, model.Purpose, backend)
+	}
+
+	backends := registry.ListBackends()
+	if !slices.Contains(backends, "default") {
+		backend, err := openai.New(
+			openai.WithModel(cfg.Models[0].Model),
+			openai.WithBaseURL(cfg.Models[0].Url),
+			openai.WithToken(cfg.Models[0].ApiKey),
+		)
+		if err != nil {
+			log.WithError(err).Error("Failed to create default OpenAI backend")
+		} else {
+			registry.RegisterBackend("default", cfg.Models[0], true, models.ModelPurposeDefault, backend)
+		}
+	}
+
+	// Initialize health checker if enabled in configuration
+	if cfg.HealthCheck.Enabled {
+		backends = registry.ListBackends()
+		if len(backends) == 0 {
+			log.Warn("no backends registered, skipping health checker initialization")
+			return nil
+		}
+
+		log.WithInt("backendCount", len(backends)).
+			Info("health checks enabled, initializing health checker")
+
+		hc := GetHealthChecker()
+		if err := hc.StartWithConfig(); err != nil {
+			// Log the error but don't prevent the application from starting
+			// Health checks are a nice-to-have, not critical for basic operation
+			log.WithError(err).Warn("failed to start health checker, continuing without health monitoring")
+		} else {
+			log.WithInt("backendCount", len(backends)).
+				WithInt64("checkInterval", hc.GetCheckInterval().Milliseconds()).
+				Info("health checker started successfully")
+		}
+	} else {
+		log.Debug("health checks disabled in configuration")
+	}
+
+	return nil
+}

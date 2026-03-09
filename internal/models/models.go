@@ -1,8 +1,37 @@
+// ============================================================================
+// WARNING: MODELS PACKAGE - STRICTLY PROHIBITED TO MODIFY
+// ============================================================================
+//
+// This package contains core data structures and interfaces that are critical
+// to the entire application architecture. Any modifications to this package
+// can cause breaking changes across multiple components including:
+//
+// - AI backends and neural processing systems
+// - Queue pool message transport mechanisms
+// - Repository storage and context management
+// - Telegram router message handling
+// - Configuration and serialization logic
+//
+// MODIFICATIONS TO THIS PACKAGE ARE STRICTLY PROHIBITED WITHOUT:
+// 1. Full architectural review and approval
+// 2. Comprehensive impact analysis across all dependent systems
+// 3. Updated test coverage for all affected components
+//
+// VIOLATIONS MAY RESULT IN:
+// - Data corruption or loss
+// - System instability and crashes
+// - Breaking changes in API contracts
+// - Conversation context loss
+// - Message processing failures
+// ============================================================================
+
 package models
 
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
+	"time"
 )
 
 type Repository interface {
@@ -20,11 +49,11 @@ type Repository interface {
 }
 
 type ContextBucket interface {
-	StoreMessages(messages []Message) error
-	GetCurrentContext() ([]*Message, error)
-	StoreAndSwitchContext([]*Message) error
-	GetLastMessage() (*Message, error)
-	ShrinkTo(keepLastN int) error
+	StoreMessages(prefix string, messages []Message) error
+	GetCurrentContext(prefix string) ([]*Message, error)
+	StoreAndSwitchContext(prefix string, ctxMsgs []*Message) error
+	GetLastMessage(prefix string) (*Message, error)
+	ShrinkTo(prefix string, keepLastN int) error
 	Set(key string, value []byte) error
 	Get(key string) ([]byte, error)
 }
@@ -33,28 +62,44 @@ type ContextBucket interface {
 type aliasMessage Message
 
 type Message struct {
+	ID           int    `json:"id,omitempty"`
 	Username     string `json:"username"`
 	Role         string `json:"role"`
 	Text         string `json:"text"`
 	Instructions string `json:"instructions"`
 	RelatedMsg   string `json:"related_message"`
+	Timestamp    string `json:"timestamp,omitempty"`
 }
 
 // container for message with additional information
 type Carriage struct {
+	ChatID    int64
+	ReplyTo   int
+	Msg       *Message
 	MsgType   string
 	Recipient string
-	ChatID    int64
-	Msg       *Message
+	Images    []string
 }
 
-func NewMessage(username, role, text, instructions, relatedMsg string) *Message {
+func NewMessage(addTimestamp bool, id int, username, role, text, instructions, relatedMsg string) *Message {
+	if !addTimestamp {
+		return &Message{
+			ID:           id,
+			Username:     username,
+			Role:         role,
+			Text:         strings.TrimSpace(text),
+			Instructions: instructions,
+			RelatedMsg:   relatedMsg,
+		}
+	}
 	return &Message{
+		ID:           id,
 		Username:     username,
 		Role:         role,
-		Text:         text,
+		Text:         strings.TrimSpace(text),
 		Instructions: instructions,
 		RelatedMsg:   relatedMsg,
+		Timestamp:    time.Now().Format(time.RFC1123Z),
 	}
 }
 
@@ -73,22 +118,49 @@ func (m *Message) UnmarshalJSON(data []byte) error {
 }
 
 // String returns a string representation of the Message
-func (m Message) String() string {
-	result := ""
-	if m.Username != "" {
-		result += fmt.Sprintf("<username>%s</username>\n", m.Username)
-	}
-	if m.RelatedMsg != "" {
-		result += fmt.Sprintf("<related_message>%s</related_message>\n", m.RelatedMsg)
-	}
-	if m.Instructions != "" {
-		result += fmt.Sprintf("<instructions>%s</instructions>\n", m.Instructions)
-	}
+func (m *Message) String() string {
+	var builder strings.Builder
+	// if m.RelatedMsg != "" {
+	// 	builder.WriteString(fmt.Sprintf("<related_message>\n%s\n</related_message>\n", m.RelatedMsg))
+	// 	builder.WriteString("\n---\n")
+	// }
+	// if m.Instructions != "" {
+	// 	builder.WriteString(fmt.Sprintf("<instructions>%s</instructions>\n", m.Instructions))
+	// }
+	// if m.Timestamp != "" {
+	// 	builder.WriteString(fmt.Sprintf("<timestamp>%s</timestamp>\n", m.Timestamp))
+	// }
+	// if m.Username != "" {
+	// 	builder.WriteString(fmt.Sprintf("<username>%s</username>\n", m.Username))
+	// }
 	if m.Text != "" {
-		result += m.Text
+		builder.WriteString(m.Text)
 	}
-	return result
+	return builder.String()
 }
+
+// ToLangChainMsgString returns a string representation of the Message
+// with related_message, instructions, and timestamp
+// func (m *Message) ToLangChainMsgString() string {
+// 	var builder strings.Builder
+// 	if m.RelatedMsg != "" {
+// 		builder.WriteString(fmt.Sprintf("<related_message>\n%s\n</related_message>\n", m.RelatedMsg))
+// 		builder.WriteString("\n---\n")
+// 	}
+// 	if m.Instructions != "" {
+// 		builder.WriteString(fmt.Sprintf("<instructions>%s</instructions>\n", m.Instructions))
+// 	}
+// 	if m.Timestamp != "" {
+// 		builder.WriteString(fmt.Sprintf("<timestamp>%s</timestamp>\n", m.Timestamp))
+// 	}
+// 	if m.Username != "" {
+// 		builder.WriteString(fmt.Sprintf("<username>%s</username>\n", m.Username))
+// 	}
+// 	if m.Text != "" {
+// 		builder.WriteString(m.Text)
+// 	}
+// 	return builder.String()
+// }
 
 // String without instructions
 func (m *Message) StringWithoutInstructions() string {
@@ -102,3 +174,29 @@ func (m *Message) StringWithoutInstructions() string {
 	result += m.Text
 	return result
 }
+
+func (m *Message) StringForSummarization() string {
+	var builder strings.Builder
+	if m.Timestamp != "" {
+		builder.WriteString(fmt.Sprintf("<timestamp>%s</timestamp>\n", m.Timestamp))
+	}
+	if m.Username != "" {
+		builder.WriteString(fmt.Sprintf("<username>%s</username>\n", m.Username))
+	}
+	if m.Text != "" {
+		builder.WriteString(m.Text)
+	}
+	builder.WriteString("\n---\n")
+	return builder.String()
+}
+
+// ModelPurpose defines the purpose of the model api backend
+type ModelPurpose string
+
+const (
+	ModelPurposeChat          ModelPurpose = "chat"
+	ModelPurposeAgent         ModelPurpose = "agent"
+	ModelPurposeVision        ModelPurpose = "vision"
+	ModelPurposeDefault       ModelPurpose = "default"
+	ModelPurposeSummarization ModelPurpose = "summarization"
+)

@@ -1,0 +1,327 @@
+# OpenAI API Telegram Bot Configuration Template
+# This file shows how to configure multiple AI backends
+
+# Logging configuration
+logLevel: "debug"  # Options: debug, info, warn, error
+
+# Telegram bot configuration
+tgToken: "your-telegram-bot-token-here"
+
+# Database configuration
+dbPath: "./data"
+
+# Health check configuration (global defaults)
+# These defaults apply to all backends unless overridden
+healthCheck:
+  enabled: false  # Health checks disabled by default for stability
+  interval: "60s"  # Time between health checks (e.g., "30s", "5m", "1h")
+  timeout: "10s"   # Maximum time to wait for health check response
+  maxFailures: 3   # Consecutive failures before marking backend unhealthy
+  # headers: {}     # Optional: custom HTTP headers for health check requests
+
+# AI Models configuration
+# You can configure multiple models/backends here
+models:
+  # Primary backend - GPT-4 (health check disabled)
+  - name: "gpt-4"
+    apiKey: "your-openai-api-key-here"
+    url: "https://api.openai.com/v1"  # Optional: defaults to OpenAI
+    model: "gpt-4"
+    maxTokens: 1000
+    temperature: 0.7
+    topP: 0.9
+    frequencyPenalty: 0.0
+    presencePenalty: 0.0
+    # Health check is optional - omit or set enabled: false for production backends
+    # healthCheck:
+    #   enabled: false
+
+  # Secondary backend - GPT-3.5 Turbo (faster, cheaper)
+  - name: "gpt-3.5-turbo"
+    apiKey: "your-openai-api-key-here"
+    url: "https://api.openai.com/v1"
+    model: "gpt-3.5-turbo"
+    maxTokens: 500
+    temperature: 0.5
+    topP: 0.8
+    frequencyPenalty: 0.1
+    presencePenalty: 0.1
+
+  # Local LLM backend with health check enabled
+  - name: "local-llm"
+    apiKey: "not-required-for-local"
+    url: "http://localhost:8080/v1"
+    model: "llama-2-7b-chat"
+    maxTokens: 2000
+    temperature: 0.8
+    topP: 0.95
+    frequencyPenalty: 0.0
+    presencePenalty: 0.0
+    # Health check configuration for local/unstable backends
+    healthCheck:
+      enabled: true       # Enable health checks for this backend
+      interval: "30s"     # Check every 30 seconds
+      timeout: "10s"      # Fail after 10 seconds
+      maxFailures: 5      # Allow 5 consecutive failures before marking unhealthy
+      headers:
+        # Authorization header is automatically added from apiKey field
+        # Add only additional custom headers here
+        X-Client-ID: "openai-tgbot"
+
+  # DeepSeek Reasoner - Advanced reasoning model with thinking mode
+  # Note: Temperature must be 1.0 for reasoning models to function properly
+  # Tool calls are automatically handled with a loop until completion
+  - name: "deepseek-reasoner"
+    apiKey: "${DEEPSEEK_API_KEY}"
+    url: "https://api.deepseek.com"
+    model: "deepseek-reasoner"
+    maxTokens: 4000
+    temperature: 1.0  # Required for reasoning models
+    # Health check is optional - omit or set enabled: false for production backends
+    # healthCheck:
+    #   enabled: false
+
+  # DeepSeek Reasoner with parameter scaling enabled
+  # Parameter scaling dynamically adjusts LLM parameters based on context utilization.
+  # As conversations grow longer, parameters shift from creative (high temp, low penalties)
+  # to focused (lower temp, higher penalties) to maintain response quality.
+  #
+  # Utilization is calculated as: tokens / (contextLength * 0.4)
+  # - 0% utilization = new conversation (uses default values)
+  # - 100% utilization = near compaction trigger (uses endVal)
+  #
+  # Note: Temperature must be 1.0 for DeepSeek Reasoner to function properly.
+  # The scaling config below maintains temperature at 1.0 while scaling other parameters.
+  - name: "deepseek-reasoner-scaled"
+    apiKey: "${DEEPSEEK_API_KEY}"
+    url: "https://api.deepseek.com"
+    model: "deepseek-reasoner"
+    maxTokens: 4000
+    temperature: 1.0  # Base temperature (scaling may adjust, but keep at 1.0 for reasoner)
+    topP: 0.95
+    frequencyPenalty: 0.0
+    presencePenalty: 0.0
+    contextLength: 128000  # Required for scaling calculation
+    # Parameter scaling configuration (optional)
+    # Adjusts parameters based on how full the context window is
+    scaling:
+      temperature:
+        startVal: 1.0   # Creative at start (required for reasoner)
+        endVal: 1.0     # Stay at 1.0 (reasoner requirement)
+        default: 1.0    # First message uses this
+      topP:
+        startVal: 0.95  # Broad sampling at start
+        endVal: 0.7     # More focused near compaction
+        default: 0.9    # First message default
+      frequencyPenalty:
+        startVal: 0.0   # No penalty at start
+        endVal: 1.5     # Strong penalty to prevent repetition
+        default: 0.0    # First message default
+      presencePenalty:
+        startVal: 0.0   # No penalty at start
+        endVal: 1.0     # Encourage topic diversity
+        default: 0.0    # First message default
+
+  # DeepSeek Chat - Standard chat model for general conversations
+  - name: "deepseek-chat"
+    apiKey: "${DEEPSEEK_API_KEY}"
+    url: "https://api.deepseek.com"
+    model: "deepseek-chat"
+    maxTokens: 4000
+    temperature: 0.7  # Standard temperature for chat models
+
+  # Example backend with custom authentication
+  # - name: "custom-backend"
+  #   apiKey: ""
+  #   url: "https://api.example.com/v1"
+  #   model: "custom-model"
+  #   maxTokens: 1500
+  #   temperature: 0.6
+  #   healthCheck:
+  #     enabled: true
+  #     interval: "120s"  # Check every 2 minutes
+  #     timeout: "15s"
+  #     headers:
+  #       API-Key: "custom-auth-token"  # Custom authentication
+  #       X-Api-Version: "v1"
+
+# OpenAI configuration (legacy - kept for backward compatibility)
+openAIApiKey: "your-openai-api-key-here"
+mainSystemPromptFilePath: "./prompts/system.txt"
+greetPrompt: "Hello! How can I help you today?"
+cooldownAnswerPrompt: "Please wait a moment before sending another message."
+replyAnswerPrompt: "Here is my response to your message."
+
+# Example dialogue for system prompt context
+exampleDialogue:
+  - username: "user1"
+    role: "user"
+    text: "Hello, can you help me with a question?"
+  - username: "assistant1"
+    role: "assistant"
+    text: "Of course! I would be happy to help. What would you like to know?"
+
+# LangChainGo configuration
+langchain:
+  # Chat history settings
+  chatHistory:
+    maxMessagesPerSession: 1000    # Maximum messages per chat session
+    maxConcurrentSessions: 10000   # Maximum concurrent chat sessions
+    operationTimeout: "30s"        # Timeout for chat history operations
+
+  # Memory management settings
+  memory:
+    conversationBuffer:
+      maxTokenLimit: 2000         # Maximum tokens for conversation buffer
+      summaryBuffer:
+        maxTokenLimit: 4000       # Maximum tokens for summary buffer
+
+  # Message conversion settings
+  conversion:
+    preserveUnknownTypes: true     # Preserve unknown message types as GenericChatMessage
+    logUnsupportedTypes: true      # Log warnings for unsupported message types
+    sanitizeContent: true          # Sanitize message content before storage
+
+# Image generation tool configuration
+imagegeneration:
+  apiEndpoint: "http://localhost:5000"  # API endpoint for image generation service
+  imagesDir: "./images"                  # Directory where generated images are saved
+
+# Access control
+allowUsers:
+  - 123456789  # Replace with actual user IDs
+  - 987654321
+
+allowGroups:
+  - -1001234567890  # Replace with actual group IDs
+  - -1009876543210
+
+# MCP (Model Context Protocol) configuration
+# MCP enables external tools to interact with the AI system through a standardized protocol
+mcp:
+  # enabled: Master switch for MCP functionality (default: false)
+  # Set to true to enable all configured MCP servers
+  # Safety: Disabled by default to prevent unauthorized access
+  enabled: false
+
+  # timeout: Default timeout for MCP server tool calls (default: "30s")
+  # Format: string with duration suffix (e.g., "30s", "1m", "500ms")
+  # Applies to all servers unless overridden at server level
+  timeout: "30s"
+
+  # servers: List of MCP server configurations
+  # Each server must have a unique name as the key
+  servers:
+    # rust-mcp-filesystem: Rust-based filesystem operations server
+    # Provides tools for file reading, writing, directory operations, and more
+    # Repository: https://github.com/jinaai/rust-mcp-filesystem
+    rust-mcp-filesystem:
+      # enabled: Enable/disable this specific server (default: false)
+      # Individual servers can be disabled even when MCP is globally enabled
+      enabled: false
+
+      # command: Full path to the MCP server executable (required)
+      # Must be an absolute path to the binary or script
+      command: "/home/hornwind/bin/rust-mcp-filesystem"
+
+      # args: Command-line arguments to pass to the server (default: [])
+      # Each argument is a separate string in the list
+      # Example: ["--port", "8080", "--verbose"]
+      args: []
+
+      # env: Environment variables to set for the server process (default: {})
+      # Keys are variable names, values are string values
+      # These variables are available to the server during execution
+      env:
+        RUST_LOG: "info"  # Rust logging level: error, warn, info, debug, trace
+
+      # allowed_directories: Whitelist of directory paths the server may access (default: [])
+      # Security: Server can ONLY access these directories and their subdirectories
+      # All paths must be absolute paths
+      # Empty list means no filesystem access
+      allowed_directories:
+        - "/home/hornwind/git"       # Git repositories
+        - "/home/hornwind/projects"  # Project directories
+        - "/tmp/workspace"           # Temporary workspace
+
+      # timeout: Server-specific timeout for tool calls (default: uses global timeout)
+      # Overrides the global mcp.timeout setting for this server only
+      # Format: string with duration suffix (e.g., "30s", "1m")
+      timeout: "30s"
+
+    # npx-filesystem: Node.js filesystem server (alternative implementation)
+    # npx-filesystem:
+    #   enabled: false
+    #   command: "npx"
+    #   args: ["-y", "@modelcontextprotocol/server-filesystem", "/allowed/path"]
+    #   env:
+    #     NODE_ENV: "production"
+    #   allowed_directories:
+    #     - "/home/user/documents"
+    #     - "/home/user/downloads"
+    #   timeout: "30s"
+
+    # npx-git: Git operations server via npx
+    # Provides tools for git status, commit, diff, log operations
+    # npx-git:
+    #   enabled: false
+    #   command: "npx"
+    #   args: ["-y", "@modelcontextprotocol/server-git"]
+    #   env: {}
+    #   timeout: "60s"
+
+    # npx-sequential-thinking: Sequential thinking tool server
+    # Enables chain-of-thought reasoning with explicit thought tracking
+    # npx-sequential-thinking:
+    #   enabled: false
+    #   command: "npx"
+    #   args: ["-y", "@modelcontextprotocol/server-sequential-thinking"]
+    #   env: {}
+    #   timeout: "60s"
+
+# Aletheia verification system configuration
+# Aletheia provides multi-pass answer verification with generator, verifier,
+# and reviser backends for improved response quality.
+# Environment variables: TG_BOT_ALETHEIA_* (e.g., TG_BOT_ALETHEIA_MAX_ATTEMPTS)
+aletheia:
+  # enabled: Master switch for Aletheia verification (default: true)
+  # When true, responses are verified and revised until quality threshold is met
+  # When false, standard single-pass generation is used
+  # Environment variable: TG_BOT_ALETHEIA_ENABLED
+  enabled: true
+
+  # max_attempts: Maximum revision cycles before returning best answer (default: 5)
+  # Each attempt: generate -> verify -> revise (if below threshold)
+  # Higher values = better quality but longer response time
+  # Environment variable: TG_BOT_ALETHEIA_MAX_ATTEMPTS
+  max_attempts: 5
+
+  # verifier_threshold: Confidence threshold for answer acceptance (default: 0.8)
+  # Range: 0.0-1.0 (higher = stricter quality requirements)
+  # Answers scoring below trigger revision attempts
+  # Environment variable: TG_BOT_ALETHEIA_VERIFIER_THRESHOLD
+  verifier_threshold: 0.8
+
+  # timeout: Maximum duration for complete verification workflow (default: "600s")
+  # Format: duration string (e.g., "600s", "10m", "1h")
+  # Includes all generation, verification, and revision attempts
+  # Environment variable: TG_BOT_ALETHEIA_TIMEOUT
+  timeout: "600s"
+
+  # generator_backend: Backend name for initial answer generation (default: "default")
+  # Must match a registered backend name from the models section
+  # Use "default" for the primary configured backend
+  # Environment variable: TG_BOT_ALETHEIA_GENERATOR_BACKEND
+  generator_backend: "default"
+
+  # verifier_backend: Backend name for answer verification (default: "default")
+  # Assesses answer quality and provides confidence scores
+  # Can use a different model optimized for evaluation
+  # Environment variable: TG_BOT_ALETHEIA_VERIFIER_BACKEND
+  verifier_backend: "default"
+
+  # reviser_backend: Backend name for answer improvement (default: "default")
+  # Improves answers that failed verification threshold
+  # Can use a more capable model for better revisions
+  # Environment variable: TG_BOT_ALETHEIA_REVISER_BACKEND
+  reviser_backend: "default"

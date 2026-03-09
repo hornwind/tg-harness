@@ -2,6 +2,7 @@ package bboltstor
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/hornwind/tg-harness/internal/models"
 	"go.etcd.io/bbolt"
@@ -35,19 +36,20 @@ func GetContextBucket(repo models.Repository, ctxBucketName string) (*ContextBuc
 }
 
 // store message into current context
-func (c *ContextBucket) StoreMessages(messages []models.Message) error {
+func (c *ContextBucket) StoreMessages(prefix string, messages []models.Message) error {
 	return c.DB.Batch(func(tx *bbolt.Tx) error {
 		contexts := tx.Bucket([]byte(c.CtxBucketName))
 		if contexts == nil {
 			return fmt.Errorf("bucket %s not found", c.CtxBucketName)
 		}
-		currentContext := contexts.Get([]byte("current"))
+		curStr := prepareKey(prefix, "current")
+		currentContext := contexts.Get([]byte(curStr))
 		if currentContext == nil {
-			return fmt.Errorf("current context not found")
+			return fmt.Errorf("current %s not found", curStr)
 		}
 		curCtxBkt := contexts.Bucket(currentContext)
 		if curCtxBkt == nil {
-			return fmt.Errorf("current context bucket not found")
+			return fmt.Errorf("current %s bucket not found", curStr)
 		}
 		for _, m := range messages {
 			data, err := m.MarshalJSON()
@@ -58,7 +60,7 @@ func (c *ContextBucket) StoreMessages(messages []models.Message) error {
 			if err != nil {
 				return err
 			}
-			if err := curCtxBkt.Put([]byte(itob(int(key))), data); err != nil {
+			if err := curCtxBkt.Put(u64tob(key), data); err != nil {
 				return err
 			}
 		}
@@ -67,7 +69,7 @@ func (c *ContextBucket) StoreMessages(messages []models.Message) error {
 }
 
 // get messages
-func (c *ContextBucket) GetMessages(bucketName string) ([]*models.Message, error) {
+func (c *ContextBucket) GetMessages(prefix, bucketName string) ([]*models.Message, error) {
 	var messages []*models.Message
 	err := c.DB.View(func(tx *bbolt.Tx) error {
 		rootBucket := tx.Bucket([]byte(c.CtxBucketName))
@@ -75,9 +77,10 @@ func (c *ContextBucket) GetMessages(bucketName string) ([]*models.Message, error
 			return fmt.Errorf("root bucket not found")
 		}
 		// get subbucket
+		bucketName = prepareKey(prefix, bucketName)
 		bucket := rootBucket.Bucket([]byte(bucketName))
 		if bucket == nil {
-			return fmt.Errorf("bucket not found")
+			return fmt.Errorf("bucket %s not found", bucketName)
 		}
 		return bucket.ForEach(func(k, v []byte) error {
 			msg := &models.Message{}
@@ -94,7 +97,7 @@ func (c *ContextBucket) GetMessages(bucketName string) ([]*models.Message, error
 // GetLastMessage retrieves the last message from the current context bucket.
 // It returns a pointer to the Message and an error if any occurs.
 // If no messages exist in the current context, it returns an error.
-func (c *ContextBucket) GetLastMessage() (*models.Message, error) {
+func (c *ContextBucket) GetLastMessage(prefix string) (*models.Message, error) {
 	var lastMsg *models.Message
 	err := c.DB.View(func(tx *bbolt.Tx) error {
 		contexts := tx.Bucket([]byte(c.CtxBucketName))
@@ -102,17 +105,18 @@ func (c *ContextBucket) GetLastMessage() (*models.Message, error) {
 			log.Error("Root bucket not found")
 			return fmt.Errorf("bucket \"%s\" not found", c.CtxBucketName)
 		}
-		currentContext := contexts.Get([]byte("current"))
+		ctxName := prepareKey(prefix, "current")
+		currentContext := contexts.Get([]byte(ctxName))
 		if currentContext == nil {
-			return fmt.Errorf("current context not found")
+			return fmt.Errorf("%s context not found", ctxName)
 		}
 		curCtxBkt := contexts.Bucket(currentContext)
 		if curCtxBkt == nil {
-			return fmt.Errorf("current context bucket not found")
+			return fmt.Errorf("%s context bucket not found", ctxName)
 		}
 		_, v := curCtxBkt.Cursor().Last()
 		if v == nil {
-			log.Debugln("no messages found in current context")
+			log.Debugln("no messages found in %s context", ctxName)
 			return nil
 		}
 		msg := &models.Message{}
@@ -128,20 +132,21 @@ func (c *ContextBucket) GetLastMessage() (*models.Message, error) {
 // GetCurrentContext retrieves all messages from the currently active context bucket.
 // It returns a slice of Message pointers and an error if any occurs.
 // The messages are returned in the order they were stored.
-func (c *ContextBucket) GetCurrentContext() ([]*models.Message, error) {
+func (c *ContextBucket) GetCurrentContext(prefix string) ([]*models.Message, error) {
 	var messages []*models.Message
 	err := c.DB.View(func(tx *bbolt.Tx) error {
 		contexts := tx.Bucket([]byte(c.CtxBucketName))
 		if contexts == nil {
 			return fmt.Errorf("bucket \"%s\" not found", c.CtxBucketName)
 		}
-		currentContext := contexts.Get([]byte("current"))
+		ctxName := prepareKey(prefix, "current")
+		currentContext := contexts.Get([]byte(ctxName))
 		if currentContext == nil {
-			return fmt.Errorf("current context not found in bucket \"%s\"", c.CtxBucketName)
+			return fmt.Errorf("context %s not found in bucket \"%s\"", c.CtxBucketName, ctxName)
 		}
 		ctxBkt := contexts.Bucket(currentContext)
 		if ctxBkt == nil {
-			return fmt.Errorf("current context bucket not found in bucket \"%s\"", currentContext)
+			return fmt.Errorf("%s context bucket not found in bucket \"%s\"", currentContext, ctxName)
 		}
 
 		return ctxBkt.ForEach(func(k, v []byte) error {
@@ -158,19 +163,21 @@ func (c *ContextBucket) GetCurrentContext() ([]*models.Message, error) {
 }
 
 // Store new context and switch current context
-func (c *ContextBucket) StoreAndSwitchContext(ctxMsgs []*models.Message) error {
+func (c *ContextBucket) StoreAndSwitchContext(prefix string, ctxMsgs []*models.Message) error {
 	return c.DB.Update(func(tx *bbolt.Tx) error {
 		contexts := tx.Bucket([]byte(c.CtxBucketName))
 		if contexts == nil {
 			return fmt.Errorf("bucket %s not found", c.CtxBucketName)
 		}
-		currentContext := contexts.Get([]byte("current"))
+		curStr := prepareKey(prefix, "current")
+		currentContext := contexts.Get([]byte(curStr))
 		if currentContext == nil {
 			return fmt.Errorf("current context not found")
 		}
-		nextContext := []byte("ctxA")
-		if string(currentContext) == "ctxA" {
-			nextContext = []byte("ctxB")
+		ctxa := prepareKey(prefix, "ctxA")
+		nextContext := []byte(ctxa)
+		if string(currentContext) == ctxa {
+			nextContext = []byte(prepareKey(prefix, "ctxB"))
 		}
 		// cleanup next context
 		if err := contexts.DeleteBucket(nextContext); err != nil {
@@ -182,40 +189,44 @@ func (c *ContextBucket) StoreAndSwitchContext(ctxMsgs []*models.Message) error {
 			return err
 		}
 
-		// insert messages
-		for _, msg := range ctxMsgs {
-			key, err := nextCtxBkt.NextSequence()
-			if err != nil {
-				return err
-			}
-			data, err := msg.MarshalJSON()
-			if err != nil {
-				return err
-			}
-			if err := nextCtxBkt.Put([]byte(itob(int(key))), data); err != nil {
-				return err
+		if len(ctxMsgs) > 0 {
+			// insert messages
+			for _, msg := range ctxMsgs {
+				key, err := nextCtxBkt.NextSequence()
+				if err != nil {
+					return err
+				}
+				data, err := msg.MarshalJSON()
+				if err != nil {
+					return err
+				}
+				if err := nextCtxBkt.Put(u64tob(key), data); err != nil {
+					return err
+				}
 			}
 		}
 
 		// switch current context
-		return contexts.Put([]byte("current"), nextContext)
+		return contexts.Put([]byte(curStr), nextContext)
 	})
 }
 
 // Shrink context
-func (c *ContextBucket) ShrinkTo(keepLastN int) error {
+func (c *ContextBucket) ShrinkTo(prefix string, keepLastN int) error {
 	return c.DB.Update(func(tx *bbolt.Tx) error {
 		contexts := tx.Bucket([]byte(c.CtxBucketName))
 		if contexts == nil {
 			return fmt.Errorf("bucket %s not found", c.CtxBucketName)
 		}
-		currentContext := contexts.Get([]byte("current"))
+		curStr := prepareKey(prefix, "current")
+		currentContext := contexts.Get([]byte(curStr))
 		if currentContext == nil {
-			return fmt.Errorf("current context not found")
+			return fmt.Errorf("%s context not found", curStr)
 		}
-		nextContext := []byte("ctxA")
-		if string(currentContext) == "ctxA" {
-			nextContext = []byte("ctxB")
+		ctxa := prepareKey(prefix, "ctxA")
+		nextContext := []byte(ctxa)
+		if string(currentContext) == ctxa {
+			nextContext = []byte(prepareKey(prefix, "ctxB"))
 		}
 		// cleanup next context
 		if err := contexts.DeleteBucket(nextContext); err != nil {
@@ -241,7 +252,7 @@ func (c *ContextBucket) ShrinkTo(keepLastN int) error {
 			counter++
 		}
 		if len(msgs) == 0 {
-			return fmt.Errorf("no messages found, 0 msgs collected from current context")
+			return fmt.Errorf("no messages found, 0 msgs collected from %s context", curStr)
 		}
 
 		// insert messages
@@ -250,14 +261,14 @@ func (c *ContextBucket) ShrinkTo(keepLastN int) error {
 			if err != nil {
 				return err
 			}
-			if err := nextCtxBkt.Put([]byte(itob(int(key))), msgs[i]); err != nil {
+			if err := nextCtxBkt.Put(u64tob(key), msgs[i]); err != nil {
 				return err
 			}
 		}
 
 		// switch current context
 		log.Infoln("Context bucket", c.CtxBucketName, "shrunk to", keepLastN, "messages")
-		return contexts.Put([]byte("current"), nextContext)
+		return contexts.Put([]byte(curStr), nextContext)
 	})
 }
 
@@ -287,4 +298,12 @@ func (c *ContextBucket) Get(key string) ([]byte, error) {
 		return nil
 	})
 	return value, err
+}
+
+// prepare string with or without prefix
+func prepareKey(prefix string, key string) string {
+	if prefix == "" {
+		return key
+	}
+	return strings.Join([]string{prefix, key}, "_")
 }

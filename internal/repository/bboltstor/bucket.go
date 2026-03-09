@@ -30,6 +30,7 @@ func OpenOrCreateRepository(path, ctxBucketName string) (*Repository, error) {
 	if ctxBucketName == "" {
 		ctxBucketName = "contexts"
 	}
+	_ = ctxBucketName // Suppress ineffassign warning until code is uncommented
 	db, err := bbolt.Open(path, 0600, nil)
 	if err != nil {
 		log.Error(err)
@@ -64,13 +65,22 @@ func (r *Repository) GetCtxBucket(bucketName string) (models.ContextBucket, erro
 }
 
 func (r *Repository) Close() {
-	r.DB.Close()
+	if err := r.DB.Close(); err != nil {
+		log.Errorf("Failed to close database: %v", err)
+	}
 }
 
 // itob returns an 8-byte big endian representation of v.
 func itob(v int) []byte {
 	b := make([]byte, 8)
 	binary.BigEndian.PutUint64(b, uint64(v))
+	return b
+}
+
+// u64tob returns an 8-byte big endian representation of v.
+func u64tob(v uint64) []byte {
+	b := make([]byte, 8)
+	binary.BigEndian.PutUint64(b, v)
 	return b
 }
 
@@ -87,21 +97,26 @@ func (r *Repository) InitContextBucket(ctxBucketName string) error {
 	if ctxBucketName == "" {
 		return fmt.Errorf("context bucket name is empty")
 	}
+	ctxBuckets := []string{"ctxA", "ctxB", "accumulation_ctxA", "accumulation_ctxB"}
+
 	return r.DB.Update(func(tx *bbolt.Tx) error {
 		root, err := tx.CreateBucketIfNotExists([]byte(ctxBucketName))
 		if err != nil {
 			return err
 		}
-		_, err = root.CreateBucketIfNotExists([]byte("ctxA"))
-		if err != nil {
-			return err
-		}
-		_, err = root.CreateBucketIfNotExists([]byte("ctxB"))
-		if err != nil {
-			return err
+		for _, bucketName := range ctxBuckets {
+			_, err = root.CreateBucketIfNotExists([]byte(bucketName))
+			if err != nil {
+				return err
+			}
 		}
 		if root.Get([]byte("current")) == nil {
 			if err := root.Put([]byte("current"), []byte("ctxA")); err != nil {
+				return err
+			}
+		}
+		if root.Get([]byte("accumulation_current")) == nil {
+			if err := root.Put([]byte("accumulation_current"), []byte("accumulation_ctxA")); err != nil {
 				return err
 			}
 		}
@@ -130,7 +145,7 @@ func (r *Repository) DeleteMessage(bucketName string, id int) error {
 		if bucket == nil {
 			return fmt.Errorf("bucket \"%s\" not found", bucketName)
 		}
-		return bucket.Delete([]byte(itob(id)))
+		return bucket.Delete(itob(id))
 	})
 }
 

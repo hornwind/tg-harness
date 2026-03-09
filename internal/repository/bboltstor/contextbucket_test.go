@@ -193,23 +193,23 @@ func TestShrinkTo(t *testing.T) {
 
 		// Create test messages
 		messages := []models.Message{
-			*models.NewMessage("user1", "user", "Message 1", "", ""),
-			*models.NewMessage("user2", "user", "Message 2", "", ""),
-			*models.NewMessage("bot", "assistant", "Message 3", "", ""),
-			*models.NewMessage("user3", "user", "Message 4", "", ""),
-			*models.NewMessage("bot", "assistant", "Message 5", "", ""),
+			*models.NewMessage(false, 0, "user1", "user", "Message 1", "", ""),
+			*models.NewMessage(false, 0, "user2", "user", "Message 2", "", ""),
+			*models.NewMessage(false, 0, "bot", "assistant", "Message 3", "", ""),
+			*models.NewMessage(false, 0, "user3", "user", "Message 4", "", ""),
+			*models.NewMessage(false, 0, "bot", "assistant", "Message 5", "", ""),
 		}
 
 		// Store messages in the current context
-		err = ctxBucket.StoreMessages(messages)
+		err = ctxBucket.StoreMessages("", messages)
 		assert.NoError(t, err)
 
 		// Test shrinking to 3 messages
-		err = ctxBucket.ShrinkTo(3)
+		err = ctxBucket.ShrinkTo("", 3)
 		assert.NoError(t, err)
 
 		// Verify that only the last 3 messages remain
-		currentContextMessages, err := ctxBucket.GetCurrentContext()
+		currentContextMessages, err := ctxBucket.GetCurrentContext("")
 		assert.NoError(t, err)
 		assert.Len(t, currentContextMessages, 3)
 
@@ -219,11 +219,11 @@ func TestShrinkTo(t *testing.T) {
 		assert.Equal(t, "Message 5", currentContextMessages[2].Text)
 
 		// Test shrinking to 1 message
-		err = ctxBucket.ShrinkTo(1)
+		err = ctxBucket.ShrinkTo("", 1)
 		assert.NoError(t, err)
 
 		// Verify that only the last message remains
-		currentContextMessages, err = ctxBucket.GetCurrentContext()
+		currentContextMessages, err = ctxBucket.GetCurrentContext("")
 		assert.NoError(t, err)
 		assert.Len(t, currentContextMessages, 1)
 		assert.Equal(t, "Message 5", currentContextMessages[0].Text)
@@ -248,7 +248,7 @@ func TestShrinkTo(t *testing.T) {
 			DB:            repo.DB,
 		}
 
-		err = ctxBucket.ShrinkTo(2)
+		err = ctxBucket.ShrinkTo("", 2)
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "bucket non_existent_root_bucket not found")
 
@@ -287,7 +287,7 @@ func TestShrinkTo(t *testing.T) {
 			DB:            repo.DB,
 		}
 
-		err = ctxBucket.ShrinkTo(2)
+		err = ctxBucket.ShrinkTo("", 2)
 		assert.Error(t, err)
 		assert.Equal(t, "current context not found", err.Error())
 
@@ -326,7 +326,7 @@ func TestShrinkTo(t *testing.T) {
 			DB:            repo.DB,
 		}
 
-		err = ctxBucket.ShrinkTo(2)
+		err = ctxBucket.ShrinkTo("", 2)
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "current context bucket not found")
 
@@ -352,21 +352,21 @@ func TestShrinkTo(t *testing.T) {
 
 		// Create test messages
 		messages := []models.Message{
-			*models.NewMessage("user1", "user", "Message 1", "", ""),
-			*models.NewMessage("user2", "user", "Message 2", "", ""),
+			*models.NewMessage(false, 0, "user1", "user", "Message 1", "", ""),
+			*models.NewMessage(false, 0, "user2", "user", "Message 2", "", ""),
 		}
 
 		// Store messages in the current context
-		err = ctxBucket.StoreMessages(messages)
+		err = ctxBucket.StoreMessages("", messages)
 		assert.NoError(t, err)
 
 		// Try to shrink to 0 messages (should return error)
-		err = ctxBucket.ShrinkTo(0)
+		err = ctxBucket.ShrinkTo("", 0)
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "no messages found, 0 msgs collected from current context")
 
 		// Verify no messages were removed
-		currentContextMessages, err := ctxBucket.GetCurrentContext()
+		currentContextMessages, err := ctxBucket.GetCurrentContext("")
 		assert.NoError(t, err)
 		assert.Len(t, currentContextMessages, 2)
 
@@ -392,20 +392,20 @@ func TestShrinkTo(t *testing.T) {
 
 		// Create test messages
 		messages := []models.Message{
-			*models.NewMessage("user1", "user", "Message 1", "", ""),
-			*models.NewMessage("user2", "user", "Message 2", "", ""),
+			*models.NewMessage(false, 0, "user1", "user", "Message 1", "", ""),
+			*models.NewMessage(false, 0, "user2", "user", "Message 2", "", ""),
 		}
 
 		// Store messages in the current context
-		err = ctxBucket.StoreMessages(messages)
+		err = ctxBucket.StoreMessages("", messages)
 		assert.NoError(t, err)
 
 		// Try to shrink to more messages than exist (should keep all)
-		err = ctxBucket.ShrinkTo(5)
+		err = ctxBucket.ShrinkTo("", 5)
 		assert.NoError(t, err)
 
 		// Verify all messages are kept
-		currentContextMessages, err := ctxBucket.GetCurrentContext()
+		currentContextMessages, err := ctxBucket.GetCurrentContext("")
 		assert.NoError(t, err)
 		assert.Len(t, currentContextMessages, 2)
 
@@ -430,12 +430,12 @@ func TestShrinkTo(t *testing.T) {
 		assert.NotNil(t, ctxBucket)
 
 		// Verify current context is empty initially
-		currentContextMessages, err := ctxBucket.GetCurrentContext()
+		currentContextMessages, err := ctxBucket.GetCurrentContext("")
 		assert.NoError(t, err)
 		assert.Len(t, currentContextMessages, 0)
 
 		// Try to shrink empty context (should return error)
-		err = ctxBucket.ShrinkTo(2)
+		err = ctxBucket.ShrinkTo("", 2)
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "no messages found, 0 msgs collected from current context")
 
@@ -463,29 +463,29 @@ func TestStoreAndSwitchContext(t *testing.T) {
 
 		// Create test messages
 		messages := []*models.Message{
-			models.NewMessage("user1", "user", "Hello world!", "", ""),
-			models.NewMessage("user2", "user", "How are you?", "", ""),
-			models.NewMessage("bot", "assistant", "I'm fine, thanks!", "", ""),
+			models.NewMessage(false, 0, "user1", "user", "Hello world!", "", ""),
+			models.NewMessage(false, 0, "user2", "user", "How are you?", "", ""),
+			models.NewMessage(false, 0, "bot", "assistant", "I'm fine, thanks!", "", ""),
 		}
 
 		// Store some initial messages in the current context
-		err = ctxBucket.StoreMessages([]models.Message{
-			*models.NewMessage("initial", "user", "Initial message", "", ""),
+		err = ctxBucket.StoreMessages("", []models.Message{
+			*models.NewMessage(false, 0, "initial", "user", "Initial message", "", ""),
 		})
 		assert.NoError(t, err)
 
 		// Verify initial context has the message
-		currentContextMessages, err := ctxBucket.GetCurrentContext()
+		currentContextMessages, err := ctxBucket.GetCurrentContext("")
 		assert.NoError(t, err)
 		assert.Len(t, currentContextMessages, 1)
 		assert.Equal(t, "Initial message", currentContextMessages[0].Text)
 
 		// Store and switch context with new messages
-		err = ctxBucket.StoreAndSwitchContext(messages)
+		err = ctxBucket.StoreAndSwitchContext("", messages)
 		assert.NoError(t, err)
 
 		// Verify the context switched by checking current context
-		newCurrentContextMessages, err := ctxBucket.GetCurrentContext()
+		newCurrentContextMessages, err := ctxBucket.GetCurrentContext("")
 		assert.NoError(t, err)
 		assert.Len(t, newCurrentContextMessages, 3)
 
@@ -516,7 +516,7 @@ func TestStoreAndSwitchContext(t *testing.T) {
 		})
 		assert.NoError(t, err)
 
-		oldContextMessages, err := ctxBucket.GetMessages(oldContextName)
+		oldContextMessages, err := ctxBucket.GetMessages("", oldContextName)
 		assert.NoError(t, err)
 		assert.Len(t, oldContextMessages, 1)
 		assert.Equal(t, "Initial message", oldContextMessages[0].Text)
@@ -546,10 +546,10 @@ func TestStoreAndSwitchContext(t *testing.T) {
 		}
 
 		messages := []*models.Message{
-			models.NewMessage("user1", "user", "Test message", "", ""),
+			models.NewMessage(false, 0, "user1", "user", "Test message", "", ""),
 		}
 
-		err = ctxBucket.StoreAndSwitchContext(messages)
+		err = ctxBucket.StoreAndSwitchContext("", messages)
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "bucket non_existent_root_bucket not found")
 
@@ -589,10 +589,10 @@ func TestStoreAndSwitchContext(t *testing.T) {
 		}
 
 		messages := []*models.Message{
-			models.NewMessage("user1", "user", "Test message", "", ""),
+			models.NewMessage(false, 0, "user1", "user", "Test message", "", ""),
 		}
 
-		err = ctxBucket.StoreAndSwitchContext(messages)
+		err = ctxBucket.StoreAndSwitchContext("", messages)
 		assert.Error(t, err)
 		assert.Equal(t, "current context not found", err.Error())
 
@@ -643,10 +643,10 @@ func TestStoreAndSwitchContext(t *testing.T) {
 		}
 
 		messages := []*models.Message{
-			models.NewMessage("user1", "user", "Test message", "", ""),
+			models.NewMessage(false, 0, "user1", "user", "Test message", "", ""),
 		}
 
-		err = ctxBucket.StoreAndSwitchContext(messages)
+		err = ctxBucket.StoreAndSwitchContext("", messages)
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "bucket not found")
 
@@ -671,17 +671,17 @@ func TestStoreAndSwitchContext(t *testing.T) {
 		assert.NotNil(t, ctxBucket)
 
 		// Store some initial messages in the current context
-		err = ctxBucket.StoreMessages([]models.Message{
-			*models.NewMessage("initial", "user", "Initial message", "", ""),
+		err = ctxBucket.StoreMessages("", []models.Message{
+			*models.NewMessage(false, 0, "initial", "user", "Initial message", "", ""),
 		})
 		assert.NoError(t, err)
 
 		// Store and switch context with empty message slice
-		err = ctxBucket.StoreAndSwitchContext([]*models.Message{})
+		err = ctxBucket.StoreAndSwitchContext("", []*models.Message{})
 		assert.NoError(t, err)
 
 		// Verify the context switched by checking current context is empty
-		currentContextMessages, err := ctxBucket.GetCurrentContext()
+		currentContextMessages, err := ctxBucket.GetCurrentContext("")
 		assert.NoError(t, err)
 		assert.Len(t, currentContextMessages, 0)
 
@@ -705,7 +705,7 @@ func TestStoreAndSwitchContext(t *testing.T) {
 		})
 		assert.NoError(t, err)
 
-		oldContextMessages, err := ctxBucket.GetMessages(oldContextName)
+		oldContextMessages, err := ctxBucket.GetMessages("", oldContextName)
 		assert.NoError(t, err)
 		assert.Len(t, oldContextMessages, 1)
 		assert.Equal(t, "Initial message", oldContextMessages[0].Text)
@@ -734,17 +734,17 @@ func TestGetCurrentContext(t *testing.T) {
 
 		// Create test messages
 		messages := []models.Message{
-			*models.NewMessage("user1", "user", "Hello world!", "", ""),
-			*models.NewMessage("user2", "user", "How are you?", "", ""),
-			*models.NewMessage("bot", "assistant", "I'm fine, thanks!", "", ""),
+			*models.NewMessage(false, 0, "user1", "user", "Hello world!", "", ""),
+			*models.NewMessage(false, 0, "user2", "user", "How are you?", "", ""),
+			*models.NewMessage(false, 0, "bot", "assistant", "I'm fine, thanks!", "", ""),
 		}
 
 		// Store messages in the current context
-		err = ctxBucket.StoreMessages(messages)
+		err = ctxBucket.StoreMessages("", messages)
 		assert.NoError(t, err)
 
 		// Get current context messages
-		currentContextMessages, err := ctxBucket.GetCurrentContext()
+		currentContextMessages, err := ctxBucket.GetCurrentContext("")
 		assert.NoError(t, err)
 		assert.Len(t, currentContextMessages, 3)
 
@@ -779,7 +779,7 @@ func TestGetCurrentContext(t *testing.T) {
 			DB:            repo.DB,
 		}
 
-		_, err = ctxBucket.GetCurrentContext()
+		_, err = ctxBucket.GetCurrentContext("")
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "bucket \"non_existent_root_bucket\" not found")
 
@@ -818,9 +818,9 @@ func TestGetCurrentContext(t *testing.T) {
 			DB:            repo.DB,
 		}
 
-		_, err = ctxBucket.GetCurrentContext()
+		_, err = ctxBucket.GetCurrentContext("")
 		assert.Error(t, err)
-		assert.Contains(t, err.Error(), "current context not found in bucket \"test_contexts\"")
+		assert.Contains(t, err.Error(), "context test_contexts not found in bucket \"current\"")
 
 		// Clean up
 		repo.Close()
@@ -857,9 +857,9 @@ func TestGetCurrentContext(t *testing.T) {
 			DB:            repo.DB,
 		}
 
-		_, err = ctxBucket.GetCurrentContext()
+		_, err = ctxBucket.GetCurrentContext("")
 		assert.Error(t, err)
-		assert.Contains(t, err.Error(), "current context bucket not found in bucket \"non_existent\"")
+		assert.Contains(t, err.Error(), "non_existent context bucket not found in bucket \"current\"")
 
 		// Clean up
 		repo.Close()
@@ -885,17 +885,17 @@ func TestGetLastMessage(t *testing.T) {
 
 		// Create test messages
 		messages := []models.Message{
-			*models.NewMessage("user1", "user", "Hello world!", "", ""),
-			*models.NewMessage("user2", "user", "How are you?", "", ""),
-			*models.NewMessage("bot", "assistant", "I'm fine, thanks!", "", ""),
+			*models.NewMessage(false, 0, "user1", "user", "Hello world!", "", ""),
+			*models.NewMessage(false, 0, "user2", "user", "How are you?", "", ""),
+			*models.NewMessage(false, 0, "bot", "assistant", "I'm fine, thanks!", "", ""),
 		}
 
 		// Store messages in the current context
-		err = ctxBucket.StoreMessages(messages)
+		err = ctxBucket.StoreMessages("", messages)
 		assert.NoError(t, err)
 
 		// Get the last message
-		lastMsg, err := ctxBucket.GetLastMessage()
+		lastMsg, err := ctxBucket.GetLastMessage("")
 		assert.NoError(t, err)
 		assert.NotNil(t, lastMsg)
 
@@ -925,7 +925,7 @@ func TestGetLastMessage(t *testing.T) {
 		assert.NotNil(t, ctxBucket)
 
 		// Try to get last message when no messages exist
-		lastMsg, err := ctxBucket.GetLastMessage()
+		lastMsg, err := ctxBucket.GetLastMessage("")
 		assert.NoError(t, err)
 		assert.Nil(t, lastMsg)
 
@@ -964,7 +964,7 @@ func TestGetLastMessage(t *testing.T) {
 			DB:            repo.DB,
 		}
 
-		lastMsg, err := ctxBucket.GetLastMessage()
+		lastMsg, err := ctxBucket.GetLastMessage("")
 		assert.Error(t, err)
 		assert.Nil(t, lastMsg)
 		assert.Contains(t, err.Error(), "current context bucket not found")
@@ -993,7 +993,7 @@ func TestGetLastMessage(t *testing.T) {
 			DB:            repo.DB,
 		}
 
-		lastMsg, err := ctxBucket.GetLastMessage()
+		lastMsg, err := ctxBucket.GetLastMessage("")
 		assert.Error(t, err)
 		assert.Nil(t, lastMsg)
 		assert.Contains(t, err.Error(), "bucket \"non_existent_root_bucket\" not found")
@@ -1022,13 +1022,13 @@ func TestGetMessages(t *testing.T) {
 
 		// Create test messages
 		messages := []models.Message{
-			*models.NewMessage("user1", "user", "Hello world!", "", ""),
-			*models.NewMessage("user2", "user", "How are you?", "", ""),
-			*models.NewMessage("bot", "assistant", "I'm fine, thanks!", "", ""),
+			*models.NewMessage(false, 0, "user1", "user", "Hello world!", "", ""),
+			*models.NewMessage(false, 0, "user2", "user", "How are you?", "", ""),
+			*models.NewMessage(false, 0, "bot", "assistant", "I'm fine, thanks!", "", ""),
 		}
 
 		// Store messages in the current context
-		err = ctxBucket.StoreMessages(messages)
+		err = ctxBucket.StoreMessages("", messages)
 		assert.NoError(t, err)
 
 		// Get the current context name
@@ -1044,7 +1044,7 @@ func TestGetMessages(t *testing.T) {
 		assert.NoError(t, err)
 
 		// Get messages from the current context bucket
-		retrievedMessages, err := ctxBucket.GetMessages(currentContext)
+		retrievedMessages, err := ctxBucket.GetMessages("", currentContext)
 		assert.NoError(t, err)
 		assert.Len(t, retrievedMessages, 3)
 
@@ -1082,7 +1082,7 @@ func TestGetMessages(t *testing.T) {
 		assert.NotNil(t, ctxBucket)
 
 		// Try to get messages from a non-existent bucket
-		_, err = ctxBucket.GetMessages("non_existent_bucket")
+		_, err = ctxBucket.GetMessages("", "non_existent_bucket")
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "bucket not found")
 
@@ -1110,7 +1110,7 @@ func TestGetMessages(t *testing.T) {
 			DB:            repo.DB,
 		}
 
-		_, err = ctxBucket.GetMessages("any_bucket")
+		_, err = ctxBucket.GetMessages("", "any_bucket")
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "root bucket not found")
 
@@ -1138,17 +1138,17 @@ func TestStoreMessages(t *testing.T) {
 
 		// Create test messages
 		messages := []models.Message{
-			*models.NewMessage("user1", "user", "Hello world!", "", ""),
-			*models.NewMessage("user2", "user", "How are you?", "", ""),
-			*models.NewMessage("bot", "assistant", "I'm fine, thanks!", "", ""),
+			*models.NewMessage(false, 0, "user1", "user", "Hello world!", "", ""),
+			*models.NewMessage(false, 0, "user2", "user", "How are you?", "", ""),
+			*models.NewMessage(false, 0, "bot", "assistant", "I'm fine, thanks!", "", ""),
 		}
 
 		// Store messages
-		err = ctxBucket.StoreMessages(messages)
+		err = ctxBucket.StoreMessages("", messages)
 		assert.NoError(t, err)
 
 		// Verify messages were stored by retrieving them from current context
-		storedMessages, err := ctxBucket.GetCurrentContext()
+		storedMessages, err := ctxBucket.GetCurrentContext("")
 		assert.NoError(t, err)
 		assert.Len(t, storedMessages, 3)
 
@@ -1186,11 +1186,11 @@ func TestStoreMessages(t *testing.T) {
 		assert.NotNil(t, ctxBucket)
 
 		// Store empty messages slice (should succeed but store nothing)
-		err = ctxBucket.StoreMessages([]models.Message{})
+		err = ctxBucket.StoreMessages("", []models.Message{})
 		assert.NoError(t, err)
 
 		// Verify no messages were stored
-		storedMessages, err := ctxBucket.GetCurrentContext()
+		storedMessages, err := ctxBucket.GetCurrentContext("")
 		assert.NoError(t, err)
 		assert.Len(t, storedMessages, 0)
 
@@ -1219,10 +1219,10 @@ func TestStoreMessages(t *testing.T) {
 		}
 
 		messages := []models.Message{
-			*models.NewMessage("user1", "user", "Hello world!", "", ""),
+			*models.NewMessage(false, 0, "user1", "user", "Hello world!", "", ""),
 		}
 
-		err = ctxBucket.StoreMessages(messages)
+		err = ctxBucket.StoreMessages("", messages)
 		assert.Error(t, err)
 		assert.Equal(t, "bucket non_existent_bucket not found", err.Error())
 
@@ -1262,12 +1262,12 @@ func TestStoreMessages(t *testing.T) {
 		}
 
 		messages := []models.Message{
-			*models.NewMessage("user1", "user", "Hello world!", "", ""),
+			*models.NewMessage(false, 0, "user1", "user", "Hello world!", "", ""),
 		}
 
-		err = ctxBucket.StoreMessages(messages)
+		err = ctxBucket.StoreMessages("", messages)
 		assert.Error(t, err)
-		assert.Equal(t, "current context not found", err.Error())
+		assert.Equal(t, "current current not found", err.Error())
 
 		// Clean up
 		repo.Close()
@@ -1305,12 +1305,12 @@ func TestStoreMessages(t *testing.T) {
 		}
 
 		messages := []models.Message{
-			*models.NewMessage("user1", "user", "Hello world!", "", ""),
+			*models.NewMessage(false, 0, "user1", "user", "Hello world!", "", ""),
 		}
 
-		err = ctxBucket.StoreMessages(messages)
+		err = ctxBucket.StoreMessages("", messages)
 		assert.Error(t, err)
-		assert.Equal(t, "current context bucket not found", err.Error())
+		assert.Equal(t, "current current bucket not found", err.Error())
 
 		// Clean up
 		repo.Close()

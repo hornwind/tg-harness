@@ -1,0 +1,713 @@
+// Package tools provides LangChain tool integration for entity management operations.
+// This package implements the LangChain tool interface with OpenAI function calling
+// support for memory graph operations.
+//
+// # Architecture Overview
+//
+// The package provides a complete tool integration system that bridges LangChain's
+// tool interface with the existing MemoryGraph interface, enabling AI agents to
+// perform knowledge graph operations through natural language tool calls.
+//
+// # Core Components
+//
+//   - LangChainToolRegistry: Singleton registry for managing LangChain tools
+//   - LangChainTool: Interface for LangChain-compatible tool implementations
+//   - ToolExecutor: Engine for executing tool calls with repository integration
+//   - EntityManagementTools: Four core tools for knowledge graph operations
+//
+// # Tool Definitions
+//
+// The package implements four primary tools corresponding to MemoryGraph operations:
+//
+//   - search_entities: Find entities using natural language queries
+//   - add_observations: Record new observations about entities
+//   - create_knowledge: Establish new entities and relationships
+//   - query_graph: Perform complex graph traversal and relationship queries
+//
+// # Integration Patterns
+//
+//   - Singleton registry pattern following internal/ai/core/registry.go
+//   - Structured logging using pkg/logging package
+//   - Configuration integration via pkg/config
+//   - Repository pattern integration with models.Repository
+//   - Context-aware operations with proper cancellation support
+//   - Thread-safe operations using sync.RWMutex
+//
+// # Error Handling
+//
+// The package defines specific error types for tool operations:
+//
+//   - ErrToolNotFound: Tool is not registered in the system
+//   - ErrInvalidParameters: Tool call parameters are invalid or missing
+//   - ErrExecutionFailed: Tool execution failed due to runtime errors
+//
+// # Usage Example
+//
+//	// Initialize the tool registry
+//	registry := tools.GetLangChainToolRegistry()
+//
+//	// Create tool executor with repository
+//	executor, err := tools.NewToolExecutor(repo)
+//	if err != nil {
+//		return fmt.Errorf("failed to create tool executor: %w", err)
+//	}
+//
+//	// Execute a tool call
+//	result, err := executor.ExecuteTool(ctx, "search_entities", map[string]interface{}{
+//		"query": "machine learning researchers",
+//		"entity_type": "person",
+//		"limit": 10,
+//	})
+//	if err != nil {
+//		return fmt.Errorf("tool execution failed: %w", err)
+//	}
+//
+//	// Get OpenAI tool definitions for function calling
+//	tools := registry.GetOpenAITools()
+//	response, err := llm.GenerateContent(ctx, messages, llms.WithTools(tools))
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"sync"
+
+	"github.com/hornwind/tg-harness/internal/ai/agents/aletheia"
+	"github.com/hornwind/tg-harness/internal/ai/tools/imagegeneration"
+	"github.com/hornwind/tg-harness/internal/ai/tools/mcpintegration"
+	"github.com/hornwind/tg-harness/internal/ai/tools/memorygraph"
+	"github.com/hornwind/tg-harness/internal/ai/tools/sequentialthinking"
+	"github.com/hornwind/tg-harness/internal/ai/tools/tasktool"
+	"github.com/hornwind/tg-harness/internal/ai/tools/thinkingtool"
+	"github.com/hornwind/tg-harness/internal/models"
+	"github.com/hornwind/tg-harness/pkg/config"
+	"github.com/hornwind/tg-harness/pkg/logging"
+	"github.com/tmc/langchaingo/llms"
+	toolstmc "github.com/tmc/langchaingo/tools"
+)
+
+// langchaingoToolAdapter wraps a LangChainTool to implement langchaingo's tools.Tool interface.
+// This is used internally to adapt our tools for the aletheia agent system.
+type langchaingoToolAdapter struct {
+	tool LangChainTool
+}
+
+// Name returns the tool's name.
+func (a *langchaingoToolAdapter) Name() string {
+	return a.tool.Name()
+}
+
+// Description returns the tool's description.
+func (a *langchaingoToolAdapter) Description() string {
+	return a.tool.Description()
+}
+
+// Call executes the tool with the given input.
+func (a *langchaingoToolAdapter) Call(ctx context.Context, input string) (string, error) {
+	return a.tool.Call(ctx, input)
+}
+
+// GetOpenAISchema returns the OpenAI function calling schema for the wrapped tool.
+// This method enables lcgagent.Agent to use the correct tool schema instead of
+// falling back to the generic __arg1 schema.
+func (a *langchaingoToolAdapter) GetOpenAISchema() llms.Tool {
+	return a.tool.GetOpenAISchema()
+}
+
+var (
+	// Global LangChain tool registry instance
+	globalLangChainToolRegistry *LangChainToolRegistry
+
+	// once ensures the global registry is initialized only once
+	once sync.Once
+
+	// Package logger
+	log = logging.GetLogger()
+)
+
+// Define specific error types for tool operations
+var (
+	// ErrToolNotFound is returned when a requested tool is not registered
+	ErrToolNotFound = fmt.Errorf("tool not found")
+
+	// ErrInvalidParameters is returned when tool parameters are invalid
+	ErrInvalidParameters = fmt.Errorf("invalid tool parameters")
+
+	// ErrExecutionFailed is returned when tool execution fails
+	ErrExecutionFailed = fmt.Errorf("tool execution failed")
+)
+
+// ToolExecutionError wraps execution errors with tool context.
+//
+// This error type provides additional context about which tool failed and why.
+// It implements both error and unwrapper interfaces for proper error handling.
+//
+// # Usage
+//
+// Wrap execution errors with tool context:
+//
+//	return "", &ToolExecutionError{
+//		ToolName: toolName,
+//		Err:      fmt.Errorf("invalid argument 'limit': must be positive"),
+//	}
+//
+// # Checking Error Type
+//
+// Use errors.As() to check for ToolExecutionError:
+//
+//	var execErr *ToolExecutionError
+//	if errors.As(err, &execErr) {
+//		log.Printf("Tool %s failed: %v", execErr.ToolName, execErr.Err)
+//	}
+type ToolExecutionError struct {
+	// ToolName is the name of the tool that failed
+	ToolName string
+
+	// Err is the underlying error that caused the execution failure
+	Err error
+}
+
+// Error returns a formatted error message including tool name and error details.
+func (e *ToolExecutionError) Error() string {
+	return fmt.Sprintf("tool execution failed for '%s': %v", e.ToolName, e.Err)
+}
+
+// Unwrap returns the underlying error for use with errors.Is() and errors.As().
+func (e *ToolExecutionError) Unwrap() error {
+	return e.Err
+}
+
+// LangChainTool defines the interface for all tools in this system.
+// It directly implements LangChain's tools.Tool interface with extended methods.
+type LangChainTool interface {
+	// LangChain's tools.Tool methods (core interface)
+	Name() string
+	Description() string
+	Call(ctx context.Context, input string) (string, error)
+
+	// Extended methods for OpenAI integration
+	GetOpenAISchema() llms.Tool
+	ValidateParameters(params map[string]interface{}) error
+	HasRequestScopedState() bool
+}
+
+// ToolFactory enables deferred tool creation for breaking circular dependencies.
+// The factory pattern allows tools to be registered without being instantiated
+// immediately, enabling lazy initialization and dependency injection via closures.
+type ToolFactory func() (LangChainTool, error)
+
+// LangChainToolRegistry manages LangChain tool instances with thread-safe operations.
+// This follows the singleton registry pattern used in internal/ai/core/registry.go
+type LangChainToolRegistry struct {
+	// tools stores the registered tools by name
+	tools map[string]LangChainTool
+
+	// factories stores tool factory functions for deferred tool creation
+	factories map[string]ToolFactory
+
+	// mu protects concurrent access to the tools and factories maps
+	mu sync.RWMutex
+}
+
+// NewLangChainToolRegistry creates a new LangChain tool registry instance
+func NewLangChainToolRegistry() *LangChainToolRegistry {
+	return &LangChainToolRegistry{
+		tools:     make(map[string]LangChainTool),
+		factories: make(map[string]ToolFactory),
+	}
+}
+
+// GetLangChainToolRegistry returns the global LangChain tool registry singleton instance.
+// This method uses sync.Once to ensure the registry is initialized only once,
+// even when called from multiple goroutines concurrently.
+func GetLangChainToolRegistry() *LangChainToolRegistry {
+	once.Do(func() {
+		globalLangChainToolRegistry = NewLangChainToolRegistry()
+		log.Info("global LangChain tool registry created")
+	})
+	return globalLangChainToolRegistry
+}
+
+// RegisterTool registers a new LangChain tool with the registry.
+// If a tool with the same name already exists, it will be overwritten with
+// a warning log entry.
+func (tr *LangChainToolRegistry) RegisterTool(tool LangChainTool) error {
+	if tool == nil {
+		return fmt.Errorf("cannot register nil tool")
+	}
+
+	name := tool.Name()
+	if name == "" {
+		return fmt.Errorf("tool name cannot be empty")
+	}
+
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+
+	if _, exists := tr.tools[name]; exists {
+		log.Warnf("tool %s already exists, overwriting", name)
+	}
+
+	tr.tools[name] = tool
+	log.Infof("tool %s registered successfully", name)
+	return nil
+}
+
+// RegisterToolFactory registers a factory for deferred tool creation.
+// Factories allow tools to be created on-demand with full control over
+// initialization and dependency injection. The factory is NOT executed
+// at registration time - it will only be called when the tool is requested.
+func (tr *LangChainToolRegistry) RegisterToolFactory(name string, factory ToolFactory) error {
+	if factory == nil {
+		return fmt.Errorf("cannot register nil factory")
+	}
+	if name == "" {
+		return fmt.Errorf("factory name cannot be empty")
+	}
+
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+
+	if _, exists := tr.factories[name]; exists {
+		log.Warnf("tool factory %s already exists, overwriting", name)
+	}
+
+	// Check if tool (not factory) exists with same name and remove it
+	if _, exists := tr.tools[name]; exists {
+		log.Warnf("tool %s exists, deleting and replacing with factory", name)
+		delete(tr.tools, name)
+	}
+
+	tr.factories[name] = factory
+	log.Infof("tool factory %s registered successfully", name)
+	return nil
+}
+
+// GetTool retrieves a tool by name, resolving factories if needed.
+// This method implements the double-checked locking pattern for efficient
+// concurrent access. First attempts to retrieve from cache with a read lock.
+// If not found, checks for a registered factory to create the tool on-demand.
+func (tr *LangChainToolRegistry) GetTool(name string) (LangChainTool, error) {
+	if name == "" {
+		return nil, fmt.Errorf("tool name cannot be empty")
+	}
+
+	// First check: read lock for cache lookup
+	tr.mu.RLock()
+	tool, exists := tr.tools[name]
+	if exists {
+		tr.mu.RUnlock()
+		log.Debugf("tool %s retrieved successfully", name)
+		return tool, nil
+	}
+
+	// Tool not in cache, check for factory
+	factory, hasFactory := tr.factories[name]
+
+	if !hasFactory {
+		tr.mu.RUnlock()
+		log.Debugf("tool %s not found", name)
+		return nil, fmt.Errorf("%w: %s", ErrToolNotFound, name)
+	}
+
+	tr.mu.RUnlock()
+
+	// Acquire write lock for tool creation and caching
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+
+	// Double-check: another goroutine might have created it while we waited
+	if tool, exists := tr.tools[name]; exists {
+		log.Debugf("Tool '%s' found in cache after lock acquisition", name)
+		return tool, nil
+	}
+
+	// Create tool via factory
+	log.Infof("Creating tool '%s' via factory", name)
+	createdTool, err := factory()
+
+	if err != nil {
+		log.WithError(err).WithString("tool", name).Error("Failed to create tool via factory")
+		return nil, fmt.Errorf("factory failed for tool '%s': %w", name, err)
+	}
+
+	if createdTool == nil {
+		return nil, fmt.Errorf("factory returned nil tool for '%s'", name)
+	}
+
+	// Cache the created tool
+	tr.tools[name] = createdTool
+	delete(tr.factories, name)
+	log.Debugf("Tool '%s' created and cached successfully", name)
+
+	return createdTool, nil
+}
+
+// ListTools returns all registered LangChain tool names
+func (tr *LangChainToolRegistry) ListTools() []string {
+	tr.mu.RLock()
+	defer tr.mu.RUnlock()
+
+	toolNames := make([]string, 0, len(tr.tools))
+	for name := range tr.tools {
+		toolNames = append(toolNames, name)
+	}
+
+	log.Debugf("listed %d tools: %v", len(toolNames), toolNames)
+	return toolNames
+}
+
+// GetOpenAITools returns all tool schemas, resolving factories first.
+// This method performs lazy initialization by resolving all registered factories,
+// caching the resulting tools, and then generating OpenAI schemas for all tools.
+func (tr *LangChainToolRegistry) GetOpenAITools() []llms.Tool {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+
+	// Resolve all pending factories
+	for name, factory := range tr.factories {
+		log.WithString("tool_name", name).Info("resolving tool factory for GetOpenAITools")
+
+		tool, err := factory()
+		if err != nil {
+			log.WithString("tool", name).WithError(err).Error("Failed to resolve tool factory")
+			continue
+		}
+
+		if tool == nil {
+			log.WithString("tool", name).Error("tool factory returned nil")
+			continue
+		}
+
+		tr.tools[name] = tool
+		log.WithString("tool_name", name).Info("tool resolved successfully")
+	}
+
+	// Clear factories after resolution
+	factoryCount := len(tr.factories)
+	if factoryCount > 0 {
+		for name := range tr.factories {
+			delete(tr.factories, name)
+		}
+		log.WithInt("factories_cleared", factoryCount).Info("cleared resolved factories")
+	}
+
+	// Generate OpenAI schemas for all cached tools
+	openAITools := make([]llms.Tool, 0, len(tr.tools))
+	for _, tool := range tr.tools {
+		openAITools = append(openAITools, tool.GetOpenAISchema())
+	}
+
+	log.WithInt("tool_count", len(openAITools)).Info("generated OpenAI tool definitions")
+	return openAITools
+}
+
+// RemoveTool removes a LangChain tool from the registry
+func (tr *LangChainToolRegistry) RemoveTool(name string) error {
+	if name == "" {
+		return fmt.Errorf("tool name cannot be empty")
+	}
+
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+
+	if _, exists := tr.tools[name]; !exists {
+		return fmt.Errorf("%w: %s", ErrToolNotFound, name)
+	}
+
+	delete(tr.tools, name)
+	log.Infof("tool %s removed successfully", name)
+	return nil
+}
+
+// ToolExecutor handles the execution of LangChain tools with repository integration.
+// This provides the bridge between LangChain tool calls and the existing MemoryGraph interface.
+type ToolExecutor struct {
+	repo        models.Repository
+	registry    *LangChainToolRegistry
+	memoryGraph memorygraph.MemoryGraph
+	config      *config.Config
+}
+
+// NewToolExecutor creates a new tool executor with the given repository
+func NewToolExecutor(repo models.Repository) (*ToolExecutor, error) {
+	if repo == nil {
+		return nil, fmt.Errorf("repository cannot be nil")
+	}
+
+	registry := GetLangChainToolRegistry()
+	config := config.GetConfig()
+
+	executor := &ToolExecutor{
+		repo:     repo,
+		registry: registry,
+		config:   config,
+	}
+
+	// Initialize tools
+	if err := executor.initializeTools(); err != nil {
+		return nil, fmt.Errorf("failed to initialize entity tools: %w", err)
+	}
+
+	log.Info("tool executor created successfully")
+	return executor, nil
+}
+
+// SetMemoryGraph sets the MemoryGraph implementation for tool execution
+func (te *ToolExecutor) SetMemoryGraph(mg memorygraph.MemoryGraph) {
+	te.memoryGraph = mg
+	log.Info("memory graph implementation set for tool executor")
+}
+
+// GetToolSchemas returns tool schemas in OpenAI format with optional filtering.
+// Without options, returns all registered tools (backward compatible).
+// With options, filters tools based on include/exclude criteria.
+//
+// Filter logic:
+//  1. If includeOnly is set, restrict to those tools only
+//  2. Then remove any tools in exclude set
+//
+// Non-existent tool names are logged as warnings but don't cause errors.
+//
+// Example:
+//
+//	// All tools (backward compatible)
+//	allTools := executor.GetToolSchemas()
+//
+//	// Only thinking tools for summarization
+//	thinkingTools := executor.GetToolSchemas(
+//	    tools.WithTools("sequential_thinking", "plan", "criticize"),
+//	)
+//
+//	// All tools except image generation
+//	filteredTools := executor.GetToolSchemas(
+//	    tools.WithoutTools("image_generation"),
+//	)
+func (te *ToolExecutor) GetToolSchemas(opts ...ToolFilterOption) []llms.Tool {
+	allTools := te.registry.GetOpenAITools()
+
+	// Backward compatibility: no options = return all tools
+	if len(opts) == 0 {
+		return allTools
+	}
+
+	// Apply filter options to configuration
+	cfg := &toolFilterConfig{}
+	for _, opt := range opts {
+		opt(cfg)
+	}
+
+	// Build map of available tool names for O(1) lookup
+	availableTools := make(map[string]llms.Tool, len(allTools))
+	for _, tool := range allTools {
+		availableTools[tool.Function.Name] = tool
+	}
+
+	// Log warnings for non-existent tools in includeOnly
+	if cfg.includeOnly != nil {
+		for name := range cfg.includeOnly {
+			if _, exists := availableTools[name]; !exists {
+				log.Warnf("WithTools: tool '%s' not found in registry", name)
+			}
+		}
+	}
+
+	// Log warnings for non-existent tools in exclude
+	for name := range cfg.exclude {
+		if _, exists := availableTools[name]; !exists {
+			log.Warnf("WithoutTools: tool '%s' not found in registry", name)
+		}
+	}
+
+	// Apply filtering logic
+	var result []llms.Tool
+	for name, tool := range availableTools {
+		// If includeOnly is set, restrict to those tools
+		if cfg.includeOnly != nil {
+			if !cfg.includeOnly[name] {
+				continue
+			}
+		}
+		// Then remove any tools in exclude set
+		if cfg.exclude != nil && cfg.exclude[name] {
+			continue
+		}
+		result = append(result, tool)
+	}
+
+	log.WithInt("filtered_count", len(result)).
+		WithInt("total_count", len(allTools)).
+		Debug("Filtered tool schemas")
+
+	return result
+}
+
+// GetFilteredToolSchemas returns tool schemas excluding the specified tool names.
+// This is a convenience method that wraps GetToolSchemas with WithoutTools.
+// It provides a simpler interface for packages that cannot import filter_options.go
+// due to import cycles.
+//
+// Example:
+//
+//	// Get all tools except Task and aletheia
+//	filteredTools := executor.GetFilteredToolSchemas("Task", "aletheia")
+func (te *ToolExecutor) GetFilteredToolSchemas(excludeTools ...string) []llms.Tool {
+	return te.GetToolSchemas(WithoutTools(excludeTools...))
+}
+
+// ProcessToolCall processes an OpenAI tool call and returns the result
+func (te *ToolExecutor) ProcessToolCall(ctx context.Context, toolCall llms.ToolCall) (interface{}, error) {
+	// Get tool from registry
+	tool, err := te.registry.GetTool(toolCall.FunctionCall.Name)
+	if err != nil {
+		return nil, fmt.Errorf("tool not found: %w", err)
+	}
+
+	// Direct Call() invocation - JSON string passed directly
+	resultJSON, err := tool.Call(ctx, toolCall.FunctionCall.Arguments)
+	if err != nil {
+		return nil, fmt.Errorf("tool execution failed: %w", err)
+	}
+
+	// Unmarshal result for caller (backward compatibility)
+	var result interface{}
+	if err := json.Unmarshal([]byte(resultJSON), &result); err != nil {
+		return resultJSON, nil // Return raw string if unmarshal fails
+	}
+
+	return result, nil
+}
+
+// initializeTools creates and registers the core tools
+func (te *ToolExecutor) initializeTools() error {
+	// Image generation configuration
+	imageGenAPIEndpoint := te.config.ImageGenerationEndpoint
+	if imageGenAPIEndpoint == "" {
+		imageGenAPIEndpoint = "https://127.0.0.1"
+	}
+	imagesDir := te.config.ImagesDir
+	if imagesDir == "" {
+		imagesDir = "/tmp/generated_images"
+	}
+
+	// Create entity management tools
+	entityTools := []LangChainTool{
+		// memorygraph.NewSearchEntitiesTool(te.memoryGraph),
+		// memorygraph.NewAddObservationsTool(te.memoryGraph),
+		// memorygraph.NewCreateKnowledgeTool(te.memoryGraph),
+		// memorygraph.NewQueryGraphTool(te.memoryGraph),
+		sequentialthinking.NewSequentialThinkingTool(),
+		thinkingtool.NewPlanTool(),
+		thinkingtool.NewCriticizeTool(),
+		imagegeneration.NewImageGenerationTool(imageGenAPIEndpoint, imagesDir),
+	}
+
+	// Register all tools in LangChainToolRegistry
+	for _, tool := range entityTools {
+		if err := te.registry.RegisterTool(tool); err != nil {
+			return fmt.Errorf("failed to register tool %s: %w", tool.Name(), err)
+		}
+	}
+
+	log.Infof("registered %d tools in LangChainToolRegistry", len(entityTools))
+
+	// Register Task tool for subagent delegation
+	// The Task tool enables the main AI model to delegate complex tasks to subagents.
+	// It requires the executor reference for tool filtering and execution.
+	taskTool := tasktool.NewTaskTool(te)
+	if err := te.registry.RegisterTool(taskTool); err != nil {
+		return fmt.Errorf("failed to register tool %s: %w", taskTool.Name(), err)
+	}
+	log.Infof("registered task tool: %s", taskTool.Name())
+
+	// Register aletheia tool if enabled
+	if te.config.GetAletheiaConfig().Enabled {
+		aletheiaTool := aletheia.NewTool(te.config.GetAletheiaConfig())
+		if err := te.registry.RegisterTool(aletheiaTool); err != nil {
+			return fmt.Errorf("failed to register tool %s: %w", aletheiaTool.Name(), err)
+		}
+		log.Infof("registered aletheia tool: %s", aletheiaTool.Name())
+	}
+
+	// Initialize MCP servers if enabled using bridge function to avoid import cycle
+	initializedServers, err := mcpintegration.InitializeFromConfig(te.config.MCP)
+	if err != nil {
+		log.WithError(err).Warn("Failed to initialize some MCP servers")
+	}
+	if len(initializedServers) > 0 {
+		log.Infof("Initialized %d MCP servers: %v", len(initializedServers), initializedServers)
+	} else if te.config.MCP.Enabled {
+		log.Warn("No MCP servers were successfully initialized")
+	}
+
+	// Register individual MCP tools from successfully initialized servers
+	registry := mcpintegration.GetMCPClientRegistry()
+	for _, serverName := range initializedServers {
+		client, err := registry.Get(serverName)
+		if err != nil {
+			log.WithError(err).WithString("server", serverName).Warn("Failed to get MCP client")
+			continue
+		}
+
+		mcpTools, err := client.ListTools(context.Background())
+		if err != nil {
+			log.WithError(err).WithString("server", serverName).Warn("Failed to list MCP tools")
+			continue
+		}
+
+		for _, mcpTool := range mcpTools {
+			adapter := mcpintegration.NewMCPToolAdapter(client, mcpTool)
+			if err := te.registry.RegisterTool(adapter); err != nil {
+				log.WithError(err).
+					WithString("server", serverName).
+					WithString("tool", mcpTool.Name).
+					Warn("Failed to register MCP tool")
+			}
+		}
+
+		log.WithString("server", serverName).
+			WithInt("count", len(mcpTools)).
+			Info("Registered MCP tools")
+	}
+
+	// Set up tool provider for aletheia agents
+	// This enables aletheia agents to access tools via GetAllTools()
+	aletheia.SetToolProvider(func() []toolstmc.Tool {
+		toolNames := te.registry.ListTools()
+		tools := make([]toolstmc.Tool, 0, len(toolNames))
+		for _, name := range toolNames {
+			tool, err := te.registry.GetTool(name)
+			if err != nil {
+				continue
+			}
+			// Adapt LangChainTool to langchaingo's tools.Tool interface
+			tools = append(tools, &langchaingoToolAdapter{tool})
+		}
+		return tools
+	})
+	log.Info("tool provider configured for aletheia agents")
+
+	return nil
+}
+
+// GetTool returns a tool by name from the registry
+func (te *ToolExecutor) GetTool(name string) (LangChainTool, error) {
+	return te.registry.GetTool(name)
+}
+
+// ListTools returns all registered tool names
+func (te *ToolExecutor) ListTools() []string {
+	return te.registry.ListTools()
+}
+
+// RegisterTool registers a new LangChain tool with the executor's registry
+func (te *ToolExecutor) RegisterTool(tool LangChainTool) error {
+	return te.registry.RegisterTool(tool)
+}
+
+// Close closes the ToolExecutor and cleans up MCP server connections
+func (te *ToolExecutor) Close() error {
+	mcpRegistry := mcpintegration.GetMCPClientRegistry()
+	return mcpRegistry.CloseAll()
+}
