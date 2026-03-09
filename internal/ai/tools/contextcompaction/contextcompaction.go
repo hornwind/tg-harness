@@ -45,6 +45,7 @@ Compresses the oldest 90% of the current context into a compact summary while ke
 **Key points to remember:**
 - New context = automatically compressed old parts + your memoryBlock + unchanged recent 10%.
 - You will see the new compacted context with the next user message turn.
+- memoryBlock is overwritten entirely on each call. To retain information from a previous memoryBlock, you must include it explicitly in the new one.
 `
 )
 
@@ -84,7 +85,7 @@ func (t *contextCompactionTool) GetOpenAISchema() llms.Tool {
 				"properties": map[string]any{
 					"memoryBlock": map[string]any{
 						"type":        "string",
-						"description": "A block for your internal thoughts, ongoing plans, and explicitly memorized facts. DO NOT write conversation summaries here! (string, Markdown)",
+						"description": "A block for your explicitly memorized facts. DO NOT write conversation summaries here! (string, Markdown). To retain information from a previous memoryBlock, you must include it explicitly in the new one.",
 					},
 				},
 				"required": []string{"memoryBlock"},
