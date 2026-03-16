@@ -1,0 +1,396 @@
+package skills
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/internal/models"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// mockSkillLoader implements SkillLoader behavior for testing
+type mockSkillLoader struct {
+	skills map[string]*Skill
+}
+
+func (m *mockSkillLoader) GetSkill(name string) (*Skill, error) {
+	if skill, ok := m.skills[name]; ok {
+		return skill, nil
+	}
+	// Return SkillNotFoundError with available skills
+	available := make([]string, 0, len(m.skills))
+	for name := range m.skills {
+		available = append(available, name)
+	}
+	return nil, &SkillNotFoundError{
+		Name:            name,
+		AvailableSkills: available,
+	}
+}
+
+// mockContextBucket implements models.ContextBucket for testing
+type mockContextBucket struct {
+	data   map[string][]byte
+	getErr error
+	setErr error
+}
+
+func (m *mockContextBucket) Get(key string) ([]byte, error) {
+	if m.getErr != nil {
+		return nil, m.getErr
+	}
+	return m.data[key], nil
+}
+
+func (m *mockContextBucket) Set(key string, value []byte) error {
+	if m.setErr != nil {
+		return m.setErr
+	}
+	if m.data == nil {
+		m.data = make(map[string][]byte)
+	}
+	m.data[key] = value
+	return nil
+}
+
+// Stub methods to satisfy interface
+func (m *mockContextBucket) CreateNestedBucket(bucketName string) error {
+	return nil
+}
+
+func (m *mockContextBucket) StoreMessages(prefix string, messages []models.Message) error {
+	return nil
+}
+
+func (m *mockContextBucket) GetCurrentContext(prefix string) ([]*models.Message, error) {
+	return nil, nil
+}
+
+func (m *mockContextBucket) StoreAndSwitchContext(prefix string, ctxMsgs []*models.Message) error {
+	return nil
+}
+
+func (m *mockContextBucket) GetLastMessage(prefix string) (*models.Message, error) {
+	return nil, nil
+}
+
+func (m *mockContextBucket) ShrinkTo(prefix string, keepLastN int) error {
+	return nil
+}
+
+// mockRepository implements Repository for testing
+type mockRepository struct {
+	bucket *mockContextBucket
+	err    error
+}
+
+func (m *mockRepository) GetCtxBucket(name string) (models.ContextBucket, error) {
+	if m.err != nil {
+		return nil, m.err
+	}
+	return m.bucket, nil
+}
+
+// --- Tests ---
+
+func TestLoadSkillTool_Interface(t *testing.T) {
+	tool := NewLoadSkillTool(nil, nil)
+
+	t.Run("Name", func(t *testing.T) {
+		assert.Equal(t, "load_skill", tool.Name())
+	})
+
+	t.Run("Description", func(t *testing.T) {
+		desc := tool.Description()
+		assert.Contains(t, desc, "skill")
+		assert.Contains(t, desc, "skill_name")
+	})
+
+	t.Run("HasRequestScopedState", func(t *testing.T) {
+		assert.False(t, tool.HasRequestScopedState())
+	})
+
+	t.Run("GetOpenAISchema", func(t *testing.T) {
+		schema := tool.GetOpenAISchema()
+		assert.Equal(t, "function", schema.Type)
+		assert.Equal(t, "load_skill", schema.Function.Name)
+		assert.NotNil(t, schema.Function.Parameters)
+	})
+}
+
+func TestLoadSkillTool_ValidateParameters(t *testing.T) {
+	tool := NewLoadSkillTool(nil, nil)
+
+	tests := []struct {
+		name    string
+		params  map[string]any
+		wantErr error
+	}{
+		{
+			name:    "valid alphanumeric",
+			params:  map[string]any{"skill_name": "valid123"},
+			wantErr: nil,
+		},
+		{
+			name:    "valid with hyphen",
+			params:  map[string]any{"skill_name": "valid-skill"},
+			wantErr: nil,
+		},
+		{
+			name:    "valid with underscore",
+			params:  map[string]any{"skill_name": "valid_skill"},
+			wantErr: nil,
+		},
+		{
+			name:    "missing skill_name",
+			params:  map[string]any{},
+			wantErr: ErrMissingSkillName,
+		},
+		{
+			name:    "empty skill_name",
+			params:  map[string]any{"skill_name": ""},
+			wantErr: ErrInvalidSkillName,
+		},
+		{
+			name:    "invalid characters",
+			params:  map[string]any{"skill_name": "invalid skill!"},
+			wantErr: ErrInvalidSkillName,
+		},
+		{
+			name:    "too long",
+			params:  map[string]any{"skill_name": strings.Repeat("a", 65)},
+			wantErr: ErrInvalidSkillName,
+		},
+		{
+			name:    "wrong type",
+			params:  map[string]any{"skill_name": 123},
+			wantErr: ErrInvalidSkillName,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tool.ValidateParameters(tt.params)
+			if tt.wantErr != nil {
+				assert.ErrorIs(t, err, tt.wantErr)
+			} else {
+				assert.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestLoadSkillTool_Call_Success(t *testing.T) {
+	loader := &mockSkillLoader{
+		skills: map[string]*Skill{
+			"test-skill": {
+				SkillMeta: SkillMeta{Name: "test-skill", Description: "Test"},
+				Content:   "## Test Skill\n\nThis is test content.",
+			},
+		},
+	}
+
+	bucket := &mockContextBucket{data: make(map[string][]byte)}
+	repo := &mockRepository{bucket: bucket}
+
+	tool := NewLoadSkillTool(loader, repo)
+
+	// Create context with chatID using requeststate pattern
+	ctx := context.Background()
+	requestID := requeststate.GenerateRequestID(123456)
+	ctx = requeststate.SetRequestIDInContext(ctx, requestID)
+
+	t.Run("first load succeeds", func(t *testing.T) {
+		// Reset bucket
+		bucket.data = make(map[string][]byte)
+
+		input := `{"skill_name": "test-skill"}`
+		result, err := tool.Call(ctx, input)
+
+		assert.NoError(t, err)
+		assert.Contains(t, result, "test-skill")
+		assert.Contains(t, result, "loaded successfully")
+		assert.Contains(t, result, "This is test content")
+
+		// Verify KV storage
+		data := bucket.data["loaded_skills"]
+		require.NotNil(t, data)
+		var loaded LoadedSkills
+		require.NoError(t, json.Unmarshal(data, &loaded))
+		assert.Contains(t, loaded.Skills, "test-skill")
+	})
+
+	t.Run("already loaded returns content", func(t *testing.T) {
+		// Reset bucket
+		bucket.data = make(map[string][]byte)
+
+		input := `{"skill_name": "test-skill"}`
+		// First call
+		_, _ = tool.Call(ctx, input)
+		// Second call
+		result, err := tool.Call(ctx, input)
+
+		assert.NoError(t, err)
+		assert.Contains(t, result, "already loaded")
+		assert.Contains(t, result, "This is test content")
+	})
+}
+
+func TestLoadSkillTool_Call_Errors(t *testing.T) {
+	loader := &mockSkillLoader{
+		skills: map[string]*Skill{
+			"existing": {SkillMeta: SkillMeta{Name: "existing"}, Content: "content"},
+		},
+	}
+
+	tool := NewLoadSkillTool(loader, &mockRepository{bucket: &mockContextBucket{}})
+	ctx := context.Background()
+	requestID := requeststate.GenerateRequestID(123456)
+	ctx = requeststate.SetRequestIDInContext(ctx, requestID)
+
+	t.Run("skill not found", func(t *testing.T) {
+		input := `{"skill_name": "nonexistent"}`
+		result, err := tool.Call(ctx, input)
+
+		assert.Empty(t, result)
+		assert.Error(t, err)
+
+		var toolErr *ToolExecutionError
+		assert.True(t, errors.As(err, &toolErr))
+
+		// Should include available skills
+		assert.Contains(t, err.Error(), "existing")
+	})
+
+	t.Run("chatID not in context", func(t *testing.T) {
+		input := `{"skill_name": "existing"}`
+		result, err := tool.Call(context.Background(), input)
+
+		assert.Empty(t, result)
+		assert.Error(t, err)
+		assert.Contains(t, err.Error(), "chat ID not found")
+	})
+
+	t.Run("invalid JSON input", func(t *testing.T) {
+		input := `{invalid json}`
+		result, err := tool.Call(ctx, input)
+
+		assert.Empty(t, result)
+		assert.Error(t, err)
+		assert.Contains(t, err.Error(), "parse input")
+	})
+
+	t.Run("context canceled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(ctx)
+		cancel()
+
+		input := `{"skill_name": "existing"}`
+		result, err := tool.Call(ctx, input)
+
+		assert.Empty(t, result)
+		assert.Error(t, err)
+	})
+}
+
+func TestLoadSkillTool_KVPersistence(t *testing.T) {
+	loader := &mockSkillLoader{
+		skills: map[string]*Skill{
+			"skill1": {SkillMeta: SkillMeta{Name: "skill1"}, Content: "content1"},
+			"skill2": {SkillMeta: SkillMeta{Name: "skill2"}, Content: "content2"},
+		},
+	}
+
+	bucket := &mockContextBucket{data: make(map[string][]byte)}
+	repo := &mockRepository{bucket: bucket}
+	tool := NewLoadSkillTool(loader, repo)
+
+	ctx := context.Background()
+	requestID := requeststate.GenerateRequestID(123456)
+	ctx = requeststate.SetRequestIDInContext(ctx, requestID)
+
+	t.Run("loads multiple skills", func(t *testing.T) {
+		bucket.data = make(map[string][]byte)
+
+		_, _ = tool.Call(ctx, `{"skill_name": "skill1"}`)
+		_, _ = tool.Call(ctx, `{"skill_name": "skill2"}`)
+
+		var loaded LoadedSkills
+		require.NoError(t, json.Unmarshal(bucket.data["loaded_skills"], &loaded))
+		assert.Len(t, loaded.Skills, 2)
+		assert.Contains(t, loaded.Skills, "skill1")
+		assert.Contains(t, loaded.Skills, "skill2")
+	})
+
+	t.Run("handles corrupted JSON", func(t *testing.T) {
+		bucket.data = map[string][]byte{
+			"loaded_skills": []byte(`{invalid json}`),
+		}
+
+		result, err := tool.Call(ctx, `{"skill_name": "skill1"}`)
+
+		// Should succeed despite corrupted data
+		assert.NoError(t, err)
+		assert.NotEmpty(t, result)
+
+		// Should have overwritten with valid JSON
+		var loaded LoadedSkills
+		require.NoError(t, json.Unmarshal(bucket.data["loaded_skills"], &loaded))
+		assert.Contains(t, loaded.Skills, "skill1")
+	})
+
+	t.Run("handles nil data", func(t *testing.T) {
+		bucket.data = make(map[string][]byte)
+		// Don't set loaded_skills key
+
+		result, err := tool.Call(ctx, `{"skill_name": "skill1"}`)
+
+		assert.NoError(t, err)
+		assert.NotEmpty(t, result)
+	})
+
+	t.Run("KV error is non-fatal", func(t *testing.T) {
+		bucket := &mockContextBucket{
+			data:   make(map[string][]byte),
+			setErr: fmt.Errorf("KV error"),
+		}
+		repo := &mockRepository{bucket: bucket}
+		tool := NewLoadSkillTool(loader, repo)
+
+		result, err := tool.Call(ctx, `{"skill_name": "skill1"}`)
+
+		// Should still return content despite KV error
+		assert.NoError(t, err)
+		assert.Contains(t, result, "content1")
+	})
+}
+
+func TestIsValidSkillName(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  bool
+	}{
+		{"alphanumeric", "skill123", true},
+		{"with hyphen", "skill-name", true},
+		{"with underscore", "skill_name", true},
+		{"mixed", "skill_name-123", true},
+		{"empty", "", false},
+		{"spaces", "skill name", false},
+		{"special chars", "skill!", false},
+		{"unicode", "skill\u0430", false},
+		{"too long", strings.Repeat("a", 65), false},
+		{"max length", strings.Repeat("a", 64), true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, isValidSkillName(tt.input))
+		})
+	}
+}

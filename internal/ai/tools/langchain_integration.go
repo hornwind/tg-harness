@@ -74,6 +74,7 @@ import (
 	"sync"
 
 	"github.com/hornwind/tg-harness/internal/ai/agents/aletheia"
+	"github.com/hornwind/tg-harness/internal/ai/skills"
 	"github.com/hornwind/tg-harness/internal/ai/tools/imagegeneration"
 	"github.com/hornwind/tg-harness/internal/ai/tools/mcpintegration"
 	"github.com/hornwind/tg-harness/internal/ai/tools/memorygraph"
@@ -633,6 +634,14 @@ func (te *ToolExecutor) initializeTools() error {
 		return fmt.Errorf("failed to register tool %s: %w", reminderTool.Name(), err)
 	}
 	log.Infof("registered schedule_reminder tool: %s", reminderTool.Name())
+
+	// Register load_skill tool for dynamic skill loading
+	// This tool enables the AI to load specialized knowledge modules on-demand
+	loadSkillTool := skills.NewLoadSkillTool(skills.GetLoader(), te.repo)
+	if err := te.registry.RegisterTool(loadSkillTool); err != nil {
+		return fmt.Errorf("failed to register tool %s: %w", loadSkillTool.Name(), err)
+	}
+	log.Infof("tool %s registered successfully", loadSkillTool.Name())
 
 	// Register aletheia tool if enabled
 	if te.config.GetAletheiaConfig().Enabled {
