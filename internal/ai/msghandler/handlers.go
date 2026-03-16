@@ -591,6 +591,7 @@ func (mh *MessageHandler) buildContext(ctx context.Context, chatID int64) ([]llm
 	availableSkills := FormatSkillsMetadata(skillMeta)
 
 	// executor for long-liing tools
+	log.WithString("available", availableSkills).Debug("skills")
 
 	firstSystemMsg, err := PrepareSystemPromptMsg(mainSystemPrompt, string(cc), string(pinnedMemory), availableSkills)
 

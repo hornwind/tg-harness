@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/hornwind/tg-harness/internal/ai/skills"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/tmc/langchaingo/llms/openai"
@@ -45,6 +46,17 @@ func FillRegistry(cfg *config.Config) error {
 		} else {
 			registry.RegisterBackend("default", cfg.Models[0], true, models.ModelPurposeDefault, backend)
 		}
+	}
+
+	// === SKILL LOADER INITIALIZATION ===
+	// Initialize skill loader and scan for skills at startup
+	loader := skills.GetLoader()
+	if err := loader.Scan(); err != nil {
+		log.WithError(err).Warn("failed to scan skills at startup")
+		// Non-fatal: application can continue with empty skill registry
+	} else {
+		log.WithInt("skillCount", len(loader.GetMeta())).
+			Info("skills scanned at startup")
 	}
 
 	// Initialize health checker if enabled in configuration
