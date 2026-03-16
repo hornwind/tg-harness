@@ -64,6 +64,22 @@ func (r *Repository) GetCtxBucket(bucketName string) (models.ContextBucket, erro
 	}, nil
 }
 
+// GetRunBucket returns a RunBucket for the given context bucket name.
+// The ContextBucket type implements both ContextBucket and RunBucket interfaces.
+func (r *Repository) GetRunBucket(bucketName string) (models.RunBucket, error) {
+	if bucketName == "" {
+		return nil, fmt.Errorf("bucket name is empty")
+	}
+	if err := r.InitContextBucket(bucketName); err != nil {
+		return nil, err
+	}
+
+	return &ContextBucket{
+		CtxBucketName: bucketName,
+		DB:            r.DB,
+	}, nil
+}
+
 func (r *Repository) Close() {
 	if err := r.DB.Close(); err != nil {
 		log.Errorf("Failed to close database: %v", err)
@@ -97,7 +113,7 @@ func (r *Repository) InitContextBucket(ctxBucketName string) error {
 	if ctxBucketName == "" {
 		return fmt.Errorf("context bucket name is empty")
 	}
-	ctxBuckets := []string{"ctxA", "ctxB", "accumulation_ctxA", "accumulation_ctxB"}
+	ctxBuckets := []string{"ctxA", "ctxB", "accumulation_ctxA", "accumulation_ctxB", "runs"}
 
 	return r.DB.Update(func(tx *bbolt.Tx) error {
 		root, err := tx.CreateBucketIfNotExists([]byte(ctxBucketName))

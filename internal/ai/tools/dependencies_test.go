@@ -198,8 +198,46 @@ func (m *mockRepository) Close() {
 	m.calls = append(m.calls, repoCall{method: "Close"})
 }
 
+// GetRunBucket implements models.Repository.
+func (m *mockRepository) GetRunBucket(ctxBucketName string) (models.RunBucket, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.calls = append(m.calls, repoCall{method: "GetRunBucket"})
+	if m.shouldError {
+		return nil, errors.New(m.errorMessage)
+	}
+	return &mockRunBucket{}, nil
+}
+
+// mockRunBucket is a mock implementation of models.RunBucket.
+type mockRunBucket struct{}
+
+func (m *mockRunBucket) CreateRun(run *models.Run) error {
+	return nil
+}
+
+func (m *mockRunBucket) GetRun(runID string) (*models.Run, error) {
+	return nil, nil
+}
+
+func (m *mockRunBucket) UpdateRun(run *models.Run) error {
+	return nil
+}
+
+func (m *mockRunBucket) DeleteRun(runID string) error {
+	return nil
+}
+
+func (m *mockRunBucket) ListAllRuns() ([]*models.Run, error) {
+	return nil, nil
+}
+
 // mockContextBucket is a mock implementation of models.ContextBucket.
 type mockContextBucket struct{}
+
+func (m *mockContextBucket) CreateNestedBucket(bucketName string) error {
+	return nil
+}
 
 func (m *mockContextBucket) StoreMessages(prefix string, messages []models.Message) error {
 	return nil

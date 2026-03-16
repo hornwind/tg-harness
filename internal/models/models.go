@@ -39,6 +39,9 @@ type Repository interface {
 	DeleteBucket(bucketName string) error
 	InitContextBucket(ctxBucketName string) error
 	GetCtxBucket(ctxBucketName string) (ContextBucket, error)
+	// GetRunBucket returns a RunBucket for the given context bucket name.
+	// This is used by the cron system to access run storage.
+	GetRunBucket(ctxBucketName string) (RunBucket, error)
 	// Returns all bucket names
 	GetBuckets() ([]string, error)
 	// Returns all tg bucket names
@@ -48,7 +51,12 @@ type Repository interface {
 	// DeleteMessage(bucketName string, message *Message) error
 }
 
+// ContextBucket provides message storage operations for a specific chat.
+// This interface follows Interface Segregation Principle - it contains only
+// message-related operations. Run operations are in RunBucket.
 type ContextBucket interface {
+	// Nested bucket management
+	CreateNestedBucket(bucketName string) error
 	StoreMessages(prefix string, messages []Message) error
 	GetCurrentContext(prefix string) ([]*Message, error)
 	StoreAndSwitchContext(prefix string, ctxMsgs []*Message) error
@@ -56,6 +64,19 @@ type ContextBucket interface {
 	ShrinkTo(prefix string, keepLastN int) error
 	Set(key string, value []byte) error
 	Get(key string) ([]byte, error)
+}
+
+// RunBucket provides scheduled run storage operations.
+// This interface is separated from ContextBucket following Interface Segregation Principle.
+// Filtering of runs (pending, archivable) is done in memory after fetching all runs.
+type RunBucket interface {
+	CreateRun(run *Run) error
+	GetRun(runID string) (*Run, error)
+	UpdateRun(run *Run) error
+	DeleteRun(runID string) error
+	// ListAllRuns returns all runs in the bucket regardless of status.
+	// Used for recovery and filtering in memory.
+	ListAllRuns() ([]*Run, error)
 }
 
 // Avoid recursion

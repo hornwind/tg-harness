@@ -1,10 +1,13 @@
 package bboltstor
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/hornwind/tg-harness/internal/models"
+	"go.bryk.io/pkg/ulid"
 	"go.etcd.io/bbolt"
 )
 
@@ -13,8 +16,11 @@ type ContextBucket struct {
 	DB            *bbolt.DB
 }
 
-// check interface
-var _ models.ContextBucket = (*ContextBucket)(nil)
+// check interfaces - ContextBucket implements both ContextBucket and RunBucket
+var (
+	_ models.ContextBucket = (*ContextBucket)(nil)
+	_ models.RunBucket     = (*ContextBucket)(nil)
+)
 
 func GetContextBucket(repo models.Repository, ctxBucketName string) (*ContextBucket, error) {
 	r, ok := repo.(*Repository)
@@ -116,7 +122,7 @@ func (c *ContextBucket) GetLastMessage(prefix string) (*models.Message, error) {
 		}
 		_, v := curCtxBkt.Cursor().Last()
 		if v == nil {
-			log.Debugln("no messages found in %s context", ctxName)
+			log.Debug("no messages found", "context", ctxName)
 			return nil
 		}
 		msg := &models.Message{}
@@ -307,3 +313,248 @@ func prepareKey(prefix string, key string) string {
 	}
 	return strings.Join([]string{prefix, key}, "_")
 }
+
+// CreateNestedBucket creates a nested bucket if it doesn't exist.
+// This method is idempotent - it returns nil if the bucket already exists.
+func (c *ContextBucket) CreateNestedBucket(bucketName string) error {
+	return c.DB.Update(func(tx *bbolt.Tx) error {
+		root := tx.Bucket([]byte(c.CtxBucketName))
+		if root == nil {
+			return fmt.Errorf("bucket %s not found", c.CtxBucketName)
+		}
+		_, err := root.CreateBucketIfNotExists([]byte(bucketName))
+		return err
+	})
+}
+
+// CreateRun stores a new run in the nested "runs" bucket.
+// It generates a ULID for the run if ID is empty, sets CreatedAt,
+// and ensures the runs bucket exists before storing.
+func (c *ContextBucket) CreateRun(run *models.Run) error {
+	// Ensure runs bucket exists
+	if err := c.CreateNestedBucket("runs"); err != nil {
+		return fmt.Errorf("create runs bucket: %w", err)
+	}
+
+	// Generate ULID if not provided
+	if run.ID == "" {
+		id, err := ulid.New()
+		if err != nil {
+			return fmt.Errorf("generate run ID: %w", err)
+		}
+		run.ID = id.String()
+	}
+
+	// Set creation time
+	if run.CreatedAt.IsZero() {
+		run.CreatedAt = time.Now()
+	}
+
+	// Set ChatID from bucket name (extracted from context bucket name)
+	// The bucket name format is typically the chat identifier
+
+	return c.DB.Update(func(tx *bbolt.Tx) error {
+		root := tx.Bucket([]byte(c.CtxBucketName))
+		if root == nil {
+			return fmt.Errorf("bucket %s not found", c.CtxBucketName)
+		}
+		runsBucket := root.Bucket([]byte("runs"))
+		if runsBucket == nil {
+			return models.ErrBucketNotFound
+		}
+
+		data, err := json.Marshal(run)
+		if err != nil {
+			return fmt.Errorf("marshal run: %w", err)
+		}
+
+		return runsBucket.Put([]byte(run.ID), data)
+	})
+}
+
+// GetRun retrieves a run by ID from the nested "runs" bucket.
+// Returns ErrRunNotFound if the run doesn't exist.
+func (c *ContextBucket) GetRun(runID string) (*models.Run, error) {
+	var run *models.Run
+
+	err := c.DB.View(func(tx *bbolt.Tx) error {
+		root := tx.Bucket([]byte(c.CtxBucketName))
+		if root == nil {
+			return fmt.Errorf("bucket %s not found", c.CtxBucketName)
+		}
+		runsBucket := root.Bucket([]byte("runs"))
+		if runsBucket == nil {
+			return models.ErrBucketNotFound
+		}
+
+		data := runsBucket.Get([]byte(runID))
+		if data == nil {
+			return models.ErrRunNotFound
+		}
+
+		var r models.Run
+		if err := json.Unmarshal(data, &r); err != nil {
+			return fmt.Errorf("unmarshal run: %w", err)
+		}
+		run = &r
+		return nil
+	})
+
+	return run, err
+}
+
+// UpdateRun updates an existing run in the nested "runs" bucket.
+// Returns ErrRunNotFound if the run doesn't exist.
+func (c *ContextBucket) UpdateRun(run *models.Run) error {
+	// Ensure runs bucket exists
+	if err := c.CreateNestedBucket("runs"); err != nil {
+		return fmt.Errorf("create runs bucket: %w", err)
+	}
+
+	return c.DB.Update(func(tx *bbolt.Tx) error {
+		root := tx.Bucket([]byte(c.CtxBucketName))
+		if root == nil {
+			return fmt.Errorf("bucket %s not found", c.CtxBucketName)
+		}
+		runsBucket := root.Bucket([]byte("runs"))
+		if runsBucket == nil {
+			return models.ErrBucketNotFound
+		}
+
+		// Verify run exists
+		existing := runsBucket.Get([]byte(run.ID))
+		if existing == nil {
+			return models.ErrRunNotFound
+		}
+
+		data, err := json.Marshal(run)
+		if err != nil {
+			return fmt.Errorf("marshal run: %w", err)
+		}
+
+		return runsBucket.Put([]byte(run.ID), data)
+	})
+}
+
+// DeleteRun removes a run by ID from the nested "runs" bucket.
+// Returns ErrRunNotFound if the run doesn't exist.
+func (c *ContextBucket) DeleteRun(runID string) error {
+	return c.DB.Update(func(tx *bbolt.Tx) error {
+		root := tx.Bucket([]byte(c.CtxBucketName))
+		if root == nil {
+			return fmt.Errorf("bucket %s not found", c.CtxBucketName)
+		}
+		runsBucket := root.Bucket([]byte("runs"))
+		if runsBucket == nil {
+			return models.ErrBucketNotFound
+		}
+
+		// Verify run exists
+		existing := runsBucket.Get([]byte(runID))
+		if existing == nil {
+			return models.ErrRunNotFound
+		}
+
+		return runsBucket.Delete([]byte(runID))
+	})
+}
+
+// ListPendingRuns returns all pending runs scheduled at or before the threshold time.
+// Returns an empty slice if no runs match (not an error).
+func (c *ContextBucket) ListPendingRuns(threshold time.Time) ([]*models.Run, error) {
+	var runs []*models.Run
+
+	err := c.DB.View(func(tx *bbolt.Tx) error {
+		root := tx.Bucket([]byte(c.CtxBucketName))
+		if root == nil {
+			return fmt.Errorf("bucket %s not found", c.CtxBucketName)
+		}
+		runsBucket := root.Bucket([]byte("runs"))
+		if runsBucket == nil {
+			// No runs bucket means no pending runs - return empty slice
+			return nil
+		}
+
+		return runsBucket.ForEach(func(k, v []byte) error {
+			var run models.Run
+			if err := json.Unmarshal(v, &run); err != nil {
+				// Log warning and skip corrupted entry
+				log.Warnf("failed to unmarshal run %s: %v", string(k), err)
+				return nil
+			}
+
+			// Filter: status == pending AND ScheduledFor <= threshold
+			if run.Status == models.StatusPending && !run.ScheduledFor.After(threshold) {
+				runs = append(runs, &run)
+			}
+			return nil
+		})
+	})
+
+	return runs, err
+}
+
+// ListArchivableRuns returns all completed/failed runs with CompletedAt before the threshold.
+// Returns an empty slice if no runs match (not an error).
+func (c *ContextBucket) ListArchivableRuns(threshold time.Time) ([]*models.Run, error) {
+	var runs []*models.Run
+
+	err := c.DB.View(func(tx *bbolt.Tx) error {
+		root := tx.Bucket([]byte(c.CtxBucketName))
+		if root == nil {
+			return fmt.Errorf("bucket %s not found", c.CtxBucketName)
+		}
+		runsBucket := root.Bucket([]byte("runs"))
+		if runsBucket == nil {
+			// No runs bucket means no archivable runs - return empty slice
+			return nil
+		}
+
+		return runsBucket.ForEach(func(k, v []byte) error {
+			var run models.Run
+			if err := json.Unmarshal(v, &run); err != nil {
+				// Log warning and skip corrupted entry
+				log.Warnf("failed to unmarshal run %s: %v", string(k), err)
+				return nil
+			}
+
+			// Filter: status.Terminal() AND CompletedAt < threshold
+			if run.Status.Terminal() && run.CompletedAt != nil && run.CompletedAt.Before(threshold) {
+				runs = append(runs, &run)
+			}
+			return nil
+		})
+	})
+
+	return runs, err
+}
+
+// ListAllRuns returns all runs in the bucket regardless of status.
+// Used by controller recovery pass to find zombie runs.
+func (c *ContextBucket) ListAllRuns() ([]*models.Run, error) {
+	var runs []*models.Run
+
+	err := c.DB.View(func(tx *bbolt.Tx) error {
+		root := tx.Bucket([]byte(c.CtxBucketName))
+		if root == nil {
+			return fmt.Errorf("bucket %s not found", c.CtxBucketName)
+		}
+		runsBucket := root.Bucket([]byte("runs"))
+		if runsBucket == nil {
+			return nil // No runs bucket = no runs
+		}
+
+		return runsBucket.ForEach(func(k, v []byte) error {
+			var run models.Run
+			if err := json.Unmarshal(v, &run); err != nil {
+				log.Warnf("failed to unmarshal run %s: %v", string(k), err)
+				return nil
+			}
+			runs = append(runs, &run)
+			return nil
+		})
+	})
+
+	return runs, err
+}
+

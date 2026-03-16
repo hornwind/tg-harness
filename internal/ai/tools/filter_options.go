@@ -24,7 +24,7 @@ type ToolFilterOption func(*toolFilterConfig)
 //
 //	// Get only thinking tools for summarization
 //	tools := executor.GetToolSchemas(
-//	    tools.WithTools("sequential_thinking", "plan", "criticize"),
+//	    tools.WithTools("sequentialthinking", "plan", "criticize"),
 //	)
 func WithTools(toolNames ...string) ToolFilterOption {
 	return func(cfg *toolFilterConfig) {

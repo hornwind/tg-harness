@@ -77,9 +77,11 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/tools/imagegeneration"
 	"github.com/hornwind/tg-harness/internal/ai/tools/mcpintegration"
 	"github.com/hornwind/tg-harness/internal/ai/tools/memorygraph"
+	"github.com/hornwind/tg-harness/internal/ai/tools/scheduler"
 	"github.com/hornwind/tg-harness/internal/ai/tools/sequentialthinking"
 	"github.com/hornwind/tg-harness/internal/ai/tools/tasktool"
 	"github.com/hornwind/tg-harness/internal/ai/tools/thinkingtool"
+	"github.com/hornwind/tg-harness/internal/cron"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/logging"
@@ -477,7 +479,7 @@ func (te *ToolExecutor) SetMemoryGraph(mg memorygraph.MemoryGraph) {
 //
 //	// Only thinking tools for summarization
 //	thinkingTools := executor.GetToolSchemas(
-//	    tools.WithTools("sequential_thinking", "plan", "criticize"),
+//	    tools.WithTools("sequentialthinking", "plan", "criticize"),
 //	)
 //
 //	// All tools except image generation
@@ -621,6 +623,17 @@ func (te *ToolExecutor) initializeTools() error {
 	}
 	log.Infof("registered task tool: %s", taskTool.Name())
 
+	// Register schedule_reminder tool
+	// Create adapter to bridge models.Repository to scheduler.Repository interface
+	reminderTool := scheduler.NewTool(
+		&schedulerRepoAdapter{repo: te.repo},
+		cron.GetTriggerChan(),
+	)
+	if err := te.registry.RegisterTool(reminderTool); err != nil {
+		return fmt.Errorf("failed to register tool %s: %w", reminderTool.Name(), err)
+	}
+	log.Infof("registered schedule_reminder tool: %s", reminderTool.Name())
+
 	// Register aletheia tool if enabled
 	if te.config.GetAletheiaConfig().Enabled {
 		aletheiaTool := aletheia.NewTool(te.config.GetAletheiaConfig())
@@ -710,4 +723,31 @@ func (te *ToolExecutor) RegisterTool(tool LangChainTool) error {
 func (te *ToolExecutor) Close() error {
 	mcpRegistry := mcpintegration.GetMCPClientRegistry()
 	return mcpRegistry.CloseAll()
+}
+
+// schedulerRepoAdapter adapts models.Repository to scheduler.Repository interface.
+// This adapter is needed because scheduler.Repository defines its own ContextBucket
+// interface to avoid import cycles with the models package.
+type schedulerRepoAdapter struct {
+	repo models.Repository
+}
+
+// GetCtxBucket returns a ContextBucket adapter for the given bucket name.
+// It uses GetRunBucket since CreateRun is now on RunBucket, not ContextBucket.
+func (a *schedulerRepoAdapter) GetCtxBucket(bucketName string) (scheduler.ContextBucket, error) {
+	runBucket, err := a.repo.GetRunBucket(bucketName)
+	if err != nil {
+		return nil, err
+	}
+	return &schedulerRunBucketAdapter{runBucket: runBucket}, nil
+}
+
+// schedulerRunBucketAdapter adapts models.RunBucket to scheduler.ContextBucket interface.
+type schedulerRunBucketAdapter struct {
+	runBucket models.RunBucket
+}
+
+// CreateRun creates a new run record using the underlying RunBucket.
+func (a *schedulerRunBucketAdapter) CreateRun(run *cron.Run) error {
+	return a.runBucket.CreateRun(run)
 }

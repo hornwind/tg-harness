@@ -1,0 +1,798 @@
+package cron
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/hornwind/tg-harness/internal/models"
+	agent "github.com/hornwind/tg-harness/pkg/lightweight-agent"
+	"github.com/hornwind/tg-harness/pkg/logging"
+	"github.com/tmc/langchaingo/llms"
+)
+
+const defaultSystemPrompt = "You are a helpful assistant executing a scheduled task."
+
+// controllerLog is the logger for the controller component.
+// Using a separate variable to avoid redeclaration with scheduler.go's log.
+var controllerLog = logging.GetLogger().WithString("component", "controller")
+
+// AgentPoolError types for error handling.
+var (
+	ErrAgentPoolFull    = errors.New("agent pool is full")
+	ErrAgentPoolStopped = errors.New("agent pool is stopped")
+	ErrInvalidAgentTask = errors.New("invalid agent task")
+	ErrArchiveFailed    = errors.New("archive operation failed")
+)
+
+// filterPendingRuns filters runs to return only pending ones scheduled at or before the threshold.
+// This replaces storage-level filtering with in-memory filtering.
+func filterPendingRuns(runs []*models.Run, threshold time.Time) []*models.Run {
+	var pending []*models.Run
+	for _, run := range runs {
+		if run.Status == models.StatusPending && !run.ScheduledFor.After(threshold) {
+			pending = append(pending, run)
+		}
+	}
+	return pending
+}
+
+// filterArchivableRuns filters runs that are terminal (completed/failed/submitted)
+// and have CompletedAt before the threshold.
+// This replaces storage-level filtering with in-memory filtering.
+func filterArchivableRuns(runs []*models.Run, threshold time.Time) []*models.Run {
+	var archivable []*models.Run
+	for _, run := range runs {
+		if run.Status.Terminal() && run.CompletedAt != nil && run.CompletedAt.Before(threshold) {
+			archivable = append(archivable, run)
+		}
+	}
+	return archivable
+}
+
+// BackendRegistry provides access to LLM backends.
+// This interface abstracts the core.BackendRegistry to avoid import cycles.
+type BackendRegistry interface {
+	// GetBackend retrieves a backend by name.
+	GetBackend(name string) (LLMBackend, error)
+}
+
+// LLMBackend provides access to an LLM instance.
+// This interface abstracts the core.Backend to avoid import cycles.
+type LLMBackend interface {
+	// GetLLM returns the underlying LLM instance.
+	GetLLM() LLM
+}
+
+// LLM is the interface for LLM content generation.
+// This interface abstracts langchaingo's LLM to avoid import cycles.
+type LLM interface {
+	// GenerateContent generates a response from the LLM.
+	GenerateContent(ctx context.Context, messages []llms.MessageContent, opts ...llms.CallOption) (*llms.ContentResponse, error)
+	// Call generates a response from a simple prompt.
+	Call(ctx context.Context, prompt string, opts ...llms.CallOption) (string, error)
+}
+
+// ToolExecutor provides tool schemas and execution for agent execution.
+// This interface abstracts the tools.ToolExecutor to avoid import cycles.
+type ToolExecutor interface {
+	// GetToolSchemas returns all registered tool schemas.
+	GetToolSchemas() []llms.Tool
+	// ProcessToolCall executes a tool call and returns the result.
+	ProcessToolCall(ctx context.Context, toolCall llms.ToolCall) (any, error)
+}
+
+// AgentExecutor executes agent tasks and delivers results via callback.
+// This interface abstracts agentpool.AgentPool to avoid import cycles.
+type AgentExecutor interface {
+	// Submit submits an agent task for execution.
+	// The OnComplete callback is called when execution finishes.
+	Submit(ctx context.Context, task *AgentTask) error
+}
+
+// AgentTask represents a single agent execution task.
+// This mirrors agentpool.AgentTask to avoid import cycles.
+type AgentTask struct {
+	// ID is the task identifier.
+	ID string
+	// Agent is the lightweight agent to execute.
+	Agent Agent
+	// History is the message history, passed by pointer.
+	History *[]llms.MessageContent
+	// LLMOptions are passed to the agent's Execute method.
+	LLMOptions []llms.CallOption
+	// OnComplete is called when execution finishes.
+	OnComplete func(*AgentResult)
+}
+
+// Agent is the interface for agent execution.
+// This mirrors agentpool.Agent to avoid import cycles.
+type Agent interface {
+	Execute(ctx context.Context, history *[]llms.MessageContent, opts ...llms.CallOption) (*llms.ContentResponse, error)
+}
+
+// AgentResult holds the result of agent execution.
+// This mirrors agentpool.AgentResult to avoid import cycles.
+type AgentResult struct {
+	// TaskID matches the submitted task's ID.
+	TaskID string
+	// Response is the LLM response (nil on error).
+	Response *llms.ContentResponse
+	// Error is the execution error (nil on success).
+	Error error
+	// Duration is the total execution time.
+	Duration time.Duration
+}
+
+// ResponseSender delivers execution results to users.
+// This interface abstracts queuepool to avoid import cycles.
+type ResponseSender interface {
+	// SendResponse delivers a message to the specified chat.
+	SendResponse(chatID int64, message string) error
+}
+
+// PromptSubmitter submits prompts for LLM processing.
+// This interface abstracts queuepool to avoid import cycles.
+type PromptSubmitter interface {
+	// SubmitPrompt sends a user prompt to the LLM queue.
+	SubmitPrompt(chatID int64, prompt string) error
+}
+
+// ControllerConfig holds configuration for the controller.
+type ControllerConfig struct {
+	// ControllerInterval is the polling interval for pending runs.
+	ControllerInterval time.Duration
+	// ArchiveInterval is the interval for archiving completed runs.
+	ArchiveInterval time.Duration
+	// ArchiveAfter is the age threshold for archiving runs.
+	ArchiveAfter time.Duration
+	// ArchiveDir is the directory for JSONL archive files.
+	ArchiveDir string
+}
+
+// DefaultControllerConfig returns sensible defaults.
+func DefaultControllerConfig() ControllerConfig {
+	return ControllerConfig{
+		ControllerInterval: 30 * time.Second,
+		ArchiveInterval:    5 * time.Minute,
+		ArchiveAfter:       24 * time.Hour,
+		ArchiveDir:         "./archives/cron-runs",
+	}
+}
+
+// Controller manages cron run execution and archival.
+type Controller struct {
+	mu     sync.RWMutex
+	config ControllerConfig
+	repo   models.Repository
+
+	// Trigger channel shared with scheduler
+	triggerCh chan struct{}
+
+	// For Subagent Flow
+	backendRegistry BackendRegistry
+	toolExecutor    ToolExecutor
+	responseSender  ResponseSender
+	agentExecutor   AgentExecutor
+
+	// For Direct Message Flow
+	promptSubmitter PromptSubmitter
+
+	// Lifecycle management
+	ctx     context.Context
+	cancel  context.CancelFunc
+	wg      sync.WaitGroup
+	running bool
+}
+
+// NewController creates a new Controller instance.
+func NewController(
+	cfg ControllerConfig,
+	repo models.Repository,
+	triggerCh chan struct{},
+	backendRegistry BackendRegistry,
+	toolExecutor ToolExecutor,
+	responseSender ResponseSender,
+	promptSubmitter PromptSubmitter,
+	agentExecutor AgentExecutor,
+) (*Controller, error) {
+	// Validate required dependencies
+	if repo == nil {
+		return nil, fmt.Errorf("repository is required")
+	}
+	if triggerCh == nil {
+		return nil, fmt.Errorf("trigger channel is required")
+	}
+	if backendRegistry == nil {
+		return nil, fmt.Errorf("backend registry is required")
+	}
+	if toolExecutor == nil {
+		return nil, fmt.Errorf("tool executor is required")
+	}
+	if responseSender == nil {
+		return nil, fmt.Errorf("response sender is required")
+	}
+	if promptSubmitter == nil {
+		return nil, fmt.Errorf("prompt submitter is required")
+	}
+	if agentExecutor == nil {
+		return nil, fmt.Errorf("agent executor is required")
+	}
+
+	// Create archive directory
+	if err := os.MkdirAll(cfg.ArchiveDir, 0755); err != nil {
+		return nil, fmt.Errorf("failed to create archive directory: %w", err)
+	}
+
+	return &Controller{
+		config:          cfg,
+		repo:            repo,
+		triggerCh:       triggerCh,
+		backendRegistry: backendRegistry,
+		toolExecutor:    toolExecutor,
+		responseSender:  responseSender,
+		promptSubmitter: promptSubmitter,
+		agentExecutor:   agentExecutor,
+	}, nil
+}
+
+// recoverRunningRuns finds and recovers runs left in 'running' status
+// from a previous unclean shutdown.
+func (c *Controller) recoverRunningRuns() {
+	buckets, err := c.repo.GetBuckets()
+	if err != nil {
+		controllerLog.Warn("recovery: failed to get buckets", "error", err)
+		return
+	}
+
+	var recoveredCount int
+	for _, bucketName := range buckets {
+		// Check for context cancellation
+		select {
+		case <-c.ctx.Done():
+			controllerLog.Info("recovery: interrupted by context cancellation")
+			return
+		default:
+		}
+
+		runBucket, err := c.repo.GetRunBucket(bucketName)
+		if err != nil {
+			continue
+		}
+
+		runs, err := runBucket.ListAllRuns()
+		if err != nil {
+			continue
+		}
+
+		for _, run := range runs {
+			if run.Status == models.StatusRunning {
+				run.MarkFailed("interrupted by restart")
+				if err := runBucket.UpdateRun(run); err != nil {
+					controllerLog.Warn("recovery: failed to update run",
+						"run_id", run.ID, "error", err)
+				} else {
+					controllerLog.Info("recovered run from running to failed",
+						"run_id", run.ID)
+					recoveredCount++
+				}
+			}
+		}
+	}
+
+	if recoveredCount > 0 {
+		controllerLog.Info("recovery pass complete", "recovered", recoveredCount)
+	}
+}
+
+// Start begins the controller and archiver loops.
+// It spawns two goroutines: one for reconciliation and one for archival.
+// Returns an error if the controller is already running.
+func (c *Controller) Start(ctx context.Context) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.running {
+		return fmt.Errorf("controller already running")
+	}
+
+	c.ctx, c.cancel = context.WithCancel(ctx)
+	c.running = true
+
+	// Recovery pass for zombie runs left from previous unclean shutdown
+	c.recoverRunningRuns()
+
+	// Start controller reconciliation loop
+	c.wg.Go(func() {
+		c.controllerLoop()
+	})
+
+	// Start archiver loop (separate goroutine)
+	c.wg.Go(func() {
+		c.archiverLoop()
+	})
+
+	controllerLog.Info("cron controller started",
+		"controller_interval", c.config.ControllerInterval,
+		"archive_interval", c.config.ArchiveInterval,
+	)
+	return nil
+}
+
+// Stop gracefully shuts down the controller.
+// It cancels the context and waits for both goroutines to complete.
+// Safe to call multiple times (idempotent).
+func (c *Controller) Stop() {
+	c.mu.Lock()
+	if !c.running {
+		c.mu.Unlock()
+		return
+	}
+	c.running = false
+	c.cancel()
+	c.mu.Unlock()
+
+	// Wait for both loops to complete
+	c.wg.Wait()
+	controllerLog.Info("cron controller stopped")
+}
+
+// IsRunning returns whether the controller is currently running.
+func (c *Controller) IsRunning() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.running
+}
+
+// controllerLoop is the main reconciliation loop for processing pending runs.
+func (c *Controller) controllerLoop() {
+	ticker := time.NewTicker(c.config.ControllerInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-c.ctx.Done():
+			controllerLog.Info("controller loop stopping")
+			return
+		case <-c.triggerCh:
+			controllerLog.Debug("controller triggered via channel")
+			c.reconcile()
+		case <-ticker.C:
+			controllerLog.Debug("controller triggered via ticker")
+			c.reconcile()
+		}
+	}
+}
+
+// reconcile finds and processes all pending runs across all buckets.
+func (c *Controller) reconcile() {
+	start := time.Now()
+	var totalPending, totalProcessed int
+
+	defer func() {
+		controllerLog.Info("reconciliation complete",
+			"duration", time.Since(start),
+			"pending_found", totalPending,
+			"processed", totalProcessed,
+		)
+	}()
+
+	buckets, err := c.repo.GetBuckets()
+	if err != nil {
+		controllerLog.Warn("failed to get buckets", "error", err)
+		return
+	}
+
+	for _, bucketName := range buckets {
+		runBucket, err := c.repo.GetRunBucket(bucketName)
+		if err != nil {
+			controllerLog.Warn("failed to get run bucket",
+				"bucket", bucketName,
+				"error", err,
+			)
+			continue
+		}
+
+		// Fetch all runs and filter in memory
+		allRuns, err := runBucket.ListAllRuns()
+		if err != nil {
+			controllerLog.Warn("failed to list runs",
+				"bucket", bucketName,
+				"error", err,
+			)
+			continue
+		}
+
+		// Filter to pending runs scheduled at or before now
+		pendingRuns := filterPendingRuns(allRuns, time.Now())
+		totalPending += len(pendingRuns)
+
+		for _, run := range pendingRuns {
+			c.processRun(run, runBucket)
+			totalProcessed++
+		}
+	}
+}
+
+// processRun routes a run to the appropriate execution flow.
+// It updates the run status to running and spawns execution asynchronously.
+func (c *Controller) processRun(run *models.Run, runBucket models.RunBucket) {
+	// Update status to running
+	if err := run.MarkRunning(); err != nil {
+		controllerLog.Warn("failed to mark run as running",
+			"run_id", run.ID,
+			"error", err,
+		)
+		return
+	}
+
+	if err := runBucket.UpdateRun(run); err != nil {
+		controllerLog.Warn("failed to update run status",
+			"run_id", run.ID,
+			"error", err,
+		)
+		return
+	}
+
+	// Route based on execution mode
+	if run.RunAsSubagent {
+		go c.processSubagentFlow(run, runBucket)
+	} else {
+		go c.processDirectMessageFlow(run, runBucket)
+	}
+}
+
+// processDirectMessageFlow handles runs without tool access.
+// It submits the prompt to the LLM queue via PromptSubmitter and immediately
+// marks the run as completed (fire-and-forget pattern).
+func (c *Controller) processDirectMessageFlow(run *models.Run, runBucket models.RunBucket) {
+	defer func() {
+		if r := recover(); r != nil {
+			controllerLog.Error("panic in direct message flow",
+				"run_id", run.ID,
+				"panic", r,
+			)
+			run.MarkFailed(fmt.Sprintf("panic: %v", r))
+			runBucket.UpdateRun(run)
+		}
+	}()
+
+	// Submit prompt via PromptSubmitter interface
+	if err := c.promptSubmitter.SubmitPrompt(run.ChatID, run.Prompt); err != nil {
+		controllerLog.Warn("failed to submit prompt",
+			"run_id", run.ID,
+			"chat_id", run.ChatID,
+			"error", err,
+		)
+		run.MarkFailed("failed to submit prompt")
+		runBucket.UpdateRun(run)
+		return
+	}
+
+	// Mark as completed immediately (fire-and-forget)
+	// The prompt has been sent to the LLM. The user will receive the
+	// response through normal message handling. The cron system's job is done.
+	run.MarkSubmitted("prompt submitted to queue")
+	if err := runBucket.UpdateRun(run); err != nil {
+		controllerLog.Warn("failed to mark run as submitted",
+			"run_id", run.ID,
+			"error", err,
+		)
+	}
+
+	controllerLog.Info("direct message flow submitted",
+		"run_id", run.ID,
+		"chat_id", run.ChatID,
+		"job_name", run.JobName,
+		"prompt_length", len(run.Prompt),
+	)
+}
+
+// processSubagentFlow handles runs that execute via lightweight-agent.
+// It creates an agent with tool access, submits to AgentPool, and handles
+// the response via OnComplete callback.
+func (c *Controller) processSubagentFlow(run *models.Run, runBucket models.RunBucket) {
+	// Get LLM from registry
+	backend, err := c.backendRegistry.GetBackend("default")
+	if err != nil || backend == nil {
+		controllerLog.Error("default backend not found", "error", err)
+		run.MarkFailed("default backend not available")
+		runBucket.UpdateRun(run)
+		return
+	}
+
+	llm := backend.GetLLM()
+	if llm == nil {
+		controllerLog.Error("LLM not available from backend")
+		run.MarkFailed("LLM not available")
+		runBucket.UpdateRun(run)
+		return
+	}
+
+	// Build message history
+	history := agent.BuildHistory(defaultSystemPrompt, run.Prompt, nil)
+
+	// Create lightweight-agent with tool access
+	ag := agent.New(llm, c.toolExecutor)
+
+	// Build LLM options with tools
+	tools := c.toolExecutor.GetToolSchemas()
+	llmOpts := []llms.CallOption{
+		llms.WithTools(tools),
+		llms.WithThinkingBudget(16384),
+		llms.WithReturnThinking(true),
+	}
+
+	// Create AgentTask with OnComplete callback using local types
+	task := &AgentTask{
+		ID:         run.ID,
+		Agent:      ag,
+		History:    &history,
+		LLMOptions: llmOpts,
+		OnComplete: func(result *AgentResult) {
+			c.handleSubagentComplete(run, runBucket, result)
+		},
+	}
+
+	// Submit to AgentExecutor (injected dependency)
+	if err := c.agentExecutor.Submit(c.ctx, task); err != nil {
+		controllerLog.Warn("failed to submit to agent pool",
+			"run_id", run.ID,
+			"error", err,
+		)
+		switch {
+		case errors.Is(err, ErrAgentPoolFull):
+			// Pool is full, leave run as running for retry
+			controllerLog.Warn("agent pool full, will retry",
+				"run_id", run.ID,
+			)
+			return
+		case errors.Is(err, ErrAgentPoolStopped):
+			// Pool is shutting down
+			controllerLog.Error("agent pool stopped",
+				"run_id", run.ID,
+			)
+			run.MarkFailed("agent pool stopped")
+		case errors.Is(err, ErrInvalidAgentTask):
+			// Invalid task configuration
+			controllerLog.Error("invalid task",
+				"run_id", run.ID,
+				"error", err,
+			)
+			run.MarkFailed(err.Error())
+		default:
+			run.MarkFailed(err.Error())
+		}
+		runBucket.UpdateRun(run)
+		return
+	}
+
+	controllerLog.Info("subagent flow submitted",
+		"run_id", run.ID,
+		"chat_id", run.ChatID,
+	)
+}
+
+// handleSubagentComplete processes the result of subagent execution.
+// It updates the run status and sends the response to the chat.
+func (c *Controller) handleSubagentComplete(
+	run *models.Run,
+	runBucket models.RunBucket,
+	result *AgentResult,
+) {
+	if result.Error != nil {
+		controllerLog.Warn("subagent execution failed",
+			"run_id", run.ID,
+			"error", result.Error,
+			"duration", result.Duration,
+		)
+		run.MarkFailed(result.Error.Error())
+	} else {
+		// Extract response text
+		responseText := extractResponseText(result.Response)
+		run.MarkCompleted(responseText)
+
+		// Send response to chat
+		c.sendResponseToChat(run.ChatID, responseText)
+	}
+
+	// Persist updated run
+	if err := runBucket.UpdateRun(run); err != nil {
+		controllerLog.Warn("failed to update run after completion",
+			"run_id", run.ID,
+			"error", err,
+		)
+	}
+
+	controllerLog.Info("subagent complete handled",
+		"run_id", run.ID,
+		"status", run.Status,
+		"duration", result.Duration,
+	)
+}
+
+// extractResponseText extracts the text content from an LLM response.
+func extractResponseText(resp *llms.ContentResponse) string {
+	if resp == nil || len(resp.Choices) == 0 {
+		return ""
+	}
+
+	choice := resp.Choices[0]
+	return choice.Content
+}
+
+// sendResponseToChat delivers the execution result to the user.
+// It sends the message via the ResponseSender interface.
+func (c *Controller) sendResponseToChat(chatID int64, message string) {
+	if c.responseSender == nil {
+		controllerLog.Error("response sender not initialized")
+		return
+	}
+
+	if err := c.responseSender.SendResponse(chatID, message); err != nil {
+		controllerLog.Warn("failed to send response to chat",
+			"chat_id", chatID,
+			"error", err,
+		)
+	}
+}
+
+// archiverLoop handles archival of completed runs to JSONL files.
+// It runs on a separate ticker from the controller loop to avoid contention.
+func (c *Controller) archiverLoop() {
+	ticker := time.NewTicker(c.config.ArchiveInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-c.ctx.Done():
+			controllerLog.Info("archiver loop stopping")
+			return
+		case <-ticker.C:
+			controllerLog.Debug("archiver triggered via ticker")
+			c.archiveOldRuns()
+		}
+	}
+}
+
+// archiveOldRuns finds and archives terminal runs older than ArchiveAfter.
+// It writes runs to JSONL files (one per chat) and deletes them from storage.
+func (c *Controller) archiveOldRuns() {
+	start := time.Now()
+	threshold := time.Now().Add(-c.config.ArchiveAfter)
+	var totalArchived, totalErrors int
+
+	defer func() {
+		if totalArchived > 0 || totalErrors > 0 {
+			controllerLog.Info("archive cycle complete",
+				"duration", time.Since(start),
+				"archived", totalArchived,
+				"errors", totalErrors,
+				"threshold", threshold,
+			)
+		}
+	}()
+
+	buckets, err := c.repo.GetBuckets()
+	if err != nil {
+		controllerLog.Warn("failed to get buckets for archival", "error", err)
+		return
+	}
+
+	for _, bucketName := range buckets {
+		runBucket, err := c.repo.GetRunBucket(bucketName)
+		if err != nil {
+			controllerLog.Warn("failed to get run bucket for archival",
+				"bucket", bucketName,
+				"error", err,
+			)
+			continue
+		}
+
+		// Fetch all runs and filter in memory
+		allRuns, err := runBucket.ListAllRuns()
+		if err != nil {
+			controllerLog.Warn("failed to list runs for archival",
+				"bucket", bucketName,
+				"error", err,
+			)
+			continue
+		}
+
+		// Filter to archivable runs (terminal status, old enough)
+		archivableRuns := filterArchivableRuns(allRuns, threshold)
+
+		if len(archivableRuns) == 0 {
+			continue
+		}
+
+		// Archive runs for this bucket
+		archived, errors := c.archiveRunsForBucket(bucketName, archivableRuns, runBucket)
+		totalArchived += archived
+		totalErrors += errors
+	}
+}
+
+// archiveRunsForBucket writes runs to a JSONL file and deletes them from storage.
+// Returns the count of archived runs and errors encountered.
+// CRITICAL: Sync is called before delete to ensure durability.
+func (c *Controller) archiveRunsForBucket(bucketName string, runs []*models.Run, runBucket models.RunBucket) (archived, errors int) {
+	if len(runs) == 0 {
+		return 0, 0
+	}
+
+	// Create archive file path: archiveDir/YYYY-MM-DD_bucketName.jsonl
+	datePrefix := time.Now().Format("2006-01-02")
+	archiveFileName := fmt.Sprintf("%s_%s.jsonl", datePrefix, bucketName)
+	archivePath := filepath.Join(c.config.ArchiveDir, archiveFileName)
+
+	// Open file for appending (creates if not exists)
+	f, err := os.OpenFile(archivePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+	if err != nil {
+		controllerLog.Error("failed to open archive file",
+			"path", archivePath,
+			"error", err,
+		)
+		return 0, len(runs)
+	}
+	defer f.Close()
+
+	encoder := json.NewEncoder(f)
+
+	// Phase 1: Write all runs to file
+	var writtenRuns []*models.Run
+	for _, run := range runs {
+		if err := encoder.Encode(run); err != nil {
+			controllerLog.Warn("failed to encode run to archive",
+				"run_id", run.ID,
+				"bucket", bucketName,
+				"error", err,
+			)
+			errors++
+			continue
+		}
+		writtenRuns = append(writtenRuns, run)
+	}
+
+	if len(writtenRuns) == 0 {
+		return 0, errors
+	}
+
+	// Phase 2: Sync to ensure all data is durable on disk
+	if err := f.Sync(); err != nil {
+		controllerLog.Error("failed to sync archive file",
+			"path", archivePath,
+			"error", err,
+		)
+		// Don't delete runs if sync fails - they'll be retried next cycle
+		return 0, errors + len(writtenRuns)
+	}
+
+	// Phase 3: Delete runs only after successful sync
+	for _, run := range writtenRuns {
+		if err := runBucket.DeleteRun(run.ID); err != nil {
+			controllerLog.Warn("failed to delete archived run",
+				"run_id", run.ID,
+				"bucket", bucketName,
+				"error", err,
+			)
+			// Note: Run is archived but not deleted (idempotent on next cycle)
+			continue
+		}
+		archived++
+	}
+
+	controllerLog.Info("bucket archive complete",
+		"bucket", bucketName,
+		"archived", archived,
+		"errors", errors,
+		"file", archivePath,
+	)
+
+	return archived, errors
+}

@@ -183,7 +183,7 @@ Restrict to only specified tools:
 ```go
 // Only thinking tools for summarization
 thinkingTools := executor.GetToolSchemas(
-    tools.WithTools("sequential_thinking", "plan", "criticize"),
+    tools.WithTools("sequentialthinking", "plan", "criticize"),
 )
 ```
 
@@ -205,10 +205,10 @@ Combine include and exclude filters (includeOnly applied first, then exclude):
 ```go
 // Include thinking tools, but exclude criticize
 combinedFilter := executor.GetToolSchemas(
-    tools.WithTools("sequential_thinking", "plan", "criticize"),
+    tools.WithTools("sequentialthinking", "plan", "criticize"),
     tools.WithoutTools("criticize"),
 )
-// Result: sequential_thinking, plan
+// Result: sequentialthinking, plan
 ```
 
 #### Filter Behavior

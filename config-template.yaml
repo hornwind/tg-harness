@@ -325,3 +325,103 @@ aletheia:
   # Can use a more capable model for better revisions
   # Environment variable: TG_BOT_ALETHEIA_REVISER_BACKEND
   reviser_backend: "default"
+
+# Cron-Task System Configuration
+# Enables scheduling of AI-generated prompts to be sent to Telegram chats at defined intervals.
+# Environment variables: TG_BOT_CRON_TASKS_* (e.g., TG_BOT_CRON_TASKS_ENABLED)
+cron_tasks:
+  # enabled: Master switch for the cron-task system (default: false)
+  # When true, scheduled jobs will be executed according to their schedules
+  # When false, no scheduled jobs will run
+  # Environment variable: TG_BOT_CRON_TASKS_ENABLED
+  enabled: false
+
+  # timezone: IANA timezone identifier for cron schedule evaluation (default: "UTC")
+  # Examples: "UTC", "America/New_York", "Europe/London", "Asia/Tokyo"
+  # All cron schedules are interpreted in this timezone
+  # Environment variable: TG_BOT_CRON_TASKS_TIMEZONE
+  timezone: "UTC"
+
+  # controller_interval: How often the cron controller checks for pending tasks (default: "30s")
+  # Format: duration string (e.g., "30s", "1m", "2m30s")
+  # Lower values = more responsive but higher CPU usage
+  # Environment variable: TG_BOT_CRON_TASKS_CONTROLLER_INTERVAL
+  controller_interval: "30s"
+
+  # archive_interval: How often completed task logs are archived (default: "5m")
+  # Format: duration string (e.g., "5m", "10m", "1h")
+  # Archive moves old logs to archive_dir to keep active storage clean
+  # Environment variable: TG_BOT_CRON_TASKS_ARCHIVE_INTERVAL
+  archive_interval: "5m"
+
+  # archive_after: Age threshold for archiving task logs (default: "1h")
+  # Format: duration string (e.g., "1h", "24h", "48h")
+  # Logs older than this duration will be moved to archive
+  # Environment variable: TG_BOT_CRON_TASKS_ARCHIVE_AFTER
+  archive_after: "1h"
+
+  # archive_dir: Directory path for archived task logs (required when enabled)
+  # Must be a valid filesystem path with write permissions
+  # Environment variable: TG_BOT_CRON_TASKS_ARCHIVE_DIR
+  archive_dir: "./archive"
+
+  # jobs: List of scheduled cron job configurations
+  # Each job defines a schedule, target chat, and AI prompt
+  # Environment variable: TG_BOT_CRON_TASKS_JOBS (JSON array override)
+  jobs:
+    # Example: Daily morning briefing at 9:00 AM
+    # - name: "daily-morning-briefing"        # Unique identifier (required, 1-100 chars)
+    #   schedule: "0 9 * * *"                  # Cron expression (5-field format)
+    #   chat_id: 123456789                     # Telegram chat ID (required, non-zero)
+    #   prompt: "Generate a brief summary of today's priorities and weather forecast."
+    #   timeout: "5m"                          # Job execution timeout (default: 5m)
+
+    # Example: Hourly status update
+    # - name: "hourly-status"
+    #   schedule: "0 * * * *"                  # Every hour at minute 0
+    #   chat_id: -1001234567890                # Group chat ID (negative for groups)
+    #   prompt: "Provide a brief status update."
+    #   timeout: "2m"
+
+    # Example: Weekly report every Monday at 8:00 AM
+    # - name: "weekly-report"
+    #   schedule: "0 8 * * 1"                  # Monday at 8:00 AM
+    #   chat_id: 123456789
+    #   prompt: "Generate a comprehensive weekly report covering achievements, issues, and plans."
+
+    # Example: Every 15 minutes during business hours (9 AM - 5 PM, Mon-Fri)
+    # - name: "business-hours-check"
+    #   schedule: "*/15 9-17 * * 1-5"          # Every 15 min, 9-17 hours, Mon-Fri
+    #   chat_id: 123456789
+    #   prompt: "Quick status check."
+    #   timeout: "1m"
+
+    # Example: Monthly report on the 1st at 9:00 AM
+    # - name: "monthly-report"
+    #   schedule: "0 9 1 * *"                  # Day 1 of every month at 9:00 AM
+    #   chat_id: 123456789
+    #   prompt: "Generate a monthly summary and analysis."
+    #   timeout: "10m"
+
+# Cron Schedule Format Reference:
+# ┌───────────── minute (0 - 59)
+# │ ┌───────────── hour (0 - 23)
+# │ │ ┌───────────── day of month (1 - 31)
+# │ │ │ ┌───────────── month (1 - 12)
+# │ │ │ │ ┌───────────── day of week (0 - 6) (Sunday to Saturday)
+# │ │ │ │ │
+# * * * * *
+#
+# Special characters:
+#   *     - Any value (e.g., * * * * * = every minute)
+#   */N   - Step values (e.g., */15 * * * * = every 15 minutes)
+#   -     - Range (e.g., 0 9-17 * * * = every hour from 9 AM to 5 PM)
+#   ,     - List (e.g., 0 9,12,18 * * * = at 9 AM, 12 PM, and 6 PM)
+#
+# Common examples:
+#   "0 9 * * *"       - Every day at 9:00 AM
+#   "*/5 * * * *"     - Every 5 minutes
+#   "0 */2 * * *"     - Every 2 hours
+#   "0 9 * * 1-5"     - Weekdays at 9:00 AM
+#   "0 0 * * 0"       - Every Sunday at midnight
+#   "0 9 1 * *"       - First day of month at 9:00 AM

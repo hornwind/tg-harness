@@ -273,6 +273,9 @@ type Config struct {
 
 	// AgentPool configuration
 	AgentPool AgentPoolConfig `yaml:"agentPool" mapstructure:"agentPool"`
+
+	// CronTasks configuration
+	CronTasks CronTasksConfig `yaml:"cron_tasks" mapstructure:"cron_tasks"`
 }
 
 var (
@@ -319,6 +322,7 @@ var (
 		},
 		Aletheia:  DefaultAletheiaConfig(),
 		AgentPool: DefaultAgentPoolConfig(),
+		CronTasks: DefaultCronTasksConfig(),
 	}
 
 	// Global config instance with thread-safe access
@@ -476,6 +480,14 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("agentPool.queueSize", defaultConfig.AgentPool.QueueSize)
 	v.SetDefault("agentPool.nonBlocking", defaultConfig.AgentPool.NonBlocking)
 	v.SetDefault("agentPool.taskTimeout", defaultConfig.AgentPool.TaskTimeout)
+
+	// CronTasks defaults
+	v.SetDefault("cron_tasks.enabled", defaultConfig.CronTasks.Enabled)
+	v.SetDefault("cron_tasks.timezone", defaultConfig.CronTasks.Timezone)
+	v.SetDefault("cron_tasks.controller_interval", defaultConfig.CronTasks.ControllerInterval)
+	v.SetDefault("cron_tasks.archive_interval", defaultConfig.CronTasks.ArchiveInterval)
+	v.SetDefault("cron_tasks.archive_after", defaultConfig.CronTasks.ArchiveAfter)
+	v.SetDefault("cron_tasks.archive_dir", defaultConfig.CronTasks.ArchiveDir)
 }
 
 func SetFlags(cmd *cobra.Command) {
@@ -627,6 +639,11 @@ func loadFromViper(v *viper.Viper, cfg *Config) error {
 		return fmt.Errorf("failed to unmarshal agentPool: %w", err)
 	}
 
+	// CronTasks configuration
+	if err := v.UnmarshalKey("cron_tasks", &cfg.CronTasks); err != nil {
+		return fmt.Errorf("failed to unmarshal cron_tasks: %w", err)
+	}
+
 	return nil
 }
 
@@ -634,6 +651,11 @@ func loadFromViper(v *viper.Viper, cfg *Config) error {
 func (c *Config) validate() error {
 	if c.TgToken == "" {
 		return fmt.Errorf("telegram bot token is required")
+	}
+
+	// Validate CronTasks configuration
+	if err := c.CronTasks.Validate(); err != nil {
+		return fmt.Errorf("cron_tasks configuration error: %w", err)
 	}
 
 	return nil
@@ -700,6 +722,18 @@ func (c *Config) String() string {
 	sb.WriteString(fmt.Sprintf("  QueueSize: %d\n", c.AgentPool.QueueSize))
 	sb.WriteString(fmt.Sprintf("  NonBlocking: %v\n", c.AgentPool.NonBlocking))
 	sb.WriteString(fmt.Sprintf("  TaskTimeout: %s\n", c.AgentPool.TaskTimeout))
+
+	sb.WriteString("CronTasks:\n")
+	sb.WriteString(fmt.Sprintf("  Enabled: %v\n", c.CronTasks.Enabled))
+	sb.WriteString(fmt.Sprintf("  Timezone: %s\n", c.CronTasks.Timezone))
+	sb.WriteString(fmt.Sprintf("  ControllerInterval: %s\n", c.CronTasks.ControllerInterval))
+	sb.WriteString(fmt.Sprintf("  ArchiveInterval: %s\n", c.CronTasks.ArchiveInterval))
+	sb.WriteString(fmt.Sprintf("  ArchiveAfter: %s\n", c.CronTasks.ArchiveAfter))
+	sb.WriteString(fmt.Sprintf("  ArchiveDir: %s\n", c.CronTasks.ArchiveDir))
+	sb.WriteString(fmt.Sprintf("  Jobs: %d configured\n", len(c.CronTasks.Jobs)))
+	for _, job := range c.CronTasks.Jobs {
+		sb.WriteString(fmt.Sprintf("    [%s] Schedule: %s, ChatID: %d\n", job.Name, job.Schedule, job.ChatID))
+	}
 
 	sb.WriteString("Logging:\n")
 	sb.WriteString(fmt.Sprintf("  Level: %s\n", c.LogLevel))
