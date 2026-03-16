@@ -613,6 +613,8 @@ func (mh *MessageHandler) buildContext(ctx context.Context, chatID int64) ([]llm
 	// Add context messages from database
 	ccm = append(ccm, contextFromDB...)
 
+	// TODO: build and append skills here!
+
 	return bboltstor.ModelToLangchainBatch(ccm), nil
 }
 
