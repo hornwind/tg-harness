@@ -31,15 +31,17 @@ import (
 var _ tools.AccumulationClearer = (*MessageHandler)(nil)
 
 var (
-	log                  = logging.GetLogger()
-	handlerStorage       *MessageHandler
-	once                 sync.Once
-	randSrc              = rand.New(rand.NewSource(time.Now().UnixNano()))
-	saveToolResponses    = false
-	compactedContextKey  = "compacted_context"
-	pinnedMemoryKey      = "pinned_memory"
-	contextLengthKey     = "context_length"
-	compactionPercentage = 90
+	log                          = logging.GetLogger()
+	handlerStorage               *MessageHandler
+	once                         sync.Once
+	randSrc                      = rand.New(rand.NewSource(time.Now().UnixNano()))
+	saveToolResponses            = false
+	compactedContextKey          = "compacted_context"
+	pinnedMemoryKey              = "pinned_memory"
+	contextLengthKey             = "context_length"
+	compactionPercentage         = 90
+	autoCompactPercentage        = 75
+	autoCompactTriggerPercentage = 45
 )
 
 type MessageHandler struct {
@@ -565,20 +567,6 @@ func (mh *MessageHandler) buildContext(ctx context.Context, chatID int64) ([]llm
 
 	// characterName := config.GetConfig().CharacterName
 
-	// systemHeader := models.NewMessage(
-	// 	false,
-	// 	0,
-	// 	"",
-	// 	"system",
-	// 	mainSystemPrompt,
-	// 	"",
-	// 	"",
-	// )
-
-	// if mainSystemPrompt != "" {
-	// 	ccm = append(ccm, systemHeader)
-	// }
-
 	// Get context from database
 	ctxBkt, err := mh.storage.GetCtxBucket(bucketName)
 	if err != nil {
@@ -856,9 +844,7 @@ func (mh *MessageHandler) summarizeMessages(ctx context.Context, chatID int64, p
 	// Get tools from tool executor (only thinking tools for summarization)
 	var toolsList []llms.Tool
 	if mh.toolExecutor != nil {
-		toolsList = mh.toolExecutor.GetToolSchemas(
-			tools.WithTools("sequential_thinking", "plan", "criticize"),
-		)
+		toolsList = mh.toolExecutor.GetToolSchemas()
 		log.WithInt("toolsCount", len(toolsList)).Debug("Loaded thinking tools from executor for summarization")
 	} else {
 		toolsList = make([]llms.Tool, 0)
@@ -1237,11 +1223,11 @@ func (mh *MessageHandler) checkContextLength(ctx context.Context, chatID int64, 
 		return err
 	}
 	maxContextLength := conversationBackend.GetContextLength()
-	contextSumTriggerAt := maxContextLength * 40 / 100
+	contextSumTriggerAt := maxContextLength * autoCompactTriggerPercentage / 100
 	if totalTokens > contextSumTriggerAt {
 		// Compact context
 		log.SugaredLogger.Infof("Trigger context compaction at %d", contextSumTriggerAt)
-		return mh.contextCompaction(ctx, chatID, 75)
+		return mh.contextCompaction(ctx, chatID, autoCompactPercentage)
 	}
 
 	return nil
@@ -1485,9 +1471,7 @@ func (mh *MessageHandler) summarizeMessagesWithInstructions(
 	// Get tools from tool executor (only thinking tools for summarization)
 	var toolsList []llms.Tool
 	if mh.toolExecutor != nil {
-		toolsList = mh.toolExecutor.GetToolSchemas(
-			tools.WithTools("sequential_thinking", "plan", "criticize"),
-		)
+		toolsList = mh.toolExecutor.GetToolSchemas()
 		log.WithInt("toolsCount", len(toolsList)).Debug("Loaded thinking tools from executor for summarization with instructions")
 	} else {
 		toolsList = make([]llms.Tool, 0)

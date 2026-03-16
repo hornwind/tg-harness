@@ -1,0 +1,215 @@
+package tgrouter
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/hornwind/tg-harness/internal/ai/core"
+	"github.com/hornwind/tg-harness/internal/ai/tools"
+	"github.com/hornwind/tg-harness/internal/cron"
+	"github.com/hornwind/tg-harness/internal/models"
+	"github.com/hornwind/tg-harness/pkg/agentpool"
+	"github.com/tmc/langchaingo/llms"
+)
+
+// =============================================================================
+// Scheduler Repository Adapter
+// =============================================================================
+
+// cronSchedulerRepoAdapter adapts models.Repository to cron.RunRepository interface.
+// The scheduler creates runs with ChatID set, and this adapter routes to the correct
+// run bucket for each operation.
+type cronSchedulerRepoAdapter struct {
+	repo models.Repository
+}
+
+func newCronSchedulerRepoAdapter(repo models.Repository) *cronSchedulerRepoAdapter {
+	return &cronSchedulerRepoAdapter{repo: repo}
+}
+
+// getBucketForChatID returns the run bucket for the given chat ID.
+// Chat IDs are stored as direct bucket names (e.g., "123456", not "chat_123456").
+func (a *cronSchedulerRepoAdapter) getBucketForChatID(chatID int64) (models.RunBucket, error) {
+	bucketName := fmt.Sprintf("%d", chatID)
+	return a.repo.GetRunBucket(bucketName)
+}
+
+// CreateRun creates a new run in the appropriate chat bucket.
+func (a *cronSchedulerRepoAdapter) CreateRun(run *cron.Run) error {
+	bucket, err := a.getBucketForChatID(run.ChatID)
+	if err != nil {
+		return fmt.Errorf("failed to get bucket for chat %d: %w", run.ChatID, err)
+	}
+	return bucket.CreateRun(run)
+}
+
+// =============================================================================
+// Backend Registry Adapter
+// =============================================================================
+
+// cronBackendRegistryAdapter adapts core.BackendRegistry to cron.BackendRegistry interface.
+type cronBackendRegistryAdapter struct {
+	registry *core.BackendRegistry
+}
+
+func newCronBackendRegistryAdapter(registry *core.BackendRegistry) *cronBackendRegistryAdapter {
+	return &cronBackendRegistryAdapter{registry: registry}
+}
+
+// GetBackend retrieves a backend by name and wraps it in an adapter.
+func (a *cronBackendRegistryAdapter) GetBackend(name string) (cron.LLMBackend, error) {
+	backend, err := a.registry.GetBackend(name)
+	if err != nil {
+		return nil, err
+	}
+	return &cronLLMBackendAdapter{backend: backend}, nil
+}
+
+// cronLLMBackendAdapter adapts core.Backend to cron.LLMBackend interface.
+type cronLLMBackendAdapter struct {
+	backend *core.Backend
+}
+
+// GetLLM returns the underlying LLM wrapped in an adapter.
+func (a *cronLLMBackendAdapter) GetLLM() cron.LLM {
+	return &cronLLMAdapter{llm: a.backend.GetLLM()}
+}
+
+// cronLLMAdapter adapts openai.LLM to cron.LLM interface.
+type cronLLMAdapter struct {
+	llm interface {
+		GenerateContent(ctx context.Context, messages []llms.MessageContent, opts ...llms.CallOption) (*llms.ContentResponse, error)
+		Call(ctx context.Context, prompt string, opts ...llms.CallOption) (string, error)
+	}
+}
+
+// GenerateContent generates a response from the LLM.
+func (a *cronLLMAdapter) GenerateContent(ctx context.Context, messages []llms.MessageContent, opts ...llms.CallOption) (*llms.ContentResponse, error) {
+	return a.llm.GenerateContent(ctx, messages, opts...)
+}
+
+// Call generates a response from a simple prompt.
+func (a *cronLLMAdapter) Call(ctx context.Context, prompt string, opts ...llms.CallOption) (string, error) {
+	return a.llm.Call(ctx, prompt, opts...)
+}
+
+// =============================================================================
+// Tool Executor Adapter
+// =============================================================================
+
+// cronToolExecutorAdapter adapts tools.ToolExecutor to cron.ToolExecutor interface.
+type cronToolExecutorAdapter struct {
+	executor *tools.ToolExecutor
+}
+
+func newCronToolExecutorAdapter(executor *tools.ToolExecutor) *cronToolExecutorAdapter {
+	return &cronToolExecutorAdapter{executor: executor}
+}
+
+// GetToolSchemas returns all registered tool schemas.
+func (a *cronToolExecutorAdapter) GetToolSchemas() []llms.Tool {
+	// Call without filter options to get all tools
+	return a.executor.GetToolSchemas()
+}
+
+// ProcessToolCall executes a tool call and returns the result.
+func (a *cronToolExecutorAdapter) ProcessToolCall(ctx context.Context, toolCall llms.ToolCall) (any, error) {
+	return a.executor.ProcessToolCall(ctx, toolCall)
+}
+
+// =============================================================================
+// Agent Executor Adapter
+// =============================================================================
+
+// cronAgentExecutorAdapter adapts pkg/agentpool to cron.AgentExecutor interface.
+type cronAgentExecutorAdapter struct {
+	pool *agentpool.AgentPool
+}
+
+func newCronAgentExecutorAdapter() *cronAgentExecutorAdapter {
+	return &cronAgentExecutorAdapter{
+		pool: agentpool.GetManager().Pool(),
+	}
+}
+
+func (a *cronAgentExecutorAdapter) Submit(ctx context.Context, task *cron.AgentTask) error {
+	// Convert cron.AgentTask to agentpool.AgentTask
+	poolTask := &agentpool.AgentTask{
+		ID:         task.ID,
+		Agent:      &cronAgentAdapter{agent: task.Agent},
+		History:    task.History,
+		LLMOptions: task.LLMOptions,
+		OnComplete: func(result *agentpool.AgentResult) {
+			if task.OnComplete != nil {
+				cronResult := &cron.AgentResult{
+					TaskID:   result.TaskID,
+					Response: result.Response,
+					Error:    result.Error,
+					Duration: result.Duration,
+				}
+				task.OnComplete(cronResult)
+			}
+		},
+	}
+	return a.pool.Submit(ctx, poolTask)
+}
+
+// cronAgentAdapter wraps cron.Agent to implement agentpool.Agent interface.
+type cronAgentAdapter struct {
+	agent cron.Agent
+}
+
+func (a *cronAgentAdapter) Execute(ctx context.Context, history *[]llms.MessageContent, opts ...llms.CallOption) (*llms.ContentResponse, error) {
+	return a.agent.Execute(ctx, history, opts...)
+}
+
+// =============================================================================
+// Response Sender Adapter
+// =============================================================================
+
+// cronResponseSenderAdapter adapts QueueIntegration to cron.ResponseSender interface.
+type cronResponseSenderAdapter struct {
+	qi *QueueIntegration
+}
+
+func newCronResponseSenderAdapter(qi *QueueIntegration) *cronResponseSenderAdapter {
+	return &cronResponseSenderAdapter{qi: qi}
+}
+
+func (a *cronResponseSenderAdapter) SendResponse(chatID int64, message string) error {
+	carriage := &models.Carriage{
+		ChatID:  chatID,
+		MsgType: "mention",
+		Msg: &models.Message{
+			Username: "internal_cron_agent",
+			Text:     message,
+		},
+	}
+	return a.qi.SendMessageToQueue(context.Background(), carriage)
+}
+
+// =============================================================================
+// Prompt Submitter Adapter
+// =============================================================================
+
+// cronPromptSubmitterAdapter adapts QueueIntegration to cron.PromptSubmitter interface.
+type cronPromptSubmitterAdapter struct {
+	qi *QueueIntegration
+}
+
+func newCronPromptSubmitterAdapter(qi *QueueIntegration) *cronPromptSubmitterAdapter {
+	return &cronPromptSubmitterAdapter{qi: qi}
+}
+
+func (a *cronPromptSubmitterAdapter) SubmitPrompt(chatID int64, prompt string) error {
+	carriage := &models.Carriage{
+		ChatID:  chatID,
+		MsgType: "mention",
+		Msg: &models.Message{
+			Username: "internal_cron_reminder",
+			Role:     "user",
+			Text:     prompt,
+		},
+	}
+	return a.qi.SendMessageToQueue(context.Background(), carriage)
+}

@@ -1255,8 +1255,8 @@ func TestString_MasksSensitiveHeaders(t *testing.T) {
 			},
 			unmaskedPatterns: []string{
 				"Authorization: Bear****3456",
-				"X-API-Key:secr****7654",
-				"X-Custom-Header: cust****xyz",
+				"X-API-Key: secr****7654",
+				"X-Custom-Header: cust****-xyz",
 			},
 		},
 		{

@@ -138,10 +138,74 @@ func (m *MockContextBucket) Get(key string) ([]byte, error) {
 	return nil, fmt.Errorf("key not found: %s", key)
 }
 
+// CreateNestedBucket creates a nested bucket (mock implementation)
+func (m *MockContextBucket) CreateNestedBucket(bucketName string) error {
+	return nil
+}
+
 func (m *MockContextBucket) SetErrorOnGet(enabled bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.errorOnGet = enabled
+}
+
+// MockRunBucket implements models.RunBucket for testing
+type MockRunBucket struct {
+	mu   sync.RWMutex
+	runs map[string]*models.Run
+}
+
+func NewMockRunBucket() *MockRunBucket {
+	return &MockRunBucket{
+		runs: make(map[string]*models.Run),
+	}
+}
+
+func (m *MockRunBucket) CreateRun(run *models.Run) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.runs[run.ID] = run
+	return nil
+}
+
+func (m *MockRunBucket) GetRun(runID string) (*models.Run, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	run, exists := m.runs[runID]
+	if !exists {
+		return nil, models.ErrRunNotFound
+	}
+	return run, nil
+}
+
+func (m *MockRunBucket) UpdateRun(run *models.Run) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, exists := m.runs[run.ID]; !exists {
+		return models.ErrRunNotFound
+	}
+	m.runs[run.ID] = run
+	return nil
+}
+
+func (m *MockRunBucket) DeleteRun(runID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, exists := m.runs[runID]; !exists {
+		return models.ErrRunNotFound
+	}
+	delete(m.runs, runID)
+	return nil
+}
+
+func (m *MockRunBucket) ListAllRuns() ([]*models.Run, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	runs := make([]*models.Run, 0, len(m.runs))
+	for _, run := range m.runs {
+		runs = append(runs, run)
+	}
+	return runs, nil
 }
 
 func (m *MockContextBucket) SetErrorOnStore(enabled bool) {
@@ -160,12 +224,14 @@ func (m *MockContextBucket) SetErrorOnClear(enabled bool) {
 type MockRepository struct {
 	mu         sync.RWMutex
 	buckets    map[string]*MockContextBucket
+	runBuckets map[string]*MockRunBucket
 	errorOnGet bool
 }
 
 func NewMockRepository() *MockRepository {
 	return &MockRepository{
-		buckets: make(map[string]*MockContextBucket),
+		buckets:    make(map[string]*MockContextBucket),
+		runBuckets: make(map[string]*MockRunBucket),
 	}
 }
 
@@ -227,6 +293,23 @@ func (m *MockRepository) GetBuckets() ([]string, error) {
 
 func (m *MockRepository) GetTgBuckets() ([]string, error) {
 	return m.GetBuckets()
+}
+
+func (m *MockRepository) GetRunBucket(ctxBucketName string) (models.RunBucket, error) {
+	if m.errorOnGet {
+		return nil, fmt.Errorf("mock repository error")
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if bucket, exists := m.runBuckets[ctxBucketName]; exists {
+		return bucket, nil
+	}
+
+	// Auto-create if doesn't exist
+	m.runBuckets[ctxBucketName] = NewMockRunBucket()
+	return m.runBuckets[ctxBucketName], nil
 }
 
 func (m *MockRepository) Close() {

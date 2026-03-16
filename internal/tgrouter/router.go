@@ -13,6 +13,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/msghandler"
 	"github.com/hornwind/tg-harness/internal/ai/notifier"
 	"github.com/hornwind/tg-harness/internal/ai/worker"
+	"github.com/hornwind/tg-harness/internal/cron"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/hornwind/tg-harness/pkg/config"
@@ -90,6 +91,9 @@ type routerOptions struct {
 	allowChatMap             map[int64]struct{}
 	// New fields for QueuePool integration
 	queueIntegration *QueueIntegration
+	// Cron system components (nil if disabled)
+	cronScheduler  *cron.Scheduler
+	cronController *cron.Controller
 }
 
 func NewRouterOptions() *routerOptions {
@@ -166,6 +170,17 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 	msghandler.NewMessageHandler(o.DB)
 	logger.Info("Message handler initialized with tool factories")
 
+	// Initialize cron system if enabled
+	cronCfg := cfg.GetCronTasksConfig()
+	if cronCfg.Enabled {
+		if err := o.initCronSystem(egCtx, cronCfg); err != nil {
+			logger.WithError(err).Error("Failed to initialize cron system - cron features disabled")
+			// Continue without cron - graceful degradation
+		}
+	} else if len(cronCfg.Jobs) > 0 {
+		logger.Warn("Cron jobs defined but cron_tasks.enabled is false")
+	}
+
 	// Initialize and start AI receiver with supervisor using new worker package
 	supervisor := worker.NewSupervisor(egCtx, 10, 100)
 	supervisor.Start(0) // Start with 0 generic workers, dedicated workers will be spawned as needed
@@ -240,6 +255,16 @@ func (o *routerOptions) botKeeper(ctx context.Context, supervisor *worker.Superv
 	logger.Debug("Stopping supervisor")
 	supervisor.Stop()
 
+	// Stop cron system (scheduler first, then controller)
+	if o.cronScheduler != nil {
+		logger.Debug("Stopping cron scheduler")
+		o.cronScheduler.Stop()
+	}
+	if o.cronController != nil {
+		logger.Debug("Stopping cron controller")
+		o.cronController.Stop()
+	}
+
 	// Close ToolExecutor and MCP connections
 	logger.Debug("Closing tool executor")
 	if err := msghandler.CloseToolExecutor(); err != nil {
@@ -255,6 +280,80 @@ func (o *routerOptions) botKeeper(ctx context.Context, supervisor *worker.Superv
 		} else {
 			logger.Info("health checker stopped successfully")
 		}
+	}
+
+	return nil
+}
+
+// initCronSystem initializes the cron scheduler and controller.
+// On failure, returns error but does not block bot startup (graceful degradation).
+func (o *routerOptions) initCronSystem(ctx context.Context, cfg *config.CronTasksConfig) error {
+	// Create shared trigger channel
+	triggerCh := make(chan struct{}, 1)
+
+	// Set global trigger channel for schedule_reminder tool
+	cron.SetTriggerChan(triggerCh)
+
+	// Build controller config
+	controllerInterval, _ := cfg.GetControllerInterval()
+	archiveInterval, _ := cfg.GetArchiveInterval()
+	archiveAfter, _ := cfg.GetArchiveAfter()
+
+	controllerCfg := cron.ControllerConfig{
+		ControllerInterval: controllerInterval,
+		ArchiveInterval:    archiveInterval,
+		ArchiveAfter:       archiveAfter,
+		ArchiveDir:         cfg.ArchiveDir,
+	}
+
+	// Get dependencies from existing singletons
+	backendRegistry := core.GetBackendRegistry()
+	toolExecutor := msghandler.GetMessageHandler().GetToolExecutor()
+
+	// Create adapters for controller (controller uses models.Repository directly now)
+	backendRegistryAdapter := newCronBackendRegistryAdapter(backendRegistry)
+	toolExecutorAdapter := newCronToolExecutorAdapter(toolExecutor)
+	agentExecutor := newCronAgentExecutorAdapter()
+	responseSender := newCronResponseSenderAdapter(o.queueIntegration)
+	promptSubmitter := newCronPromptSubmitterAdapter(o.queueIntegration)
+
+	// Create controller (must start before scheduler)
+	controller, err := cron.NewController(
+		controllerCfg,
+		o.DB, // models.Repository directly - controller uses GetRunBucket()
+		triggerCh,
+		backendRegistryAdapter,
+		toolExecutorAdapter,
+		responseSender,
+		promptSubmitter,
+		agentExecutor,
+	)
+	if err != nil {
+		return fmt.Errorf("failed to create cron controller: %w", err)
+	}
+	o.cronController = controller
+
+	// Create scheduler with repo adapter
+	schedulerRepo := newCronSchedulerRepoAdapter(o.DB)
+	scheduler, err := cron.NewScheduler(cfg, schedulerRepo, triggerCh)
+	if err != nil {
+		return fmt.Errorf("failed to create cron scheduler: %w", err)
+	}
+	o.cronScheduler = scheduler
+
+	// Start controller first (processes runs as soon as they're created)
+	if err := controller.Start(ctx); err != nil {
+		return fmt.Errorf("failed to start cron controller: %w", err)
+	}
+	logger.Info("Cron controller started")
+
+	// Start scheduler
+	scheduler.Start()
+	logger.WithInt("jobs", len(cfg.Jobs)).Info("Cron scheduler started")
+
+	// Log any registration errors
+	for _, regErr := range scheduler.GetRegistrationErrors() {
+		logger.WithError(regErr).Warn("Cron job registration error")
 	}
 
 	return nil

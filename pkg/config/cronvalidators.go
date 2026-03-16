@@ -1,0 +1,70 @@
+package config
+
+import (
+	"sync"
+	"time"
+
+	"github.com/go-playground/validator/v10"
+	cron "github.com/netresearch/go-cron"
+)
+
+// cronValidator is the singleton validator instance with cron-specific validators.
+var (
+	cronValidator     *validator.Validate
+	cronValidatorOnce sync.Once
+)
+
+// getCronValidator returns the singleton validator instance with custom cron validators registered.
+func getCronValidator() *validator.Validate {
+	cronValidatorOnce.Do(func() {
+		cronValidator = validator.New(validator.WithRequiredStructEnabled())
+		RegisterCronValidators(cronValidator)
+	})
+	return cronValidator
+}
+
+// RegisterCronValidators registers custom validators for cron configuration.
+func RegisterCronValidators(v *validator.Validate) {
+	v.RegisterValidation("cronexpr", validateCronExpr)
+	v.RegisterValidation("duration", validateDuration)
+	v.RegisterValidation("timezone", validateTimezone)
+}
+
+// validateCronExpr validates that a field is a valid cron expression.
+// Supports standard 5-field cron format (minute hour day month weekday).
+func validateCronExpr(fl validator.FieldLevel) bool {
+	value := fl.Field().String()
+	if value == "" {
+		return false
+	}
+
+	// Use go-cron to parse and validate the expression
+	// MustNewParser is forward-compatible with v2.0 (panics on error, which won't happen for valid flags)
+	parser := cron.MustNewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
+	_, err := parser.Parse(value)
+	return err == nil
+}
+
+// validateDuration validates that a field is a valid Go duration string.
+// Valid formats: "30s", "5m", "1h30m", etc.
+func validateDuration(fl validator.FieldLevel) bool {
+	value := fl.Field().String()
+	if value == "" {
+		return false
+	}
+
+	_, err := time.ParseDuration(value)
+	return err == nil
+}
+
+// validateTimezone validates that a field is a valid IANA timezone identifier.
+// Examples: "UTC", "America/New_York", "Europe/London"
+func validateTimezone(fl validator.FieldLevel) bool {
+	value := fl.Field().String()
+	if value == "" {
+		return false
+	}
+
+	_, err := time.LoadLocation(value)
+	return err == nil
+}
