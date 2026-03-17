@@ -246,7 +246,7 @@ func NewController(
 func (c *Controller) recoverRunningRuns() {
 	buckets, err := c.repo.GetBuckets()
 	if err != nil {
-		controllerLog.Warn("recovery: failed to get buckets", "error", err)
+		controllerLog.WithError(err).Warn("recovery: failed to get buckets")
 		return
 	}
 
@@ -274,11 +274,11 @@ func (c *Controller) recoverRunningRuns() {
 			if run.Status == models.StatusRunning {
 				run.MarkFailed("interrupted by restart")
 				if err := runBucket.UpdateRun(run); err != nil {
-					controllerLog.Warn("recovery: failed to update run",
-						"run_id", run.ID, "error", err)
+					controllerLog.WithString("run_id", run.ID).WithError(err).
+						Warn("recovery: failed to update run")
 				} else {
-					controllerLog.Info("recovered run from running to failed",
-						"run_id", run.ID)
+					controllerLog.WithString("run_id", run.ID).
+						Info("recovered run from running to failed")
 					recoveredCount++
 				}
 			}
@@ -286,7 +286,7 @@ func (c *Controller) recoverRunningRuns() {
 	}
 
 	if recoveredCount > 0 {
-		controllerLog.Info("recovery pass complete", "recovered", recoveredCount)
+		controllerLog.WithInt("recovered", recoveredCount).Info("recovery pass complete")
 	}
 }
 
@@ -317,10 +317,10 @@ func (c *Controller) Start(ctx context.Context) error {
 		c.archiverLoop()
 	})
 
-	controllerLog.Info("cron controller started",
-		"controller_interval", c.config.ControllerInterval,
-		"archive_interval", c.config.ArchiveInterval,
-	)
+	controllerLog.
+		WithAny("controller_interval", c.config.ControllerInterval).
+		WithAny("archive_interval", c.config.ArchiveInterval).
+		Info("cron controller started")
 	return nil
 }
 
@@ -375,36 +375,32 @@ func (c *Controller) reconcile() {
 	var totalPending, totalProcessed int
 
 	defer func() {
-		controllerLog.Info("reconciliation complete",
-			"duration", time.Since(start),
-			"pending_found", totalPending,
-			"processed", totalProcessed,
-		)
+		controllerLog.
+			WithAny("duration", time.Since(start)).
+			WithInt("pending_found", totalPending).
+			WithInt("processed", totalProcessed).
+			Info("reconciliation complete")
 	}()
 
 	buckets, err := c.repo.GetBuckets()
 	if err != nil {
-		controllerLog.Warn("failed to get buckets", "error", err)
+		controllerLog.WithError(err).Warn("failed to get buckets")
 		return
 	}
 
 	for _, bucketName := range buckets {
 		runBucket, err := c.repo.GetRunBucket(bucketName)
 		if err != nil {
-			controllerLog.Warn("failed to get run bucket",
-				"bucket", bucketName,
-				"error", err,
-			)
+			controllerLog.WithString("bucket", bucketName).WithError(err).
+				Warn("failed to get run bucket")
 			continue
 		}
 
 		// Fetch all runs and filter in memory
 		allRuns, err := runBucket.ListAllRuns()
 		if err != nil {
-			controllerLog.Warn("failed to list runs",
-				"bucket", bucketName,
-				"error", err,
-			)
+			controllerLog.WithString("bucket", bucketName).WithError(err).
+				Warn("failed to list runs")
 			continue
 		}
 
@@ -424,18 +420,14 @@ func (c *Controller) reconcile() {
 func (c *Controller) processRun(run *models.Run, runBucket models.RunBucket) {
 	// Update status to running
 	if err := run.MarkRunning(); err != nil {
-		controllerLog.Warn("failed to mark run as running",
-			"run_id", run.ID,
-			"error", err,
-		)
+		controllerLog.WithString("run_id", run.ID).WithError(err).
+			Warn("failed to mark run as running")
 		return
 	}
 
 	if err := runBucket.UpdateRun(run); err != nil {
-		controllerLog.Warn("failed to update run status",
-			"run_id", run.ID,
-			"error", err,
-		)
+		controllerLog.WithString("run_id", run.ID).WithError(err).
+			Warn("failed to update run status")
 		return
 	}
 
@@ -453,10 +445,8 @@ func (c *Controller) processRun(run *models.Run, runBucket models.RunBucket) {
 func (c *Controller) processDirectMessageFlow(run *models.Run, runBucket models.RunBucket) {
 	defer func() {
 		if r := recover(); r != nil {
-			controllerLog.Error("panic in direct message flow",
-				"run_id", run.ID,
-				"panic", r,
-			)
+			controllerLog.WithString("run_id", run.ID).WithAny("panic", r).
+				Error("panic in direct message flow")
 			run.MarkFailed(fmt.Sprintf("panic: %v", r))
 			runBucket.UpdateRun(run)
 		}
@@ -464,11 +454,11 @@ func (c *Controller) processDirectMessageFlow(run *models.Run, runBucket models.
 
 	// Submit prompt via PromptSubmitter interface
 	if err := c.promptSubmitter.SubmitPrompt(run.ChatID, run.Prompt); err != nil {
-		controllerLog.Warn("failed to submit prompt",
-			"run_id", run.ID,
-			"chat_id", run.ChatID,
-			"error", err,
-		)
+		controllerLog.
+			WithString("run_id", run.ID).
+			WithInt64("chat_id", run.ChatID).
+			WithError(err).
+			Warn("failed to submit prompt")
 		run.MarkFailed("failed to submit prompt")
 		runBucket.UpdateRun(run)
 		return
@@ -479,18 +469,16 @@ func (c *Controller) processDirectMessageFlow(run *models.Run, runBucket models.
 	// response through normal message handling. The cron system's job is done.
 	run.MarkSubmitted("prompt submitted to queue")
 	if err := runBucket.UpdateRun(run); err != nil {
-		controllerLog.Warn("failed to mark run as submitted",
-			"run_id", run.ID,
-			"error", err,
-		)
+		controllerLog.WithString("run_id", run.ID).WithError(err).
+			Warn("failed to mark run as submitted")
 	}
 
-	controllerLog.Info("direct message flow submitted",
-		"run_id", run.ID,
-		"chat_id", run.ChatID,
-		"job_name", run.JobName,
-		"prompt_length", len(run.Prompt),
-	)
+	controllerLog.
+		WithString("run_id", run.ID).
+		WithInt64("chat_id", run.ChatID).
+		WithString("job_name", run.JobName).
+		WithInt("prompt_length", len(run.Prompt)).
+		Info("direct message flow submitted")
 }
 
 // processSubagentFlow handles runs that execute via lightweight-agent.
@@ -500,7 +488,7 @@ func (c *Controller) processSubagentFlow(run *models.Run, runBucket models.RunBu
 	// Get LLM from registry
 	backend, err := c.backendRegistry.GetBackend("default")
 	if err != nil || backend == nil {
-		controllerLog.Error("default backend not found", "error", err)
+		controllerLog.WithError(err).Error("default backend not found")
 		run.MarkFailed("default backend not available")
 		runBucket.UpdateRun(run)
 		return
@@ -541,29 +529,23 @@ func (c *Controller) processSubagentFlow(run *models.Run, runBucket models.RunBu
 
 	// Submit to AgentExecutor (injected dependency)
 	if err := c.agentExecutor.Submit(c.ctx, task); err != nil {
-		controllerLog.Warn("failed to submit to agent pool",
-			"run_id", run.ID,
-			"error", err,
-		)
+		controllerLog.WithString("run_id", run.ID).WithError(err).
+			Warn("failed to submit to agent pool")
 		switch {
 		case errors.Is(err, ErrAgentPoolFull):
 			// Pool is full, leave run as running for retry
-			controllerLog.Warn("agent pool full, will retry",
-				"run_id", run.ID,
-			)
+			controllerLog.WithString("run_id", run.ID).
+				Warn("agent pool full, will retry")
 			return
 		case errors.Is(err, ErrAgentPoolStopped):
 			// Pool is shutting down
-			controllerLog.Error("agent pool stopped",
-				"run_id", run.ID,
-			)
+			controllerLog.WithString("run_id", run.ID).
+				Error("agent pool stopped")
 			run.MarkFailed("agent pool stopped")
 		case errors.Is(err, ErrInvalidAgentTask):
 			// Invalid task configuration
-			controllerLog.Error("invalid task",
-				"run_id", run.ID,
-				"error", err,
-			)
+			controllerLog.WithString("run_id", run.ID).WithError(err).
+				Error("invalid task")
 			run.MarkFailed(err.Error())
 		default:
 			run.MarkFailed(err.Error())
@@ -572,10 +554,10 @@ func (c *Controller) processSubagentFlow(run *models.Run, runBucket models.RunBu
 		return
 	}
 
-	controllerLog.Info("subagent flow submitted",
-		"run_id", run.ID,
-		"chat_id", run.ChatID,
-	)
+	controllerLog.
+		WithString("run_id", run.ID).
+		WithInt64("chat_id", run.ChatID).
+		Info("subagent flow submitted")
 }
 
 // handleSubagentComplete processes the result of subagent execution.
@@ -586,11 +568,11 @@ func (c *Controller) handleSubagentComplete(
 	result *AgentResult,
 ) {
 	if result.Error != nil {
-		controllerLog.Warn("subagent execution failed",
-			"run_id", run.ID,
-			"error", result.Error,
-			"duration", result.Duration,
-		)
+		controllerLog.
+			WithString("run_id", run.ID).
+			WithError(result.Error).
+			WithAny("duration", result.Duration).
+			Warn("subagent execution failed")
 		run.MarkFailed(result.Error.Error())
 	} else {
 		// Extract response text
@@ -603,17 +585,15 @@ func (c *Controller) handleSubagentComplete(
 
 	// Persist updated run
 	if err := runBucket.UpdateRun(run); err != nil {
-		controllerLog.Warn("failed to update run after completion",
-			"run_id", run.ID,
-			"error", err,
-		)
+		controllerLog.WithString("run_id", run.ID).WithError(err).
+			Warn("failed to update run after completion")
 	}
 
-	controllerLog.Info("subagent complete handled",
-		"run_id", run.ID,
-		"status", run.Status,
-		"duration", result.Duration,
-	)
+	controllerLog.
+		WithString("run_id", run.ID).
+		WithString("status", string(run.Status)).
+		WithAny("duration", result.Duration).
+		Info("subagent complete handled")
 }
 
 // extractResponseText extracts the text content from an LLM response.
@@ -635,10 +615,8 @@ func (c *Controller) sendResponseToChat(chatID int64, message string) {
 	}
 
 	if err := c.responseSender.SendResponse(chatID, message); err != nil {
-		controllerLog.Warn("failed to send response to chat",
-			"chat_id", chatID,
-			"error", err,
-		)
+		controllerLog.WithInt64("chat_id", chatID).WithError(err).
+			Warn("failed to send response to chat")
 	}
 }
 
@@ -669,38 +647,34 @@ func (c *Controller) archiveOldRuns() {
 
 	defer func() {
 		if totalArchived > 0 || totalErrors > 0 {
-			controllerLog.Info("archive cycle complete",
-				"duration", time.Since(start),
-				"archived", totalArchived,
-				"errors", totalErrors,
-				"threshold", threshold,
-			)
+			controllerLog.
+				WithAny("duration", time.Since(start)).
+				WithInt("archived", totalArchived).
+				WithInt("errors", totalErrors).
+				WithAny("threshold", threshold).
+				Info("archive cycle complete")
 		}
 	}()
 
 	buckets, err := c.repo.GetBuckets()
 	if err != nil {
-		controllerLog.Warn("failed to get buckets for archival", "error", err)
+		controllerLog.WithError(err).Warn("failed to get buckets for archival")
 		return
 	}
 
 	for _, bucketName := range buckets {
 		runBucket, err := c.repo.GetRunBucket(bucketName)
 		if err != nil {
-			controllerLog.Warn("failed to get run bucket for archival",
-				"bucket", bucketName,
-				"error", err,
-			)
+			controllerLog.WithString("bucket", bucketName).WithError(err).
+				Warn("failed to get run bucket for archival")
 			continue
 		}
 
 		// Fetch all runs and filter in memory
 		allRuns, err := runBucket.ListAllRuns()
 		if err != nil {
-			controllerLog.Warn("failed to list runs for archival",
-				"bucket", bucketName,
-				"error", err,
-			)
+			controllerLog.WithString("bucket", bucketName).WithError(err).
+				Warn("failed to list runs for archival")
 			continue
 		}
 
@@ -734,10 +708,8 @@ func (c *Controller) archiveRunsForBucket(bucketName string, runs []*models.Run,
 	// Open file for appending (creates if not exists)
 	f, err := os.OpenFile(archivePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
 	if err != nil {
-		controllerLog.Error("failed to open archive file",
-			"path", archivePath,
-			"error", err,
-		)
+		controllerLog.WithString("path", archivePath).WithError(err).
+			Error("failed to open archive file")
 		return 0, len(runs)
 	}
 	defer f.Close()
@@ -748,11 +720,11 @@ func (c *Controller) archiveRunsForBucket(bucketName string, runs []*models.Run,
 	var writtenRuns []*models.Run
 	for _, run := range runs {
 		if err := encoder.Encode(run); err != nil {
-			controllerLog.Warn("failed to encode run to archive",
-				"run_id", run.ID,
-				"bucket", bucketName,
-				"error", err,
-			)
+			controllerLog.
+				WithString("run_id", run.ID).
+				WithString("bucket", bucketName).
+				WithError(err).
+				Warn("failed to encode run to archive")
 			errors++
 			continue
 		}
@@ -765,10 +737,8 @@ func (c *Controller) archiveRunsForBucket(bucketName string, runs []*models.Run,
 
 	// Phase 2: Sync to ensure all data is durable on disk
 	if err := f.Sync(); err != nil {
-		controllerLog.Error("failed to sync archive file",
-			"path", archivePath,
-			"error", err,
-		)
+		controllerLog.WithString("path", archivePath).WithError(err).
+			Error("failed to sync archive file")
 		// Don't delete runs if sync fails - they'll be retried next cycle
 		return 0, errors + len(writtenRuns)
 	}
@@ -776,23 +746,23 @@ func (c *Controller) archiveRunsForBucket(bucketName string, runs []*models.Run,
 	// Phase 3: Delete runs only after successful sync
 	for _, run := range writtenRuns {
 		if err := runBucket.DeleteRun(run.ID); err != nil {
-			controllerLog.Warn("failed to delete archived run",
-				"run_id", run.ID,
-				"bucket", bucketName,
-				"error", err,
-			)
+			controllerLog.
+				WithString("run_id", run.ID).
+				WithString("bucket", bucketName).
+				WithError(err).
+				Warn("failed to delete archived run")
 			// Note: Run is archived but not deleted (idempotent on next cycle)
 			continue
 		}
 		archived++
 	}
 
-	controllerLog.Info("bucket archive complete",
-		"bucket", bucketName,
-		"archived", archived,
-		"errors", errors,
-		"file", archivePath,
-	)
+	controllerLog.
+		WithString("bucket", bucketName).
+		WithInt("archived", archived).
+		WithInt("errors", errors).
+		WithString("file", archivePath).
+		Info("bucket archive complete")
 
 	return archived, errors
 }
