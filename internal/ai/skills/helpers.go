@@ -29,7 +29,7 @@ func GetLoadedSkills(ctx context.Context, repo Repository, chatID int64) (*Loade
 	}
 
 	// Handle nil/empty
-	if data == nil || len(data) == 0 {
+	if len(data) == 0 {
 		return &LoadedSkills{Skills: []string{}}, nil
 	}
 
@@ -80,7 +80,7 @@ func GetLoadedSkillsFromBucket(ctxBkt models.ContextBucket) (*LoadedSkills, erro
 	}
 
 	// Handle nil/empty
-	if data == nil || len(data) == 0 {
+	if len(data) == 0 {
 		return &LoadedSkills{Skills: []string{}}, nil
 	}
 

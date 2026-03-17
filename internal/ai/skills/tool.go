@@ -191,7 +191,7 @@ func (t *loadSkillTool) persistLoadedSkill(ctx context.Context, chatID int64, sk
 	}
 
 	// Handle nil/empty (key not exists)
-	if data == nil || len(data) == 0 {
+	if len(data) == 0 {
 		data = []byte("[]")
 	}
 
