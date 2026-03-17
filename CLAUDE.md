@@ -242,7 +242,7 @@ func TestFeature(t *testing.T) {
 
 ## 🔒 Context Preservation Rules (CRITICAL)
 
-**DO NOT read detailed implementation guides directly.** Delegate to specialized agents via Task tool
+**Read implementation guides for understanding and orchestration, then delegate implementation to specialized agents via Agent tool.** Pass ALL necessary context AND link to implementation plan to the subagent.
 
 ### Key Documentation Files (agents read when needed)
 
@@ -486,17 +486,17 @@ Always follow this checklist:
 
 ## Hints - Delegation-First Approach
 
-**CRITICAL: NEVER implement directly** - Always delegate via Task tool to preserve context.
+**CRITICAL: NEVER implement directly** - Always delegate via Agent tool to preserve context.
 
 | Task | Delegate to | Via |
 |------|-------------|-----|
-| Implementation | `go-expert-developer` | `Task` tool |
-| Code review | `code-review` | `Task` tool |
-| Architecture exploration | `Explore` | `Task` tool |
-| Planning/design | `solution-architect` | `Task` tool |
-| Debugging | `deep-debugger` | `Task` tool |
-| Refactoring | `refactorer` | `Task` tool |
-| Evaluation | `agent-critic` | `Task` tool |
+| Implementation | `go-expert-developer` | `Agent` tool |
+| Code review | `code-review` | `Agent` tool |
+| Architecture exploration | `Explore` | `Agent` tool |
+| Planning/design | `solution-architect` | `Agent` tool |
+| Debugging | `deep-debugger` | `Agent` tool |
+| Refactoring | `refactorer` | `Agent` tool |
+| Evaluation | `agent-critic` | `Agent` tool |
 
 **Other resources:**
 - Use `context7` MCP for library docs
@@ -508,7 +508,7 @@ Always follow this checklist:
 
 ### Phase 1: Discovery (Explore Agent)
 ```bash
-Task(subagent_type="Explore",
+Agent(subagent_type="Explore",
      prompt="Identify packages needing changes for: [task]
              DO NOT read file contents.
              Only: 1) Check directory structure
@@ -519,7 +519,7 @@ Task(subagent_type="Explore",
 
 ### Phase 2: Planning (solution-architect)
 ```bash
-Task(subagent_type="solution-architect",
+Agent(subagent_type="solution-architect",
      prompt="Design implementation for: [task]
              Impacted packages: [from Phase 1]
              Read only relevant README/doc.go files
@@ -531,19 +531,19 @@ Task(subagent_type="solution-architect",
 
 ```bash
 # Agent 1: Core changes only
-Task(subagent_type="go-expert-developer",
+Agent(subagent_type="go-expert-developer",
      prompt="[task] - internal/ai/core/ changes
              READ ONLY: internal/ai/core/*.go
              DO NOT read: backends/, worker/, msghandler/, tools/")
 
 # Agent 2: Handler changes only
-Task(subagent_type="go-expert-developer",
+Agent(subagent_type="go-expert-developer",
      prompt="[task] - internal/ai/msghandler/ changes
              READ ONLY: internal/ai/msghandler/*.go, internal/models/*.go
              DO NOT read: tools/, worker/")
 
 # Agent 3: Tests only
-Task(subagent_type="go-expert-developer",
+Agent(subagent_type="go-expert-developer",
      prompt="[task] - test implementation
              READ ONLY: tests/unit/mocks/*.go, tests/unit/factories/*.go
              Follow existing test patterns")
@@ -551,7 +551,7 @@ Task(subagent_type="go-expert-developer",
 
 ### Phase 4: Review (code-review)
 ```bash
-Task(subagent_type="code-review",
+Agent(subagent_type="code-review",
      prompt="Review changes for [task]
              Focus on: changed files from Phase 3
              Check: Go conventions, error handling, race conditions")
@@ -559,7 +559,7 @@ Task(subagent_type="code-review",
 
 ### Phase 5: Evaluation (agent-critic)
 ```bash
-Task(subagent_type="agent-critic",
+Agent(subagent_type="agent-critic",
      prompt="Evaluate implementation quality for [task]
              Changed files: [list from Phase 3]
              Note: No metrics/monitoring/performance tests needed")
