@@ -4,6 +4,7 @@ import (
 	"sync/atomic"
 )
 
+// TODO: need to marshal only `name` and `description` fields to JSON/YAML other fields must be ignored
 // SkillMeta represents lightweight skill metadata for Layer 1.
 // This is the only data cached in the singleton registry.
 // FilePath is stored in memory for duplicate detection but NOT serialized.
