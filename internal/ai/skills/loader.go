@@ -126,10 +126,17 @@ func (l *SkillLoader) parseSkillFile(path string) (*SkillMeta, error) {
 		return nil, fmt.Errorf("no YAML frontmatter found (must start with ---)")
 	}
 
-	// Parse YAML
-	var meta SkillMeta
-	if err := yaml.Unmarshal(matches[1], &meta); err != nil {
+	// Parse YAML using yaml.Node for lenient parsing
+	// This ignores any unknown/extended fields in the frontmatter
+	var node yaml.Node
+	if err := yaml.Unmarshal(matches[1], &node); err != nil {
 		return nil, fmt.Errorf("failed to parse YAML frontmatter: %w", err)
+	}
+
+	// Decode only name and description, ignoring all other fields
+	var meta SkillMeta
+	if err := node.Decode(&meta); err != nil {
+		return nil, fmt.Errorf("failed to decode skill metadata: %w", err)
 	}
 
 	// Validate required fields
