@@ -132,6 +132,22 @@ func TestSkillLoader_Scan(t *testing.T) {
 		assert.Equal(t, count1, count2, "Multiple scans should replace, not accumulate")
 	})
 
+	t.Run("loads skill with extended metadata", func(t *testing.T) {
+		loader := &SkillLoader{
+			registry:  &SkillRegistry{},
+			skillsDir: "../../../tests/fixtures/skills",
+		}
+		err := loader.Scan()
+		require.NoError(t, err)
+
+		// gws-gmail has version and nested metadata.openclaw.* fields
+		meta, ok := loader.registry.Get("gws-gmail")
+		require.True(t, ok, "Should have loaded gws-gmail with extended metadata")
+		assert.Equal(t, "gws-gmail", meta.Name)
+		assert.Equal(t, "Gmail: Send, read, and manage email.", meta.Description)
+		assert.NotEmpty(t, meta.FilePath)
+	})
+
 	t.Run("handles duplicate skill names", func(t *testing.T) {
 		loader := &SkillLoader{
 			registry:  &SkillRegistry{},
