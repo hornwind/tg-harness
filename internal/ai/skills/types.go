@@ -12,7 +12,8 @@ import (
 type SkillMeta struct {
 	Name        string `json:"name" yaml:"name"`
 	Description string `json:"description" yaml:"description"`
-	FilePath    string `json:"-" yaml:"-"` // Source file path (memory only, not serialized)
+	Ephemeral   bool   `json:"ephemeral" yaml:"ephemeral"` // Skip persistence if true
+	FilePath    string `json:"-" yaml:"-"`                // Source file path (memory only, not serialized)
 }
 
 // Skill represents a complete skill with content for Layer 2.

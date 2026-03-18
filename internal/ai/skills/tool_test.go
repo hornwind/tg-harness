@@ -394,3 +394,84 @@ func TestIsValidSkillName(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadSkillTool_EphemeralSkill(t *testing.T) {
+	loader := &mockSkillLoader{
+		skills: map[string]*Skill{
+			"ephemeral-skill": {
+				SkillMeta: SkillMeta{Name: "ephemeral-skill", Description: "Ephemeral", Ephemeral: true},
+				Content:   "## Ephemeral Skill\n\nThis should not persist.",
+			},
+			"persistent-skill": {
+				SkillMeta: SkillMeta{Name: "persistent-skill", Description: "Persistent", Ephemeral: false},
+				Content:   "## Persistent Skill\n\nThis should persist.",
+			},
+		},
+	}
+
+	bucket := &mockContextBucket{data: make(map[string][]byte)}
+	repo := &mockRepository{bucket: bucket}
+
+	tool := NewLoadSkillTool(loader, repo)
+
+	ctx := context.Background()
+	requestID := requeststate.GenerateRequestID(123456)
+	ctx = requeststate.SetRequestIDInContext(ctx, requestID)
+
+	t.Run("ephemeral skill NOT persisted to KV storage", func(t *testing.T) {
+		bucket.data = make(map[string][]byte)
+
+		input := `{"skill_name": "ephemeral-skill"}`
+		result, err := tool.Call(ctx, input)
+
+		assert.NoError(t, err)
+		assert.Contains(t, result, "ephemeral-skill")
+		assert.Contains(t, result, "ephemeral - not persisted")
+		assert.Contains(t, result, "This should not persist")
+
+		// Verify KV storage does NOT contain the skill
+		data := bucket.data["loaded_skills"]
+		assert.Nil(t, data, "ephemeral skill should not be persisted to KV storage")
+	})
+
+	t.Run("non-ephemeral skill IS persisted", func(t *testing.T) {
+		bucket.data = make(map[string][]byte)
+
+		input := `{"skill_name": "persistent-skill"}`
+		result, err := tool.Call(ctx, input)
+
+		assert.NoError(t, err)
+		assert.Contains(t, result, "persistent-skill")
+		assert.Contains(t, result, "loaded successfully")
+		assert.NotContains(t, result, "ephemeral")
+
+		// Verify KV storage contains the skill
+		data := bucket.data["loaded_skills"]
+		require.NotNil(t, data)
+		var loaded LoadedSkills
+		require.NoError(t, json.Unmarshal(data, &loaded))
+		assert.Contains(t, loaded.Skills, "persistent-skill")
+	})
+
+	t.Run("multiple loads of ephemeral skill (no already loaded message)", func(t *testing.T) {
+		bucket.data = make(map[string][]byte)
+
+		input := `{"skill_name": "ephemeral-skill"}`
+
+		// First load
+		result1, err1 := tool.Call(ctx, input)
+		assert.NoError(t, err1)
+		assert.Contains(t, result1, "ephemeral - not persisted")
+		assert.NotContains(t, result1, "already loaded")
+
+		// Second load - should still show ephemeral message, not "already loaded"
+		result2, err2 := tool.Call(ctx, input)
+		assert.NoError(t, err2)
+		assert.Contains(t, result2, "ephemeral - not persisted")
+		assert.NotContains(t, result2, "already loaded")
+
+		// Verify KV storage still empty after multiple loads
+		data := bucket.data["loaded_skills"]
+		assert.Nil(t, data, "ephemeral skill should not be persisted after multiple loads")
+	})
+}
