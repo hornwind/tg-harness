@@ -15,6 +15,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/ai/notifier"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/internal/ai/skills"
 	"github.com/hornwind/tg-harness/internal/ai/tools"
 	"github.com/hornwind/tg-harness/internal/ai/tools/contextcompaction"
 	"github.com/hornwind/tg-harness/internal/models"
@@ -585,9 +586,18 @@ func (mh *MessageHandler) buildContext(ctx context.Context, chatID int64) ([]llm
 		// Don't fail pipeline
 	}
 
-	// executor for long-liing tools
+	// Get available skills metadata
+	skillMeta := skills.GetLoader().GetMeta()
+	availableSkills := FormatSkillsMetadata(skillMeta)
 
-	firstSystemMsg, err := PrepareSystemPromptMsg(mainSystemPrompt, string(cc), string(pinnedMemory))
+	// Log skill names only (without descriptions)
+	skillNames := make([]string, len(skillMeta))
+	for i, meta := range skillMeta {
+		skillNames[i] = meta.Name
+	}
+	log.WithString("skills", strings.Join(skillNames, ", ")).Debug("Available skills")
+
+	firstSystemMsg, err := PrepareSystemPromptMsg(mainSystemPrompt, string(cc), string(pinnedMemory), availableSkills)
 
 	ccm = append(ccm, firstSystemMsg)
 
@@ -613,7 +623,30 @@ func (mh *MessageHandler) buildContext(ctx context.Context, chatID int64) ([]llm
 	// Add context messages from database
 	ccm = append(ccm, contextFromDB...)
 
-	// TODO: build and append skills here!
+	// Inject loaded skill content as system messages at end of context
+	loadedSkills, err := skills.GetLoadedSkillsFromBucket(ctxBkt)
+	if err != nil {
+		log.WithError(err).Warn("failed to get loaded skills, skipping skill injection")
+	} else if len(loadedSkills.Skills) > 0 {
+		loader := skills.GetLoader()
+		for _, skillName := range loadedSkills.Skills {
+			skill, err := loader.GetSkill(skillName)
+			if err != nil {
+				log.WithError(err).
+					WithString("skillName", skillName).
+					Warn("failed to load skill for context injection, skipping")
+				continue
+			}
+			// Inject as system message with skill content
+			skillMsg := &models.Message{
+				ID:   0,
+				Role: "system",
+				Text: fmt.Sprintf("<loaded_skill name=\"%s\">\n%s\n</loaded_skill>", skillName, skill.Content),
+			}
+			ccm = append(ccm, skillMsg)
+		}
+		log.WithInt("count", len(loadedSkills.Skills)).Debug("injected loaded skills into context")
+	}
 
 	return bboltstor.ModelToLangchainBatch(ccm), nil
 }
@@ -1308,6 +1341,23 @@ func (mh *MessageHandler) contextCompaction(ctx context.Context, chatID int64, p
 			"resetTokens", 512)
 	}
 
+	// Clear loaded skills during context rotation
+	// This ensures fresh skill loading after compaction
+	if err := ctxBkt.Set("loaded_skills", nil); err != nil {
+		log.WithError(err).
+			WithInt64("chatID", chatID).
+			Warn("failed to clear loaded_skills during compaction")
+		// Non-fatal: continue with compaction
+	} else {
+		log.WithInt64("chatID", chatID).Debug("cleared loaded_skills during context compaction")
+	}
+
+	// Reload skills from disk to pick up any file changes
+	if err := skills.GetLoader().Scan(); err != nil {
+		log.WithError(err).Warn("failed to reload skills during context compaction")
+		// Non-fatal: continue with compaction
+	}
+
 	return nil
 }
 
@@ -1539,8 +1589,8 @@ func RandStringBytesMaskImprSrc(n int) string {
 	return hex.EncodeToString(b)[:n]
 }
 
-// PrepareSystemPromptMsg creates a system prompt message based on the provided system prompt, context, and memory.
-func PrepareSystemPromptMsg(systemPrompt, context, memory string) (*models.Message, error) {
+// PrepareSystemPromptMsg creates a system prompt message based on the provided system prompt, context, memory, and available skills.
+func PrepareSystemPromptMsg(systemPrompt, context, memory, availableSkills string) (*models.Message, error) {
 	if systemPrompt == "" {
 		return nil, fmt.Errorf("system prompt is empty")
 	}
@@ -1559,11 +1609,18 @@ func PrepareSystemPromptMsg(systemPrompt, context, memory string) (*models.Messa
 {{ .PinnedMemory }}
 </pinned_memory>
 {{ end }}
+
+{{- if .AvailableSkills }}
+<available_skills>
+{{ .AvailableSkills }}
+</available_skills>
+{{ end }}
 `
 	values := map[string]any{
-		"SystemPrompt": systemPrompt,
-		"Context":      context,
-		"PinnedMemory": memory,
+		"SystemPrompt":    systemPrompt,
+		"Context":         context,
+		"PinnedMemory":    memory,
+		"AvailableSkills": availableSkills,
 	}
 	promptMsg, err := prompts.RenderTemplate(tpl, prompts.TemplateFormatGoTemplate, values)
 	if err != nil {
@@ -1577,4 +1634,22 @@ func PrepareSystemPromptMsg(systemPrompt, context, memory string) (*models.Messa
 		Role: "system",
 		Text: tpl,
 	}, nil
+}
+
+// FormatSkillsMetadata formats available skills into a human-readable string for system prompt injection.
+// Returns empty string if no skills are available.
+func FormatSkillsMetadata(skillMeta []skills.SkillMeta) string {
+	if len(skillMeta) == 0 {
+		return ""
+	}
+
+	var sb strings.Builder
+	for _, meta := range skillMeta {
+		sb.WriteString("- ")
+		sb.WriteString(meta.Name)
+		sb.WriteString(": ")
+		sb.WriteString(meta.Description)
+		sb.WriteString("\n")
+	}
+	return sb.String()
 }
