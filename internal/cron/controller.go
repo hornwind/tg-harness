@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/models"
 	agent "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/hornwind/tg-harness/pkg/logging"
@@ -527,8 +528,12 @@ func (c *Controller) processSubagentFlow(run *models.Run, runBucket models.RunBu
 		},
 	}
 
+	// Generate request ID for tool state isolation
+	requestID := requeststate.GenerateRequestID(run.ChatID)
+	taskCtx := requeststate.SetRequestIDInContext(c.ctx, requestID)
+
 	// Submit to AgentExecutor (injected dependency)
-	if err := c.agentExecutor.Submit(c.ctx, task); err != nil {
+	if err := c.agentExecutor.Submit(taskCtx, task); err != nil {
 		controllerLog.WithString("run_id", run.ID).WithError(err).
 			Warn("failed to submit to agent pool")
 		switch {
