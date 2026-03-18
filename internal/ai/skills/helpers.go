@@ -1,0 +1,96 @@
+package skills
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strconv"
+
+	"github.com/hornwind/tg-harness/internal/models"
+)
+
+const loadedSkillsKey = "loaded_skills"
+
+// GetLoadedSkills retrieves the list of loaded skill names from chat's KV storage.
+// Returns an empty LoadedSkills if no skills have been loaded or on error.
+func GetLoadedSkills(ctx context.Context, repo Repository, chatID int64) (*LoadedSkills, error) {
+	// Get ContextBucket
+	bucketName := strconv.FormatInt(chatID, 10)
+	ctxBkt, err := repo.GetCtxBucket(bucketName)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get context bucket: %w", err)
+	}
+
+	// Read loaded skills
+	data, err := ctxBkt.Get(loadedSkillsKey)
+	if err != nil {
+		// Key doesn't exist - return empty
+		return &LoadedSkills{Skills: []string{}}, nil
+	}
+
+	// Handle nil/empty
+	if len(data) == 0 {
+		return &LoadedSkills{Skills: []string{}}, nil
+	}
+
+	// Unmarshal
+	var loaded LoadedSkills
+	if err := json.Unmarshal(data, &loaded); err != nil {
+		// Corrupted JSON - return empty, will be overwritten on next save
+		log.WithError(err).
+			WithInt64("chatID", chatID).
+			Warn("corrupted loaded_skills JSON, returning empty")
+		return &LoadedSkills{Skills: []string{}}, nil
+	}
+
+	return &loaded, nil
+}
+
+// SaveLoadedSkills persists the list of loaded skill names to chat's KV storage.
+func SaveLoadedSkills(ctx context.Context, repo Repository, chatID int64, loaded *LoadedSkills) error {
+	// Get ContextBucket
+	bucketName := strconv.FormatInt(chatID, 10)
+	ctxBkt, err := repo.GetCtxBucket(bucketName)
+	if err != nil {
+		return fmt.Errorf("failed to get context bucket: %w", err)
+	}
+
+	// Marshal
+	data, err := json.Marshal(loaded)
+	if err != nil {
+		return fmt.Errorf("failed to marshal loaded_skills: %w", err)
+	}
+
+	// Save
+	if err := ctxBkt.Set(loadedSkillsKey, data); err != nil {
+		return fmt.Errorf("failed to save loaded_skills: %w", err)
+	}
+
+	return nil
+}
+
+// GetLoadedSkillsFromBucket retrieves loaded skills directly from a ContextBucket.
+// This is a convenience function when you already have the bucket.
+func GetLoadedSkillsFromBucket(ctxBkt models.ContextBucket) (*LoadedSkills, error) {
+	// Read loaded skills
+	data, err := ctxBkt.Get(loadedSkillsKey)
+	if err != nil {
+		// Key doesn't exist - return empty
+		return &LoadedSkills{Skills: []string{}}, nil
+	}
+
+	// Handle nil/empty
+	if len(data) == 0 {
+		return &LoadedSkills{Skills: []string{}}, nil
+	}
+
+	// Unmarshal
+	var loaded LoadedSkills
+	if err := json.Unmarshal(data, &loaded); err != nil {
+		// Corrupted JSON - return empty
+		log.WithError(err).Warn("corrupted loaded_skills JSON, returning empty")
+		return &LoadedSkills{Skills: []string{}}, nil
+	}
+
+	return &loaded, nil
+}
