@@ -590,8 +590,12 @@ func (mh *MessageHandler) buildContext(ctx context.Context, chatID int64) ([]llm
 	skillMeta := skills.GetLoader().GetMeta()
 	availableSkills := FormatSkillsMetadata(skillMeta)
 
-	// executor for long-liing tools
-	log.WithString("available", availableSkills).Debug("skills")
+	// Log skill names only (without descriptions)
+	skillNames := make([]string, len(skillMeta))
+	for i, meta := range skillMeta {
+		skillNames[i] = meta.Name
+	}
+	log.WithString("skills", strings.Join(skillNames, ", ")).Debug("Available skills")
 
 	firstSystemMsg, err := PrepareSystemPromptMsg(mainSystemPrompt, string(cc), string(pinnedMemory), availableSkills)
 
