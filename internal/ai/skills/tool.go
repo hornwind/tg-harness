@@ -152,7 +152,15 @@ func (t *loadSkillTool) Call(ctx context.Context, input string) (string, error) 
 		}
 	}
 
-	// 6. Persist to KV storage
+	// 6. Persist to KV storage (skip if ephemeral)
+	if skill.Ephemeral {
+		log.WithInt64("chatID", chatID).
+			WithString("skillName", skillName).
+			Info("ephemeral skill loaded (not persisted)")
+
+		return fmt.Sprintf("Skill '%s' loaded (ephemeral - not persisted). Content:\n\n%s", skillName, skill.Content), nil
+	}
+
 	alreadyLoaded, err := t.persistLoadedSkill(ctx, chatID, skillName)
 	if err != nil {
 		log.WithError(err).
