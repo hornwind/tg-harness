@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/hornwind/tg-harness/internal/ai/agents"
 	"github.com/hornwind/tg-harness/internal/ai/skills"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/config"
@@ -57,6 +58,17 @@ func FillRegistry(cfg *config.Config) error {
 	} else {
 		log.WithInt("skillCount", len(loader.GetMeta())).
 			Info("skills scanned at startup")
+	}
+
+	// === AGENT LOADER INITIALIZATION ===
+	// Initialize agent loader and scan for agents at startup
+	agentLoader := agents.GetLoader()
+	if err := agentLoader.Scan(); err != nil {
+		log.WithError(err).Warn("failed to scan agents at startup")
+		// Non-fatal: application can continue with empty agent registry
+	} else {
+		log.WithInt("agentCount", len(agentLoader.GetMeta())).
+			Info("agents scanned at startup")
 	}
 
 	// Initialize health checker if enabled in configuration
