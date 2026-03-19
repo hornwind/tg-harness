@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hornwind/tg-harness/internal/ai/agents"
 	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/ai/notifier"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
@@ -597,7 +598,18 @@ func (mh *MessageHandler) buildContext(ctx context.Context, chatID int64) ([]llm
 	}
 	log.WithString("skills", strings.Join(skillNames, ", ")).Debug("Available skills")
 
-	firstSystemMsg, err := PrepareSystemPromptMsg(mainSystemPrompt, string(cc), string(pinnedMemory), availableSkills)
+	// Get available agents metadata (FR-10)
+	agentMeta := agents.GetLoader().GetMeta()
+	availableAgents := agents.FormatAgentsMetadata(agentMeta)
+
+	// Log agent names only (without descriptions)
+	agentNames := make([]string, len(agentMeta))
+	for i, meta := range agentMeta {
+		agentNames[i] = meta.Name
+	}
+	log.WithString("agents", strings.Join(agentNames, ", ")).Debug("Available agents")
+
+	firstSystemMsg, err := PrepareSystemPromptMsg(mainSystemPrompt, string(cc), string(pinnedMemory), availableSkills, availableAgents)
 
 	ccm = append(ccm, firstSystemMsg)
 
@@ -1358,6 +1370,12 @@ func (mh *MessageHandler) contextCompaction(ctx context.Context, chatID int64, p
 		// Non-fatal: continue with compaction
 	}
 
+	// Reload agents during compaction (FR-9)
+	if err := agents.GetLoader().Scan(); err != nil {
+		log.WithError(err).Warn("failed to reload agents during context compaction")
+		// Non-fatal: continue with compaction
+	}
+
 	return nil
 }
 
@@ -1589,8 +1607,9 @@ func RandStringBytesMaskImprSrc(n int) string {
 	return hex.EncodeToString(b)[:n]
 }
 
-// PrepareSystemPromptMsg creates a system prompt message based on the provided system prompt, context, memory, and available skills.
-func PrepareSystemPromptMsg(systemPrompt, context, memory, availableSkills string) (*models.Message, error) {
+// PrepareSystemPromptMsg creates a system prompt message based on the provided
+// system prompt, context, memory, available skills, and available agents.
+func PrepareSystemPromptMsg(systemPrompt, context, memory, availableSkills, availableAgents string) (*models.Message, error) {
 	if systemPrompt == "" {
 		return nil, fmt.Errorf("system prompt is empty")
 	}
@@ -1615,12 +1634,19 @@ func PrepareSystemPromptMsg(systemPrompt, context, memory, availableSkills strin
 {{ .AvailableSkills }}
 </available_skills>
 {{ end }}
+
+{{- if .AvailableAgents }}
+<available_agents>
+{{ .AvailableAgents }}
+</available_agents>
+{{ end }}
 `
 	values := map[string]any{
 		"SystemPrompt":    systemPrompt,
 		"Context":         context,
 		"PinnedMemory":    memory,
 		"AvailableSkills": availableSkills,
+		"AvailableAgents": availableAgents,
 	}
 	promptMsg, err := prompts.RenderTemplate(tpl, prompts.TemplateFormatGoTemplate, values)
 	if err != nil {
