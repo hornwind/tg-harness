@@ -45,6 +45,7 @@ Enterprise-grade Telegram bot application with AI-powered conversation capabilit
 - **Test Infrastructure**: Comprehensive mocks, factories, and error testing utilities (`tests/`)
 - **MCP Integration**: Model Context Protocol servers for filesystem, git, sequential thinking (`internal/ai/tools/mcpintegration/`)
 - **Aletheia Agent**: Multi-pass answer verification system (`internal/ai/agents/aletheia/`)
+- **Agent System**: Delegatable subagents with skill context (`internal/ai/agents/`, `internal/ai/tools/delegatetask/`)
 
 ### Architecture Patterns
 
@@ -58,6 +59,7 @@ Enterprise-grade Telegram bot application with AI-powered conversation capabilit
 | **Factory** | `tests/unit/factories/`, `internal/ai/tools/` | Test data generation, deferred tool creation |
 | **Message Handler** | `internal/ai/msghandler/` | Specialized handlers for immediate, reply, accumulation responses |
 | **MCP Integration** | `internal/ai/tools/mcpintegration/` | Model Context Protocol client registry |
+| **Agent Loader** | `internal/ai/agents/loader.go` | Two-layer agent loading (metadata cache + on-demand content) |
 
 ---
 
@@ -68,21 +70,25 @@ tg-harness/
 ├── cmd/                              # Application entry points
 │   └── main.go                       # Main entry point (Cobra CLI)
 │
-├── pkg/                              # 📦 Public reusable packages
-│   ├── config/                       # 📋 Configuration (Viper-based)
+├── pkg/                              # Public reusable packages
+│   ├── config/                       # Configuration (Viper-based)
 │   │   ├── config.go                 # Multi-source config loading
 │   │   ├── langchain.go              # LangChain settings
 │   │   └── README.md                 # Configuration guide
 │   ├── goldmark-tgmd/                # Telegram Markdown rendering
 │   ├── lightweight-agent/            # Stateless AI agent with recursive tool calling
 │   │   └── doc.go                    # Agent documentation
-│   ├── logging/                      # 📝 Structured logging (Uber Zap)
+│   ├── logging/                      # Structured logging (Uber Zap)
 │   │   └── logger.go                 # Singleton with fluent interface
 │   └── utils/                        # Utility functions
 │
-├── internal/                         # 🔒 Private application packages
-│   ├── ai/                           # 🤖 AI processing architecture
+├── internal/                         # Private application packages
+│   ├── ai/                           # AI processing architecture
 │   │   ├── agents/                   # AI agent implementations
+│   │   │   ├── doc.go                # Package documentation
+│   │   │   ├── loader.go             # Agent discovery and loading
+│   │   │   ├── types.go              # Agent types and registry
+│   │   │   ├── helpers.go            # FormatAgentsMetadata helper
 │   │   │   └── aletheia/             # Multi-agent verification system
 │   │   │       ├── doc.go            # Package documentation
 │   │   │       └── README.md         # Aletheia architecture
@@ -95,9 +101,13 @@ tg-harness/
 │   │   │   ├── doc.go                # Usage patterns
 │   │   │   ├── examples_test.go      # Example patterns
 │   │   │   └── handlers.go           # AI message processing
+│   │   ├── skills/                   # Skill loading system
+│   │   │   ├── loader.go             # Skill discovery and loading
+│   │   │   └── types.go              # Skill types
 │   │   ├── tools/                    # LangChain tool integration
 │   │   │   ├── langchain_integration.go  # Tool registry & executor
 │   │   │   ├── README.md             # Tools documentation
+│   │   │   ├── delegatetask/         # Agent tool for subagent delegation
 │   │   │   ├── contextcompaction/    # Context compaction tools
 │   │   │   ├── imagegeneration/      # Image generation tools
 │   │   │   ├── mcpintegration/       # MCP integration (registry.go)
@@ -112,10 +122,10 @@ tg-harness/
 │   │
 │   ├── bot/                          # Telegram bot (Telebot v4)
 │   ├── cmd/                          # Internal CLI commands
-│   ├── models/                       # ⚠️ PROTECTED - Core interfaces
+│   ├── models/                       # PROTECTED - Core interfaces
 │   │   ├── models.go                 # Repository, ContextBucket interfaces
 │   │   └── README.md                 # Models architecture
-│   ├── queuepool/                    # 🔄 Concurrent queue management
+│   ├── queuepool/                    # Concurrent queue management
 │   │   └── queuepool.go              # Chat-specific dual-queue system
 │   ├── repository/                   # Data persistence layer
 │   │   └── bboltstor/                # BoltDB implementation
@@ -126,7 +136,10 @@ tg-harness/
 │       ├── router.go                 # Main router
 │       └── queue_integration.go      # Queue integration
 │
-├── tests/                            # 🧪 Test infrastructure
+├── agents/                           # Agent definition files (markdown)
+│   └── *.md                          # Agent files with YAML frontmatter
+│
+├── tests/                            # Test infrastructure
 │   ├── test_config.go                # Test configuration
 │   ├── test_helpers.go               # Common helpers
 │   └── unit/                         # Unit tests
@@ -139,7 +152,7 @@ tg-harness/
 │           ├── telegram_mock.go      # Telegram API mock
 │           └── queue_mock.go         # Queue system mock
 │
-├── config-template.yaml              # ⚙️ Production config template
+├── config-template.yaml              # Production config template
 ├── go.mod                            # Go module definition
 └── go.sum                            # Dependency checksums
 ```
@@ -161,6 +174,7 @@ tg-harness/
 - Context injection and AI summarization for reply/mention messages
 - Graceful fallback to immediate response if context injection fails
 - Message type routing for private, reply, and mention messages
+- Agent metadata injected into system prompt for subagent discovery
 
 ### Message Flow Architecture
 
@@ -240,15 +254,16 @@ func TestFeature(t *testing.T) {
 
 ---
 
-## 🔒 Context Preservation Rules (CRITICAL)
+## Context Preservation Rules (CRITICAL)
 
 **Read implementation guides for understanding and orchestration, then delegate implementation to specialized agents via Agent tool.** Pass ALL necessary context AND link to implementation plan to the subagent.
 
 ### Key Documentation Files (agents read when needed)
 
-- `internal/models/README.md` - Core data structures (⚠️ PROTECTED)
+- `internal/models/README.md` - Core data structures (PROTECTED)
 - `internal/ai/msghandler/doc.go` - Message handler usage patterns
 - `internal/ai/tools/README.md` - LangChain tool integration
+- `internal/ai/agents/doc.go` - Agent system documentation
 - `internal/ai/agents/aletheia/README.md` - Aletheia multi-agent system
 - `pkg/config/README.md` - Configuration system guide
 - `pkg/lightweight-agent/doc.go` - Stateless agent documentation
@@ -257,7 +272,7 @@ func TestFeature(t *testing.T) {
 
 ---
 
-## ⚠️ Protected Packages
+## Protected Packages
 
 ### `internal/models/` - STRICTLY PROHIBITED TO MODIFY
 
@@ -275,15 +290,15 @@ func TestFeature(t *testing.T) {
 - DO NOT WASTE TOKENS - be succinct and concise
 - NEVER pass nil Context - use `context.TODO()` if unsure
 
-### 🔒 BoltDB Bucket Naming Convention (CRITICAL)
+### BoltDB Bucket Naming Convention (CRITICAL)
 
 **Chat buckets MUST use the EXACT Telegram ID as the bucket name - NO PREFIXES!**
 
 ```go
-// ✅ CORRECT - Direct Telegram ID
+// CORRECT - Direct Telegram ID
 bucketName := fmt.Sprintf("%d", chatID)  // "123456789"
 
-// ❌ WRONG - Never add prefixes to chat buckets
+// WRONG - Never add prefixes to chat buckets
 bucketName := fmt.Sprintf("chat_%d", chatID)  // "chat_123456789" - FORBIDDEN!
 bucketName := fmt.Sprintf("user_%d", chatID)  // "user_123456789" - FORBIDDEN!
 ```
@@ -295,13 +310,13 @@ bucketName := fmt.Sprintf("user_%d", chatID)  // "user_123456789" - FORBIDDEN!
 
 **Example bucket structure:**
 ```
-123456789/          ← Chat bucket = exact Telegram ID
-├── ctxA/           ← Nested bucket (prefix OK inside)
-├── ctxB/           ← Nested bucket (prefix OK inside)
-└── runs/           ← Nested bucket (prefix OK inside)
+123456789/          <- Chat bucket = exact Telegram ID
+├── ctxA/           <- Nested bucket (prefix OK inside)
+├── ctxB/           <- Nested bucket (prefix OK inside)
+└── runs/           <- Nested bucket (prefix OK inside)
 ```
 
-### ⚠️ Local langchaingo Fork
+### Local langchaingo Fork
 
 The project uses a **custom fork** of `github.com/tmc/langchaingo` with local fixes:
 
@@ -333,7 +348,7 @@ The fork includes critical changes for **reasoning model support** (DeepSeek Rea
 
 ---
 
-## 🔄 History & Tool Calls Architecture Pattern (CRITICAL)
+## History & Tool Calls Architecture Pattern (CRITICAL)
 
 ### Overview
 
@@ -344,50 +359,48 @@ Many LLM providers (DeepSeek, OpenAI o1, Anthropic extended thinking) have **str
 | Provider | Requirement | Error if Violated |
 |----------|-------------|-------------------|
 | **DeepSeek Reasoner** | `reasoning_content` REQUIRED in assistant messages with `tool_calls` | `400: Missing reasoning_content field` |
-<!-- | **DeepSeek Reasoner** | `reasoning_content` FORBIDDEN in multi-turn without tools | `400: Invalid request` | -->
 | **OpenAI o1** | Tool calls require specific message sequencing | API rejection |
 | **Anthropic** | Extended thinking has similar requirements | API rejection |
 
 ### Correct History Flow for Tool Calls
 
 ```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                        MESSAGE HISTORY SEQUENCE                              │
-├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                              │
-│  [0] SystemMessage {Role: System, Parts: [TextPart]}                        │
-│  [1] HumanMessage {Role: Human, Parts: [TextPart]}                          │
-│  [2] AssistantMessage {Role: AI, Parts: [ToolCall], ReasoningContent: "..."}│
-│      ↑ MUST include ReasoningContent if model returned it                   │
-│  [3] ToolMessage {Role: Tool, Parts: [ToolCallResponse]}                    │
-│      ↑ MUST follow each ToolCall with ToolCallResponse                      │
-│  [4] AssistantMessage {Role: AI, Parts: [TextPart]}                         │
-│      ↑ Final response (no tool calls)                                       │
-│                                                                              │
-└─────────────────────────────────────────────────────────────────────────────┘
+MESSAGE HISTORY SEQUENCE
+================================================================================
+
+ [0] SystemMessage {Role: System, Parts: [TextPart]}
+ [1] HumanMessage {Role: Human, Parts: [TextPart]}
+ [2] AssistantMessage {Role: AI, Parts: [ToolCall], ReasoningContent: "..."}
+     MUST include ReasoningContent if model returned it
+ [3] ToolMessage {Role: Tool, Parts: [ToolCallResponse]}
+     MUST follow each ToolCall with ToolCallResponse
+ [4] AssistantMessage {Role: AI, Parts: [TextPart]}
+     Final response (no tool calls)
+
+================================================================================
 ```
 
-### ❌ Common Mistakes
+### Common Mistakes
 
 1. **Duplicate Assistant Messages**
    ```
-   [AI+ToolCalls] → [AI+ToolCalls (DUP)] → [Tool Response]  ❌ WRONG
+   [AI+ToolCalls] -> [AI+ToolCalls (DUP)] -> [Tool Response]  WRONG
    ```
    Error: `insufficient tool messages following tool_calls message`
 
 2. **Missing Tool Response**
    ```
-   [AI+ToolCalls] → [Human Message]  ❌ WRONG
+   [AI+ToolCalls] -> [Human Message]  WRONG
    ```
    Error: `assistant message with tool_calls must be followed by tool messages`
 
 3. **Missing ReasoningContent for Tool Calls**
    ```
-   [AI+ToolCalls, ReasoningContent=""] → API  ❌ WRONG for DeepSeek
+   [AI+ToolCalls, ReasoningContent=""] -> API  WRONG for DeepSeek
    ```
    Error: `Missing reasoning_content field in assistant message`
 
-### ✅ Correct Implementation Pattern
+### Correct Implementation Pattern
 
 **Reference Implementation:** `pkg/lightweight-agent/` and `internal/ai/msghandler/handlers.go`
 
@@ -459,8 +472,8 @@ func appendAssistantMessage(history *[]llms.MessageContent, resp *llms.ContentRe
 ### Key Rules
 
 1. **Each assistant message appended exactly ONCE**
-   - Tool-calling responses → appended in tool loop BEFORE tool execution
-   - Final non-tool response → appended AFTER tool loop exits
+   - Tool-calling responses -> appended in tool loop BEFORE tool execution
+   - Final non-tool response -> appended AFTER tool loop exits
 
 2. **Tool responses immediately follow their tool calls**
    - `executeToolCalls` appends one `ToolMessage` per `ToolCall`
@@ -575,3 +588,75 @@ Agent(subagent_type="agent-critic",
 | `internal/queuepool/` | `internal/queuepool/*.go` | `ai/`, `bot/`, `repository/` |
 | `pkg/config/` | `pkg/config/*.go`, `go.mod` | All of `internal/` |
 | `tests/` | `tests/**/*.go` | Implementation code |
+
+---
+
+## Agent Tool
+
+The Agent tool enables spawning specialized subagents with configurable system prompts and skill context.
+
+### Tool Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `subagent_type` | string | No | Agent name to load. Empty = default prompt. |
+
+### Behavior
+
+1. **Empty `subagent_type`**: Uses default hardcoded system prompt
+2. **Valid agent name**: Loads agent content from `agents/{name}.md` as system prompt
+3. **Non-existent agent**: Logs warning, falls back to default prompt
+4. **Skills injection**: Agent's specified skills are injected as system messages
+5. **Available skills**: `<available_skills>` block is ALWAYS included if skills exist
+
+### Agent File Format
+
+Agent files are markdown files in the `agents/` directory:
+
+```markdown
+---
+name: my-agent
+description: What this agent does
+skills:
+  - skill1
+  - skill2
+---
+
+# Agent System Prompt
+
+Your instructions to the subagent go here.
+```
+
+**Frontmatter fields:**
+- `name` (required): Must match pattern `^[a-z][a-z0-9-]*$`
+- `description` (required): Brief description for logging/metadata
+- `skills` (optional): YAML list or comma-separated string of skill names
+
+### Usage Examples
+
+```
+// Default agent (no specific type)
+{"subagent_type": ""}
+
+// Specific agent
+{"subagent_type": "code-reviewer"}
+
+// Non-existent agent (falls back to default with warning)
+{"subagent_type": "unknown-agent"}
+```
+
+### Key Files
+
+| File | Purpose |
+|------|---------|
+| `internal/ai/tools/delegatetask/delegatetask.go` | Tool implementation |
+| `internal/ai/agents/loader.go` | Agent loading from markdown |
+| `internal/ai/agents/helpers.go` | FormatAgentsMetadata helper |
+| `agents/*.md` | Agent definition files |
+
+### Constraints
+
+- Subagents do NOT see other agents (FR-11)
+- Agent tool is excluded from subagent tools (prevents recursive spawning)
+- Skills not found are logged as warnings, not errors (FR-8)
+- Agent names must match `^[a-z][a-z0-9-]*$` pattern (FR-12)

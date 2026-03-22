@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 
@@ -801,4 +802,246 @@ func TestExtractReasoningContent_Safety(t *testing.T) {
 			_ = extractReasoningContent(resp)
 		})
 	})
+}
+
+// TestPrepareSystemPromptMsg_WithAgents tests that the system prompt includes
+// the available_agents block when agents metadata is provided (FR-10).
+func TestPrepareSystemPromptMsg_WithAgents(t *testing.T) {
+	testCases := []struct {
+		name             string
+		systemPrompt     string
+		context          string
+		memory           string
+		availableSkills  string
+		availableAgents  string
+		expectedContains []string
+		notContains      []string
+	}{
+		{
+			name:            "all fields populated",
+			systemPrompt:    "You are a helpful AI assistant.",
+			context:         "Previous conversation context",
+			memory:          "Important facts to remember",
+			availableSkills: "- skill1: A useful skill\n- skill2: Another skill\n",
+			availableAgents: "- agent1: A specialized agent\n- agent2: Another agent\n",
+			expectedContains: []string{
+				"You are a helpful AI assistant.",
+				"<context_summary>",
+				"Previous conversation context",
+				"</context_summary>",
+				"<pinned_memory>",
+				"Important facts to remember",
+				"</pinned_memory>",
+				"<available_skills>",
+				"- skill1: A useful skill",
+				"</available_skills>",
+				"<available_agents>",
+				"- agent1: A specialized agent",
+				"</available_agents>",
+			},
+			notContains: []string{},
+		},
+		{
+			name:            "only agents populated",
+			systemPrompt:    "System prompt",
+			context:         "",
+			memory:          "",
+			availableSkills: "",
+			availableAgents: "- researcher: Research agent\n",
+			expectedContains: []string{
+				"System prompt",
+				"<available_agents>",
+				"- researcher: Research agent",
+				"</available_agents>",
+			},
+			notContains: []string{
+				"<context_summary>",
+				"<pinned_memory>",
+				"<available_skills>",
+			},
+		},
+		{
+			name:            "agents and skills but no context or memory",
+			systemPrompt:    "Base prompt",
+			context:         "",
+			memory:          "",
+			availableSkills: "- skill1: Description\n",
+			availableAgents: "- agent1: Description\n",
+			expectedContains: []string{
+				"Base prompt",
+				"<available_skills>",
+				"- skill1: Description",
+				"</available_skills>",
+				"<available_agents>",
+				"- agent1: Description",
+				"</available_agents>",
+			},
+			notContains: []string{
+				"<context_summary>",
+				"<pinned_memory>",
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			msg, err := PrepareSystemPromptMsg(
+				tc.systemPrompt,
+				tc.context,
+				tc.memory,
+				tc.availableSkills,
+				tc.availableAgents,
+			)
+
+			require.NoError(t, err)
+			require.NotNil(t, msg)
+			assert.Equal(t, "system", msg.Role)
+
+			// Check all expected content is present
+			for _, expected := range tc.expectedContains {
+				assert.Contains(t, msg.Text, expected, "expected system prompt to contain %q", expected)
+			}
+
+			// Check content that should NOT be present
+			for _, notExpected := range tc.notContains {
+				assert.NotContains(t, msg.Text, notExpected, "expected system prompt NOT to contain %q", notExpected)
+			}
+		})
+	}
+}
+
+// TestPrepareSystemPromptMsg_NoAgents tests that the system prompt excludes
+// the available_agents block when agents metadata is empty.
+func TestPrepareSystemPromptMsg_NoAgents(t *testing.T) {
+	testCases := []struct {
+		name             string
+		systemPrompt     string
+		context          string
+		memory           string
+		availableSkills  string
+		availableAgents  string
+		expectedContains []string
+		notContains      []string
+	}{
+		{
+			name:            "empty agents string",
+			systemPrompt:    "Test prompt",
+			context:         "",
+			memory:          "",
+			availableSkills: "",
+			availableAgents: "",
+			expectedContains: []string{
+				"Test prompt",
+			},
+			notContains: []string{
+				"<available_agents>",
+				"<available_skills>",
+				"<context_summary>",
+				"<pinned_memory>",
+			},
+		},
+		{
+			name:            "skills but no agents",
+			systemPrompt:    "System",
+			context:         "",
+			memory:          "",
+			availableSkills: "- skill1: A skill\n",
+			availableAgents: "",
+			expectedContains: []string{
+				"System",
+				"<available_skills>",
+				"- skill1: A skill",
+				"</available_skills>",
+			},
+			notContains: []string{
+				"<available_agents>",
+				"<context_summary>",
+				"<pinned_memory>",
+			},
+		},
+		{
+			name:            "context and memory but no agents",
+			systemPrompt:    "Base",
+			context:         "Some context",
+			memory:          "Some memory",
+			availableSkills: "",
+			availableAgents: "",
+			expectedContains: []string{
+				"Base",
+				"<context_summary>",
+				"Some context",
+				"</context_summary>",
+				"<pinned_memory>",
+				"Some memory",
+				"</pinned_memory>",
+			},
+			notContains: []string{
+				"<available_agents>",
+				"<available_skills>",
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			msg, err := PrepareSystemPromptMsg(
+				tc.systemPrompt,
+				tc.context,
+				tc.memory,
+				tc.availableSkills,
+				tc.availableAgents,
+			)
+
+			require.NoError(t, err)
+			require.NotNil(t, msg)
+			assert.Equal(t, "system", msg.Role)
+
+			// Check all expected content is present
+			for _, expected := range tc.expectedContains {
+				assert.Contains(t, msg.Text, expected, "expected system prompt to contain %q", expected)
+			}
+
+			// Check content that should NOT be present
+			for _, notExpected := range tc.notContains {
+				assert.NotContains(t, msg.Text, notExpected, "expected system prompt NOT to contain %q", notExpected)
+			}
+		})
+	}
+}
+
+// TestPrepareSystemPromptMsg_EmptySystemPrompt tests error handling for empty system prompt.
+func TestPrepareSystemPromptMsg_EmptySystemPrompt(t *testing.T) {
+	msg, err := PrepareSystemPromptMsg("", "", "", "", "")
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "system prompt is empty")
+	assert.Nil(t, msg)
+}
+
+// TestPrepareSystemPromptMsg_BlockOrder tests that blocks appear in correct order:
+// system prompt -> context -> memory -> skills -> agents
+func TestPrepareSystemPromptMsg_BlockOrder(t *testing.T) {
+	msg, err := PrepareSystemPromptMsg(
+		"SYSTEM_PROMPT_TEXT",
+		"CONTEXT_TEXT",
+		"MEMORY_TEXT",
+		"SKILLS_TEXT",
+		"AGENTS_TEXT",
+	)
+
+	require.NoError(t, err)
+	require.NotNil(t, msg)
+
+	// Find positions of each block
+	systemIdx := strings.Index(msg.Text, "SYSTEM_PROMPT_TEXT")
+	contextIdx := strings.Index(msg.Text, "CONTEXT_TEXT")
+	memoryIdx := strings.Index(msg.Text, "MEMORY_TEXT")
+	skillsIdx := strings.Index(msg.Text, "SKILLS_TEXT")
+	agentsIdx := strings.Index(msg.Text, "AGENTS_TEXT")
+
+	// Verify order: system < context < memory < skills < agents
+	assert.Less(t, systemIdx, contextIdx, "system prompt should come before context")
+	assert.Less(t, contextIdx, memoryIdx, "context should come before memory")
+	assert.Less(t, memoryIdx, skillsIdx, "memory should come before skills")
+	assert.Less(t, skillsIdx, agentsIdx, "skills should come before agents")
 }

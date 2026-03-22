@@ -80,7 +80,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/tools/memorygraph"
 	"github.com/hornwind/tg-harness/internal/ai/tools/scheduler"
 	"github.com/hornwind/tg-harness/internal/ai/tools/sequentialthinking"
-	"github.com/hornwind/tg-harness/internal/ai/tools/tasktool"
+	"github.com/hornwind/tg-harness/internal/ai/tools/agenttool"
 	"github.com/hornwind/tg-harness/internal/ai/tools/thinkingtool"
 	"github.com/hornwind/tg-harness/internal/cron"
 	"github.com/hornwind/tg-harness/internal/models"
@@ -615,14 +615,14 @@ func (te *ToolExecutor) initializeTools() error {
 
 	log.Infof("registered %d tools in LangChainToolRegistry", len(entityTools))
 
-	// Register Task tool for subagent delegation
-	// The Task tool enables the main AI model to delegate complex tasks to subagents.
+	// Register Agent tool for subagent delegation
+	// The Agent tool enables the main AI model to delegate complex tasks to subagents.
 	// It requires the executor reference for tool filtering and execution.
-	taskTool := tasktool.NewTaskTool(te)
-	if err := te.registry.RegisterTool(taskTool); err != nil {
-		return fmt.Errorf("failed to register tool %s: %w", taskTool.Name(), err)
+	agentTool := agenttool.NewAgentTool(te)
+	if err := te.registry.RegisterTool(agentTool); err != nil {
+		return fmt.Errorf("failed to register tool %s: %w", agentTool.Name(), err)
 	}
-	log.Infof("registered task tool: %s", taskTool.Name())
+	log.Infof("registered agent tool: %s", agentTool.Name())
 
 	// Register schedule_reminder tool
 	// Create adapter to bridge models.Repository to scheduler.Repository interface

@@ -1,4 +1,4 @@
-package tasktool
+package agenttool
 
 import (
 	"context"
@@ -40,37 +40,37 @@ func (m *mockSchemaProvider) ProcessToolCall(ctx context.Context, tc llms.ToolCa
 	return m.callResult, m.callError
 }
 
-func TestNewTaskTool(t *testing.T) {
+func TestNewAgentTool(t *testing.T) {
 	t.Run("creates tool with executor", func(t *testing.T) {
 		mock := &mockSchemaProvider{}
-		tool := NewTaskTool(mock)
+		tool := NewAgentTool(mock)
 
 		assert.NotNil(t, tool)
 		assert.Equal(t, mock, tool.executor)
 	})
 }
 
-func TestTaskTool_Name(t *testing.T) {
-	tool := NewTaskTool(&mockSchemaProvider{})
-	assert.Equal(t, "Task", tool.Name())
+func TestAgentTool_Name(t *testing.T) {
+	tool := NewAgentTool(&mockSchemaProvider{})
+	assert.Equal(t, "Agent", tool.Name())
 }
 
-func TestTaskTool_Description(t *testing.T) {
-	tool := NewTaskTool(&mockSchemaProvider{})
+func TestAgentTool_Description(t *testing.T) {
+	tool := NewAgentTool(&mockSchemaProvider{})
 	desc := tool.Description()
 
 	assert.NotEmpty(t, desc)
-	assert.Contains(t, desc, "subagent")
+	assert.Contains(t, desc, "sub-agent")
 	assert.Contains(t, desc, "complex")
 }
 
-func TestTaskTool_GetOpenAISchema(t *testing.T) {
-	tool := NewTaskTool(&mockSchemaProvider{})
+func TestAgentTool_GetOpenAISchema(t *testing.T) {
+	tool := NewAgentTool(&mockSchemaProvider{})
 	schema := tool.GetOpenAISchema()
 
 	assert.Equal(t, "function", schema.Type)
 	assert.NotNil(t, schema.Function)
-	assert.Equal(t, "Task", schema.Function.Name)
+	assert.Equal(t, "Agent", schema.Function.Name)
 	assert.NotEmpty(t, schema.Function.Description)
 
 	// Verify parameters structure
@@ -81,9 +81,13 @@ func TestTaskTool_GetOpenAISchema(t *testing.T) {
 	properties, ok := params["properties"].(map[string]interface{})
 	require.True(t, ok)
 
-	// Check required parameter: prompt (only parameter now)
+	// Check required parameter: prompt
 	_, hasPrompt := properties["prompt"]
 	assert.True(t, hasPrompt, "schema should have 'prompt' property")
+
+	// Check optional parameter: subagent_type
+	_, hasSubagentType := properties["subagent_type"]
+	assert.True(t, hasSubagentType, "schema should have 'subagent_type' property")
 
 	// Check that tools and timeout are NOT in schema (moved to package-level vars)
 	_, hasTools := properties["tools"]
@@ -98,8 +102,8 @@ func TestTaskTool_GetOpenAISchema(t *testing.T) {
 	assert.Contains(t, required, "prompt")
 }
 
-func TestTaskTool_ValidateParameters(t *testing.T) {
-	tool := NewTaskTool(&mockSchemaProvider{})
+func TestAgentTool_ValidateParameters(t *testing.T) {
+	tool := NewAgentTool(&mockSchemaProvider{})
 
 	tests := []struct {
 		name    string
@@ -163,13 +167,13 @@ func TestTaskTool_ValidateParameters(t *testing.T) {
 	}
 }
 
-func TestTaskTool_HasRequestScopedState(t *testing.T) {
-	tool := NewTaskTool(&mockSchemaProvider{})
+func TestAgentTool_HasRequestScopedState(t *testing.T) {
+	tool := NewAgentTool(&mockSchemaProvider{})
 	assert.False(t, tool.HasRequestScopedState())
 }
 
-func TestTaskTool_Call_InvalidJSON(t *testing.T) {
-	tool := NewTaskTool(&mockSchemaProvider{})
+func TestAgentTool_Call_InvalidJSON(t *testing.T) {
+	tool := NewAgentTool(&mockSchemaProvider{})
 
 	result, err := tool.Call(context.Background(), "not valid json")
 
@@ -178,8 +182,8 @@ func TestTaskTool_Call_InvalidJSON(t *testing.T) {
 	assert.Empty(t, result)
 }
 
-func TestTaskTool_Call_MissingPrompt(t *testing.T) {
-	tool := NewTaskTool(&mockSchemaProvider{})
+func TestAgentTool_Call_MissingPrompt(t *testing.T) {
+	tool := NewAgentTool(&mockSchemaProvider{})
 
 	result, err := tool.Call(context.Background(), `{"tools": ["tool1"]}`)
 
@@ -188,7 +192,7 @@ func TestTaskTool_Call_MissingPrompt(t *testing.T) {
 	assert.Empty(t, result)
 }
 
-func TestTaskTool_GetFilteredToolSchemas(t *testing.T) {
+func TestAgentTool_GetFilteredToolSchemas(t *testing.T) {
 	t.Run("filters excluded tools", func(t *testing.T) {
 		mock := &mockSchemaProvider{
 			tools: []llms.Tool{
@@ -218,30 +222,32 @@ func TestTaskTool_GetFilteredToolSchemas(t *testing.T) {
 	})
 }
 
-func TestTaskInput_Structure(t *testing.T) {
-	input := TaskInput{
-		Prompt: "Test prompt",
+func TestAgentInput_Structure(t *testing.T) {
+	input := AgentInput{
+		Prompt:       "Test prompt",
+		SubagentType: "agent-critic",
 	}
 
 	assert.Equal(t, "Test prompt", input.Prompt)
+	assert.Equal(t, "agent-critic", input.SubagentType)
 }
 
 func TestPackageDefaults(t *testing.T) {
 	// Verify package-level defaults are reasonable
 	assert.Equal(t, 20*time.Minute, defaultTimeout)
 	assert.Equal(t, 25, maxIterations)
-	assert.Contains(t, excludedTools, "Task")
-	assert.Contains(t, excludedTools, "aletheia")
-	assert.NotEmpty(t, systemPrompt)
+	assert.Contains(t, excludedTools, "Agent")
+	assert.Contains(t, excludedTools, "aletheia_solve")
+	assert.NotEmpty(t, defaultSystemPrompt)
 }
 
 // Test interface compliance
-func TestTaskTool_InterfaceCompliance(t *testing.T) {
-	// This test ensures taskTool implements the expected interfaces
-	// The compile-time check at the top of tasktool.go handles this,
+func TestAgentTool_InterfaceCompliance(t *testing.T) {
+	// This test ensures agentTool implements the expected interfaces
+	// The compile-time check at the top of agenttool.go handles this,
 	// but we add this test for documentation purposes.
 
-	tool := NewTaskTool(&mockSchemaProvider{})
+	tool := NewAgentTool(&mockSchemaProvider{})
 
 	// Verify langchainToolCore interface methods exist and work
 	_ = tool.Name()
@@ -254,7 +260,7 @@ func TestTaskTool_InterfaceCompliance(t *testing.T) {
 }
 
 // Test error handling with mock executor
-func TestTaskTool_Call_WithMockExecutor(t *testing.T) {
+func TestAgentTool_Call_WithMockExecutor(t *testing.T) {
 	t.Run("handles tool schema provider", func(t *testing.T) {
 		mock := &mockSchemaProvider{
 			tools: []llms.Tool{
@@ -262,7 +268,7 @@ func TestTaskTool_Call_WithMockExecutor(t *testing.T) {
 			},
 		}
 
-		_ = NewTaskTool(mock) // Verify construction works
+		_ = NewAgentTool(mock) // Verify construction works
 
 		// Just verify the tool can be created and schema filtering works
 		filtered := mock.GetFilteredToolSchemas("Task", "aletheia", "image_generation")
@@ -272,8 +278,8 @@ func TestTaskTool_Call_WithMockExecutor(t *testing.T) {
 }
 
 // Benchmarks
-func BenchmarkTaskTool_ValidateParameters(b *testing.B) {
-	tool := NewTaskTool(&mockSchemaProvider{})
+func BenchmarkAgentTool_ValidateParameters(b *testing.B) {
+	tool := NewAgentTool(&mockSchemaProvider{})
 	params := map[string]interface{}{
 		"prompt":  "Test prompt",
 		"tools":   []interface{}{"tool1", "tool2"},
@@ -286,8 +292,8 @@ func BenchmarkTaskTool_ValidateParameters(b *testing.B) {
 	}
 }
 
-func BenchmarkTaskTool_GetOpenAISchema(b *testing.B) {
-	tool := NewTaskTool(&mockSchemaProvider{})
+func BenchmarkAgentTool_GetOpenAISchema(b *testing.B) {
+	tool := NewAgentTool(&mockSchemaProvider{})
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {

@@ -268,6 +268,9 @@ type Config struct {
 	// MCP configuration
 	MCP MCPConfig `yaml:"mcp" mapstructure:"mcp"`
 
+	// Agents directory configuration
+	AgentsDir string `yaml:"agents_dir" mapstructure:"agents_dir"`
+
 	// Aletheia verification system configuration
 	Aletheia AletheiaConfig `yaml:"aletheia" mapstructure:"aletheia"`
 
@@ -320,6 +323,7 @@ var (
 			Enabled: false,
 			Servers: make(map[string]*MCPServerConfig),
 		},
+		AgentsDir: "./agents",
 		Aletheia:  DefaultAletheiaConfig(),
 		AgentPool: DefaultAgentPoolConfig(),
 		CronTasks: DefaultCronTasksConfig(),
@@ -465,6 +469,9 @@ func setDefaults(v *viper.Viper) {
 	// MCP defaults
 	v.SetDefault("mcp.enabled", false)
 	// Note: mcp.timeout default is handled by MCPServerConfig.GetTimeout() method (30s)
+
+	// Agents directory defaults
+	v.SetDefault("agents_dir", defaultConfig.AgentsDir)
 
 	// Aletheia defaults
 	v.SetDefault("aletheia.max_attempts", defaultConfig.Aletheia.MaxAttempts)
