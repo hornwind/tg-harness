@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/hornwind/tg-harness/internal/models"
 )
@@ -93,4 +94,25 @@ func GetLoadedSkillsFromBucket(ctxBkt models.ContextBucket) (*LoadedSkills, erro
 	}
 
 	return &loaded, nil
+}
+
+// FormatSkillsMetadata formats skill metadata into a human-readable string
+// for system prompt injection.
+//
+// Output format: "- name: description\n" for each skill
+// Returns empty string if no skills are available.
+func FormatSkillsMetadata(skillMeta []SkillMeta) string {
+	if len(skillMeta) == 0 {
+		return ""
+	}
+
+	var sb strings.Builder
+	for _, meta := range skillMeta {
+		sb.WriteString("- ")
+		sb.WriteString(meta.Name)
+		sb.WriteString(": ")
+		sb.WriteString(meta.Description)
+		sb.WriteString("\n")
+	}
+	return sb.String()
 }

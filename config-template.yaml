@@ -10,6 +10,10 @@ tgToken: "your-telegram-bot-token-here"
 # Database configuration
 dbPath: "./data"
 
+# Directory containing agent definition files (markdown with YAML frontmatter)
+# Agents define specialized subagent behaviors with optional skill context
+agents_dir: "./agents"
+
 # Health check configuration (global defaults)
 # These defaults apply to all backends unless overridden
 healthCheck:
