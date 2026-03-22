@@ -130,7 +130,12 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 	notifier := notifier.GetNotifier()
 	notifier.Notify(chatID)
 
-	conversationContext, err := mh.buildContext(ctx, chatID)
+	injectAdditionalSkills := make([]string, 0)
+	if carriage.MsgType == "summary" {
+		injectAdditionalSkills = append(injectAdditionalSkills, "summary-answering-rules")
+	}
+
+	conversationContext, err := mh.buildContext(ctx, chatID, injectAdditionalSkills)
 	if err != nil {
 		return nil, err
 	}
@@ -556,7 +561,7 @@ func (mh *MessageHandler) calculateScaledParameters(ctx context.Context, chatID 
 	return scaledParams, nil
 }
 
-func (mh *MessageHandler) buildContext(ctx context.Context, chatID int64) ([]llms.ChatMessage, error) {
+func (mh *MessageHandler) buildContext(ctx context.Context, chatID int64, addSkills []string) ([]llms.ChatMessage, error) {
 	ccm := make([]*models.Message, 0, 100)
 
 	bucketName := strconv.FormatInt(chatID, 10)
@@ -639,8 +644,20 @@ func (mh *MessageHandler) buildContext(ctx context.Context, chatID int64) ([]llm
 	loadedSkills, err := skills.GetLoadedSkillsFromBucket(ctxBkt)
 	if err != nil {
 		log.WithError(err).Warn("failed to get loaded skills, skipping skill injection")
-	} else if len(loadedSkills.Skills) > 0 {
-		loader := skills.GetLoader()
+	}
+
+	// Build set of loaded skills for deduplication
+	loadedSkillSet := make(map[string]struct{})
+	if loadedSkills != nil {
+		for _, skillName := range loadedSkills.Skills {
+			loadedSkillSet[skillName] = struct{}{}
+		}
+	}
+
+	loader := skills.GetLoader()
+
+	// Inject loaded skills from bucket
+	if loadedSkills != nil && len(loadedSkills.Skills) > 0 {
 		for _, skillName := range loadedSkills.Skills {
 			skill, err := loader.GetSkill(skillName)
 			if err != nil {
@@ -658,6 +675,37 @@ func (mh *MessageHandler) buildContext(ctx context.Context, chatID int64) ([]llm
 			ccm = append(ccm, skillMsg)
 		}
 		log.WithInt("count", len(loadedSkills.Skills)).Debug("injected loaded skills into context")
+	}
+
+	// Inject additional skills from addSkills (not already loaded)
+	if len(addSkills) > 0 {
+		injectedCount := 0
+		for _, skillName := range addSkills {
+			// Skip if already in loaded skills
+			if _, exists := loadedSkillSet[skillName]; exists {
+				continue
+			}
+
+			skill, err := loader.GetSkill(skillName)
+			if err != nil {
+				log.WithError(err).
+					WithString("skillName", skillName).
+					Warn("failed to load additional skill for context injection, skipping")
+				continue
+			}
+
+			// Inject as system message with skill content
+			skillMsg := &models.Message{
+				ID:   0,
+				Role: "system",
+				Text: fmt.Sprintf("<loaded_skill name=\"%s\">\n%s\n</loaded_skill>", skillName, skill.Content),
+			}
+			ccm = append(ccm, skillMsg)
+			injectedCount++
+		}
+		if injectedCount > 0 {
+			log.WithInt("count", injectedCount).Debug("injected additional skills into context")
+		}
 	}
 
 	return bboltstor.ModelToLangchainBatch(ccm), nil
