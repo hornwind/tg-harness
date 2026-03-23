@@ -698,7 +698,7 @@ func (o *routerOptions) handleQueueResponse(carriage *models.Carriage) {
 		})
 		p := &tele.Photo{File: file}
 		album := tele.Album{p}
-		// album.SetCaption(text)
+		album.SetCaption(chunks[0])
 		notifier.NotifyStop(carriage.ChatID)
 		if err := teleCtx.SendAlbum(album); err != nil {
 			logger.Errorf("Error sending message: %v", err)
