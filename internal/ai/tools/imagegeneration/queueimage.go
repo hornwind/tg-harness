@@ -12,8 +12,8 @@ import (
 var log = logging.GetLogger()
 
 // enqueueImage enqueues an image generation request to the chat's output queue.
-// It creates a Carriage struct with the image path and enqueues it for processing.
-func enqueueImage(chatID int64, imagePath string) error {
+// It creates a Carriage struct with the image path and prompt message, then enqueues it for processing.
+func enqueueImage(chatID int64, imagePath string, prompt string) error {
 	// Get queue pool singleton
 	qp := queuepool.GetQueuePool()
 	if qp == nil {
@@ -36,16 +36,39 @@ func enqueueImage(chatID int64, imagePath string) error {
 		return err
 	}
 
-	// Create carriage struct for image message
-	carriage := &models.Carriage{
+	// Create message with prompt context
+	message := &models.Message{
+		Username: "image_generator",
+		Role:     "assistant",
+		Text:     fmt.Sprintf("Prompt: %s", prompt),
+	}
+
+	// Create carriage for history (Inputs queue)
+	carriageToBot := &models.Carriage{
+		ChatID:  chatID,
+		MsgType: "reply",
+		Msg:     message,
+	}
+
+	// Create carriage for user delivery (Outputs queue)
+	carriageToUser := &models.Carriage{
 		ChatID:  chatID,
 		MsgType: "image",
 		Images:  []string{imagePath},
-		Msg:     nil,
+		Msg:     message,
+	}
+
+	// Enqueue to chat's input queue (for history)
+	if err := chatQueue.Inputs.Offer(carriageToBot); err != nil {
+		log.WithInt64("chatID", chatID).
+			WithString("imagePath", imagePath).
+			WithError(err).
+			Warn("failed to enqueue image to input queue for history")
+		// Continue to output queue even if history enqueue fails
 	}
 
 	// Enqueue to chat's output queue
-	if err := chatQueue.Outputs.Offer(carriage); err != nil {
+	if err := chatQueue.Outputs.Offer(carriageToUser); err != nil {
 		// Check if error indicates queue is at capacity
 		if err.Error() == "queue is at capacity" {
 			log.WithInt64("chatID", chatID).

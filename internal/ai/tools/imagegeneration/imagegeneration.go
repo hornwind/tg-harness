@@ -118,7 +118,7 @@ func (t *ImageGenerationTool) Description() string {
 	return `Generate images using Z-Image, a state-of-the-art text-to-image model, with customizable aspect ratios.
 This tool creates high-quality images using Z-Image AI model and delivers them asynchronously via file paths.
 
-Model: Z-Image with 4B text encoder model
+Model: Z-Image with 4B text encoder model. The model also understands json very well.
 
 Async Delivery: Images are generated asynchronously and delivered as file paths rather than inline data.
 The tool returns a file path to the saved image, which can be shared or displayed after generation completes.
@@ -133,7 +133,7 @@ When to use this tool:
 How to use:
 1. If the user hasn't given enough details or hasn't described what the resulting image should look like, think through the possible details and enrich the prompt.
 2. Always think through the prompt thoroughly in several steps and imagine enough details
-3. Craft prompts in 3-8 sentences carefully to avoid ambiguity or misinterpretation by the text encoder model. Use explicit, concrete descriptions rather than abstract or metaphorical language that could be interpreted in multiple ways
+3. Craft prompts in 3-8 sentences or structured json carefully to avoid ambiguity or misinterpretation by the text encoder model. Use explicit, concrete descriptions rather than abstract or metaphorical language that could be interpreted in multiple ways
 4. Optionally specify an aspect ratio based on the intended use case
 5. Optionally specify a negative prompt to guide generation away from unwanted content
 6. The tool generates the image and returns a file path for access
@@ -148,15 +148,15 @@ Supported aspect ratios:
 - 21:9 (Ultrawide - cinematic format, panoramic views)
 
 Parameters:
-- prompt (required): Text description of the image to generate. Prompt must be only in English. Be descriptive and specific for best results.
+- prompt (required): Json or text description of the image to generate. Prompt must be only in English. Be descriptive and specific for best results.
   Include details about style, composition, lighting, mood, and key elements.
 - aspectRatio (optional): Aspect ratio for the generated image. Defaults to "1:1" if not specified.
-- negativePrompt (optional): Negative prompt to guide generation away from unwanted content. Use to specify
-  elements to avoid (e.g., 'blurry, low quality, distorted, watermark, text').
+- negativePrompt (optional): Negative prompt to guide generation away from unwanted content.
+  Use to specify elements to avoid (e.g., 'blurry, low quality, distorted, watermark, text').
 
-Example prompt:
-
-A majestic western dragon perches on the jagged summit of a wind-scoured cliff at early morning, scales catching a thin rim of golden backlight from the rising sun while the valley below still sleeps in cool blue mist. Its body is three-quarters profile to the viewer, powerful hindquarters braced on the rock and forelimbs splayed slightly forward as if feeling the first warmth of day, muscles and tendon defined under layered, iridescent scales. The long tail is a study in counterbalance: thick at the base, it coils once around a protruding boulder, then extends outward along the cliff edge with the tip hooked into a narrow fissure - the plated tail-rings and small barbs reflecting the rim light and suggesting latent motion. The wings are described in meticulous placement: the left wing half-unfurled, shoulder pivot angled to lift the leading edge toward the sunrise so translucent membranes glow with veins of warm light, while the right wing is drawn closer to the body, elbow tucked and primary feathers fanned slightly to maintain balance against the gusts. Atmosphere: thin, crisp air with drifting sea-spray mist, scattered lichen on the stone, a few distant silhouettes of gulls, and a cinematic low-angle composition that emphasizes silhouette, texture, and the dramatic backlighting for a hyper-detailed, photoreal finish
+Hints:
+- Prefer structured json prompt for best results.
+- Load skills related to image generation, if any.
 `
 }
 
@@ -428,7 +428,7 @@ func (t *ImageGenerationTool) Call(ctx context.Context, input string) (string, e
 		}
 
 		// Enqueue image for delivery
-		if err := enqueueImage(chatID, filePath); err != nil {
+		if err := enqueueImage(chatID, filePath, prompt); err != nil {
 			t.log.WithString("prompt", prompt).
 				WithString("aspect_ratio", aspectRatio).
 				WithInt64("chat_id", chatID).
@@ -448,8 +448,8 @@ func (t *ImageGenerationTool) Call(ctx context.Context, input string) (string, e
 			Info("Background image generation completed successfully")
 	}(chatID, prompt, aspectRatio, negativePrompt)
 
-	// Return acceptance message immediately
-	return "Image generation request accepted. Your image is being generated and will be delivered shortly.", nil
+	// Return acceptance message with prompt for LLM context
+	return fmt.Sprintf("Image generation request accepted. Your image is being generated and will be delivered shortly."), nil
 }
 
 // HasRequestScopedState returns false to indicate this tool is stateless and does not
