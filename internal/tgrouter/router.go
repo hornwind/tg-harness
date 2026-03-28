@@ -580,6 +580,7 @@ func (o *routerOptions) handleQueueResponse(carriage *models.Carriage) {
 		textsplitter.WithChunkSize(3800),
 		// textsplitter.WithChunkOverlap(0),
 		textsplitter.WithKeepSeparator(true),
+		textsplitter.WithCodeBlocks(true),
 	)
 
 	chunks, err := splitter.SplitText(text)
