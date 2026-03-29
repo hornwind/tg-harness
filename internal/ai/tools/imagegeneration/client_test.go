@@ -123,8 +123,8 @@ func TestNewClient_Timeout(t *testing.T) {
 		t.Errorf("expected timeout %v, got %v", DefaultGenerateTimeout, client.httpClient.Timeout)
 	}
 
-	// Verify it's exactly 10 minutes
-	expectedTimeout := 10 * time.Minute
+	// Verify it's exactly 20 minutes
+	expectedTimeout := 20 * time.Minute
 	if client.httpClient.Timeout != expectedTimeout {
 		t.Errorf("expected timeout %v, got %v", expectedTimeout, client.httpClient.Timeout)
 	}
