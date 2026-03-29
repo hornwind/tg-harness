@@ -110,7 +110,7 @@ func TestQueueIntegration(t *testing.T) {
 	// Create carriage for queue submission
 	carriage := &models.Carriage{
 		ChatID:  msg.Chat.ID,
-		MsgType: string(msg.Chat.Type),
+		MsgType: chatTypeToMsgType(msg.Chat.Type),
 		Msg: &models.Message{
 			ID:       msg.ID,
 			Username: msg.Sender.Username,
@@ -128,6 +128,22 @@ func TestQueueIntegration(t *testing.T) {
 	assert.Len(t, submissions, 1)
 	assert.True(t, submissions[0].Accepted)
 	assert.Equal(t, carriage, submissions[0].Message)
+}
+
+// chatTypeToMsgType converts telebot.ChatType to models.MsgType
+func chatTypeToMsgType(chatType telebot.ChatType) models.MsgType {
+	switch chatType {
+	case telebot.ChatPrivate:
+		return models.MsgTypePrivate
+	case telebot.ChatGroup:
+		return models.MsgTypeGroup
+	case telebot.ChatSuperGroup:
+		return models.MsgTypeSupergroup
+	case telebot.ChatChannel:
+		return models.MsgTypeChannel
+	default:
+		return models.MsgTypePrivate
+	}
 }
 
 // TestMessageCreation tests message factory functionality
@@ -290,7 +306,7 @@ func TestSimpleMessageProcessing(t *testing.T) {
 	// Simulate message processing by creating carriage
 	carriage := &models.Carriage{
 		ChatID:  msg.Chat.ID,
-		MsgType: string(msg.Chat.Type),
+		MsgType: chatTypeToMsgType(msg.Chat.Type),
 		Msg: &models.Message{
 			ID:       msg.ID,
 			Username: msg.Sender.Username,
