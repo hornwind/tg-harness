@@ -19,8 +19,8 @@ func TestDefaultImagesDir(t *testing.T) {
 }
 
 func TestDefaultGenerateTimeout(t *testing.T) {
-	expected := 10 * time.Minute
-	assert.Equal(t, expected, DefaultGenerateTimeout, "DefaultGenerateTimeout should be 10 minutes")
+	expected := 20 * time.Minute
+	assert.Equal(t, expected, DefaultGenerateTimeout, "DefaultGenerateTimeout should be 20 minutes")
 	assert.True(t, DefaultGenerateTimeout > 0, "DefaultGenerateTimeout should be positive")
 }
 

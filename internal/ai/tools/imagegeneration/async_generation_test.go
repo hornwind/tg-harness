@@ -1,6 +1,7 @@
 package imagegeneration
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -8,9 +9,44 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// mockImageGenClient is a mock implementation of ImageGenClientInterface for testing.
+type mockImageGenClient struct {
+	healthCheckResult bool
+	healthCheckError  error
+	generateResult     []byte
+	generateError     error
+	generateDelay     time.Duration
+	generateDone      chan struct{}
+}
+
+func (m *mockImageGenClient) CheckHealth(ctx context.Context) (bool, error) {
+	return m.healthCheckResult, m.healthCheckError
+}
+
+func (m *mockImageGenClient) Generate(ctx context.Context, prompt, aspectRatio, negativePrompt string) ([]byte, error) {
+	if m.generateDelay > 0 {
+		time.Sleep(m.generateDelay)
+	}
+	if m.generateDone != nil {
+		m.generateDone <- struct{}{}
+	}
+	return m.generateResult, m.generateError
+}
+
+func (m *mockImageGenClient) Close() {}
+
+// setupTestContext creates a context with a request ID for testing.
+func setupTestContext(t *testing.T) context.Context {
+	ctx := context.Background()
+	chatID := int64(123456789 + time.Now().UnixNano()%1000)
+	requestID := fmt.Sprintf("req_%d_%d", chatID, time.Now().UnixNano())
+	return requeststate.SetRequestIDInContext(ctx, requestID)
+}
 
 // ============================================================================
 // Async Generation Tests
@@ -312,11 +348,11 @@ func TestCall_Async_SequentialExecutions(t *testing.T) {
 }
 
 // TestCall_Async_TenMinuteTimeout verifies that the constant
-// is set correctly to 10 minutes.
+// is set correctly to 20 minutes.
 func TestCall_Async_TenMinuteTimeout(t *testing.T) {
-	// Verify the constant is set to 10 minutes
-	assert.Equal(t, 10*time.Minute, DefaultGenerateTimeout,
-		"DefaultGenerateTimeout should be 10 minutes")
+	// Verify the constant is set to 20 minutes
+	assert.Equal(t, 20*time.Minute, DefaultGenerateTimeout,
+		"DefaultGenerateTimeout should be 20 minutes")
 }
 
 // ============================================================================
