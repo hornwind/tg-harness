@@ -228,7 +228,7 @@ func (h *TestHelper) CreateTestMessage(text string, chatID int64) *models.Messag
 // CreateTestCarriage creates a test carriage with basic fields
 func (h *TestHelper) CreateTestCarriage(msg *models.Message) *models.Carriage {
 	return &models.Carriage{
-		MsgType: "test",
+		MsgType: models.MsgTypeTest,
 		ChatID:  12345,
 		Msg:     msg,
 	}
