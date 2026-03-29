@@ -220,7 +220,7 @@ func handleSolveError(chatID int64, err error, context string) error {
 			Text:      errorMessage,
 			Timestamp: time.Now().Format(time.RFC3339),
 		},
-		MsgType: "text",
+		MsgType: models.MsgTypeIntervalResponse,
 	}
 
 	// Attempt to queue the error message (non-blocking)
@@ -280,13 +280,13 @@ func sendToQueuePool(chatID int64, content string, attempts int, approved bool) 
 	carriageToBot := &models.Carriage{
 		ChatID:  chatID,
 		Msg:     message,
-		MsgType: "reply",
+		MsgType: models.MsgTypeReply,
 	}
 	// Create carriage to user
 	carriageToUser := &models.Carriage{
 		ChatID:  chatID,
 		Msg:     message,
-		MsgType: "interval_response",
+		MsgType: models.MsgTypeIntervalResponse,
 	}
 
 	// Get queue pool and chat queue
