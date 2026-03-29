@@ -42,7 +42,7 @@ func ExampleMessageHandler() {
 	}
 
 	privateCarriage := &models.Carriage{
-		MsgType:   "private",
+		MsgType:   models.MsgTypePrivate,
 		ChatID:    chatID,
 		Recipient: "user1",
 		Msg:       privateMsg,
@@ -66,7 +66,7 @@ func ExampleMessageHandler() {
 	}
 
 	replyCarriage := &models.Carriage{
-		MsgType:   "reply",
+		MsgType:   models.MsgTypeReply,
 		ChatID:    chatID,
 		Recipient: "user2",
 		Msg:       replyMsg,
@@ -113,7 +113,7 @@ func ExampleMessageHandler_timeout() {
 	}
 
 	carriage := &models.Carriage{
-		MsgType:   "reply",
+		MsgType:   models.MsgTypeReply,
 		ChatID:    chatID,
 		Recipient: "user3",
 		Msg:       msg,
@@ -157,9 +157,9 @@ func ExampleMessageHandler_errors() {
 
 	// Process multiple messages with error handling
 	messages := []struct {
-		name string
-		msg  *models.Message
-		msgType string
+		name    string
+		msg     *models.Message
+		msgType models.MsgType
 	}{
 		{
 			name: "private message",
@@ -169,7 +169,7 @@ func ExampleMessageHandler_errors() {
 				Role:     "user",
 				Text:     "Help me with something",
 			},
-			msgType: "private",
+			msgType: models.MsgTypePrivate,
 		},
 		{
 			name: "reply message",
@@ -179,7 +179,7 @@ func ExampleMessageHandler_errors() {
 				Role:     "user",
 				Text:     "What were we discussing?",
 			},
-			msgType: "reply",
+			msgType: models.MsgTypeReply,
 		},
 		{
 			name: "mention message",
@@ -189,7 +189,7 @@ func ExampleMessageHandler_errors() {
 				Role:     "user",
 				Text:     "@bot can you help?",
 			},
-			msgType: "mention",
+			msgType: models.MsgTypeMention,
 		},
 	}
 
@@ -208,9 +208,9 @@ func ExampleMessageHandler_errors() {
 
 		// Choose processing method based on message type
 		switch tc.msgType {
-		case "private":
+		case models.MsgTypePrivate:
 			response, err = handler.HandleImmediateResponse(ctx, chatID, carriage)
-		case "reply", "mention":
+		case models.MsgTypeReply, models.MsgTypeMention:
 			response, err = handler.HandleReplyResponse(ctx, chatID, carriage)
 		default:
 			fmt.Printf("Unknown message type: %s\n", tc.msgType)
@@ -222,7 +222,7 @@ func ExampleMessageHandler_errors() {
 			fmt.Printf("Error processing %s: %v\n", tc.name, err)
 
 			// For reply/mention types, try fallback to immediate response
-			if tc.msgType == "reply" || tc.msgType == "mention" {
+			if tc.msgType == models.MsgTypeReply || tc.msgType == models.MsgTypeMention {
 				fmt.Printf("Attempting fallback to immediate response...\n")
 				response, err = handler.HandleImmediateResponse(ctx, chatID, carriage)
 				if err != nil {

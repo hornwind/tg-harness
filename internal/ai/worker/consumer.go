@@ -196,14 +196,16 @@ func (mr *MessageRuler) msgRuler(ctx context.Context) error {
 		Debug("Processing message with request lifecycle")
 
 	handler := msghandler.GetMessageHandler()
-	if carriage.MsgType == "private" {
+
+	switch carriage.MsgType {
+	case models.MsgTypePrivate:
 		answerCarriage, err := handler.HandleImmediateResponse(ctx, mr.chatID, carriage)
 		if err != nil {
 			return err
 		}
 		return mr.queue.Outputs.Offer(answerCarriage)
-	}
-	if carriage.MsgType == "reply" {
+
+	case models.MsgTypeReply:
 		// Handle reply message with context injection and summarization
 		answerCarriage, err := handler.HandleReplyResponse(ctx, mr.chatID, carriage)
 		if err != nil {
@@ -215,8 +217,8 @@ func (mr *MessageRuler) msgRuler(ctx context.Context) error {
 		atomic.StoreInt64(mr.accumulationLim, maxWordAccumulation)
 		*mr.lastAnswer = time.Now()
 		return mr.queue.Outputs.Offer(answerCarriage)
-	}
-	if carriage.MsgType == "mention" {
+
+	case models.MsgTypeMention, models.MsgTypeCron:
 		// Handle mention message the same as reply with context injection and summarization
 		answerCarriage, err := handler.HandleReplyResponse(ctx, mr.chatID, carriage)
 		if err != nil {
