@@ -131,7 +131,7 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 	notifier.Notify(chatID)
 
 	injectAdditionalSkills := make([]string, 0)
-	if carriage.MsgType == "summary" {
+	if carriage.MsgType == models.MsgTypeSummary {
 		injectAdditionalSkills = append(injectAdditionalSkills, "summary-answering-rules")
 	}
 
@@ -282,11 +282,11 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 		log.Errorf("Error checking and compacting context: %v", err)
 	}
 
-	if (carriage.MsgType == "reply" || carriage.MsgType == "mention") && carriage.ReplyTo != 0 {
+	if (carriage.MsgType == models.MsgTypeReply || carriage.MsgType == models.MsgTypeMention) && carriage.ReplyTo != 0 {
 		return &models.Carriage{
 			ChatID:    chatID,
 			ReplyTo:   carriage.ReplyTo,
-			MsgType:   "reply_response",
+			MsgType:   models.MsgTypeReplyResponse,
 			Recipient: carriage.Recipient,
 			Msg:       msgFromLLM,
 		}, nil
@@ -294,7 +294,7 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 
 	return &models.Carriage{
 		ChatID:    chatID,
-		MsgType:   "interval_response",
+		MsgType:   models.MsgTypeIntervalResponse,
 		Recipient: carriage.Recipient,
 		Msg:       msgFromLLM,
 	}, nil
@@ -1126,7 +1126,7 @@ func (mh *MessageHandler) HandleReplyResponse(ctx context.Context, chatID int64,
 	// This ensures message routing and delivery remain intact
 	enhancedCarriage := &models.Carriage{
 		ReplyTo:   carriage.ReplyTo,
-		MsgType:   "reply",
+		MsgType:   models.MsgTypeReply,
 		ChatID:    carriage.ChatID,    // Preserve chat identifier
 		Recipient: carriage.Recipient, // Preserve delivery target
 		Msg:       enhancedMsg,        // Use enhanced message with context
@@ -1245,7 +1245,7 @@ func (mh *MessageHandler) HandleAccumulationResponse(ctx context.Context, chatID
 
 	sumCarriage := &models.Carriage{
 		ChatID:  chatID,
-		MsgType: "summary",
+		MsgType: models.MsgTypeSummary,
 		Msg:     models.NewMessage(true, 0, "", "user", summary, config.GetConfig().CooldownAnswerPrompt, ""),
 	}
 

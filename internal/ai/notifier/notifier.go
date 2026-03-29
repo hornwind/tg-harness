@@ -189,7 +189,7 @@ func (n *Notifier) sendNotification(chatID int64) error {
 
 	// Create carriage with MsgType "notifier"
 	carriage := &models.Carriage{
-		MsgType:   "notifier",
+		MsgType:   models.MsgTypeNotifier,
 		Recipient: "chat",
 		ChatID:    chatID,
 		Msg:       msg,

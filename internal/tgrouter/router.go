@@ -378,7 +378,7 @@ func (o *routerOptions) aiNewGroupHandler(ctx context.Context, c tele.Context) e
 	msgToLLM := models.NewMessage(true, c.Message().ID, "ALL", goopenai.ChatMessageRoleUser, "", instruction, "")
 	// Send to queue instead of lmConnection
 	carriage := models.Carriage{
-		MsgType:   "mention",
+		MsgType:   models.MsgTypeMention,
 		Recipient: recipient,
 		ChatID:    chatID,
 		Msg:       msgToLLM,
@@ -408,7 +408,15 @@ func (o *routerOptions) aiStoreHandler(ctx context.Context, c tele.Context) erro
 
 	recipient := c.Chat().Recipient()
 	chatID := c.Chat().ID
-	chatType := c.Chat().Type
+	chatType := models.MsgTypePrivate
+	switch c.Chat().Type {
+	case tele.ChatGroup:
+		chatType = models.MsgTypeGroup
+	case tele.ChatSuperGroup:
+		chatType = models.MsgTypeSupergroup
+	case tele.ChatChannel:
+		chatType = models.MsgTypeChannel
+	}
 	repliedMsg := c.Message().ReplyTo
 	repliedText := ""
 	if repliedMsg != nil && repliedMsg.Text != "" {
@@ -430,7 +438,7 @@ func (o *routerOptions) aiStoreHandler(ctx context.Context, c tele.Context) erro
 	carriage := models.Carriage{
 		Recipient: recipient,
 		ChatID:    chatID,
-		MsgType:   fmt.Sprint(chatType),
+		MsgType:   chatType,
 		Msg:       msg,
 	}
 	// Send to queue instead of lmConnection
@@ -492,7 +500,7 @@ func (o *routerOptions) aiAnswerByMention(ctx context.Context, c tele.Context) e
 	msgToLLM := models.NewMessage(true, c.Message().ID, msg.Sender.Username, goopenai.ChatMessageRoleUser, msgText, "", repliedMsg)
 	// Send to queue instead of lmConnection
 	carriage := models.Carriage{
-		MsgType:   "mention",
+		MsgType:   models.MsgTypeMention,
 		ReplyTo:   c.Message().ID,
 		Recipient: recipient,
 		ChatID:    chatID,
@@ -541,7 +549,7 @@ func (o *routerOptions) aiReplyHandler(ctx context.Context, c tele.Context) erro
 	// Send to queue instead of lmConnection
 	carriage := models.Carriage{
 		ReplyTo:   c.Message().ID,
-		MsgType:   "reply",
+		MsgType:   models.MsgTypeReply,
 		Recipient: recipient,
 		ChatID:    chatID,
 		Msg:       msgToLLM,
@@ -556,7 +564,7 @@ func (o *routerOptions) aiReplyHandler(ctx context.Context, c tele.Context) erro
 
 // handleQueueResponse handles responses from the queue and sends them to Telegram
 func (o *routerOptions) handleQueueResponse(carriage *models.Carriage) {
-	if carriage == nil || (carriage.Msg == nil && carriage.MsgType != "image") {
+	if carriage == nil || (carriage.Msg == nil && carriage.MsgType != models.MsgTypeOutputImages) {
 		logger.Debug("Skipping empty message send")
 		return
 	}
@@ -588,62 +596,41 @@ func (o *routerOptions) handleQueueResponse(carriage *models.Carriage) {
 		logger.Error(err)
 	}
 
+	commonTeleUpdate := tele.Update{
+		Message: &tele.Message{
+			Chat: &tele.Chat{
+				ID: carriage.ChatID,
+			},
+			Sender: &tele.User{
+				Username: o.Bot.Me.Username,
+			},
+		},
+	}
+
 	// Send message based on message type
 	switch carriage.MsgType {
-	case "response", "reply_response":
+	case models.MsgTypeReply, models.MsgTypeReplyResponse:
 		for _, chunk := range chunks {
 			if chunk == "" {
 				logger.Debug("Skipping empty message send")
 				return
 			}
 			logger.Debugf("Sending %s message to chat %d", carriage.MsgType, carriage.ChatID)
-			teleCtx := o.Bot.NewContext(tele.Update{
-				Message: &tele.Message{
-					Chat: &tele.Chat{
-						ID: carriage.ChatID,
-					},
-					Sender: &tele.User{
-						Username: o.Bot.Me.Username,
-					},
-					Text: chunk,
-				},
-			})
+			// Set message text
+			commonTeleUpdate.Message.Text = chunk
+			teleCtx := o.Bot.NewContext(commonTeleUpdate)
 			notifier.NotifyStop(carriage.ChatID)
 			logger.Debugf("Sending reply message to msg %d", carriage.ReplyTo)
 			if carriage.ReplyTo != 0 {
-				replyCtx := o.Bot.NewContext(tele.Update{
-					Message: &tele.Message{
-						ID: carriage.ReplyTo,
-						Chat: &tele.Chat{
-							ID: carriage.ChatID,
-						},
-						Sender: &tele.User{
-							Username: o.Bot.Me.Username,
-						},
-						Text: chunk,
-					},
-				})
-				// sendOpts := telebot.SendOptions{
-				// 	ReplyTo: &tele.Message{
-				// 		ID: carriage.ReplyTo,
-				// 		Chat: &tele.Chat{
-				// 			ID: carriage.ChatID,
-				// 		},
-				// 	},
-				// }
-				// if _, err := o.Bot.Reply(&tele.Message{ID: carriage.ReplyTo, Chat: &tele.Chat{ID: carriage.ChatID}}, text); err != nil {
-				// 	logger.Errorf("Error sending reply: %v", err)
-				// }
-				// if _, err := o.Bot.Reply(&tele.Chat{ID: carriage.ChatID}, text, sendOpts); err != nil {
-				// 	logger.Errorf("Error sending reply: %v", err)
-				// }
+				// Add reply message ID
+				commonTeleUpdate.Message.ID = carriage.ReplyTo
+
+				replyCtx := o.Bot.NewContext(commonTeleUpdate)
+
 				if err := replyCtx.Reply(chunk); err != nil {
 					logger.Errorf("Error sending message: %v", err)
 				}
-				// } else {
-				// 	if err := teleCtx.Send(text); err != nil {
-				// 		logger.Errorf("Error sending message: %v", err)
-				// 	}
+
 			} else {
 				if err := teleCtx.Send(chunk); err != nil {
 					logger.Errorf("Error sending message: %v", err)
@@ -651,7 +638,7 @@ func (o *routerOptions) handleQueueResponse(carriage *models.Carriage) {
 			}
 			time.Sleep(100 * time.Millisecond)
 		}
-	case "interval_response":
+	case models.MsgTypeIntervalResponse:
 		for _, chunk := range chunks {
 			// text := utils.CleanupMessage(carriage.Msg.Text)
 			if chunk == "" {
@@ -659,24 +646,18 @@ func (o *routerOptions) handleQueueResponse(carriage *models.Carriage) {
 				return
 			}
 			logger.Debugf("Sending %s message to chat %d", carriage.MsgType, carriage.ChatID)
-			teleCtx := o.Bot.NewContext(tele.Update{
-				Message: &tele.Message{
-					Chat: &tele.Chat{
-						ID: carriage.ChatID,
-					},
-					Sender: &tele.User{
-						Username: o.Bot.Me.Username,
-					},
-					Text: chunk,
-				},
-			})
+
+			// Set message text
+			commonTeleUpdate.Message.Text = chunk
+			teleCtx := o.Bot.NewContext(commonTeleUpdate)
+
 			notifier.NotifyStop(carriage.ChatID)
 			if err := teleCtx.Send(chunk); err != nil {
 				logger.Errorf("Error sending message: %v", err)
 			}
 			time.Sleep(100 * time.Millisecond)
 		}
-	case "image":
+	case models.MsgTypeOutputImages:
 		text := "generated image"
 		// if carriage.Msg != nil {
 		// 	text = utils.CleanupMessage(carriage.Msg.Text)
@@ -686,17 +667,10 @@ func (o *routerOptions) handleQueueResponse(carriage *models.Carriage) {
 		logger.WithString("FilePath", file.FileLocal).
 			Debugf("Sending %s message to chat %d", carriage.MsgType, carriage.ChatID)
 
-		teleCtx := o.Bot.NewContext(tele.Update{
-			Message: &tele.Message{
-				Chat: &tele.Chat{
-					ID: carriage.ChatID,
-				},
-				Sender: &tele.User{
-					Username: o.Bot.Me.Username,
-				},
-				Text: text,
-			},
-		})
+		// Set message text
+		commonTeleUpdate.Message.Text = text
+		teleCtx := o.Bot.NewContext(commonTeleUpdate)
+
 		p := &tele.Photo{File: file}
 		album := tele.Album{p}
 		album.SetCaption(chunks[0])
@@ -705,18 +679,9 @@ func (o *routerOptions) handleQueueResponse(carriage *models.Carriage) {
 			logger.Errorf("Error sending message: %v", err)
 		}
 
-	case "notifier":
+	case models.MsgTypeNotifier:
 		// Handle typing notification
-		teleCtx := o.Bot.NewContext(tele.Update{
-			Message: &tele.Message{
-				Chat: &tele.Chat{
-					ID: carriage.ChatID,
-				},
-				Sender: &tele.User{
-					Username: o.Bot.Me.Username,
-				},
-			},
-		})
+		teleCtx := o.Bot.NewContext(commonTeleUpdate)
 		//nolint:errcheck // Notify error is not critical for typing indicator
 		teleCtx.Notify(tele.Typing)
 	default:

@@ -97,7 +97,7 @@ type Carriage struct {
 	ChatID    int64
 	ReplyTo   int
 	Msg       *Message
-	MsgType   string
+	MsgType   MsgType
 	Recipient string
 	Images    []string
 }
@@ -220,4 +220,37 @@ const (
 	ModelPurposeVision        ModelPurpose = "vision"
 	ModelPurposeDefault       ModelPurpose = "default"
 	ModelPurposeSummarization ModelPurpose = "summarization"
+)
+
+type MsgType string
+
+const (
+	// Input types (from Telegram)
+	MsgTypePrivate        MsgType = "private"
+	MsgTypeGroup          MsgType = "group"
+	MsgTypeSupergroup     MsgType = "supergroup"
+	MsgTypeChannel        MsgType = "channel"
+	MsgTypePrivateChannel MsgType = "privatechannel"
+	MsgTypeMention        MsgType = "mention"
+	MsgTypeReply          MsgType = "reply"
+
+	// Input types (system)
+	MsgTypeCron        MsgType = "system_cron"
+	MsgTypeInputImages MsgType = "input_images"
+
+	// Response types (from AI processing)
+	MsgTypeResponse         MsgType = "response"
+	MsgTypeReplyResponse    MsgType = "reply_response"
+	MsgTypeIntervalResponse MsgType = "interval_response" // Can we use "response" instead?
+	MsgTypeSummary          MsgType = "summary"
+	MsgTypeOutputImages     MsgType = "output_images"
+
+	// System types
+	MsgTypeNotifier MsgType = "notifier"
+	MsgTypeImage    MsgType = "image" // TODO: cleanup it
+	MsgTypeText     MsgType = "text"  // TODO: cleanup it
+
+	// Test types (internal only)
+	MsgTypeTest  MsgType = "test"
+	MsgTypeEmpty MsgType = "empty"
 )
