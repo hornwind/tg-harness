@@ -452,7 +452,7 @@ func NewTestHandlerContext(t *testing.T) *TestHandlerContext {
 }
 
 // CreateTestCarriage creates a test carriage for testing
-func (tc *TestHandlerContext) CreateTestCarriage(chatID int64, msgType, username, text string) *models.Carriage {
+func (tc *TestHandlerContext) CreateTestCarriage(chatID int64, msgType models.MsgType, username, text string) *models.Carriage {
 	return &models.Carriage{
 		MsgType:   msgType,
 		ChatID:    chatID,
@@ -512,7 +512,7 @@ func TestHandleReplyResponse_Success(t *testing.T) {
 
 	// Setup test data
 	chatID := int64(12345)
-	carriage := tc.CreateTestCarriage(chatID, "reply", "testuser", "What's the summary of our conversation?")
+	carriage := tc.CreateTestCarriage(chatID, models.MsgTypeReply, "testuser", "What's the summary of our conversation?")
 
 	// Test HandleReplyResponse with no accumulated messages (should fallback gracefully)
 	result, err := tc.Handler.HandleReplyResponse(tc.Ctx, chatID, carriage)
@@ -531,7 +531,7 @@ func TestHandleReplyResponse_EmptyAccumulation(t *testing.T) {
 
 	// Setup test data
 	chatID := int64(12345)
-	carriage := tc.CreateTestCarriage(chatID, "reply", "testuser", "Hello bot")
+	carriage := tc.CreateTestCarriage(chatID, models.MsgTypeReply, "testuser", "Hello bot")
 
 	// Test HandleReplyResponse with no accumulated messages (should fallback gracefully)
 	result, err := tc.Handler.HandleReplyResponse(tc.Ctx, chatID, carriage)
@@ -548,7 +548,7 @@ func TestHandleReplyResponse_AccumulationScenarios(t *testing.T) {
 	testCases := []struct {
 		name        string
 		chatID      int64
-		msgType     string
+		msgType     models.MsgType
 		username    string
 		text        string
 		expectError bool
@@ -556,7 +556,7 @@ func TestHandleReplyResponse_AccumulationScenarios(t *testing.T) {
 		{
 			name:        "Basic reply message",
 			chatID:      12345,
-			msgType:     "reply",
+			msgType:     models.MsgTypeReply,
 			username:    "testuser",
 			text:        "Hello bot",
 			expectError: true, // All tests will fail due to missing AI backend
@@ -564,7 +564,7 @@ func TestHandleReplyResponse_AccumulationScenarios(t *testing.T) {
 		{
 			name:        "Mention message",
 			chatID:      12346,
-			msgType:     "mention",
+			msgType:     models.MsgTypeMention,
 			username:    "anotheruser",
 			text:        "Hey @bot",
 			expectError: true,
@@ -572,7 +572,7 @@ func TestHandleReplyResponse_AccumulationScenarios(t *testing.T) {
 		{
 			name:        "Private message",
 			chatID:      12347,
-			msgType:     "private",
+			msgType:     models.MsgTypePrivate,
 			username:    "privateuser",
 			text:        "Private message",
 			expectError: true,
@@ -608,7 +608,7 @@ func TestHandleReplyResponse_BasicErrorHandling(t *testing.T) {
 
 	// Setup test data
 	chatID := int64(12345)
-	carriage := testCtx.CreateTestCarriage(chatID, "reply", "testuser", "Test message")
+	carriage := testCtx.CreateTestCarriage(chatID, models.MsgTypeReply, "testuser", "Test message")
 
 	// Test with repository error
 	testCtx.Repository.SetErrorOnGet(true)

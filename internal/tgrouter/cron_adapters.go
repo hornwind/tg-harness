@@ -179,7 +179,7 @@ func newCronResponseSenderAdapter(qi *QueueIntegration) *cronResponseSenderAdapt
 func (a *cronResponseSenderAdapter) SendResponse(chatID int64, message string) error {
 	carriage := &models.Carriage{
 		ChatID:  chatID,
-		MsgType: "mention",
+		MsgType: models.MsgTypeCron,
 		Msg: &models.Message{
 			Username: "internal_cron_agent",
 			Text:     message,
@@ -204,7 +204,7 @@ func newCronPromptSubmitterAdapter(qi *QueueIntegration) *cronPromptSubmitterAda
 func (a *cronPromptSubmitterAdapter) SubmitPrompt(chatID int64, prompt string) error {
 	carriage := &models.Carriage{
 		ChatID:  chatID,
-		MsgType: "mention",
+		MsgType: models.MsgTypeCron,
 		Msg: &models.Message{
 			Username: "internal_cron_reminder",
 			Role:     "user",

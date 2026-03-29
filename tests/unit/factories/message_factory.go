@@ -370,7 +370,7 @@ func (f *MessageFactory) CreateCarriage(text string, chatID int64, userID int64)
 	}
 
 	return &models.Carriage{
-		MsgType: "test",
+		MsgType: models.MsgTypeTest,
 		ChatID:  chatID,
 		Msg:     msg,
 	}

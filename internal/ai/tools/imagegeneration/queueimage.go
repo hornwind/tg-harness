@@ -40,20 +40,20 @@ func enqueueImage(chatID int64, imagePath string, prompt string) error {
 	message := &models.Message{
 		Username: "image_generator",
 		Role:     "assistant",
-		Text:     fmt.Sprintf("Prompt: %s", prompt),
+		Text:     fmt.Sprintf("Image generation successful. Prompt: %s", prompt),
 	}
 
 	// Create carriage for history (Inputs queue)
 	carriageToBot := &models.Carriage{
 		ChatID:  chatID,
-		MsgType: "reply",
+		MsgType: models.MsgTypeMention,
 		Msg:     message,
 	}
 
 	// Create carriage for user delivery (Outputs queue)
 	carriageToUser := &models.Carriage{
 		ChatID:  chatID,
-		MsgType: "image",
+		MsgType: models.MsgTypeOutputImages,
 		Images:  []string{imagePath},
 		Msg:     message,
 	}

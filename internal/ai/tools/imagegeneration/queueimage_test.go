@@ -230,17 +230,17 @@ func TestEnqueueImage_Success(t *testing.T) {
 	chatID := int64(12345)
 	imagePath := "/path/to/image.png"
 
-	// Create expected Carriage
+	// Create expected Carriage using models.MsgTypeOutputImages
 	expectedCarriage := &models.Carriage{
 		ChatID:  chatID,
-		MsgType: "image",
+		MsgType: models.MsgTypeOutputImages,
 		Images:  []string{imagePath},
 		Msg:     nil,
 	}
 
 	// Verify Carriage structure
 	assert.Equal(t, chatID, expectedCarriage.ChatID, "ChatID should match")
-	assert.Equal(t, "image", expectedCarriage.MsgType, "MsgType should be 'image'")
+	assert.Equal(t, models.MsgTypeOutputImages, expectedCarriage.MsgType, "MsgType should be 'output_images'")
 	assert.NotNil(t, expectedCarriage.Images, "Images should not be nil")
 	assert.Equal(t, 1, len(expectedCarriage.Images), "Images should have exactly one element")
 	assert.Equal(t, imagePath, expectedCarriage.Images[0], "Image path should match")
@@ -284,14 +284,14 @@ func TestEnqueueImage_CarriageStructure(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			carriage := &models.Carriage{
 				ChatID:  tc.chatID,
-				MsgType: "image",
+				MsgType: models.MsgTypeOutputImages,
 				Images:  []string{tc.imagePath},
 				Msg:     nil,
 			}
 
 			// Validate all fields
 			assert.Equal(t, tc.chatID, carriage.ChatID, "ChatID mismatch")
-			assert.Equal(t, "image", carriage.MsgType, "MsgType should be 'image'")
+			assert.Equal(t, models.MsgTypeOutputImages, carriage.MsgType, "MsgType should be 'image'")
 			assert.NotNil(t, carriage.Images, "Images slice should not be nil")
 			assert.Len(t, carriage.Images, 1, "Images should contain exactly one path")
 			assert.Equal(t, tc.imagePath, carriage.Images[0], "Image path mismatch")
@@ -315,7 +315,7 @@ func TestEnqueueImage_QueueCapacityError(t *testing.T) {
 
 	// Check that our mock would return an error
 	mockQueue := &MockQueue{capacity: 1, currentSize: 1, alwaysFull: true}
-	carriage := &models.Carriage{ChatID: chatID, MsgType: "image", Images: []string{imagePath}}
+	carriage := &models.Carriage{ChatID: chatID, MsgType: models.MsgTypeOutputImages, Images: []string{imagePath}}
 	err := mockQueue.Offer(carriage)
 	assert.Error(t, err, "Should return error when queue is full")
 	assert.Contains(t, err.Error(), "queue is at capacity", "Error should mention capacity")
@@ -634,7 +634,7 @@ func TestEnqueueImage_MultipleEnqueues(t *testing.T) {
 	for i, imagePath := range imagePaths {
 		carriage := &models.Carriage{
 			ChatID:  chatID,
-			MsgType: "image",
+			MsgType: models.MsgTypeOutputImages,
 			Images:  []string{imagePath},
 			Msg:     nil,
 		}
@@ -660,7 +660,7 @@ func Benchmark_EnqueueImage_CarriageCreation(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		carriage := &models.Carriage{
 			ChatID:  chatID,
-			MsgType: "image",
+			MsgType: models.MsgTypeOutputImages,
 			Images:  []string{imagePath},
 			Msg:     nil,
 		}
@@ -755,7 +755,7 @@ func TestEnqueueImage_CapacityErrorNoPanic(t *testing.T) {
 
 	carriage := &models.Carriage{
 		ChatID:  chatID,
-		MsgType: "image",
+		MsgType: models.MsgTypeOutputImages,
 		Images:  []string{imagePath},
 		Msg:     nil,
 	}

@@ -449,7 +449,7 @@ func (t *ImageGenerationTool) Call(ctx context.Context, input string) (string, e
 	}(chatID, prompt, aspectRatio, negativePrompt)
 
 	// Return acceptance message with prompt for LLM context
-	return fmt.Sprintf("Image generation request accepted. Your image is being generated and will be delivered shortly."), nil
+	return "Image generation request accepted. Your image is being generated and will be delivered shortly.", nil
 }
 
 // HasRequestScopedState returns false to indicate this tool is stateless and does not
