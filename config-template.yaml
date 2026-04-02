@@ -367,7 +367,7 @@ cron_tasks:
   # archive_dir: Directory path for archived task logs (required when enabled)
   # Must be a valid filesystem path with write permissions
   # Environment variable: TG_BOT_CRON_TASKS_ARCHIVE_DIR
-  archive_dir: "./archive"
+  archive_dir: "./archive/cron"
 
   # jobs: List of scheduled cron job configurations
   # Each job defines a schedule, target chat, and AI prompt

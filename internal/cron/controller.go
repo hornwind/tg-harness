@@ -162,7 +162,7 @@ func DefaultControllerConfig() ControllerConfig {
 		ControllerInterval: 30 * time.Second,
 		ArchiveInterval:    5 * time.Minute,
 		ArchiveAfter:       24 * time.Hour,
-		ArchiveDir:         "./archives/cron-runs",
+		ArchiveDir:         "./archive/cron",
 	}
 }
 

@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -1372,6 +1374,8 @@ func (mh *MessageHandler) contextCompaction(ctx context.Context, chatID int64, p
 	compactionContext := currentContext[:compactionCount]
 	contextTail := currentContext[compactionCount:]
 
+	mh.archiveContextMessages(chatID, compactionContext)
+
 	compactionPrompt := config.GetConfig().ContextCompactionPrompt
 	summarizedText, err := mh.summarizeMessages(ctx, chatID, compactionPrompt, compactionContext)
 	if err != nil {
@@ -1425,6 +1429,45 @@ func (mh *MessageHandler) contextCompaction(ctx context.Context, chatID int64, p
 	}
 
 	return nil
+}
+
+func (mh *MessageHandler) archiveContextMessages(chatID int64, messages []*models.Message) {
+	if len(messages) == 0 {
+		return
+	}
+
+	dir := fmt.Sprintf("./archive/context_%d", chatID)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		log.WithError(err).WithInt64("chatID", chatID).Warn("failed to create context archive directory")
+		return
+	}
+
+	fileName := fmt.Sprintf("%s_%d.jsonl", time.Now().Format("2006-01-02-150405"), chatID)
+	path := filepath.Join(dir, fileName)
+
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+	if err != nil {
+		log.WithError(err).WithString("path", path).Warn("failed to open context archive file")
+		return
+	}
+	defer f.Close()
+
+	encoder := json.NewEncoder(f)
+	for _, msg := range messages {
+		if err := encoder.Encode(msg); err != nil {
+			log.WithError(err).Warn("failed to encode message to context archive")
+		}
+	}
+
+	if err := f.Sync(); err != nil {
+		log.WithError(err).WithString("path", path).Warn("failed to sync context archive file")
+		return
+	}
+
+	log.WithString("path", path).
+		WithInt("messages", len(messages)).
+		WithInt64("chatID", chatID).
+		Info("context archived before compaction")
 }
 
 // CompactContextWithInstructions performs context compaction with custom summarization instructions.
