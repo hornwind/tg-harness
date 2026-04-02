@@ -87,7 +87,7 @@ func DefaultCronTasksConfig() CronTasksConfig {
 		ControllerInterval: "30s",
 		ArchiveInterval:    "5m",
 		ArchiveAfter:       "1h",
-		ArchiveDir:         "./archive",
+		ArchiveDir:         "./archive/cron",
 		Jobs:               []CronJobConfig{},
 	}
 }

@@ -134,7 +134,7 @@ func TestCronTasksConfig_Defaults(t *testing.T) {
 	assert.Equal(t, "30s", config.ControllerInterval, "Default ControllerInterval should be 30s")
 	assert.Equal(t, "5m", config.ArchiveInterval, "Default ArchiveInterval should be 5m")
 	assert.Equal(t, "1h", config.ArchiveAfter, "Default ArchiveAfter should be 1h")
-	assert.Equal(t, "./archive", config.ArchiveDir, "Default ArchiveDir should be ./archive")
+	assert.Equal(t, "./archive/cron", config.ArchiveDir, "Default ArchiveDir should be ./archive/cron")
 	assert.Empty(t, config.Jobs, "Default Jobs should be empty")
 }
 
