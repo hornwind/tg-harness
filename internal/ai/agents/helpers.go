@@ -1,6 +1,9 @@
 package agents
 
-import "strings"
+import (
+	"sort"
+	"strings"
+)
 
 // FormatAgentsMetadata formats agent metadata into a human-readable string
 // for system prompt injection.
@@ -13,6 +16,8 @@ func FormatAgentsMetadata(agentMeta []AgentMeta) string {
 	if len(agentMeta) == 0 {
 		return ""
 	}
+
+	sort.Slice(agentMeta, func(i, j int) bool { return agentMeta[i].Name < agentMeta[j].Name })
 
 	var sb strings.Builder
 	for _, meta := range agentMeta {
