@@ -235,8 +235,9 @@ const (
 	MsgTypeReply          MsgType = "reply"
 
 	// Input types (system)
-	MsgTypeCron        MsgType = "system_cron"
-	MsgTypeInputImages MsgType = "input_images"
+	MsgTypeCron             MsgType = "system_cron"
+	MsgTypeInputImages      MsgType = "input_images"
+	MsgTypeInternalThinking MsgType = "internal_thinking"
 
 	// Response types (from AI processing)
 	MsgTypeResponse         MsgType = "response"

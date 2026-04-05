@@ -132,6 +132,7 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 	notifier := notifier.GetNotifier()
 	notifier.Notify(chatID)
 
+	// Skill injection
 	injectAdditionalSkills := make([]string, 0)
 	if carriage.MsgType == models.MsgTypeSummary {
 		injectAdditionalSkills = append(injectAdditionalSkills, "summary-answering-rules")
