@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -105,6 +106,8 @@ func FormatSkillsMetadata(skillMeta []SkillMeta) string {
 	if len(skillMeta) == 0 {
 		return ""
 	}
+
+	sort.Slice(skillMeta, func(i, j int) bool { return skillMeta[i].Name < skillMeta[j].Name })
 
 	var sb strings.Builder
 	for _, meta := range skillMeta {
