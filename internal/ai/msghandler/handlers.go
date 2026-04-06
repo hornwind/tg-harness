@@ -157,7 +157,7 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 	if llm == nil {
 		return nil, fmt.Errorf("failed to get default backend")
 	}
-	msgs := chatMessagesToMessageContents(conversationContext)
+	msgs := ChatMessagesToMessageContents(conversationContext)
 	log.WithInt("conversationContext length", len(msgs)).Debug()
 	historyptr := &msgs
 
@@ -1149,8 +1149,8 @@ func (mh *MessageHandler) HandleReplyResponse(ctx context.Context, chatID int64,
 	return answerCarriage, nil
 }
 
-// chatMessagesToMessageContents converts []llms.ChatMessage to []llms.MessageContent
-func chatMessagesToMessageContents(messages []llms.ChatMessage) []llms.MessageContent {
+// ChatMessagesToMessageContents converts []llms.ChatMessage to []llms.MessageContent
+func ChatMessagesToMessageContents(messages []llms.ChatMessage) []llms.MessageContent {
 	if messages == nil {
 		log.Error("Cannot convert nil ChatMessage slice to MessageContent")
 		return nil
