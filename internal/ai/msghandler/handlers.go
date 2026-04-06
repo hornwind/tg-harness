@@ -597,7 +597,7 @@ func (mh *MessageHandler) buildContext(ctx context.Context, chatID int64, addSki
 
 	// Get available skills metadata
 	skillMeta := skills.GetLoader().GetMeta()
-	availableSkills := FormatSkillsMetadata(skillMeta)
+	availableSkills := skills.FormatSkillsMetadata(skillMeta)
 
 	// Log skill names only (without descriptions)
 	skillNames := make([]string, len(skillMeta))
@@ -1752,22 +1752,4 @@ func PrepareSystemPromptMsg(systemPrompt, context, memory, availableSkills, avai
 		Role: "system",
 		Text: tpl,
 	}, nil
-}
-
-// FormatSkillsMetadata formats available skills into a human-readable string for system prompt injection.
-// Returns empty string if no skills are available.
-func FormatSkillsMetadata(skillMeta []skills.SkillMeta) string {
-	if len(skillMeta) == 0 {
-		return ""
-	}
-
-	var sb strings.Builder
-	for _, meta := range skillMeta {
-		sb.WriteString("- ")
-		sb.WriteString(meta.Name)
-		sb.WriteString(": ")
-		sb.WriteString(meta.Description)
-		sb.WriteString("\n")
-	}
-	return sb.String()
 }
