@@ -112,6 +112,29 @@ func CloseToolExecutor() error {
 	return nil
 }
 
+func (mh *MessageHandler) HandleInternalThinking(ctx context.Context, chatID int64, carriage *models.Carriage) error {
+	msgToSave := carriage.Msg
+	msgToSave.Role = "system"
+	msgsToStore := make([]models.Message, 0, 1)
+
+	if strings.TrimSpace(msgToSave.Text) == "" {
+		log.WithString("LLM returned empty response, skipping message creation", msgToSave.Text).Warn()
+	} else {
+		msgsToStore = append(msgsToStore, *msgToSave)
+	}
+
+	bucketName := strconv.FormatInt(chatID, 10)
+	ctxBkt, err := mh.storage.GetCtxBucket(bucketName)
+	if err != nil {
+		return fmt.Errorf("failed to get context bucket %s: %w", bucketName, err)
+	}
+
+	if err := ctxBkt.StoreMessages("", msgsToStore); err != nil {
+		return fmt.Errorf("failed to store messages: %w", err)
+	}
+	return nil
+}
+
 func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID int64, carriage *models.Carriage) (*models.Carriage, error) {
 	// Extract request ID from context and setup cleanup when the entire request completes
 	requestID, hasRequestID := requeststate.GetRequestIDFromContext(ctx)
@@ -1375,8 +1398,6 @@ func (mh *MessageHandler) contextCompaction(ctx context.Context, chatID int64, p
 	compactionContext := currentContext[:compactionCount]
 	contextTail := currentContext[compactionCount:]
 
-	mh.archiveContextMessages(chatID, compactionContext)
-
 	compactionPrompt := config.GetConfig().ContextCompactionPrompt
 	summarizedText, err := mh.summarizeMessages(ctx, chatID, compactionPrompt, compactionContext)
 	if err != nil {
@@ -1392,6 +1413,8 @@ func (mh *MessageHandler) contextCompaction(ctx context.Context, chatID int64, p
 	// newContext = append(newContext, summarized)
 	newContext = append(newContext, contextTail...)
 	ctxBkt.StoreAndSwitchContext("", newContext)
+
+	mh.archiveContextMessages(chatID, compactionContext)
 
 	// Reset stored tokens to baseline (system prompt estimate)
 	// This ensures next request uses appropriate default parameters
@@ -1468,7 +1491,7 @@ func (mh *MessageHandler) archiveContextMessages(chatID int64, messages []*model
 	log.WithString("path", path).
 		WithInt("messages", len(messages)).
 		WithInt64("chatID", chatID).
-		Info("context archived before compaction")
+		Info("context archived after compaction")
 }
 
 // CompactContextWithInstructions performs context compaction with custom summarization instructions.

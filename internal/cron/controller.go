@@ -2,19 +2,25 @@ package cron
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/internal/ai/skills"
 	"github.com/hornwind/tg-harness/internal/models"
 	agent "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/tmc/langchaingo/llms"
+	"github.com/tmc/langchaingo/prompts"
 )
 
 const defaultSystemPrompt = "You are a helpful assistant executing a scheduled task."
@@ -23,6 +29,14 @@ const defaultSystemPrompt = "You are a helpful assistant executing a scheduled t
 // Using a separate variable to avoid redeclaration with scheduler.go's log.
 var controllerLog = logging.GetLogger().WithString("component", "controller")
 
+// Matches msghandler.compactedContextKey -- keep in sync
+const (
+	cronCompactedContextKey = "compacted_context"
+	cronPinnedMemoryKey     = "pinned_memory"
+)
+
+var cronRandSrc = rand.New(rand.NewSource(time.Now().UnixNano()))
+
 // AgentPoolError types for error handling.
 var (
 	ErrAgentPoolFull    = errors.New("agent pool is full")
@@ -30,6 +44,49 @@ var (
 	ErrInvalidAgentTask = errors.New("invalid agent task")
 	ErrArchiveFailed    = errors.New("archive operation failed")
 )
+
+// resolveSystemPrompt determines the system prompt to use for a cron run.
+// It follows a ForkContext-aware three-tier fallback chain:
+//  1. If run.Agent is set and agent exists -> use agent's Content
+//  2. If run.Agent is set but not found OR agent is empty:
+//     a. If ForkContext=true -> try character prompt file -> defaultSystemPrompt
+//     b. If ForkContext=false -> defaultSystemPrompt directly (spec Decision 1 item 3)
+//  3. If all above fail -> use defaultSystemPrompt constant
+//
+// The agentResolver and mainSystemPromptFilePath are passed as parameters to
+// avoid importing internal/ai/agents or pkg/config, which would create import cycles.
+func resolveSystemPrompt(run *models.Run, agentResolver AgentResolver, mainSystemPromptFilePath string) string {
+	// Tier 1: Try agent content
+	if run.Agent != "" {
+		content, err := agentResolver.GetAgentContent(run.Agent)
+		if err == nil && content != "" {
+			controllerLog.WithString("agent", run.Agent).Info("using agent content as system prompt")
+			return content
+		}
+		controllerLog.WithString("agent", run.Agent).WithError(err).
+			Warn("agent not found or empty, falling back to character prompt")
+	}
+
+	// ForkContext-aware branching (spec Decision 1 item 3):
+	if !run.ForkContext && run.Agent == "" {
+		controllerLog.Debug("no agent, no fork context, using default system prompt")
+		return defaultSystemPrompt
+	}
+
+	// Tier 2: Try character prompt file
+	if mainSystemPromptFilePath != "" {
+		content, err := os.ReadFile(mainSystemPromptFilePath)
+		if err == nil && len(content) > 0 {
+			controllerLog.WithString("path", mainSystemPromptFilePath).Info("using character prompt file")
+			return string(content)
+		}
+		controllerLog.WithString("path", mainSystemPromptFilePath).WithError(err).
+			Warn("failed to read character prompt file, falling back to default")
+	}
+
+	// Tier 3: Default constant
+	return defaultSystemPrompt
+}
 
 // filterPendingRuns filters runs to return only pending ones scheduled at or before the threshold.
 // This replaces storage-level filtering with in-memory filtering.
@@ -134,7 +191,7 @@ type AgentResult struct {
 // This interface abstracts queuepool to avoid import cycles.
 type ResponseSender interface {
 	// SendResponse delivers a message to the specified chat.
-	SendResponse(chatID int64, message string) error
+	SendResponse(chatID int64, message string, msgType models.MsgType) error
 }
 
 // PromptSubmitter submits prompts for LLM processing.
@@ -142,6 +199,15 @@ type ResponseSender interface {
 type PromptSubmitter interface {
 	// SubmitPrompt sends a user prompt to the LLM queue.
 	SubmitPrompt(chatID int64, prompt string) error
+}
+
+// AgentResolver retrieves agent content by name.
+// This interface abstracts agents.AgentLoader to avoid import cycles.
+type AgentResolver interface {
+	// GetAgentContent returns the markdown body content for the named agent.
+	GetAgentContent(name string) (string, error)
+	// FormatAgentsMetadata returns formatted agent metadata for system prompt injection.
+	FormatAgentsMetadata() string
 }
 
 // ControllerConfig holds configuration for the controller.
@@ -154,6 +220,8 @@ type ControllerConfig struct {
 	ArchiveAfter time.Duration
 	// ArchiveDir is the directory for JSONL archive files.
 	ArchiveDir string
+	// MainSystemPromptFilePath is the path to the character's main system prompt file.
+	MainSystemPromptFilePath string
 }
 
 // DefaultControllerConfig returns sensible defaults.
@@ -184,6 +252,9 @@ type Controller struct {
 	// For Direct Message Flow
 	promptSubmitter PromptSubmitter
 
+	// Agent resolver for system prompt and metadata (avoids importing agents package)
+	agentResolver AgentResolver
+
 	// Lifecycle management
 	ctx     context.Context
 	cancel  context.CancelFunc
@@ -201,6 +272,7 @@ func NewController(
 	responseSender ResponseSender,
 	promptSubmitter PromptSubmitter,
 	agentExecutor AgentExecutor,
+	agentResolver AgentResolver,
 ) (*Controller, error) {
 	// Validate required dependencies
 	if repo == nil {
@@ -239,6 +311,7 @@ func NewController(
 		responseSender:  responseSender,
 		promptSubmitter: promptSubmitter,
 		agentExecutor:   agentExecutor,
+		agentResolver:   agentResolver,
 	}, nil
 }
 
@@ -503,8 +576,16 @@ func (c *Controller) processSubagentFlow(run *models.Run, runBucket models.RunBu
 		return
 	}
 
-	// Build message history
-	history := agent.BuildHistory(defaultSystemPrompt, run.Prompt, nil)
+	// Resolve system prompt using three-tier fallback
+	systemPrompt := resolveSystemPrompt(run, c.agentResolver, c.config.MainSystemPromptFilePath)
+
+	// Build history based on ForkContext setting
+	var history []llms.MessageContent
+	if run.ForkContext {
+		history = c.buildForkedContext(run.ChatID, systemPrompt, run.Prompt)
+	} else {
+		history = agent.BuildHistory(systemPrompt, run.Prompt, nil)
+	}
 
 	// Create lightweight-agent with tool access
 	ag := agent.New(llm, c.toolExecutor)
@@ -561,7 +642,12 @@ func (c *Controller) processSubagentFlow(run *models.Run, runBucket models.RunBu
 
 	controllerLog.
 		WithString("run_id", run.ID).
+		WithString("job_name", run.JobName).
 		WithInt64("chat_id", run.ChatID).
+		WithInt("prompt_length", len(run.Prompt)).
+		WithBool("fork_context", run.ForkContext).
+		WithString("agent", run.Agent).
+		WithBool("silent", run.Silent).
 		Info("subagent flow submitted")
 }
 
@@ -585,7 +671,7 @@ func (c *Controller) handleSubagentComplete(
 		run.MarkCompleted(responseText)
 
 		// Send response to chat
-		c.sendResponseToChat(run.ChatID, responseText)
+		c.sendResponseToChat(run.ChatID, responseText, run.Silent)
 	}
 
 	// Persist updated run
@@ -601,6 +687,103 @@ func (c *Controller) handleSubagentComplete(
 		Info("subagent complete handled")
 }
 
+// buildForkedContext constructs a full message history for forked runs by reading
+// compacted context, pinned memory, message history, skills, and agents metadata
+// from the chat's context bucket, then assembling them into []llms.MessageContent.
+//
+// Functions from msghandler, bboltstor, and agents are reimplemented inline
+// because importing those packages creates an import cycle:
+//
+//	cron -> agents/msghandler/bboltstor -> config -> cron
+func (c *Controller) buildForkedContext(chatID int64, systemPrompt string, prompt string) []llms.MessageContent {
+	msgSlice := make([]*models.Message, 0, 100)
+
+	bucketName := strconv.FormatInt(chatID, 10)
+	ctxBkt, err := c.repo.GetCtxBucket(bucketName)
+	if err != nil || ctxBkt == nil {
+		controllerLog.WithInt64("chat_id", chatID).WithError(err).
+			Warn("failed to get context bucket, using minimal history")
+		return c.buildMinimalContext(systemPrompt, prompt)
+	}
+
+	// Read compacted context
+	var compactedBytes []byte
+	if cb, err := ctxBkt.Get(cronCompactedContextKey); err != nil {
+		controllerLog.WithInt64("chat_id", chatID).WithError(err).
+			Warn("failed to read compacted context")
+	} else {
+		compactedBytes = cb
+	}
+
+	// Read pinned memory
+	var pinnedBytes []byte
+	if pb, err := ctxBkt.Get(cronPinnedMemoryKey); err != nil {
+		controllerLog.WithInt64("chat_id", chatID).WithError(err).
+			Warn("failed to read pinned memory")
+	} else {
+		pinnedBytes = pb
+	}
+
+	// Get skills metadata
+	skillMeta := skills.GetLoader().GetMeta()
+	availableSkills := skills.FormatSkillsMetadata(skillMeta)
+
+	// Get agents metadata via AgentResolver (avoids importing agents package)
+	var availableAgents string
+	if c.agentResolver != nil {
+		availableAgents = c.agentResolver.FormatAgentsMetadata()
+	}
+
+	// Render system message using inline template (matches msghandler.PrepareSystemPromptMsg)
+	sysMsg, err := cronPrepareSystemPromptMsg(
+		systemPrompt,
+		string(compactedBytes),
+		string(pinnedBytes),
+		availableSkills,
+		availableAgents,
+	)
+	if err != nil {
+		controllerLog.WithError(err).Warn("PrepareSystemPromptMsg failed, using bare system prompt")
+		sysMsg = &models.Message{
+			Role: "system",
+			Text: systemPrompt,
+		}
+	}
+	msgSlice = append(msgSlice, sysMsg)
+
+	// Read and append message history
+	if history, err := ctxBkt.GetCurrentContext(""); err != nil {
+		controllerLog.WithInt64("chat_id", chatID).WithError(err).
+			Warn("failed to read message history")
+	} else if len(history) > 0 {
+		msgSlice = append(msgSlice, history...)
+	}
+
+	// Convert through inline type pipeline (matches bboltstor + msghandler conversion)
+	chatMsgs := cronModelToLangchainBatch(msgSlice)
+	contents := cronChatMessagesToMessageContents(chatMsgs)
+
+	// Append human message
+	contents = append(contents, llms.TextParts(llms.ChatMessageTypeHuman, prompt))
+
+	return contents
+}
+
+// buildMinimalContext constructs a minimal context with just system prompt and human message.
+// Used as fallback when full context cannot be loaded.
+func (c *Controller) buildMinimalContext(systemPrompt string, prompt string) []llms.MessageContent {
+	return []llms.MessageContent{
+		{
+			Role:  llms.ChatMessageTypeSystem,
+			Parts: []llms.ContentPart{llms.TextContent{Text: systemPrompt}},
+		},
+		{
+			Role:  llms.ChatMessageTypeHuman,
+			Parts: []llms.ContentPart{llms.TextContent{Text: prompt}},
+		},
+	}
+}
+
 // extractResponseText extracts the text content from an LLM response.
 func extractResponseText(resp *llms.ContentResponse) string {
 	if resp == nil || len(resp.Choices) == 0 {
@@ -613,13 +796,18 @@ func extractResponseText(resp *llms.ContentResponse) string {
 
 // sendResponseToChat delivers the execution result to the user.
 // It sends the message via the ResponseSender interface.
-func (c *Controller) sendResponseToChat(chatID int64, message string) {
+func (c *Controller) sendResponseToChat(chatID int64, message string, silent bool) {
 	if c.responseSender == nil {
 		controllerLog.Error("response sender not initialized")
 		return
 	}
 
-	if err := c.responseSender.SendResponse(chatID, message); err != nil {
+	msgType := models.MsgTypeCron
+	if silent {
+		msgType = models.MsgTypeInternalThinking
+	}
+
+	if err := c.responseSender.SendResponse(chatID, message, msgType); err != nil {
 		controllerLog.WithInt64("chat_id", chatID).WithError(err).
 			Warn("failed to send response to chat")
 	}
@@ -770,4 +958,195 @@ func (c *Controller) archiveRunsForBucket(bucketName string, runs []*models.Run,
 		Info("bucket archive complete")
 
 	return archived, errors
+}
+
+// ---------------------------------------------------------------------------
+// Inline reimplementation of functions from msghandler and bboltstor.
+// These are reimplemented here because importing those packages creates
+// an import cycle: cron -> agents/msghandler/bboltstor -> config -> cron.
+// Keep in sync with originals when those change.
+// ---------------------------------------------------------------------------
+
+// cronPrepareSystemPromptMsg creates a system prompt message.
+// Reimplements msghandler.PrepareSystemPromptMsg to avoid import cycle.
+func cronPrepareSystemPromptMsg(systemPrompt, context, memory, availableSkills, availableAgents string) (*models.Message, error) {
+	if systemPrompt == "" {
+		return nil, fmt.Errorf("system prompt is empty")
+	}
+
+	tpl := `
+{{ .SystemPrompt }}
+
+{{- if .Context }}
+<context_summary>
+{{ .Context }}
+</context_summary>
+{{ end }}
+
+{{- if .PinnedMemory }}
+<pinned_memory>
+{{ .PinnedMemory }}
+</pinned_memory>
+{{ end }}
+
+{{- if .AvailableSkills }}
+<available_skills>
+{{ .AvailableSkills }}
+</available_skills>
+{{ end }}
+
+{{- if .AvailableAgents }}
+<available_agents>
+{{ .AvailableAgents }}
+</available_agents>
+{{ end }}
+`
+	values := map[string]any{
+		"SystemPrompt":    systemPrompt,
+		"Context":         context,
+		"PinnedMemory":    memory,
+		"AvailableSkills": availableSkills,
+		"AvailableAgents": availableAgents,
+	}
+	promptMsg, err := prompts.RenderTemplate(tpl, prompts.TemplateFormatGoTemplate, values)
+	if err != nil {
+		return nil, err
+	}
+	tpl = promptMsg
+
+	return &models.Message{
+		ID:   0,
+		Role: "system",
+		Text: tpl,
+	}, nil
+}
+
+// cronMessageToText converts a Message to its text representation.
+// This is a simplified version of utils.MessageToStringWithMeta that does not
+// reference config.CharacterName (which would create an import cycle).
+func cronMessageToText(msg models.Message) string {
+	var builder strings.Builder
+	if msg.RelatedMsg != "" {
+		builder.WriteString(fmt.Sprintf("<related_message>\n%s\n</related_message>\n", msg.RelatedMsg))
+		builder.WriteString("\n---\n")
+	}
+	if msg.Instructions != "" {
+		builder.WriteString(fmt.Sprintf("<instructions>%s</instructions>\n", msg.Instructions))
+	}
+	if msg.Timestamp != "" {
+		builder.WriteString(fmt.Sprintf("<timestamp>%s</timestamp>\n", msg.Timestamp))
+	}
+	if msg.Username != "" {
+		builder.WriteString(fmt.Sprintf("<username>%s</username>\n", msg.Username))
+	}
+	if msg.Text != "" {
+		builder.WriteString(msg.Text)
+	}
+	return builder.String()
+}
+
+// cronModelToLangchain converts an internal Message to LangChainGo format.
+// Reimplements bboltstor.ModelToLangchain to avoid import cycle.
+func cronModelToLangchain(msg *models.Message) llms.ChatMessage {
+	if msg.Text == "" {
+		controllerLog.WithString("role", msg.Role).
+			Warn("converting message with empty content")
+	}
+
+	switch msg.Role {
+	case "user":
+		return llms.GenericChatMessage{
+			Content: cronMessageToText(*msg),
+			Role:    msg.Role,
+			Name:    msg.Username,
+		}
+	case "assistant":
+		return llms.AIChatMessage{
+			Content: cronMessageToText(*msg),
+		}
+	case "system":
+		return llms.SystemChatMessage{
+			Content: cronMessageToText(*msg),
+		}
+	case "tool":
+		return llms.ToolChatMessage{
+			Content: cronMessageToText(*msg),
+		}
+	case "function":
+		return llms.FunctionChatMessage{
+			Content: cronMessageToText(*msg),
+		}
+	default:
+		return llms.GenericChatMessage{
+			Content: cronMessageToText(*msg),
+			Role:    msg.Role,
+			Name:    msg.Username,
+		}
+	}
+}
+
+// cronModelToLangchainBatch converts multiple internal messages to LangChainGo format.
+// Reimplements bboltstor.ModelToLangchainBatch to avoid import cycle.
+func cronModelToLangchainBatch(messages []*models.Message) []llms.ChatMessage {
+	if messages == nil {
+		return nil
+	}
+
+	langchainMessages := make([]llms.ChatMessage, 0, len(messages))
+	for _, msg := range messages {
+		langchainMsg := cronModelToLangchain(msg)
+		if langchainMsg != nil {
+			langchainMessages = append(langchainMessages, langchainMsg)
+		}
+	}
+	return langchainMessages
+}
+
+// cronChatMessagesToMessageContents converts []llms.ChatMessage to []llms.MessageContent.
+// Reimplements msghandler.ChatMessagesToMessageContents to avoid import cycle.
+func cronChatMessagesToMessageContents(messages []llms.ChatMessage) []llms.MessageContent {
+	if messages == nil {
+		return nil
+	}
+
+	messageContents := make([]llms.MessageContent, 0, len(messages))
+	for _, msg := range messages {
+		if msg == nil {
+			continue
+		}
+
+		msgType := msg.GetType()
+		content := msg.GetContent()
+
+		if msgType == llms.ChatMessageTypeFunction || msgType == llms.ChatMessageTypeTool {
+			messageContent := llms.MessageContent{
+				Role: msgType,
+				Parts: []llms.ContentPart{
+					llms.ToolCallResponse{
+						ToolCallID: cronRandHex(8),
+						Content:    content,
+					},
+				},
+			}
+			messageContents = append(messageContents, messageContent)
+			continue
+		}
+
+		messageContent := llms.MessageContent{
+			Role:  msgType,
+			Parts: []llms.ContentPart{llms.TextPart(content)},
+		}
+		messageContents = append(messageContents, messageContent)
+	}
+	return messageContents
+}
+
+// cronRandHex returns a random hexadecimal string of length n.
+// Reimplements msghandler.RandStringBytesMaskImprSrc to avoid import cycle.
+func cronRandHex(n int) string {
+	b := make([]byte, (n+1)/2)
+	if _, err := cronRandSrc.Read(b); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(b)[:n]
 }
