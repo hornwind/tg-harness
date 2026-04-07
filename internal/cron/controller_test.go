@@ -2,9 +2,12 @@ package cron
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -23,6 +26,8 @@ import (
 type mockControllerRepo struct {
 	mu      sync.RWMutex
 	buckets map[string]*mockControllerRunBucket
+	ctxBkt  models.ContextBucket
+	ctxErr  error
 }
 
 func newMockControllerRepo() *mockControllerRepo {
@@ -54,9 +59,23 @@ func (m *mockControllerRepo) GetRunBucket(bucketName string) (models.RunBucket, 
 func (m *mockControllerRepo) CreateBucket(string) error                        { return nil }
 func (m *mockControllerRepo) DeleteBucket(string) error                        { return nil }
 func (m *mockControllerRepo) InitContextBucket(string) error                   { return nil }
-func (m *mockControllerRepo) GetCtxBucket(string) (models.ContextBucket, error) { return nil, nil }
 func (m *mockControllerRepo) GetTgBuckets() ([]string, error)                  { return nil, nil }
 func (m *mockControllerRepo) Close()                                           {}
+
+func (m *mockControllerRepo) GetCtxBucket(string) (models.ContextBucket, error) {
+	if m.ctxErr != nil {
+		return nil, m.ctxErr
+	}
+	return m.ctxBkt, nil
+}
+
+func (m *mockControllerRepo) setCtxBucket(bkt models.ContextBucket) {
+	m.ctxBkt = bkt
+}
+
+func (m *mockControllerRepo) setCtxBucketError(err error) {
+	m.ctxErr = err
+}
 
 // mockControllerRunBucket implements models.RunBucket for controller testing
 type mockControllerRunBucket struct {
@@ -198,24 +217,27 @@ func (m *mockToolExecutor) ProcessToolCall(ctx context.Context, tc llms.ToolCall
 
 // mockResponseSender implements ResponseSender
 type mockResponseSender struct {
-	mu       sync.Mutex
-	messages map[int64][]string
-	err      error
+	mu        sync.Mutex
+	messages  map[int64][]string
+	sentTypes map[int64][]models.MsgType
+	err       error
 }
 
 func newMockResponseSender() *mockResponseSender {
 	return &mockResponseSender{
-		messages: make(map[int64][]string),
+		messages:  make(map[int64][]string),
+		sentTypes: make(map[int64][]models.MsgType),
 	}
 }
 
-func (m *mockResponseSender) SendResponse(chatID int64, message string) error {
+func (m *mockResponseSender) SendResponse(chatID int64, message string, msgType models.MsgType) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.err != nil {
 		return m.err
 	}
 	m.messages[chatID] = append(m.messages[chatID], message)
+	m.sentTypes[chatID] = append(m.sentTypes[chatID], msgType)
 	return nil
 }
 
@@ -223,6 +245,12 @@ func (m *mockResponseSender) getMessages(chatID int64) []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return append([]string(nil), m.messages[chatID]...)
+}
+
+func (m *mockResponseSender) getSentTypes(chatID int64) []models.MsgType {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]models.MsgType(nil), m.sentTypes[chatID]...)
 }
 
 // mockPromptSubmitter implements PromptSubmitter
@@ -281,6 +309,62 @@ func (m *mockAgentExecutor) getSubmittedTasks() []*AgentTask {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return append([]*AgentTask(nil), m.submitted...)
+}
+
+// mockAgentResolver implements AgentResolver for tests.
+type mockAgentResolver struct{}
+
+func newMockAgentResolver() *mockAgentResolver {
+	return &mockAgentResolver{}
+}
+
+func (m *mockAgentResolver) GetAgentContent(name string) (string, error) {
+	return "", fmt.Errorf("agent not found: %s", name)
+}
+
+func (m *mockAgentResolver) FormatAgentsMetadata() string {
+	return ""
+}
+
+// mockContextBucket implements models.ContextBucket for context building tests.
+type mockContextBucket struct {
+	data     map[string][]byte
+	messages []*models.Message
+	getErr   error
+	ctxErr   error
+}
+
+func newMockContextBucket() *mockContextBucket {
+	return &mockContextBucket{
+		data: make(map[string][]byte),
+	}
+}
+
+func (m *mockContextBucket) CreateNestedBucket(string) error                    { return nil }
+func (m *mockContextBucket) StoreMessages(string, []models.Message) error       { return nil }
+func (m *mockContextBucket) GetCurrentContext(string) ([]*models.Message, error) {
+	if m.ctxErr != nil {
+		return nil, m.ctxErr
+	}
+	return m.messages, nil
+}
+func (m *mockContextBucket) StoreAndSwitchContext(string, []*models.Message) error { return nil }
+func (m *mockContextBucket) GetLastMessage(string) (*models.Message, error)       { return nil, nil }
+func (m *mockContextBucket) ShrinkTo(string, int) error                           { return nil }
+func (m *mockContextBucket) Set(string, []byte) error                             { return nil }
+func (m *mockContextBucket) Get(key string) ([]byte, error) {
+	if m.getErr != nil {
+		return nil, m.getErr
+	}
+	val, ok := m.data[key]
+	if !ok {
+		return nil, nil
+	}
+	return val, nil
+}
+
+func (m *mockContextBucket) setData(key string, value []byte) {
+	m.data[key] = value
 }
 
 // ============================================================================
@@ -393,6 +477,7 @@ func TestNewController_RequiredDependencies(t *testing.T) {
 				tt.respSender,
 				tt.promptSub,
 				tt.agentExec,
+					newMockAgentResolver(),
 			)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tt.wantErr)
@@ -423,6 +508,7 @@ func TestNewController_CreatesArchiveDir(t *testing.T) {
 		newMockResponseSender(),
 		newMockPromptSubmitter(),
 		newMockAgentExecutor(),
+			newMockAgentResolver(),
 	)
 
 	// Assert
@@ -447,6 +533,7 @@ func TestController_StartStop(t *testing.T) {
 		newMockResponseSender(),
 		newMockPromptSubmitter(),
 		newMockAgentExecutor(),
+			newMockAgentResolver(),
 	)
 	require.NoError(t, err)
 
@@ -477,6 +564,7 @@ func TestController_StartTwice(t *testing.T) {
 		newMockResponseSender(),
 		newMockPromptSubmitter(),
 		newMockAgentExecutor(),
+			newMockAgentResolver(),
 	)
 	require.NoError(t, err)
 
@@ -505,6 +593,7 @@ func TestController_StopIdempotent(t *testing.T) {
 		newMockResponseSender(),
 		newMockPromptSubmitter(),
 		newMockAgentExecutor(),
+			newMockAgentResolver(),
 	)
 	require.NoError(t, err)
 
@@ -554,6 +643,7 @@ func TestController_ReconcileProcessesPendingRuns(t *testing.T) {
 		newMockResponseSender(),
 		promptSubmitter,
 		newMockAgentExecutor(),
+			newMockAgentResolver(),
 	)
 	require.NoError(t, err)
 
@@ -620,6 +710,7 @@ func TestController_SubagentFlow(t *testing.T) {
 		newMockResponseSender(),
 		newMockPromptSubmitter(),
 		agentExecutor,
+			newMockAgentResolver(),
 	)
 	require.NoError(t, err)
 
@@ -677,6 +768,7 @@ func TestController_DirectMessageFlow_PromptSubmitError(t *testing.T) {
 		newMockResponseSender(),
 		promptSubmitter,
 		newMockAgentExecutor(),
+			newMockAgentResolver(),
 	)
 	require.NoError(t, err)
 
@@ -752,6 +844,7 @@ func TestController_ArchiveOldRuns(t *testing.T) {
 		newMockResponseSender(),
 		newMockPromptSubmitter(),
 		newMockAgentExecutor(),
+			newMockAgentResolver(),
 	)
 	require.NoError(t, err)
 
@@ -814,6 +907,7 @@ func TestController_TriggerChannel(t *testing.T) {
 		newMockResponseSender(),
 		promptSubmitter,
 		newMockAgentExecutor(),
+			newMockAgentResolver(),
 	)
 	require.NoError(t, err)
 
@@ -930,6 +1024,7 @@ func TestController_RecoveryPass(t *testing.T) {
 		newMockResponseSender(),
 		newMockPromptSubmitter(),
 		newMockAgentExecutor(),
+			newMockAgentResolver(),
 	)
 	require.NoError(t, err)
 
@@ -1034,4 +1129,346 @@ func TestController_SubmittedRunsAreArchivable(t *testing.T) {
 	assert.True(t, foundOld, "old submitted run should be archivable")
 	assert.False(t, foundRecent, "recent submitted run should not be archivable yet")
 	assert.False(t, foundPending, "pending run should not be archivable")
+}
+
+// configurableAgentResolver is a test mock that allows per-agent content and error configuration.
+type configurableAgentResolver struct {
+	content map[string]string
+	err     map[string]error
+	meta    string
+}
+
+func newConfigurableAgentResolver() *configurableAgentResolver {
+	return &configurableAgentResolver{
+		content: make(map[string]string),
+		err:     make(map[string]error),
+	}
+}
+
+func (r *configurableAgentResolver) GetAgentContent(name string) (string, error) {
+	if err, ok := r.err[name]; ok {
+		return "", err
+	}
+	if c, ok := r.content[name]; ok {
+		return c, nil
+	}
+	return "", fmt.Errorf("agent %q not found", name)
+}
+
+func (r *configurableAgentResolver) FormatAgentsMetadata() string { return r.meta }
+
+// TestResolveSystemPrompt tests the three-tier fallback chain for system prompt resolution.
+func TestResolveSystemPrompt(t *testing.T) {
+	tests := []struct {
+		name          string
+		agent         string
+		forkContext   bool
+		resolver      AgentResolver
+		promptFile    string // path to temp file with content, empty means no file
+		wantContains  string // substring that must appear in result
+		wantExact     string // if set, exact match expected
+	}{
+		{
+			name:        "agent exists",
+			agent:       "my-agent",
+			forkContext: false,
+			resolver: func() AgentResolver {
+				r := newConfigurableAgentResolver()
+				r.content["my-agent"] = "agent content here"
+				return r
+			}(),
+			wantExact: "agent content here",
+		},
+		{
+			name:        "agent not found, fallback to character prompt",
+			agent:       "missing-agent",
+			forkContext: true,
+			resolver:    newConfigurableAgentResolver(),
+			promptFile:  "character prompt from file",
+			wantExact:   "character prompt from file",
+		},
+		{
+			name:        "no agent no fork context uses default directly",
+			agent:       "",
+			forkContext: false,
+			resolver:    newConfigurableAgentResolver(),
+			wantExact:   defaultSystemPrompt,
+		},
+		{
+			name:        "all fallbacks fail",
+			agent:       "missing-agent",
+			forkContext: true,
+			resolver:    newConfigurableAgentResolver(),
+			promptFile:  "",
+			wantExact:   defaultSystemPrompt,
+		},
+		{
+			name:        "no agent fork context true uses character prompt",
+			agent:       "",
+			forkContext: true,
+			resolver:    newConfigurableAgentResolver(),
+			promptFile:  "forked character prompt",
+			wantExact:   "forked character prompt",
+		},
+		{
+			name:        "agent missing with no fork context attempts character prompt",
+			agent:       "missing-agent",
+			forkContext: false,
+			resolver:    newConfigurableAgentResolver(),
+			promptFile:  "fallback without fork",
+			wantExact:   "fallback without fork",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Set up temp file if needed
+			var filePath string
+			if tt.promptFile != "" {
+				f, err := os.CreateTemp(t.TempDir(), "prompt-*.txt")
+				require.NoError(t, err)
+				_, err = f.WriteString(tt.promptFile)
+				require.NoError(t, err)
+				require.NoError(t, f.Close())
+				filePath = f.Name()
+			}
+
+			run := &models.Run{
+				Agent:       tt.agent,
+				ForkContext: tt.forkContext,
+			}
+
+			result := resolveSystemPrompt(run, tt.resolver, filePath)
+
+			if tt.wantExact != "" {
+				assert.Equal(t, tt.wantExact, result)
+			}
+			if tt.wantContains != "" {
+				assert.Contains(t, result, tt.wantContains)
+			}
+		})
+	}
+}
+
+// newTestController creates a Controller with all mock dependencies for testing.
+func newTestController(t *testing.T, repo *mockControllerRepo, sender *mockResponseSender) *Controller {
+	t.Helper()
+	cfg := DefaultControllerConfig()
+	cfg.ArchiveDir = filepath.Join(t.TempDir(), "archive")
+	ctrl, err := NewController(
+		cfg,
+		repo,
+		make(chan struct{}, 1),
+		&mockBackendRegistry{},
+		&mockToolExecutor{},
+		sender,
+		newMockPromptSubmitter(),
+		newMockAgentExecutor(),
+		newMockAgentResolver(),
+	)
+	require.NoError(t, err)
+	return ctrl
+}
+
+// TestBuildForkedContext tests the buildForkedContext method.
+func TestBuildForkedContext(t *testing.T) {
+	t.Run("with message history", func(t *testing.T) {
+		repo := newMockControllerRepo()
+		sender := newMockResponseSender()
+		ctxBkt := newMockContextBucket()
+		ctxBkt.setData(cronCompactedContextKey, []byte("compacted context data"))
+		ctxBkt.setData(cronPinnedMemoryKey, []byte("pinned memory data"))
+		ctxBkt.messages = []*models.Message{
+			{Role: "user", Text: "hello"},
+			{Role: "assistant", Text: "hi there"},
+		}
+		repo.setCtxBucket(ctxBkt)
+
+		ctrl := newTestController(t, repo, sender)
+		history := ctrl.buildForkedContext(123, "system prompt", "user prompt")
+
+		// Expect: system + 2 history + 1 human = 4 messages minimum
+		assert.GreaterOrEqual(t, len(history), 4)
+
+		// First message should be system type
+		assert.Equal(t, llms.ChatMessageTypeSystem, history[0].Role)
+
+		// System message should contain both the system prompt and compacted context
+		sysText := history[0].Parts[0].(llms.TextContent).Text
+		assert.Contains(t, sysText, "system prompt")
+		assert.Contains(t, sysText, "compacted context data")
+		assert.Contains(t, sysText, "pinned memory data")
+
+		// Last message should be the human prompt
+		assert.Equal(t, llms.ChatMessageTypeHuman, history[len(history)-1].Role)
+		lastText := history[len(history)-1].Parts[0].(llms.TextContent).Text
+		assert.Equal(t, "user prompt", lastText)
+	})
+
+	t.Run("empty context", func(t *testing.T) {
+		repo := newMockControllerRepo()
+		sender := newMockResponseSender()
+		ctxBkt := newMockContextBucket()
+		// No data set -- compacted context and pinned memory are empty
+		repo.setCtxBucket(ctxBkt)
+
+		ctrl := newTestController(t, repo, sender)
+		history := ctrl.buildForkedContext(456, "system prompt", "user prompt")
+
+		// Expect: system + human = 2 (no history messages)
+		assert.Len(t, history, 2)
+		assert.Equal(t, llms.ChatMessageTypeSystem, history[0].Role)
+		assert.Equal(t, llms.ChatMessageTypeHuman, history[1].Role)
+	})
+
+	t.Run("context bucket unavailable", func(t *testing.T) {
+		repo := newMockControllerRepo()
+		sender := newMockResponseSender()
+		repo.setCtxBucketError(errors.New("bucket not found"))
+
+		ctrl := newTestController(t, repo, sender)
+		history := ctrl.buildForkedContext(789, "system prompt", "user prompt")
+
+		// Falls back to minimal context: system + human = 2
+		assert.Len(t, history, 2)
+		assert.Equal(t, llms.ChatMessageTypeSystem, history[0].Role)
+		assert.Equal(t, llms.ChatMessageTypeHuman, history[1].Role)
+	})
+
+	t.Run("context bucket nil without error", func(t *testing.T) {
+		repo := newMockControllerRepo()
+		sender := newMockResponseSender()
+		// Default mock returns nil ContextBucket with nil error
+
+		ctrl := newTestController(t, repo, sender)
+		history := ctrl.buildForkedContext(999, "system prompt", "user prompt")
+
+		// Falls back to minimal context: system + human = 2
+		assert.Len(t, history, 2)
+		assert.Equal(t, llms.ChatMessageTypeSystem, history[0].Role)
+		assert.Equal(t, llms.ChatMessageTypeHuman, history[1].Role)
+	})
+
+	t.Run("fork context with agent content as system prompt", func(t *testing.T) {
+		repo := newMockControllerRepo()
+		sender := newMockResponseSender()
+		ctxBkt := newMockContextBucket()
+		ctxBkt.setData(cronCompactedContextKey, []byte("compacted context"))
+		repo.setCtxBucket(ctxBkt)
+
+		ctrl := newTestController(t, repo, sender)
+		agentContent := "You are a specialized research assistant."
+		history := ctrl.buildForkedContext(321, agentContent, "analyze this")
+
+		// System message should contain both agent content and compacted context
+		assert.GreaterOrEqual(t, len(history), 2)
+		assert.Equal(t, llms.ChatMessageTypeSystem, history[0].Role)
+		sysText := history[0].Parts[0].(llms.TextContent).Text
+		assert.Contains(t, sysText, agentContent)
+		assert.Contains(t, sysText, "compacted context")
+	})
+}
+
+// TestSilentModeMsgType tests that sendResponseToChat uses correct MsgType based on silent flag.
+func TestSilentModeMsgType(t *testing.T) {
+	t.Run("silent true", func(t *testing.T) {
+		sender := newMockResponseSender()
+		repo := newMockControllerRepo()
+		ctrl := newTestController(t, repo, sender)
+
+		ctrl.sendResponseToChat(123, "silent message", true)
+
+		types := sender.getSentTypes(123)
+		require.Len(t, types, 1)
+		assert.Equal(t, models.MsgTypeInternalThinking, types[0])
+	})
+
+	t.Run("silent false", func(t *testing.T) {
+		sender := newMockResponseSender()
+		repo := newMockControllerRepo()
+		ctrl := newTestController(t, repo, sender)
+
+		ctrl.sendResponseToChat(456, "visible message", false)
+
+		types := sender.getSentTypes(456)
+		require.Len(t, types, 1)
+		assert.Equal(t, models.MsgTypeCron, types[0])
+	})
+}
+
+// TestRunFieldPropagation tests JSON round-trip and backward compatibility for Run fields.
+func TestRunFieldPropagation(t *testing.T) {
+	t.Run("JSON round-trip", func(t *testing.T) {
+		now := time.Now().Truncate(time.Millisecond)
+		run := &models.Run{
+			ID:            "run-test",
+			ChatID:        123456,
+			JobName:       "test-job",
+			Status:        models.StatusPending,
+			Prompt:        "test prompt",
+			RunAsSubagent: true,
+			Agent:         "research-agent",
+			ForkContext:   true,
+			Silent:        true,
+			ScheduledFor:  now,
+			CreatedAt:     now,
+		}
+
+		data, err := json.Marshal(run)
+		require.NoError(t, err)
+
+		var decoded models.Run
+		require.NoError(t, json.Unmarshal(data, &decoded))
+
+		assert.Equal(t, "research-agent", decoded.Agent)
+		assert.Equal(t, true, decoded.ForkContext)
+		assert.Equal(t, true, decoded.Silent)
+		assert.Equal(t, "run-test", decoded.ID)
+		assert.Equal(t, int64(123456), decoded.ChatID)
+		assert.Equal(t, models.StatusPending, decoded.Status)
+	})
+
+	t.Run("backward compatibility", func(t *testing.T) {
+		// Old JSON without agent, fork_context, silent fields
+		oldJSON := `{
+			"id": "run-old",
+			"chat_id": 999,
+			"job_name": "old-job",
+			"status": "pending",
+			"prompt": "old prompt",
+			"run_as_subagent": false,
+			"scheduled_for": "2025-01-01T00:00:00Z",
+			"created_at": "2025-01-01T00:00:00Z"
+		}`
+
+		var run models.Run
+		require.NoError(t, json.Unmarshal([]byte(oldJSON), &run))
+
+		assert.Equal(t, "", run.Agent, "Agent should be empty when not in JSON")
+		assert.False(t, run.ForkContext, "ForkContext should be false when not in JSON")
+		assert.False(t, run.Silent, "Silent should be false when not in JSON")
+	})
+
+	t.Run("omitempty excludes zero fields", func(t *testing.T) {
+		run := &models.Run{
+			ID:            "run-minimal",
+			ChatID:        111,
+			JobName:       "minimal-job",
+			Status:        models.StatusPending,
+			Prompt:        "minimal prompt",
+			RunAsSubagent: false,
+			// Agent, ForkContext, Silent all zero
+			ScheduledFor: time.Now(),
+			CreatedAt:    time.Now(),
+		}
+
+		data, err := json.Marshal(run)
+		require.NoError(t, err)
+		s := string(data)
+
+		// omitempty fields should not appear in JSON
+		assert.False(t, strings.Contains(s, `"agent"`), "agent should be omitted when empty")
+		assert.False(t, strings.Contains(s, `"fork_context"`), "fork_context should be omitted when false")
+		assert.False(t, strings.Contains(s, `"silent"`), "silent should be omitted when false")
+	})
 }

@@ -65,6 +65,12 @@ type Run struct {
 	Status        RunStatus  `json:"status"`
 	Prompt        string     `json:"prompt"`
 	RunAsSubagent bool       `json:"run_as_subagent"`
+	// Agent specifies the agent name to use as system prompt for this run.
+	Agent string `json:"agent,omitempty"`
+	// ForkContext indicates whether this run should include full conversation context.
+	ForkContext bool `json:"fork_context,omitempty"`
+	// Silent suppresses visible output when true.
+	Silent bool `json:"silent,omitempty"`
 	ScheduledFor  time.Time  `json:"scheduled_for"`
 	CreatedAt     time.Time  `json:"created_at"`
 	StartedAt     *time.Time `json:"started_at,omitempty"`
