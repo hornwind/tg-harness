@@ -157,6 +157,7 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 
 	// Skill injection
 	injectAdditionalSkills := make([]string, 0)
+	injectAdditionalSkills = append(injectAdditionalSkills, "improved-thinking")
 	if carriage.MsgType == models.MsgTypeSummary {
 		injectAdditionalSkills = append(injectAdditionalSkills, "summary-answering-rules")
 	}
@@ -640,7 +641,7 @@ func (mh *MessageHandler) buildContext(ctx context.Context, chatID int64, addSki
 	}
 	log.WithString("agents", strings.Join(agentNames, ", ")).Debug("Available agents")
 
-	firstSystemMsg, err := PrepareSystemPromptMsg(mainSystemPrompt, string(cc), string(pinnedMemory), availableSkills, availableAgents)
+	firstSystemMsg, err := PrepareSystemPromptMsg(mainSystemPrompt, string(cc), string(pinnedMemory), availableSkills, availableAgents, skills.GetLoader().SkillsDir)
 
 	ccm = append(ccm, firstSystemMsg)
 
@@ -1724,7 +1725,7 @@ func RandStringBytesMaskImprSrc(n int) string {
 
 // PrepareSystemPromptMsg creates a system prompt message based on the provided
 // system prompt, context, memory, available skills, and available agents.
-func PrepareSystemPromptMsg(systemPrompt, context, memory, availableSkills, availableAgents string) (*models.Message, error) {
+func PrepareSystemPromptMsg(systemPrompt, context, memory, availableSkills, availableAgents, skillsPath string) (*models.Message, error) {
 	if systemPrompt == "" {
 		return nil, fmt.Errorf("system prompt is empty")
 	}
@@ -1745,6 +1746,7 @@ func PrepareSystemPromptMsg(systemPrompt, context, memory, availableSkills, avai
 {{ end }}
 
 {{- if .AvailableSkills }}
+Skills are located at {{ .SkillsPath }}/<skill-name>/SKILL.md. To use a skill, call the load_skill tool with the skill_name parameter. Each skill directory may contain additional files beyond SKILL.md.
 <available_skills>
 {{ .AvailableSkills }}
 </available_skills>
@@ -1762,6 +1764,7 @@ func PrepareSystemPromptMsg(systemPrompt, context, memory, availableSkills, avai
 		"PinnedMemory":    memory,
 		"AvailableSkills": availableSkills,
 		"AvailableAgents": availableAgents,
+		"SkillsPath":      skillsPath,
 	}
 	promptMsg, err := prompts.RenderTemplate(tpl, prompts.TemplateFormatGoTemplate, values)
 	if err != nil {

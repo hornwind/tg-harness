@@ -32,7 +32,7 @@ var (
 // reads full skill content from disk on-demand (Layer 2).
 type SkillLoader struct {
 	registry  *SkillRegistry
-	skillsDir string
+	SkillsDir string
 }
 
 // GetLoader returns the singleton SkillLoader instance.
@@ -42,7 +42,7 @@ func GetLoader() *SkillLoader {
 	loaderOnce.Do(func() {
 		defaultLoader = &SkillLoader{
 			registry:  &SkillRegistry{}, // atomic.Pointer initializes to nil
-			skillsDir: "./skills",
+			SkillsDir: "./skills",
 		}
 	})
 	return defaultLoader
@@ -55,7 +55,7 @@ func (l *SkillLoader) Scan() error {
 	newSkills := make(map[string]*SkillMeta)
 
 	// 1. Check if skills directory exists
-	skillsDir := l.skillsDir
+	skillsDir := l.SkillsDir
 	entries, err := os.ReadDir(skillsDir)
 	if err != nil {
 		if os.IsNotExist(err) {

@@ -304,7 +304,7 @@ func buildAgentHistory(systemPrompt string, skillsToLoad []string, userPrompt st
 
 	if availableSkillsStr != "" {
 		// FR-15: ALWAYS include available_skills block if skills exist
-		systemContent.WriteString("\n\n<available_skills>\n")
+		systemContent.WriteString(fmt.Sprintf("\n\nSkills are located at %s/<skill-name>/SKILL.md. To use a skill, call the load_skill tool with the skill_name parameter. Each skill directory may contain additional files beyond SKILL.md.\n<available_skills>\n", skills.GetLoader().SkillsDir))
 		systemContent.WriteString(availableSkillsStr)
 		systemContent.WriteString("</available_skills>")
 	}

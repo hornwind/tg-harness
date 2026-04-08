@@ -741,6 +741,7 @@ func (c *Controller) buildForkedContext(chatID int64, systemPrompt string, promp
 		string(pinnedBytes),
 		availableSkills,
 		availableAgents,
+		skills.GetLoader().SkillsDir,
 	)
 	if err != nil {
 		controllerLog.WithError(err).Warn("PrepareSystemPromptMsg failed, using bare system prompt")
@@ -969,7 +970,7 @@ func (c *Controller) archiveRunsForBucket(bucketName string, runs []*models.Run,
 
 // cronPrepareSystemPromptMsg creates a system prompt message.
 // Reimplements msghandler.PrepareSystemPromptMsg to avoid import cycle.
-func cronPrepareSystemPromptMsg(systemPrompt, context, memory, availableSkills, availableAgents string) (*models.Message, error) {
+func cronPrepareSystemPromptMsg(systemPrompt, context, memory, availableSkills, availableAgents, skillsPath string) (*models.Message, error) {
 	if systemPrompt == "" {
 		return nil, fmt.Errorf("system prompt is empty")
 	}
@@ -990,6 +991,7 @@ func cronPrepareSystemPromptMsg(systemPrompt, context, memory, availableSkills, 
 {{ end }}
 
 {{- if .AvailableSkills }}
+Skills are located at {{ .SkillsPath }}/<skill-name>/SKILL.md. To use a skill, call the load_skill tool with the skill_name parameter. Each skill directory may contain additional files beyond SKILL.md.
 <available_skills>
 {{ .AvailableSkills }}
 </available_skills>
@@ -1007,6 +1009,7 @@ func cronPrepareSystemPromptMsg(systemPrompt, context, memory, availableSkills, 
 		"PinnedMemory":    memory,
 		"AvailableSkills": availableSkills,
 		"AvailableAgents": availableAgents,
+		"SkillsPath":      skillsPath,
 	}
 	promptMsg, err := prompts.RenderTemplate(tpl, prompts.TemplateFormatGoTemplate, values)
 	if err != nil {

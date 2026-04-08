@@ -891,6 +891,7 @@ func TestPrepareSystemPromptMsg_WithAgents(t *testing.T) {
 				tc.memory,
 				tc.availableSkills,
 				tc.availableAgents,
+				"./skills",
 			)
 
 			require.NoError(t, err)
@@ -990,6 +991,7 @@ func TestPrepareSystemPromptMsg_NoAgents(t *testing.T) {
 				tc.memory,
 				tc.availableSkills,
 				tc.availableAgents,
+				"./skills",
 			)
 
 			require.NoError(t, err)
@@ -1011,7 +1013,7 @@ func TestPrepareSystemPromptMsg_NoAgents(t *testing.T) {
 
 // TestPrepareSystemPromptMsg_EmptySystemPrompt tests error handling for empty system prompt.
 func TestPrepareSystemPromptMsg_EmptySystemPrompt(t *testing.T) {
-	msg, err := PrepareSystemPromptMsg("", "", "", "", "")
+	msg, err := PrepareSystemPromptMsg("", "", "", "", "", "")
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "system prompt is empty")
@@ -1027,6 +1029,7 @@ func TestPrepareSystemPromptMsg_BlockOrder(t *testing.T) {
 		"MEMORY_TEXT",
 		"SKILLS_TEXT",
 		"AGENTS_TEXT",
+		"./skills",
 	)
 
 	require.NoError(t, err)
