@@ -30,7 +30,7 @@ func TestSkillLoader_Scan(t *testing.T) {
 	t.Run("handles missing directory gracefully", func(t *testing.T) {
 		loader := &SkillLoader{
 			registry:  &SkillRegistry{},
-			skillsDir: "/nonexistent/path/that/does/not/exist",
+			SkillsDir: "/nonexistent/path/that/does/not/exist",
 		}
 		err := loader.Scan()
 		assert.NoError(t, err, "Scan should not error on missing directory")
@@ -40,7 +40,7 @@ func TestSkillLoader_Scan(t *testing.T) {
 	t.Run("loads valid skill", func(t *testing.T) {
 		loader := &SkillLoader{
 			registry:  &SkillRegistry{},
-			skillsDir: "../../../tests/fixtures/skills",
+			SkillsDir: "../../../tests/fixtures/skills",
 		}
 		err := loader.Scan()
 		require.NoError(t, err)
@@ -64,7 +64,7 @@ func TestSkillLoader_Scan(t *testing.T) {
 	t.Run("handles missing frontmatter", func(t *testing.T) {
 		loader := &SkillLoader{
 			registry:  &SkillRegistry{},
-			skillsDir: "../../../tests/fixtures/skills",
+			SkillsDir: "../../../tests/fixtures/skills",
 		}
 		err := loader.Scan()
 		require.NoError(t, err)
@@ -77,7 +77,7 @@ func TestSkillLoader_Scan(t *testing.T) {
 	t.Run("handles invalid YAML", func(t *testing.T) {
 		loader := &SkillLoader{
 			registry:  &SkillRegistry{},
-			skillsDir: "../../../tests/fixtures/skills",
+			SkillsDir: "../../../tests/fixtures/skills",
 		}
 		err := loader.Scan()
 		require.NoError(t, err)
@@ -89,7 +89,7 @@ func TestSkillLoader_Scan(t *testing.T) {
 	t.Run("handles missing name field", func(t *testing.T) {
 		loader := &SkillLoader{
 			registry:  &SkillRegistry{},
-			skillsDir: "../../../tests/fixtures/skills",
+			SkillsDir: "../../../tests/fixtures/skills",
 		}
 		err := loader.Scan()
 		require.NoError(t, err)
@@ -103,7 +103,7 @@ func TestSkillLoader_Scan(t *testing.T) {
 	t.Run("truncates long description", func(t *testing.T) {
 		loader := &SkillLoader{
 			registry:  &SkillRegistry{},
-			skillsDir: "../../../tests/fixtures/skills",
+			SkillsDir: "../../../tests/fixtures/skills",
 		}
 		err := loader.Scan()
 		require.NoError(t, err)
@@ -116,7 +116,7 @@ func TestSkillLoader_Scan(t *testing.T) {
 	t.Run("atomic replacement", func(t *testing.T) {
 		loader := &SkillLoader{
 			registry:  &SkillRegistry{},
-			skillsDir: "../../../tests/fixtures/skills",
+			SkillsDir: "../../../tests/fixtures/skills",
 		}
 
 		// First scan
@@ -135,7 +135,7 @@ func TestSkillLoader_Scan(t *testing.T) {
 	t.Run("loads skill with extended metadata", func(t *testing.T) {
 		loader := &SkillLoader{
 			registry:  &SkillRegistry{},
-			skillsDir: "../../../tests/fixtures/skills",
+			SkillsDir: "../../../tests/fixtures/skills",
 		}
 		err := loader.Scan()
 		require.NoError(t, err)
@@ -151,7 +151,7 @@ func TestSkillLoader_Scan(t *testing.T) {
 	t.Run("handles duplicate skill names", func(t *testing.T) {
 		loader := &SkillLoader{
 			registry:  &SkillRegistry{},
-			skillsDir: "../../../tests/fixtures/skills",
+			SkillsDir: "../../../tests/fixtures/skills",
 		}
 		err := loader.Scan()
 		require.NoError(t, err)
@@ -170,7 +170,7 @@ func TestSkillLoader_GetMeta(t *testing.T) {
 	t.Run("returns empty slice for unscanned loader", func(t *testing.T) {
 		loader := &SkillLoader{
 			registry:  &SkillRegistry{},
-			skillsDir: "./skills",
+			SkillsDir: "./skills",
 		}
 		meta := loader.GetMeta()
 		assert.Empty(t, meta)
@@ -214,7 +214,7 @@ func TestSkillLoader_GetSkill(t *testing.T) {
 	t.Run("returns skill content for existing skill", func(t *testing.T) {
 		loader := &SkillLoader{
 			registry:  &SkillRegistry{},
-			skillsDir: "../../../tests/fixtures/skills",
+			SkillsDir: "../../../tests/fixtures/skills",
 		}
 		// Must scan first to populate FilePath
 		require.NoError(t, loader.Scan())
