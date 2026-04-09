@@ -471,6 +471,12 @@ func (mr *MessageRuler) checkAccumulation(ctx context.Context) error {
 	}
 
 	log.Debugf("accumulation context reached threshold (%d), triggering answer", curWordcount)
+
+	// Generate unique request ID and store in context for this request lifecycle
+	// This is required by tools (e.g., sequentialthinking) that depend on request-scoped state
+	requestID := requeststate.GenerateRequestID(mr.chatID)
+	ctx = requeststate.SetRequestIDInContext(ctx, requestID)
+
 	sumAnswer, err := handler.HandleAccumulationResponse(ctx, mr.chatID)
 	if err != nil {
 		log.WithError(err).
