@@ -559,6 +559,12 @@ func (te *ToolExecutor) GetFilteredToolSchemas(excludeTools ...string) []llms.To
 	return te.GetToolSchemas(WithoutTools(excludeTools...))
 }
 
+// GetRepository returns the underlying repository for storage access.
+// Used by tools that need to read chat context (e.g., agent tool fork_context).
+func (te *ToolExecutor) GetRepository() models.Repository {
+	return te.repo
+}
+
 // ProcessToolCall processes an OpenAI tool call and returns the result
 func (te *ToolExecutor) ProcessToolCall(ctx context.Context, toolCall llms.ToolCall) (interface{}, error) {
 	// Get tool from registry
