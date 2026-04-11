@@ -2,10 +2,15 @@ package agenttool
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
+	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/internal/models"
+	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tmc/langchaingo/llms"
@@ -16,7 +21,10 @@ type mockSchemaProvider struct {
 	tools      []llms.Tool
 	callResult interface{}
 	callError  error
+	repo       models.Repository
 }
+
+func (m *mockSchemaProvider) GetRepository() models.Repository { return m.repo }
 
 func (m *mockSchemaProvider) GetFilteredToolSchemas(excludeTools ...string) []llms.Tool {
 	if m.tools == nil {
@@ -274,6 +282,223 @@ func TestAgentTool_Call_WithMockExecutor(t *testing.T) {
 		filtered := mock.GetFilteredToolSchemas("Task", "aletheia", "image_generation")
 		assert.Len(t, filtered, 1)
 		assert.Equal(t, "test_tool", filtered[0].Function.Name)
+	})
+}
+
+// ---------------------------------------------------------------------------
+// fork_context tests
+// ---------------------------------------------------------------------------
+
+// mockContextBucket implements models.ContextBucket for testing.
+type mockContextBucket struct {
+	data     map[string][]byte
+	messages []*models.Message
+	getErr   error // error to return from Get
+	ctxErr   error // error to return from GetCurrentContext
+}
+
+func (m *mockContextBucket) CreateNestedBucket(string) error                      { return nil }
+func (m *mockContextBucket) StoreMessages(string, []models.Message) error         { return nil }
+func (m *mockContextBucket) StoreAndSwitchContext(string, []*models.Message) error { return nil }
+func (m *mockContextBucket) GetLastMessage(string) (*models.Message, error)       { return nil, nil }
+func (m *mockContextBucket) ShrinkTo(string, int) error                           { return nil }
+func (m *mockContextBucket) Set(string, []byte) error                             { return nil }
+
+func (m *mockContextBucket) Get(key string) ([]byte, error) {
+	if m.getErr != nil {
+		return nil, m.getErr
+	}
+	if m.data == nil {
+		return nil, fmt.Errorf("key not found: %s", key)
+	}
+	v, ok := m.data[key]
+	if !ok {
+		return nil, fmt.Errorf("key not found: %s", key)
+	}
+	return v, nil
+}
+
+func (m *mockContextBucket) GetCurrentContext(prefix string) ([]*models.Message, error) {
+	if m.ctxErr != nil {
+		return nil, m.ctxErr
+	}
+	return m.messages, nil
+}
+
+// mockRepo implements models.Repository for testing.
+type mockRepo struct {
+	bucket    models.ContextBucket
+	getBktErr error
+}
+
+func (m *mockRepo) CreateBucket(string) error     { return nil }
+func (m *mockRepo) DeleteBucket(string) error     { return nil }
+func (m *mockRepo) InitContextBucket(string) error { return nil }
+func (m *mockRepo) GetRunBucket(string) (models.RunBucket, error) {
+	return nil, nil
+}
+func (m *mockRepo) GetBuckets() ([]string, error)  { return nil, nil }
+func (m *mockRepo) GetTgBuckets() ([]string, error) { return nil, nil }
+func (m *mockRepo) Close()                          {}
+
+func (m *mockRepo) GetCtxBucket(string) (models.ContextBucket, error) {
+	if m.getBktErr != nil {
+		return nil, m.getBktErr
+	}
+	return m.bucket, nil
+}
+
+// contextWithChatID creates a context.Context with a valid requestID
+// from which GetChatIDFromContext can extract the given chatID.
+func contextWithChatID(chatID int64) context.Context {
+	requestID := requeststate.GenerateRequestID(chatID)
+	return requeststate.SetRequestIDInContext(context.Background(), requestID)
+}
+
+func TestAgentTool_GetOpenAISchema_ForkContext(t *testing.T) {
+	tool := NewAgentTool(&mockSchemaProvider{})
+	schema := tool.GetOpenAISchema()
+
+	params, ok := schema.Function.Parameters.(map[string]interface{})
+	require.True(t, ok)
+
+	properties, ok := params["properties"].(map[string]interface{})
+	require.True(t, ok)
+
+	forkContext, hasForkContext := properties["fork_context"]
+	assert.True(t, hasForkContext, "schema should have 'fork_context' property")
+
+	fcProps, ok := forkContext.(map[string]interface{})
+	require.True(t, ok)
+	assert.Equal(t, "boolean", fcProps["type"])
+
+	required, ok := params["required"].([]string)
+	require.True(t, ok)
+	for _, r := range required {
+		assert.NotEqual(t, "fork_context", r)
+	}
+}
+
+func TestAgentTool_Description_ForkContext(t *testing.T) {
+	tool := NewAgentTool(&mockSchemaProvider{})
+	desc := tool.Description()
+	assert.Contains(t, desc, "fork_context")
+	assert.Contains(t, desc, "By default")
+}
+
+func TestAgentInput_ForkContext(t *testing.T) {
+	t.Run("default is false", func(t *testing.T) {
+		input := AgentInput{Prompt: "test"}
+		assert.False(t, input.ForkContext)
+	})
+
+	t.Run("JSON unmarshal", func(t *testing.T) {
+		jsonStr := `{"prompt": "test", "fork_context": true}`
+		var input AgentInput
+		err := json.Unmarshal([]byte(jsonStr), &input)
+		require.NoError(t, err)
+		assert.True(t, input.ForkContext)
+	})
+}
+
+func TestResolveForkedSystemPrompt(t *testing.T) {
+	// Ensure config is initialized so resolveForkedSystemPrompt doesn't
+	// panic on config.GetConfig() when agentContent is empty.
+	originalConfig := config.GetConfig()
+	config.SetConfig(&config.Config{})
+	t.Cleanup(func() { config.SetConfig(originalConfig) })
+
+	tests := []struct {
+		name         string
+		agentContent string
+		wantContains string
+	}{
+		{
+			name:         "agent content takes priority",
+			agentContent: "You are a code reviewer.",
+			wantContains: "code reviewer",
+		},
+		{
+			name:         "empty agent content falls to default",
+			agentContent: "",
+			wantContains: "helpful assistant",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := resolveForkedSystemPrompt(tt.agentContent)
+			assert.Contains(t, result, tt.wantContains)
+		})
+	}
+}
+
+func TestBuildMinimalContext(t *testing.T) {
+	result := buildMinimalContext("system prompt", "user prompt")
+	require.Len(t, result, 2)
+	assert.Equal(t, llms.ChatMessageTypeSystem, result[0].Role)
+	assert.Equal(t, llms.ChatMessageTypeHuman, result[1].Role)
+}
+
+func TestBuildForkedContext(t *testing.T) {
+	// Ensure config is initialized; buildForkedContext calls agents.GetLoader()
+	// and skills.GetLoader() which access config.GetConfig().
+	originalConfig := config.GetConfig()
+	config.SetConfig(&config.Config{})
+	t.Cleanup(func() { config.SetConfig(originalConfig) })
+
+	t.Run("chatID extraction failure returns minimal context", func(t *testing.T) {
+		mock := &mockSchemaProvider{repo: &mockRepo{}}
+		tool := NewAgentTool(mock)
+		result := tool.buildForkedContext(context.Background(), "system prompt", "user prompt")
+		require.Len(t, result, 2)
+		assert.Equal(t, llms.ChatMessageTypeSystem, result[0].Role)
+		assert.Equal(t, llms.ChatMessageTypeHuman, result[1].Role)
+	})
+
+	t.Run("bucket unavailable returns minimal context", func(t *testing.T) {
+		mock := &mockSchemaProvider{repo: &mockRepo{getBktErr: fmt.Errorf("bucket not found")}}
+		tool := NewAgentTool(mock)
+		result := tool.buildForkedContext(contextWithChatID(12345), "system prompt", "user prompt")
+		require.Len(t, result, 2)
+	})
+
+	t.Run("nil repository returns minimal context", func(t *testing.T) {
+		mock := &mockSchemaProvider{repo: nil}
+		tool := NewAgentTool(mock)
+		result := tool.buildForkedContext(contextWithChatID(12345), "system prompt", "user prompt")
+		require.Len(t, result, 2)
+	})
+
+	t.Run("full context with messages", func(t *testing.T) {
+		bucket := &mockContextBucket{
+			data: map[string][]byte{
+				"compacted_context": []byte("previous context summary"),
+				"pinned_memory":     []byte("important facts"),
+			},
+			messages: []*models.Message{
+				{Role: "user", Text: "Hello"},
+				{Role: "assistant", Text: "Hi there"},
+			},
+		}
+		mock := &mockSchemaProvider{repo: &mockRepo{bucket: bucket}}
+		tool := NewAgentTool(mock)
+		result := tool.buildForkedContext(contextWithChatID(12345), "system prompt", "user prompt")
+		require.GreaterOrEqual(t, len(result), 3)
+		assert.Equal(t, llms.ChatMessageTypeSystem, result[0].Role)
+	})
+
+	t.Run("empty history returns system + human", func(t *testing.T) {
+		bucket := &mockContextBucket{
+			data:     map[string][]byte{},
+			messages: []*models.Message{},
+		}
+		mock := &mockSchemaProvider{repo: &mockRepo{bucket: bucket}}
+		tool := NewAgentTool(mock)
+		result := tool.buildForkedContext(contextWithChatID(12345), "system prompt", "user prompt")
+		require.Len(t, result, 2)
+		assert.Equal(t, llms.ChatMessageTypeSystem, result[0].Role)
+		assert.Equal(t, llms.ChatMessageTypeHuman, result[1].Role)
 	})
 }
 
