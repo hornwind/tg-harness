@@ -82,6 +82,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/tools/sequentialthinking"
 	"github.com/hornwind/tg-harness/internal/ai/tools/agenttool"
 	"github.com/hornwind/tg-harness/internal/ai/tools/thinkingtool"
+	"github.com/hornwind/tg-harness/internal/ai/tools/websearch"
 	"github.com/hornwind/tg-harness/internal/cron"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/config"
@@ -610,6 +611,7 @@ func (te *ToolExecutor) initializeTools() error {
 		thinkingtool.NewPlanTool(),
 		thinkingtool.NewCriticizeTool(),
 		imagegeneration.NewImageGenerationTool(imageGenAPIEndpoint, imagesDir),
+		websearch.NewWebSearchTool(),
 	}
 
 	// Register all tools in LangChainToolRegistry
