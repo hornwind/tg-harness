@@ -68,7 +68,8 @@ func TestConfigValidation(t *testing.T) {
 
 	// Test validation directly
 	cfg := &Config{
-		TgToken: "valid-token",
+		TgToken:  "valid-token",
+		ChatWiki: DefaultChatWikiConfig(),
 	}
 	err = cfg.validate()
 	assert.NoError(t, err) // Should pass with valid token

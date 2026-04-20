@@ -641,7 +641,19 @@ func (mh *MessageHandler) buildContext(ctx context.Context, chatID int64, addSki
 	}
 	log.WithString("agents", strings.Join(agentNames, ", ")).Debug("Available agents")
 
-	firstSystemMsg, err := PrepareSystemPromptMsg(mainSystemPrompt, string(cc), string(pinnedMemory), availableSkills, availableAgents, skills.GetLoader().SkillsDir)
+	// Read wiki index for this chat
+	var wikiIndex string
+	wikiDir := config.GetConfig().ChatWiki.WikiDir
+	if wikiDir != "" {
+		indexPath := filepath.Join(wikiDir, fmt.Sprintf("%d", chatID), "index.md")
+		content, err := os.ReadFile(indexPath)
+		if err == nil {
+			wikiIndex = config.GetConfig().ChatWiki.IndexPrompt + "\n" + string(content)
+		}
+		// If file doesn't exist, wikiIndex stays empty -- wiki block omitted
+	}
+
+	firstSystemMsg, err := PrepareSystemPromptMsg(mainSystemPrompt, string(cc), string(pinnedMemory), wikiIndex, availableSkills, availableAgents, skills.GetLoader().SkillsDir)
 
 	ccm = append(ccm, firstSystemMsg)
 
@@ -1725,7 +1737,7 @@ func RandStringBytesMaskImprSrc(n int) string {
 
 // PrepareSystemPromptMsg creates a system prompt message based on the provided
 // system prompt, context, memory, available skills, and available agents.
-func PrepareSystemPromptMsg(systemPrompt, context, memory, availableSkills, availableAgents, skillsPath string) (*models.Message, error) {
+func PrepareSystemPromptMsg(systemPrompt, context, memory, wikiIndex, availableSkills, availableAgents, skillsPath string) (*models.Message, error) {
 	if systemPrompt == "" {
 		return nil, fmt.Errorf("system prompt is empty")
 	}
@@ -1745,6 +1757,12 @@ func PrepareSystemPromptMsg(systemPrompt, context, memory, availableSkills, avai
 </pinned_memory>
 {{ end }}
 
+{{- if .WikiIndex }}
+<wiki_index>
+{{ .WikiIndex }}
+</wiki_index>
+{{ end }}
+
 {{- if .AvailableSkills }}
 Skills are located at {{ .SkillsPath }}/<skill-name>/SKILL.md. To use a skill, call the load_skill tool with the skill_name parameter. Each skill directory may contain additional files beyond SKILL.md.
 <available_skills>
@@ -1762,6 +1780,7 @@ Skills are located at {{ .SkillsPath }}/<skill-name>/SKILL.md. To use a skill, c
 		"SystemPrompt":    systemPrompt,
 		"Context":         context,
 		"PinnedMemory":    memory,
+		"WikiIndex":       wikiIndex,
 		"AvailableSkills": availableSkills,
 		"AvailableAgents": availableAgents,
 		"SkillsPath":      skillsPath,

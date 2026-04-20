@@ -300,11 +300,13 @@ func (o *routerOptions) initCronSystem(ctx context.Context, cfg *config.CronTask
 	archiveAfter, _ := cfg.GetArchiveAfter()
 
 	controllerCfg := cron.ControllerConfig{
-		ControllerInterval: controllerInterval,
-		ArchiveInterval:    archiveInterval,
-		ArchiveAfter:       archiveAfter,
-		ArchiveDir:         cfg.ArchiveDir,
+		ControllerInterval:       controllerInterval,
+		ArchiveInterval:          archiveInterval,
+		ArchiveAfter:             archiveAfter,
+		ArchiveDir:               cfg.ArchiveDir,
 		MainSystemPromptFilePath: config.GetConfig().MainSystemPromptFilePath,
+		WikiDir:                  config.GetConfig().ChatWiki.WikiDir,
+		WikiIndexPrompt:          config.GetConfig().ChatWiki.IndexPrompt,
 	}
 
 	// Get dependencies from existing singletons

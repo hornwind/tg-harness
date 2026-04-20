@@ -34,6 +34,7 @@ package config
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -279,6 +280,9 @@ type Config struct {
 
 	// CronTasks configuration
 	CronTasks CronTasksConfig `yaml:"cron_tasks" mapstructure:"cron_tasks"`
+
+	// ChatWiki configuration
+	ChatWiki ChatWikiConfig `yaml:"chat_wiki" mapstructure:"chat_wiki"`
 }
 
 var (
@@ -327,6 +331,7 @@ var (
 		Aletheia:  DefaultAletheiaConfig(),
 		AgentPool: DefaultAgentPoolConfig(),
 		CronTasks: DefaultCronTasksConfig(),
+		ChatWiki:  DefaultChatWikiConfig(),
 	}
 
 	// Global config instance with thread-safe access
@@ -495,6 +500,11 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("cron_tasks.archive_interval", defaultConfig.CronTasks.ArchiveInterval)
 	v.SetDefault("cron_tasks.archive_after", defaultConfig.CronTasks.ArchiveAfter)
 	v.SetDefault("cron_tasks.archive_dir", defaultConfig.CronTasks.ArchiveDir)
+
+	// ChatWiki defaults
+	v.SetDefault("chat_wiki.wiki_dir", defaultConfig.ChatWiki.WikiDir)
+	v.SetDefault("chat_wiki.index_prompt", defaultConfig.ChatWiki.IndexPrompt)
+	v.SetDefault("chat_wiki.sparse_threshold", defaultConfig.ChatWiki.SparseThreshold)
 }
 
 func SetFlags(cmd *cobra.Command) {
@@ -651,6 +661,11 @@ func loadFromViper(v *viper.Viper, cfg *Config) error {
 		return fmt.Errorf("failed to unmarshal cron_tasks: %w", err)
 	}
 
+	// ChatWiki configuration
+	if err := v.UnmarshalKey("chat_wiki", &cfg.ChatWiki); err != nil {
+		return fmt.Errorf("failed to unmarshal chat_wiki: %w", err)
+	}
+
 	return nil
 }
 
@@ -663,6 +678,22 @@ func (c *Config) validate() error {
 	// Validate CronTasks configuration
 	if err := c.CronTasks.Validate(); err != nil {
 		return fmt.Errorf("cron_tasks configuration error: %w", err)
+	}
+
+	// Validate ChatWiki configuration
+	if c.ChatWiki.WikiDir != "" {
+		if !filepath.IsAbs(c.ChatWiki.WikiDir) {
+			return fmt.Errorf("chat_wiki.wiki_dir must be an absolute path, got: %s", c.ChatWiki.WikiDir)
+		}
+		forbidden := []string{"/", "/etc", "/usr", "/bin", "/sbin", "/var", "/sys", "/proc", "/dev"}
+		for _, d := range forbidden {
+			if c.ChatWiki.WikiDir == d {
+				return fmt.Errorf("chat_wiki.wiki_dir cannot be set to system directory: %s", d)
+			}
+		}
+	}
+	if c.ChatWiki.SparseThreshold < 1 {
+		return fmt.Errorf("chat_wiki.sparse_threshold must be at least 1, got: %d", c.ChatWiki.SparseThreshold)
 	}
 
 	return nil
@@ -741,6 +772,11 @@ func (c *Config) String() string {
 	for _, job := range c.CronTasks.Jobs {
 		sb.WriteString(fmt.Sprintf("    [%s] Schedule: %s, ChatID: %d\n", job.Name, job.Schedule, job.ChatID))
 	}
+
+	sb.WriteString("ChatWiki:\n")
+	sb.WriteString(fmt.Sprintf("  WikiDir: %s\n", c.ChatWiki.WikiDir))
+	sb.WriteString(fmt.Sprintf("  IndexPrompt: %s\n", c.ChatWiki.IndexPrompt))
+	sb.WriteString(fmt.Sprintf("  SparseThreshold: %d\n", c.ChatWiki.SparseThreshold))
 
 	sb.WriteString("Logging:\n")
 	sb.WriteString(fmt.Sprintf("  Level: %s\n", c.LogLevel))

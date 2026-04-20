@@ -222,6 +222,10 @@ type ControllerConfig struct {
 	ArchiveDir string
 	// MainSystemPromptFilePath is the path to the character's main system prompt file.
 	MainSystemPromptFilePath string
+	// WikiDir is the filesystem path where wiki data is stored.
+	WikiDir string
+	// WikiIndexPrompt is the prompt prefix prepended to the wiki index content.
+	WikiIndexPrompt string
 }
 
 // DefaultControllerConfig returns sensible defaults.
@@ -734,11 +738,23 @@ func (c *Controller) buildForkedContext(chatID int64, systemPrompt string, promp
 		availableAgents = c.agentResolver.FormatAgentsMetadata()
 	}
 
+	// Read wiki index for this chat
+	var wikiIndex string
+	if c.config.WikiDir != "" {
+		indexPath := filepath.Join(c.config.WikiDir, fmt.Sprintf("%d", chatID), "index.md")
+		content, err := os.ReadFile(indexPath)
+		if err == nil {
+			wikiIndex = c.config.WikiIndexPrompt + "\n" + string(content)
+		}
+		// If file doesn't exist, wikiIndex stays empty -- wiki block omitted
+	}
+
 	// Render system message using inline template (matches msghandler.PrepareSystemPromptMsg)
 	sysMsg, err := cronPrepareSystemPromptMsg(
 		systemPrompt,
 		string(compactedBytes),
 		string(pinnedBytes),
+		wikiIndex,
 		availableSkills,
 		availableAgents,
 		skills.GetLoader().SkillsDir,
@@ -970,7 +986,7 @@ func (c *Controller) archiveRunsForBucket(bucketName string, runs []*models.Run,
 
 // cronPrepareSystemPromptMsg creates a system prompt message.
 // Reimplements msghandler.PrepareSystemPromptMsg to avoid import cycle.
-func cronPrepareSystemPromptMsg(systemPrompt, context, memory, availableSkills, availableAgents, skillsPath string) (*models.Message, error) {
+func cronPrepareSystemPromptMsg(systemPrompt, context, memory, wikiIndex, availableSkills, availableAgents, skillsPath string) (*models.Message, error) {
 	if systemPrompt == "" {
 		return nil, fmt.Errorf("system prompt is empty")
 	}
@@ -990,6 +1006,12 @@ func cronPrepareSystemPromptMsg(systemPrompt, context, memory, availableSkills, 
 </pinned_memory>
 {{ end }}
 
+{{- if .WikiIndex }}
+<wiki_index>
+{{ .WikiIndex }}
+</wiki_index>
+{{ end }}
+
 {{- if .AvailableSkills }}
 Skills are located at {{ .SkillsPath }}/<skill-name>/SKILL.md. To use a skill, call the load_skill tool with the skill_name parameter. Each skill directory may contain additional files beyond SKILL.md.
 <available_skills>
@@ -1007,6 +1029,7 @@ Skills are located at {{ .SkillsPath }}/<skill-name>/SKILL.md. To use a skill, c
 		"SystemPrompt":    systemPrompt,
 		"Context":         context,
 		"PinnedMemory":    memory,
+		"WikiIndex":       wikiIndex,
 		"AvailableSkills": availableSkills,
 		"AvailableAgents": availableAgents,
 		"SkillsPath":      skillsPath,
