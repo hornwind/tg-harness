@@ -889,6 +889,7 @@ func TestPrepareSystemPromptMsg_WithAgents(t *testing.T) {
 				tc.systemPrompt,
 				tc.context,
 				tc.memory,
+				"",
 				tc.availableSkills,
 				tc.availableAgents,
 				"./skills",
@@ -989,6 +990,7 @@ func TestPrepareSystemPromptMsg_NoAgents(t *testing.T) {
 				tc.systemPrompt,
 				tc.context,
 				tc.memory,
+				"",
 				tc.availableSkills,
 				tc.availableAgents,
 				"./skills",
@@ -1013,7 +1015,7 @@ func TestPrepareSystemPromptMsg_NoAgents(t *testing.T) {
 
 // TestPrepareSystemPromptMsg_EmptySystemPrompt tests error handling for empty system prompt.
 func TestPrepareSystemPromptMsg_EmptySystemPrompt(t *testing.T) {
-	msg, err := PrepareSystemPromptMsg("", "", "", "", "", "")
+	msg, err := PrepareSystemPromptMsg("", "", "", "", "", "", "")
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "system prompt is empty")
@@ -1021,12 +1023,13 @@ func TestPrepareSystemPromptMsg_EmptySystemPrompt(t *testing.T) {
 }
 
 // TestPrepareSystemPromptMsg_BlockOrder tests that blocks appear in correct order:
-// system prompt -> context -> memory -> skills -> agents
+// system prompt -> context -> memory -> wiki -> skills -> agents
 func TestPrepareSystemPromptMsg_BlockOrder(t *testing.T) {
 	msg, err := PrepareSystemPromptMsg(
 		"SYSTEM_PROMPT_TEXT",
 		"CONTEXT_TEXT",
 		"MEMORY_TEXT",
+		"",
 		"SKILLS_TEXT",
 		"AGENTS_TEXT",
 		"./skills",
@@ -1047,4 +1050,103 @@ func TestPrepareSystemPromptMsg_BlockOrder(t *testing.T) {
 	assert.Less(t, contextIdx, memoryIdx, "context should come before memory")
 	assert.Less(t, memoryIdx, skillsIdx, "memory should come before skills")
 	assert.Less(t, skillsIdx, agentsIdx, "skills should come before agents")
+	// No wiki_index block when wikiIndex is empty
+	assert.NotContains(t, msg.Text, "<wiki_index>")
+}
+
+// TestPrepareSystemPromptMsg_BlockOrderWithWiki tests wiki_index block positioning.
+func TestPrepareSystemPromptMsg_BlockOrderWithWiki(t *testing.T) {
+	msg, err := PrepareSystemPromptMsg(
+		"SYSTEM_PROMPT_TEXT",
+		"CONTEXT_TEXT",
+		"MEMORY_TEXT",
+		"WIKI_INDEX_TEXT",
+		"SKILLS_TEXT",
+		"AGENTS_TEXT",
+		"./skills",
+	)
+
+	require.NoError(t, err)
+	require.NotNil(t, msg)
+
+	// Find positions of each block
+	systemIdx := strings.Index(msg.Text, "SYSTEM_PROMPT_TEXT")
+	contextIdx := strings.Index(msg.Text, "CONTEXT_TEXT")
+	memoryIdx := strings.Index(msg.Text, "MEMORY_TEXT")
+	wikiIdx := strings.Index(msg.Text, "WIKI_INDEX_TEXT")
+	skillsIdx := strings.Index(msg.Text, "SKILLS_TEXT")
+	agentsIdx := strings.Index(msg.Text, "AGENTS_TEXT")
+
+	// Verify order: system < context < memory < wiki < skills < agents
+	assert.Less(t, systemIdx, contextIdx, "system prompt should come before context")
+	assert.Less(t, contextIdx, memoryIdx, "context should come before memory")
+	assert.Less(t, memoryIdx, wikiIdx, "memory should come before wiki index")
+	assert.Less(t, wikiIdx, skillsIdx, "wiki index should come before skills")
+	assert.Less(t, skillsIdx, agentsIdx, "skills should come before agents")
+}
+
+// TestWikiIndexOmittedWhenEmpty verifies no <wiki_index> block when wikiIndex is empty.
+func TestWikiIndexOmittedWhenEmpty(t *testing.T) {
+	msg, err := PrepareSystemPromptMsg(
+		"You are a helpful assistant.",
+		"some context",
+		"some memory",
+		"",
+		"some skills",
+		"some agents",
+		"./skills",
+	)
+
+	require.NoError(t, err)
+	require.NotNil(t, msg)
+	assert.NotContains(t, msg.Text, "<wiki_index>")
+}
+
+// TestWikiIndexRenderedWithContent verifies <wiki_index> block contains the provided content.
+func TestWikiIndexRenderedWithContent(t *testing.T) {
+	wikiContent := "Page | Summary\n--- | ---\n[[concepts/test]] | A test | 2026-04-20"
+
+	msg, err := PrepareSystemPromptMsg(
+		"You are a helpful assistant.",
+		"some context",
+		"some memory",
+		wikiContent,
+		"some skills",
+		"some agents",
+		"./skills",
+	)
+
+	require.NoError(t, err)
+	require.NotNil(t, msg)
+	assert.Contains(t, msg.Text, "<wiki_index>")
+	assert.Contains(t, msg.Text, wikiContent)
+	assert.Contains(t, msg.Text, "</wiki_index>")
+}
+
+// TestWikiIndexTemplateInjectionSafety verifies that Go template syntax in wikiIndex
+// is rendered literally, not interpolated.
+func TestWikiIndexTemplateInjectionSafety(t *testing.T) {
+	msg, err := PrepareSystemPromptMsg(
+		"YOU_ARE_SYSTEM",
+		"",
+		"",
+		"{{ .SystemPrompt }}",
+		"",
+		"",
+		"./skills",
+	)
+
+	require.NoError(t, err)
+	require.NotNil(t, msg)
+
+	// The literal string "{{ .SystemPrompt }}" must appear inside the wiki_index block.
+	// This proves Go templates do not recursively parse string values.
+	assert.Contains(t, msg.Text, "<wiki_index>")
+	assert.Contains(t, msg.Text, "{{ .SystemPrompt }}")
+	// The wiki_index block should contain the literal template syntax, not the system prompt value.
+	wikiStart := strings.Index(msg.Text, "<wiki_index>")
+	wikiEnd := strings.Index(msg.Text, "</wiki_index>")
+	wikiBlock := msg.Text[wikiStart+len("<wiki_index>"):wikiEnd]
+	assert.Contains(t, wikiBlock, "{{ .SystemPrompt }}",
+		"wiki_index block should contain literal template syntax, not interpolated value")
 }
