@@ -643,15 +643,16 @@ func (mh *MessageHandler) buildContext(ctx context.Context, chatID int64, addSki
 
 	// Read wiki index for this chat
 	var wikiIndex string
-	wikiDir := config.GetConfig().ChatWiki.WikiDir
-	if wikiDir != "" {
-		indexPath := filepath.Join(wikiDir, fmt.Sprintf("%d", chatID), "index.md")
-		content, err := os.ReadFile(indexPath)
-		if err == nil {
-			wikiIndex = config.GetConfig().ChatWiki.IndexPrompt + "\n" + string(content)
-		}
-		// If file doesn't exist, wikiIndex stays empty -- wiki block omitted
-	}
+	// this is completely wrong place for wiki injection
+	// wikiDir := config.GetConfig().ChatWiki.WikiDir
+	// if wikiDir != "" {
+	// 	indexPath := filepath.Join(wikiDir, fmt.Sprintf("%d", chatID), "index.md")
+	// 	content, err := os.ReadFile(indexPath)
+	// 	if err == nil {
+	// 		wikiIndex = config.GetConfig().ChatWiki.IndexPrompt + "\n" + string(content)
+	// 	}
+	// 	// If file doesn't exist, wikiIndex stays empty -- wiki block omitted
+	// }
 
 	firstSystemMsg, err := PrepareSystemPromptMsg(mainSystemPrompt, string(cc), string(pinnedMemory), wikiIndex, availableSkills, availableAgents, skills.GetLoader().SkillsDir)
 
