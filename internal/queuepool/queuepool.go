@@ -14,7 +14,7 @@ import (
 var log = logging.GetLogger()
 
 const (
-	defaultCapacity = 100
+	defaultCapacity = 128
 )
 
 var defaultQueuePool *QueuePool

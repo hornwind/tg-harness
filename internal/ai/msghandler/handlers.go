@@ -220,6 +220,7 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 		llms.WithFrequencyPenalty(params.FrequencyPenalty),
 		llms.WithTopP(params.TopP),
 		llms.WithReturnThinking(true),
+		llms.WithThinkingMode(llms.ThinkingModeHigh),
 	)
 	if err != nil {
 		log.Errorf("Error generating content: %v", err)
@@ -362,6 +363,7 @@ func (mh *MessageHandler) toolCallHandler(ctx context.Context, chatID int64, bac
 		llms.WithFrequencyPenalty(params.FrequencyPenalty),
 		llms.WithTopP(params.TopP),
 		llms.WithReturnThinking(true),
+		llms.WithThinkingMode(llms.ThinkingModeHigh),
 	)
 	if err != nil {
 		log.WithError(err).Error("Error generating final content")
@@ -995,6 +997,7 @@ func (mh *MessageHandler) summarizeMessages(ctx context.Context, chatID int64, p
 		llms.WithTools(toolsList),
 		llms.WithThinkingBudget(65536),
 		llms.WithReturnThinking(true),
+		llms.WithThinkingMode(llms.ThinkingModeHigh),
 	)
 	if err != nil {
 		log.WithString("chatID", strconv.FormatInt(chatID, 10)).
@@ -1686,6 +1689,7 @@ func (mh *MessageHandler) summarizeMessagesWithInstructions(
 		llms.WithTools(toolsList),
 		llms.WithThinkingBudget(65536),
 		llms.WithReturnThinking(true),
+		llms.WithThinkingMode(llms.ThinkingModeHigh),
 	)
 	if err != nil {
 		log.WithInt64("chatID", chatID).
