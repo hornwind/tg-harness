@@ -738,23 +738,11 @@ func (c *Controller) buildForkedContext(chatID int64, systemPrompt string, promp
 		availableAgents = c.agentResolver.FormatAgentsMetadata()
 	}
 
-	// Read wiki index for this chat
-	var wikiIndex string
-	if c.config.WikiDir != "" {
-		indexPath := filepath.Join(c.config.WikiDir, fmt.Sprintf("%d", chatID), "index.md")
-		content, err := os.ReadFile(indexPath)
-		if err == nil {
-			wikiIndex = c.config.WikiIndexPrompt + "\n" + string(content)
-		}
-		// If file doesn't exist, wikiIndex stays empty -- wiki block omitted
-	}
-
 	// Render system message using inline template (matches msghandler.PrepareSystemPromptMsg)
 	sysMsg, err := cronPrepareSystemPromptMsg(
 		systemPrompt,
 		string(compactedBytes),
 		string(pinnedBytes),
-		wikiIndex,
 		availableSkills,
 		availableAgents,
 		skills.GetLoader().SkillsDir,
@@ -774,6 +762,18 @@ func (c *Controller) buildForkedContext(chatID int64, systemPrompt string, promp
 			Warn("failed to read message history")
 	} else if len(history) > 0 {
 		msgSlice = append(msgSlice, history...)
+	}
+
+	// Wiki index injection — separate system message after history, before human message
+	if c.config.WikiDir != "" {
+		indexPath := filepath.Join(c.config.WikiDir, fmt.Sprintf("%d", chatID), "index.md")
+		if content, err := os.ReadFile(indexPath); err == nil {
+			wikiText := c.config.WikiIndexPrompt + "\n" + string(content)
+			msgSlice = append(msgSlice, &models.Message{
+				Role: "system",
+				Text: wikiText,
+			})
+		}
 	}
 
 	// Convert through inline type pipeline (matches bboltstor + msghandler conversion)
@@ -986,7 +986,7 @@ func (c *Controller) archiveRunsForBucket(bucketName string, runs []*models.Run,
 
 // cronPrepareSystemPromptMsg creates a system prompt message.
 // Reimplements msghandler.PrepareSystemPromptMsg to avoid import cycle.
-func cronPrepareSystemPromptMsg(systemPrompt, context, memory, wikiIndex, availableSkills, availableAgents, skillsPath string) (*models.Message, error) {
+func cronPrepareSystemPromptMsg(systemPrompt, context, memory, availableSkills, availableAgents, skillsPath string) (*models.Message, error) {
 	if systemPrompt == "" {
 		return nil, fmt.Errorf("system prompt is empty")
 	}
@@ -1006,12 +1006,6 @@ func cronPrepareSystemPromptMsg(systemPrompt, context, memory, wikiIndex, availa
 </pinned_memory>
 {{ end }}
 
-{{- if .WikiIndex }}
-<wiki_index>
-{{ .WikiIndex }}
-</wiki_index>
-{{ end }}
-
 {{- if .AvailableSkills }}
 Skills are located at {{ .SkillsPath }}/<skill-name>/SKILL.md. To use a skill, call the load_skill tool with the skill_name parameter. Each skill directory may contain additional files beyond SKILL.md.
 <available_skills>
@@ -1029,7 +1023,6 @@ Skills are located at {{ .SkillsPath }}/<skill-name>/SKILL.md. To use a skill, c
 		"SystemPrompt":    systemPrompt,
 		"Context":         context,
 		"PinnedMemory":    memory,
-		"WikiIndex":       wikiIndex,
 		"AvailableSkills": availableSkills,
 		"AvailableAgents": availableAgents,
 		"SkillsPath":      skillsPath,
