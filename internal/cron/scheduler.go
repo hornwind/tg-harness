@@ -40,6 +40,12 @@ type JobConfig struct {
 	Enabled bool
 	// RunAsSubagent indicates whether to run the task as a subagent.
 	RunAsSubagent bool
+	// Agent specifies the agent name to use as system prompt for this run.
+	Agent string
+	// ForkContext indicates whether this run should include full conversation context.
+	ForkContext bool
+	// Silent suppresses visible output when true.
+	Silent bool
 	// ChatID is the Telegram chat ID where the prompt will be sent.
 	ChatID int64
 	// Timeout is the maximum duration for job execution.
@@ -183,6 +189,9 @@ func (s *Scheduler) createTriggerCallback(job JobConfig) func() {
 			Status:        StatusPending,
 			Prompt:        job.Prompt,
 			RunAsSubagent: job.RunAsSubagent,
+			Agent:         job.Agent,
+			ForkContext:   job.ForkContext,
+			Silent:        job.Silent,
 			ScheduledFor:  now,
 			CreatedAt:     now,
 		}

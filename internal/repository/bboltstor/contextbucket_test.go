@@ -1,12 +1,16 @@
 package bboltstor
 
 import (
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/tmc/langchaingo/llms"
 	"go.etcd.io/bbolt"
 )
 
@@ -1443,4 +1447,52 @@ func TestGetContextBucket(t *testing.T) {
 		// Clean up
 		repo.Close()
 	})
+}
+
+func TestToolCallMessageStorageRoundTrip(t *testing.T) {
+	tempDir := t.TempDir()
+	dbPath := filepath.Join(tempDir, "test.db")
+	ctxBucketName := "test_contexts"
+
+	repo, err := OpenOrCreateRepository(dbPath, "")
+	require.NoError(t, err)
+	defer repo.Close()
+
+	ctxBucket, err := GetContextBucket(repo, ctxBucketName)
+	require.NoError(t, err)
+
+	toolCallParts := []llms.ContentPart{
+		llms.ToolCall{
+			ID:   "call_123",
+			Type: "function",
+			FunctionCall: &llms.FunctionCall{
+				Name:      "web_search",
+				Arguments: `{"query":"test"}`,
+			},
+		},
+	}
+	partsJSON, err := json.Marshal(toolCallParts)
+	require.NoError(t, err)
+
+	originalMsg := models.Message{
+		Role:             "assistant",
+		Text:             "searching...",
+		Username:         "bot",
+		ToolCalls:        json.RawMessage(partsJSON),
+		ReasoningContent: "I need to search",
+		Timestamp:        time.Now().Format(time.RFC1123Z),
+	}
+
+	err = ctxBucket.StoreMessages("", []models.Message{originalMsg})
+	require.NoError(t, err)
+
+	retrieved, err := ctxBucket.GetCurrentContext("")
+	require.NoError(t, err)
+	require.Len(t, retrieved, 1)
+
+	assert.Equal(t, originalMsg.Role, retrieved[0].Role)
+	assert.Equal(t, originalMsg.Text, retrieved[0].Text)
+	assert.Equal(t, originalMsg.Username, retrieved[0].Username)
+	assert.Equal(t, originalMsg.ReasoningContent, retrieved[0].ReasoningContent)
+	assert.NotEmpty(t, retrieved[0].ToolCalls)
 }

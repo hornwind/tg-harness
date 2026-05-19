@@ -3,7 +3,9 @@ package tgrouter
 import (
 	"context"
 	"fmt"
+	"time"
 
+	"github.com/hornwind/tg-harness/internal/ai/agents"
 	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/ai/tools"
 	"github.com/hornwind/tg-harness/internal/cron"
@@ -176,13 +178,15 @@ func newCronResponseSenderAdapter(qi *QueueIntegration) *cronResponseSenderAdapt
 	return &cronResponseSenderAdapter{qi: qi}
 }
 
-func (a *cronResponseSenderAdapter) SendResponse(chatID int64, message string) error {
+func (a *cronResponseSenderAdapter) SendResponse(chatID int64, message string, msgType models.MsgType) error {
 	carriage := &models.Carriage{
 		ChatID:  chatID,
-		MsgType: models.MsgTypeCron,
+		MsgType: msgType,
 		Msg: &models.Message{
-			Username: "internal_cron_agent",
-			Text:     message,
+			Username:  "internal_cron_agent",
+			Role:      "user",
+			Text:      message,
+			Timestamp: time.Now().Format(time.RFC1123Z),
 		},
 	}
 	return a.qi.SendMessageToQueue(context.Background(), carriage)
@@ -206,10 +210,37 @@ func (a *cronPromptSubmitterAdapter) SubmitPrompt(chatID int64, prompt string) e
 		ChatID:  chatID,
 		MsgType: models.MsgTypeCron,
 		Msg: &models.Message{
-			Username: "internal_cron_reminder",
-			Role:     "user",
-			Text:     prompt,
+			Username:  "internal_cron_reminder",
+			Role:      "user",
+			Text:      prompt,
+			Timestamp: time.Now().Format(time.RFC1123Z),
 		},
 	}
 	return a.qi.SendMessageToQueue(context.Background(), carriage)
+}
+
+// =============================================================================
+// Agent Resolver Adapter
+// =============================================================================
+
+// cronAgentResolverAdapter adapts agents.AgentLoader to cron.AgentResolver interface.
+type cronAgentResolverAdapter struct {
+	loader *agents.AgentLoader
+}
+
+func newCronAgentResolverAdapter() *cronAgentResolverAdapter {
+	return &cronAgentResolverAdapter{loader: agents.GetLoader()}
+}
+
+func (a *cronAgentResolverAdapter) GetAgentContent(name string) (string, error) {
+	agent, err := a.loader.GetAgent(name)
+	if err != nil {
+		return "", err
+	}
+	return agent.Content, nil
+}
+
+func (a *cronAgentResolverAdapter) FormatAgentsMetadata() string {
+	meta := a.loader.GetMeta()
+	return agents.FormatAgentsMetadata(meta)
 }

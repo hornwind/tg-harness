@@ -300,10 +300,13 @@ func (o *routerOptions) initCronSystem(ctx context.Context, cfg *config.CronTask
 	archiveAfter, _ := cfg.GetArchiveAfter()
 
 	controllerCfg := cron.ControllerConfig{
-		ControllerInterval: controllerInterval,
-		ArchiveInterval:    archiveInterval,
-		ArchiveAfter:       archiveAfter,
-		ArchiveDir:         cfg.ArchiveDir,
+		ControllerInterval:       controllerInterval,
+		ArchiveInterval:          archiveInterval,
+		ArchiveAfter:             archiveAfter,
+		ArchiveDir:               cfg.ArchiveDir,
+		MainSystemPromptFilePath: config.GetConfig().MainSystemPromptFilePath,
+		WikiDir:                  config.GetConfig().ChatWiki.WikiDir,
+		WikiIndexPrompt:          config.GetConfig().ChatWiki.IndexPrompt,
 	}
 
 	// Get dependencies from existing singletons
@@ -314,6 +317,7 @@ func (o *routerOptions) initCronSystem(ctx context.Context, cfg *config.CronTask
 	backendRegistryAdapter := newCronBackendRegistryAdapter(backendRegistry)
 	toolExecutorAdapter := newCronToolExecutorAdapter(toolExecutor)
 	agentExecutor := newCronAgentExecutorAdapter()
+	agentResolver := newCronAgentResolverAdapter()
 	responseSender := newCronResponseSenderAdapter(o.queueIntegration)
 	promptSubmitter := newCronPromptSubmitterAdapter(o.queueIntegration)
 
@@ -327,6 +331,7 @@ func (o *routerOptions) initCronSystem(ctx context.Context, cfg *config.CronTask
 		responseSender,
 		promptSubmitter,
 		agentExecutor,
+		agentResolver,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to create cron controller: %w", err)

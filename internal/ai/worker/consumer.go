@@ -205,26 +205,32 @@ func (mr *MessageRuler) msgRuler(ctx context.Context) error {
 		}
 		return mr.queue.Outputs.Offer(answerCarriage)
 
-	case models.MsgTypeReply:
-		// Handle reply message with context injection and summarization
-		answerCarriage, err := handler.HandleReplyResponse(ctx, mr.chatID, carriage)
-		if err != nil {
+	case models.MsgTypeInternalThinking:
+		if err := handler.HandleInternalThinking(ctx, mr.chatID, carriage); err != nil {
 			log.WithString("chatID", fmt.Sprintf("%d", mr.chatID)).
 				WithError(err).
-				Warn("HandleReplyResponse failed")
+				Warn("HandleInternalThinking failed")
 		}
-		// Thread-safe atomic reset of accumulation limit
-		atomic.StoreInt64(mr.accumulationLim, maxWordAccumulation)
-		*mr.lastAnswer = time.Now()
-		return mr.queue.Outputs.Offer(answerCarriage)
+		// Handle reply message with context injection and summarization
+		// answerCarriage, err := handler.HandleReplyResponse(ctx, mr.chatID, carriage)
+		// if err != nil {
+		// 	log.WithString("chatID", fmt.Sprintf("%d", mr.chatID)).
+		// 		WithError(err).
+		// 		Warn("HandleReplyResponse failed")
+		// }
+		// // Thread-safe atomic reset of accumulation limit
+		// atomic.StoreInt64(mr.accumulationLim, maxWordAccumulation)
+		// *mr.lastAnswer = time.Now()
+		// return mr.queue.Outputs.Offer(answerCarriage)
 
-	case models.MsgTypeMention, models.MsgTypeCron:
+	case models.MsgTypeMention, models.MsgTypeCron, models.MsgTypeReply:
 		// Handle mention message the same as reply with context injection and summarization
 		answerCarriage, err := handler.HandleReplyResponse(ctx, mr.chatID, carriage)
 		if err != nil {
 			log.WithString("chatID", fmt.Sprintf("%d", mr.chatID)).
+				WithString("MsgType", string(carriage.MsgType)).
 				WithError(err).
-				Warn("HandleReplyResponse failed for mention")
+				Warn("HandleReplyResponse failed")
 		}
 		// Thread-safe atomic reset of accumulation limit
 		atomic.StoreInt64(mr.accumulationLim, maxWordAccumulation)
@@ -465,6 +471,12 @@ func (mr *MessageRuler) checkAccumulation(ctx context.Context) error {
 	}
 
 	log.Debugf("accumulation context reached threshold (%d), triggering answer", curWordcount)
+
+	// Generate unique request ID and store in context for this request lifecycle
+	// This is required by tools (e.g., sequentialthinking) that depend on request-scoped state
+	requestID := requeststate.GenerateRequestID(mr.chatID)
+	ctx = requeststate.SetRequestIDInContext(ctx, requestID)
+
 	sumAnswer, err := handler.HandleAccumulationResponse(ctx, mr.chatID)
 	if err != nil {
 		log.WithError(err).

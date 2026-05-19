@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,7 +39,6 @@ var (
 	handlerStorage               *MessageHandler
 	once                         sync.Once
 	randSrc                      = rand.New(rand.NewSource(time.Now().UnixNano()))
-	saveToolResponses            = false
 	compactedContextKey          = "compacted_context"
 	pinnedMemoryKey              = "pinned_memory"
 	contextLengthKey             = "context_length"
@@ -110,6 +111,29 @@ func CloseToolExecutor() error {
 	return nil
 }
 
+func (mh *MessageHandler) HandleInternalThinking(ctx context.Context, chatID int64, carriage *models.Carriage) error {
+	msgToSave := carriage.Msg
+	msgToSave.Role = "system"
+	msgsToStore := make([]models.Message, 0, 1)
+
+	if strings.TrimSpace(msgToSave.Text) == "" {
+		log.WithString("LLM returned empty response, skipping message creation", msgToSave.Text).Warn()
+	} else {
+		msgsToStore = append(msgsToStore, *msgToSave)
+	}
+
+	bucketName := strconv.FormatInt(chatID, 10)
+	ctxBkt, err := mh.storage.GetCtxBucket(bucketName)
+	if err != nil {
+		return fmt.Errorf("failed to get context bucket %s: %w", bucketName, err)
+	}
+
+	if err := ctxBkt.StoreMessages("", msgsToStore); err != nil {
+		return fmt.Errorf("failed to store messages: %w", err)
+	}
+	return nil
+}
+
 func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID int64, carriage *models.Carriage) (*models.Carriage, error) {
 	// Extract request ID from context and setup cleanup when the entire request completes
 	requestID, hasRequestID := requeststate.GetRequestIDFromContext(ctx)
@@ -130,7 +154,9 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 	notifier := notifier.GetNotifier()
 	notifier.Notify(chatID)
 
+	// Skill injection
 	injectAdditionalSkills := make([]string, 0)
+	injectAdditionalSkills = append(injectAdditionalSkills, "improved-thinking")
 	if carriage.MsgType == models.MsgTypeSummary {
 		injectAdditionalSkills = append(injectAdditionalSkills, "summary-answering-rules")
 	}
@@ -154,7 +180,7 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 	if llm == nil {
 		return nil, fmt.Errorf("failed to get default backend")
 	}
-	msgs := chatMessagesToMessageContents(conversationContext)
+	msgs := ChatMessagesToMessageContents(conversationContext)
 	log.WithInt("conversationContext length", len(msgs)).Debug()
 	historyptr := &msgs
 
@@ -193,6 +219,7 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 		llms.WithFrequencyPenalty(params.FrequencyPenalty),
 		llms.WithTopP(params.TopP),
 		llms.WithReturnThinking(true),
+		llms.WithThinkingMode(llms.ThinkingModeHigh),
 	)
 	if err != nil {
 		log.Errorf("Error generating content: %v", err)
@@ -223,45 +250,35 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 		log.Debug("choice ", i, " content: ", choice.Content)
 	}
 
-	// Add tool output messages to msgsToStore if toolCallHandler added new messages
-	// temporary disabled
-	if historyLenAfter > historyLenBefore && saveToolResponses {
-		// Iterate through new messages added by toolCallHandler
+	if historyLenAfter > historyLenBefore {
 		for i := historyLenBefore; i < historyLenAfter; i++ {
 			msgContent := (*historyptr)[i]
-			// Only store tool output messages (role: tool)
-			if msgContent.Role == llms.ChatMessageTypeTool {
-				// Extract content from tool response
-				for _, part := range msgContent.Parts {
-					if toolResp, ok := part.(llms.ToolCallResponse); ok {
-						toolMsg := models.NewMessage(
-							false,
-							0,
-							toolResp.Name,
-							"tool",
-							toolResp.Content,
-							"",
-							"",
-						)
-						msgsToStore = append(msgsToStore, *toolMsg)
-						log.WithString("toolName", toolResp.Name).
-							WithInt("resultLength", len(toolResp.Content)).
-							Debug("Stored tool output message to conversation history")
-					}
-				}
-			}
+			modelMsg := bboltstor.MessageContentToModel(msgContent, config.GetConfig().CharacterName)
+			msgsToStore = append(msgsToStore, *modelMsg)
+			log.WithString("role", modelMsg.Role).
+				WithInt("messageIndex", i).
+				Debug("Stored tool chain message to conversation history")
 		}
 	}
 
-	msgFromLLM := models.NewMessage(
-		false,
-		0,
-		config.GetConfig().CharacterName,
-		"assistant",
-		resp.Choices[0].Content,
-		"",
-		"",
-	)
+	// msgFromLLM := models.NewMessage(
+	// 	false,
+	// 	0,
+	// 	config.GetConfig().CharacterName,
+	// 	"assistant",
+	// 	resp.Choices[0].Content,
+	// 	"",
+	// 	"",
+	// )
+	msgFromLLM := &models.Message{
+		ID:               0,
+		Username:         config.GetConfig().CharacterName,
+		Role:             "assistant",
+		Text:             resp.Choices[0].Content,
+		Instructions:     "",
+		RelatedMsg:       "",
+		ReasoningContent: resp.Choices[0].ReasoningContent,
+	}
 	if strings.TrimSpace(msgFromLLM.Text) == "" {
 		log.WithString("LLM returned empty response, skipping message creation", msgFromLLM.Text).Warn()
 	} else {
@@ -335,6 +352,7 @@ func (mh *MessageHandler) toolCallHandler(ctx context.Context, chatID int64, bac
 		llms.WithFrequencyPenalty(params.FrequencyPenalty),
 		llms.WithTopP(params.TopP),
 		llms.WithReturnThinking(true),
+		llms.WithThinkingMode(llms.ThinkingModeHigh),
 	)
 	if err != nil {
 		log.WithError(err).Error("Error generating final content")
@@ -594,7 +612,7 @@ func (mh *MessageHandler) buildContext(ctx context.Context, chatID int64, addSki
 
 	// Get available skills metadata
 	skillMeta := skills.GetLoader().GetMeta()
-	availableSkills := FormatSkillsMetadata(skillMeta)
+	availableSkills := skills.FormatSkillsMetadata(skillMeta)
 
 	// Log skill names only (without descriptions)
 	skillNames := make([]string, len(skillMeta))
@@ -614,7 +632,20 @@ func (mh *MessageHandler) buildContext(ctx context.Context, chatID int64, addSki
 	}
 	log.WithString("agents", strings.Join(agentNames, ", ")).Debug("Available agents")
 
-	firstSystemMsg, err := PrepareSystemPromptMsg(mainSystemPrompt, string(cc), string(pinnedMemory), availableSkills, availableAgents)
+	// Read wiki index for this chat
+	var wikiIndex string
+	// this is completely wrong place for wiki injection
+	// wikiDir := config.GetConfig().ChatWiki.WikiDir
+	// if wikiDir != "" {
+	// 	indexPath := filepath.Join(wikiDir, fmt.Sprintf("%d", chatID), "index.md")
+	// 	content, err := os.ReadFile(indexPath)
+	// 	if err == nil {
+	// 		wikiIndex = config.GetConfig().ChatWiki.IndexPrompt + "\n" + string(content)
+	// 	}
+	// 	// If file doesn't exist, wikiIndex stays empty -- wiki block omitted
+	// }
+
+	firstSystemMsg, err := PrepareSystemPromptMsg(mainSystemPrompt, string(cc), string(pinnedMemory), wikiIndex, availableSkills, availableAgents, skills.GetLoader().SkillsDir)
 
 	ccm = append(ccm, firstSystemMsg)
 
@@ -955,6 +986,7 @@ func (mh *MessageHandler) summarizeMessages(ctx context.Context, chatID int64, p
 		llms.WithTools(toolsList),
 		llms.WithThinkingBudget(65536),
 		llms.WithReturnThinking(true),
+		llms.WithThinkingMode(llms.ThinkingModeHigh),
 	)
 	if err != nil {
 		log.WithString("chatID", strconv.FormatInt(chatID, 10)).
@@ -1146,8 +1178,8 @@ func (mh *MessageHandler) HandleReplyResponse(ctx context.Context, chatID int64,
 	return answerCarriage, nil
 }
 
-// chatMessagesToMessageContents converts []llms.ChatMessage to []llms.MessageContent
-func chatMessagesToMessageContents(messages []llms.ChatMessage) []llms.MessageContent {
+// ChatMessagesToMessageContents converts []llms.ChatMessage to []llms.MessageContent
+func ChatMessagesToMessageContents(messages []llms.ChatMessage) []llms.MessageContent {
 	if messages == nil {
 		log.Error("Cannot convert nil ChatMessage slice to MessageContent")
 		return nil
@@ -1161,34 +1193,80 @@ func chatMessagesToMessageContents(messages []llms.ChatMessage) []llms.MessageCo
 			continue
 		}
 
-		// Extract role and content
 		msgType := msg.GetType()
-		content := msg.GetContent()
 
-		if content == "" {
-			log.Debugf("Converting message with empty content - type: %s", string(msgType))
+		// Handle AI messages with tool calls
+		if aiMsg, ok := msg.(llms.AIChatMessage); ok && len(aiMsg.ToolCalls) > 0 {
+			parts := []llms.ContentPart{}
+			if aiMsg.Content != "" {
+				parts = append(parts, llms.TextPart(aiMsg.Content))
+			}
+			for _, tc := range aiMsg.ToolCalls {
+				parts = append(parts, tc)
+			}
+			mc := llms.MessageContent{
+				Role:  msgType,
+				Parts: parts,
+			}
+			if aiMsg.ReasoningContent != "" {
+				mc.ReasoningContent = aiMsg.ReasoningContent
+			}
+			messageContents = append(messageContents, mc)
+			continue
 		}
 
-		if msgType == llms.ChatMessageTypeFunction || msgType == llms.ChatMessageTypeTool {
-			messageContent := llms.MessageContent{
-				Role: msgType, // Preserve original ChatMessageType
+		// Handle AI messages without tool calls (may still have ReasoningContent)
+		if aiMsg, ok := msg.(llms.AIChatMessage); ok {
+			mc := llms.MessageContent{
+				Role:  msgType,
+				Parts: []llms.ContentPart{llms.TextPart(aiMsg.Content)},
+			}
+			if aiMsg.ReasoningContent != "" {
+				mc.ReasoningContent = aiMsg.ReasoningContent
+			}
+			messageContents = append(messageContents, mc)
+			continue
+		}
+
+		// Handle tool messages with stored ID
+		if toolMsg, ok := msg.(llms.ToolChatMessage); ok {
+			mc := llms.MessageContent{
+				Role: msgType,
 				Parts: []llms.ContentPart{
 					llms.ToolCallResponse{
-						ToolCallID: RandStringBytesMaskImprSrc(8),
-						Content:    content,
+						ToolCallID: toolMsg.ID,
+						Content:    toolMsg.Content,
 					},
 				},
 			}
+			messageContents = append(messageContents, mc)
+			continue
+		}
 
+		// Handle function messages (existing behavior)
+		if msgType == llms.ChatMessageTypeFunction {
+			messageContent := llms.MessageContent{
+				Role: msgType,
+				Parts: []llms.ContentPart{
+					llms.ToolCallResponse{
+						ToolCallID: RandStringBytesMaskImprSrc(8),
+						Content:    msg.GetContent(),
+					},
+				},
+			}
 			messageContents = append(messageContents, messageContent)
 			continue
 		}
-		// Create MessageContent with TextContent part using helper function
+
+		// Default: text-only conversion
+		content := msg.GetContent()
+		if content == "" {
+			log.Debugf("Converting message with empty content - type: %s", string(msgType))
+		}
 		messageContent := llms.MessageContent{
-			Role:  msgType, // Preserve original ChatMessageType
+			Role:  msgType,
 			Parts: []llms.ContentPart{llms.TextPart(content)},
 		}
-
 		messageContents = append(messageContents, messageContent)
 	}
 
@@ -1328,6 +1406,23 @@ func (mh *MessageHandler) checkContextLength(ctx context.Context, chatID int64, 
 	return nil
 }
 
+// filterToolCallMessages removes tool role messages and messages with tool calls
+// from the slice. Used before summarization to avoid sending incomplete tool call
+// sequences to the LLM.
+func filterToolCallMessages(messages []*models.Message) []*models.Message {
+	var filtered []*models.Message
+	for _, msg := range messages {
+		if msg.Role == "tool" {
+			continue
+		}
+		if len(msg.ToolCalls) > 0 {
+			continue
+		}
+		filtered = append(filtered, msg)
+	}
+	return filtered
+}
+
 func (mh *MessageHandler) contextCompaction(ctx context.Context, chatID int64, percentage int) error {
 	if percentage <= 0 {
 		return fmt.Errorf("percentage cannot be zero or negative")
@@ -1372,14 +1467,24 @@ func (mh *MessageHandler) contextCompaction(ctx context.Context, chatID int64, p
 	compactionContext := currentContext[:compactionCount]
 	contextTail := currentContext[compactionCount:]
 
-	compactionPrompt := config.GetConfig().ContextCompactionPrompt
-	summarizedText, err := mh.summarizeMessages(ctx, chatID, compactionPrompt, compactionContext)
-	if err != nil {
-		log.Errorf("Error summarizing messages: %v", err)
-		return fmt.Errorf("failed to summarize messages: %w", err)
+	// Filter tool call messages from compactionContext before summarization.
+	compactionContext = filterToolCallMessages(compactionContext)
+
+	var summarizedText string
+	if len(compactionContext) == 0 {
+		log.Debug("Compaction context empty after tool call filtering, skipping summarization")
+		summarizedText = ""
+	} else {
+		compactionPrompt := config.GetConfig().ContextCompactionPrompt
+		var err error
+		summarizedText, err = mh.summarizeMessages(ctx, chatID, compactionPrompt, compactionContext)
+		if err != nil {
+			log.Errorf("Error summarizing messages: %v", err)
+			return fmt.Errorf("failed to summarize messages: %w", err)
+		}
 	}
 
-	// Store compacted context
+	// Store compacted context (always written, even when empty, to clear stale data)
 	ctxBkt.Set(compactedContextKey, []byte(summarizedText))
 
 	newContext := make([]*models.Message, 0, len(contextTail)+1)
@@ -1387,6 +1492,9 @@ func (mh *MessageHandler) contextCompaction(ctx context.Context, chatID int64, p
 	// newContext = append(newContext, summarized)
 	newContext = append(newContext, contextTail...)
 	ctxBkt.StoreAndSwitchContext("", newContext)
+
+	// Archive uses original unfiltered head - tool call messages preserved for debugging.
+	mh.archiveContextMessages(chatID, currentContext[:compactionCount])
 
 	// Reset stored tokens to baseline (system prompt estimate)
 	// This ensures next request uses appropriate default parameters
@@ -1425,6 +1533,45 @@ func (mh *MessageHandler) contextCompaction(ctx context.Context, chatID int64, p
 	}
 
 	return nil
+}
+
+func (mh *MessageHandler) archiveContextMessages(chatID int64, messages []*models.Message) {
+	if len(messages) == 0 {
+		return
+	}
+
+	dir := fmt.Sprintf("./archive/context_%d", chatID)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		log.WithError(err).WithInt64("chatID", chatID).Warn("failed to create context archive directory")
+		return
+	}
+
+	fileName := fmt.Sprintf("%s_%d.jsonl", time.Now().Format("2006-01-02-150405"), chatID)
+	path := filepath.Join(dir, fileName)
+
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+	if err != nil {
+		log.WithError(err).WithString("path", path).Warn("failed to open context archive file")
+		return
+	}
+	defer f.Close()
+
+	encoder := json.NewEncoder(f)
+	for _, msg := range messages {
+		if err := encoder.Encode(msg); err != nil {
+			log.WithError(err).Warn("failed to encode message to context archive")
+		}
+	}
+
+	if err := f.Sync(); err != nil {
+		log.WithError(err).WithString("path", path).Warn("failed to sync context archive file")
+		return
+	}
+
+	log.WithString("path", path).
+		WithInt("messages", len(messages)).
+		WithInt64("chatID", chatID).
+		Info("context archived after compaction")
 }
 
 // CompactContextWithInstructions performs context compaction with custom summarization instructions.
@@ -1605,6 +1752,7 @@ func (mh *MessageHandler) summarizeMessagesWithInstructions(
 		llms.WithTools(toolsList),
 		llms.WithThinkingBudget(65536),
 		llms.WithReturnThinking(true),
+		llms.WithThinkingMode(llms.ThinkingModeHigh),
 	)
 	if err != nil {
 		log.WithInt64("chatID", chatID).
@@ -1657,7 +1805,7 @@ func RandStringBytesMaskImprSrc(n int) string {
 
 // PrepareSystemPromptMsg creates a system prompt message based on the provided
 // system prompt, context, memory, available skills, and available agents.
-func PrepareSystemPromptMsg(systemPrompt, context, memory, availableSkills, availableAgents string) (*models.Message, error) {
+func PrepareSystemPromptMsg(systemPrompt, context, memory, wikiIndex, availableSkills, availableAgents, skillsPath string) (*models.Message, error) {
 	if systemPrompt == "" {
 		return nil, fmt.Errorf("system prompt is empty")
 	}
@@ -1677,7 +1825,14 @@ func PrepareSystemPromptMsg(systemPrompt, context, memory, availableSkills, avai
 </pinned_memory>
 {{ end }}
 
+{{- if .WikiIndex }}
+<wiki_index>
+{{ .WikiIndex }}
+</wiki_index>
+{{ end }}
+
 {{- if .AvailableSkills }}
+Skills are located at {{ .SkillsPath }}/<skill-name>/SKILL.md. To use a skill, call the load_skill tool with the skill_name parameter. Each skill directory may contain additional files beyond SKILL.md.
 <available_skills>
 {{ .AvailableSkills }}
 </available_skills>
@@ -1693,8 +1848,10 @@ func PrepareSystemPromptMsg(systemPrompt, context, memory, availableSkills, avai
 		"SystemPrompt":    systemPrompt,
 		"Context":         context,
 		"PinnedMemory":    memory,
+		"WikiIndex":       wikiIndex,
 		"AvailableSkills": availableSkills,
 		"AvailableAgents": availableAgents,
+		"SkillsPath":      skillsPath,
 	}
 	promptMsg, err := prompts.RenderTemplate(tpl, prompts.TemplateFormatGoTemplate, values)
 	if err != nil {
@@ -1708,22 +1865,4 @@ func PrepareSystemPromptMsg(systemPrompt, context, memory, availableSkills, avai
 		Role: "system",
 		Text: tpl,
 	}, nil
-}
-
-// FormatSkillsMetadata formats available skills into a human-readable string for system prompt injection.
-// Returns empty string if no skills are available.
-func FormatSkillsMetadata(skillMeta []skills.SkillMeta) string {
-	if len(skillMeta) == 0 {
-		return ""
-	}
-
-	var sb strings.Builder
-	for _, meta := range skillMeta {
-		sb.WriteString("- ")
-		sb.WriteString(meta.Name)
-		sb.WriteString(": ")
-		sb.WriteString(meta.Description)
-		sb.WriteString("\n")
-	}
-	return sb.String()
 }

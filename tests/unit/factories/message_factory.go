@@ -1,11 +1,13 @@
 package factories
 
 import (
+	"encoding/json"
 	"fmt"
 	"math/rand"
 	"time"
 
 	"github.com/hornwind/tg-harness/internal/models"
+	"github.com/tmc/langchaingo/llms"
 	"gopkg.in/telebot.v4"
 )
 
@@ -374,6 +376,93 @@ func (f *MessageFactory) CreateCarriage(text string, chatID int64, userID int64)
 		ChatID:  chatID,
 		Msg:     msg,
 	}
+}
+
+// Tool call message factories
+
+func (f *MessageFactory) CreateAssistantToolCallMessage(
+	text string,
+	toolCalls []llms.ToolCall,
+	reasoningContent string,
+) *models.Message {
+	f.msgCounter++
+
+	var toolCallsJSON json.RawMessage
+	if len(toolCalls) > 0 {
+		parts := make([]llms.ContentPart, len(toolCalls))
+		for i, tc := range toolCalls {
+			parts[i] = tc
+		}
+		data, err := json.Marshal(parts)
+		if err != nil {
+			panic(fmt.Sprintf("failed to marshal tool calls: %v", err))
+		}
+		toolCallsJSON = data
+	}
+
+	return &models.Message{
+		ID:               int(f.msgCounter),
+		Role:             "assistant",
+		Text:             text,
+		ToolCalls:        toolCallsJSON,
+		ReasoningContent: reasoningContent,
+	}
+}
+
+func (f *MessageFactory) CreateToolResponseMessage(
+	toolCallID string,
+	toolName string,
+	content string,
+) *models.Message {
+	f.msgCounter++
+
+	response := llms.ToolCallResponse{
+		ToolCallID: toolCallID,
+		Name:       toolName,
+		Content:    content,
+	}
+
+	parts := []llms.ContentPart{response}
+	data, err := json.Marshal(parts)
+	if err != nil {
+		panic(fmt.Sprintf("failed to marshal tool response: %v", err))
+	}
+
+	return &models.Message{
+		ID:        int(f.msgCounter),
+		Role:      "tool",
+		Text:      "",
+		ToolCalls: json.RawMessage(data),
+	}
+}
+
+func (f *MessageFactory) CreateToolCallChain(rounds []ToolCallRound) []*models.Message {
+	var messages []*models.Message
+	for _, round := range rounds {
+		assistantMsg := f.CreateAssistantToolCallMessage(
+			round.AssistantText,
+			round.ToolCalls,
+			round.ReasoningContent,
+		)
+		messages = append(messages, assistantMsg)
+
+		for _, tc := range round.ToolCalls {
+			toolResp := f.CreateToolResponseMessage(
+				tc.ID,
+				tc.FunctionCall.Name,
+				round.ToolResponse,
+			)
+			messages = append(messages, toolResp)
+		}
+	}
+	return messages
+}
+
+type ToolCallRound struct {
+	AssistantText    string
+	ToolCalls        []llms.ToolCall
+	ReasoningContent string
+	ToolResponse     string
 }
 
 // Batch creation methods
