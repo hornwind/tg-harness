@@ -1,8 +1,10 @@
 package bboltstor
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/config"
@@ -63,15 +65,76 @@ func LangchainToModel(msg llms.ChatMessage, chatID int64) *models.Message {
 	return message
 }
 
+// MessageContentToModel converts a langchaingo MessageContent to internal Message format.
+// Text parts are concatenated into the Text field; non-text parts (ToolCall, ToolCallResponse)
+// are serialized as JSON into ToolCalls. ReasoningContent is copied directly.
+func MessageContentToModel(mc llms.MessageContent, username string) *models.Message {
+	var role string
+	switch mc.Role {
+	case llms.ChatMessageTypeHuman:
+		role = "user"
+	case llms.ChatMessageTypeAI:
+		role = "assistant"
+	case llms.ChatMessageTypeSystem:
+		role = "system"
+	case llms.ChatMessageTypeTool:
+		role = "tool"
+	case llms.ChatMessageTypeFunction:
+		role = "function"
+	default:
+		role = string(mc.Role)
+	}
+
+	var textParts []string
+	var nonTextParts []llms.ContentPart
+
+	for _, part := range mc.Parts {
+		switch p := part.(type) {
+		case llms.TextContent:
+			textParts = append(textParts, p.Text)
+		case llms.ToolCall:
+			nonTextParts = append(nonTextParts, p)
+		case llms.ToolCallResponse:
+			nonTextParts = append(nonTextParts, p)
+		default:
+			log.Debugf("Skipping non-storable content part type: %T", part)
+		}
+	}
+
+	msg := &models.Message{
+		Role:             role,
+		Text:             strings.TrimSpace(strings.Join(textParts, "")),
+		Username:         username,
+		Timestamp:        time.Now().Format(time.RFC1123Z),
+		ReasoningContent: mc.ReasoningContent,
+	}
+
+	if len(nonTextParts) > 0 {
+		partsJSON, err := json.Marshal(nonTextParts)
+		if err != nil {
+			log.Errorf("Failed to marshal tool call parts: %v", err)
+		} else {
+			msg.ToolCalls = json.RawMessage(partsJSON)
+		}
+	}
+
+	return msg
+}
+
 // ModelToLangchain converts an internal Message to LangChainGo format
 func ModelToLangchain(msg *models.Message) llms.ChatMessage {
-
-	// Handle empty message gracefully
-	if msg.Text == "" {
+	if msg.Text == "" && len(msg.ToolCalls) == 0 {
 		log.Warnf("Converting message with empty content - role: %s", msg.Role)
 	}
 
-	// Map internal roles to LangChainGo message types
+	if len(msg.ToolCalls) > 0 {
+		return modelToLangchainWithToolCalls(msg)
+	}
+
+	return modelToLangchainTextOnly(msg)
+}
+
+func modelToLangchainTextOnly(msg *models.Message) llms.ChatMessage {
 	switch msg.Role {
 	case "user":
 		return llms.GenericChatMessage{
@@ -81,7 +144,8 @@ func ModelToLangchain(msg *models.Message) llms.ChatMessage {
 		}
 	case "assistant":
 		return llms.AIChatMessage{
-			Content: utils.MessageToStringWithMeta(*msg),
+			Content:          utils.MessageToStringWithMeta(*msg),
+			ReasoningContent: msg.ReasoningContent,
 		}
 	case "system":
 		return llms.SystemChatMessage{
@@ -98,16 +162,63 @@ func ModelToLangchain(msg *models.Message) llms.ChatMessage {
 	default:
 		log.Infof("Converting custom role to GenericChatMessage - role: %s, username: %s",
 			msg.Role, msg.Username)
-		// For custom/unknown roles, use GenericChatMessage
 		return llms.GenericChatMessage{
 			Content: utils.MessageToStringWithMeta(*msg),
 			Role:    msg.Role,
 			Name:    msg.Username,
 		}
 	}
+}
 
-	// log.Debugf("Converted internal message to LangChainGo - fromRole: %s, toType: %s",
-	// 	msg.Role, string(langchainMsg.GetType()))
+func modelToLangchainWithToolCalls(msg *models.Message) llms.ChatMessage {
+	parts, err := unmarshalToolCalls(msg.ToolCalls)
+	if err != nil {
+		log.Errorf("Failed to unmarshal ToolCalls JSON for message (role: %s), falling back to text-only: %v",
+			msg.Role, err)
+		return modelToLangchainTextOnly(msg)
+	}
+
+	switch msg.Role {
+	case "assistant":
+		var toolCalls []llms.ToolCall
+		for _, part := range parts {
+			if tc, ok := part.(llms.ToolCall); ok {
+				toolCalls = append(toolCalls, tc)
+			}
+		}
+
+		return llms.AIChatMessage{
+			Content:          utils.MessageToStringWithMeta(*msg),
+			ToolCalls:        toolCalls,
+			ReasoningContent: msg.ReasoningContent,
+		}
+
+	case "tool":
+		for _, part := range parts {
+			if tcr, ok := part.(llms.ToolCallResponse); ok {
+				return llms.ToolChatMessage{
+					Content: tcr.Content,
+					ID:      tcr.ToolCallID,
+				}
+			}
+		}
+		log.Warnf("Tool message has ToolCalls data but no ToolCallResponse parts, falling back to text-only")
+		return modelToLangchainTextOnly(msg)
+
+	default:
+		log.Warnf("Unexpected role with ToolCalls data: %s, falling back to text-only", msg.Role)
+		return modelToLangchainTextOnly(msg)
+	}
+}
+
+func unmarshalToolCalls(data json.RawMessage) ([]llms.ContentPart, error) {
+	wrapped := fmt.Sprintf(`{"parts":%s}`, string(data))
+
+	var mc llms.MessageContent
+	if err := json.Unmarshal([]byte(wrapped), &mc); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal tool calls: %w", err)
+	}
+	return mc.Parts, nil
 }
 
 // ModelToLangchainBatch converts multiple internal messages to LangChainGo format

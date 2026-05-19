@@ -2,6 +2,7 @@ package msghandler
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/hornwind/tg-harness/internal/models"
+	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1149,4 +1151,336 @@ func TestWikiIndexTemplateInjectionSafety(t *testing.T) {
 	wikiBlock := msg.Text[wikiStart+len("<wiki_index>"):wikiEnd]
 	assert.Contains(t, wikiBlock, "{{ .SystemPrompt }}",
 		"wiki_index block should contain literal template syntax, not interpolated value")
+}
+
+func TestFilterToolCallMessages(t *testing.T) {
+	partsJSON, _ := json.Marshal([]llms.ContentPart{
+		llms.ToolCall{ID: "call_1", Type: "function", FunctionCall: &llms.FunctionCall{Name: "test", Arguments: `{}`}},
+	})
+
+	messages := []*models.Message{
+		{Role: "user", Text: "hello"},
+		{Role: "assistant", Text: "searching...", ToolCalls: json.RawMessage(partsJSON)},
+		{Role: "tool", ToolCalls: json.RawMessage(`[{"type":"tool_response"}]`)},
+		{Role: "assistant", Text: "results are here"},
+		{Role: "user", Text: "thanks"},
+	}
+
+	filtered := filterToolCallMessages(messages)
+	assert.Len(t, filtered, 3)
+	assert.Equal(t, "user", filtered[0].Role)
+	assert.Equal(t, "assistant", filtered[1].Role)
+	assert.Equal(t, "user", filtered[2].Role)
+}
+
+func TestFilterToolCallMessages_AllToolCalls(t *testing.T) {
+	partsJSON, _ := json.Marshal([]llms.ContentPart{
+		llms.ToolCall{ID: "call_1", Type: "function", FunctionCall: &llms.FunctionCall{Name: "test", Arguments: `{}`}},
+	})
+	messages := []*models.Message{
+		{Role: "assistant", ToolCalls: json.RawMessage(partsJSON)},
+		{Role: "tool", ToolCalls: json.RawMessage(`[{"type":"tool_response"}]`)},
+	}
+
+	filtered := filterToolCallMessages(messages)
+	assert.Empty(t, filtered)
+}
+
+func TestFilterToolCallMessages_PreservesTail(t *testing.T) {
+	partsJSON, _ := json.Marshal([]llms.ContentPart{
+		llms.ToolCall{ID: "call_1", Type: "function", FunctionCall: &llms.FunctionCall{Name: "test", Arguments: `{}`}},
+	})
+
+	allMessages := []*models.Message{
+		{Role: "user", Text: "question"},
+		{Role: "assistant", Text: "using tool", ToolCalls: json.RawMessage(partsJSON)},
+		{Role: "tool", ToolCalls: json.RawMessage(`[{"type":"tool_response"}]`)},
+		{Role: "assistant", Text: "tool result summary"},
+		{Role: "user", Text: "follow-up"},
+		{Role: "assistant", Text: "another tool call", ToolCalls: json.RawMessage(partsJSON)},
+		{Role: "tool", ToolCalls: json.RawMessage(`[{"type":"tool_response"}]`)},
+		{Role: "assistant", Text: "final answer"},
+	}
+
+	compactionContext := allMessages[:4]
+	contextTail := allMessages[4:]
+
+	filteredHead := filterToolCallMessages(compactionContext)
+
+	assert.Len(t, filteredHead, 2)
+	assert.Equal(t, "user", filteredHead[0].Role)
+	assert.Equal(t, "assistant", filteredHead[1].Role)
+	assert.Empty(t, filteredHead[1].ToolCalls)
+
+	assert.Len(t, contextTail, 4)
+	assert.Equal(t, "user", contextTail[0].Role)
+	assert.NotEmpty(t, contextTail[1].ToolCalls)
+	assert.Equal(t, "tool", contextTail[2].Role)
+	assert.Equal(t, "assistant", contextTail[3].Role)
+}
+
+func TestToolCallRoundTrip(t *testing.T) {
+	config.SetConfig(&config.Config{CharacterName: "TestBot"})
+
+	tests := []struct {
+		name string
+		mc   llms.MessageContent
+	}{
+		{
+			name: "assistant with single tool call and reasoning",
+			mc: llms.MessageContent{
+				Role: llms.ChatMessageTypeAI,
+				Parts: []llms.ContentPart{
+					llms.TextPart("searching..."),
+					llms.ToolCall{
+						ID:   "call_abc",
+						Type: "function",
+						FunctionCall: &llms.FunctionCall{
+							Name:      "web_search",
+							Arguments: `{"query":"test"}`,
+						},
+					},
+				},
+				ReasoningContent: "I should search for this",
+			},
+		},
+		{
+			name: "assistant with multiple tool calls",
+			mc: llms.MessageContent{
+				Role: llms.ChatMessageTypeAI,
+				Parts: []llms.ContentPart{
+					llms.ToolCall{
+						ID:   "call_1",
+						Type: "function",
+						FunctionCall: &llms.FunctionCall{Name: "search", Arguments: `{}`},
+					},
+					llms.ToolCall{
+						ID:   "call_2",
+						Type: "function",
+						FunctionCall: &llms.FunctionCall{Name: "read_file", Arguments: `{"path":"/tmp/x"}`},
+					},
+				},
+			},
+		},
+		{
+			name: "tool response",
+			mc: llms.MessageContent{
+				Role: llms.ChatMessageTypeTool,
+				Parts: []llms.ContentPart{
+					llms.ToolCallResponse{
+						ToolCallID: "call_abc",
+						Name:       "web_search",
+						Content:    "search results here",
+					},
+				},
+			},
+		},
+		{
+			name: "text-only assistant with reasoning",
+			mc: llms.MessageContent{
+				Role:             llms.ChatMessageTypeAI,
+				Parts:            []llms.ContentPart{llms.TextPart("response")},
+				ReasoningContent: "thinking deeply",
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Step 1: MessageContent -> Message (storage via bboltstor)
+			modelMsg := bboltstor.MessageContentToModel(tt.mc, "testuser")
+
+			// Step 2: Message -> ChatMessage (retrieval via bboltstor)
+			chatMsg := bboltstor.ModelToLangchain(modelMsg)
+
+			// Step 3: ChatMessage -> MessageContent (API call prep via msghandler)
+			resultContents := ChatMessagesToMessageContents([]llms.ChatMessage{chatMsg})
+			require.Len(t, resultContents, 1)
+			resultMC := resultContents[0]
+
+			// Verify role preserved (exact match for AI and tool roles)
+			assert.Equal(t, tt.mc.Role, resultMC.Role)
+
+			// Verify text content is present (enriched with metadata, so check contains)
+			var originalText string
+			for _, p := range tt.mc.Parts {
+				if tc, ok := p.(llms.TextContent); ok {
+					originalText += tc.Text
+				}
+			}
+			if originalText != "" {
+				var resultText string
+				for _, p := range resultMC.Parts {
+					if tc, ok := p.(llms.TextContent); ok {
+						resultText += tc.Text
+					}
+				}
+				assert.Contains(t, resultText, strings.TrimSpace(originalText),
+					"original text must be present in result (may be enriched with metadata)")
+			}
+
+			// Verify ReasoningContent preserved for assistant messages
+			if tt.mc.Role == llms.ChatMessageTypeAI {
+				assert.Equal(t, tt.mc.ReasoningContent, resultMC.ReasoningContent,
+					"ReasoningContent must survive full round-trip")
+			}
+
+			// Verify tool calls preserved
+			var originalToolCalls []llms.ToolCall
+			for _, p := range tt.mc.Parts {
+				if tc, ok := p.(llms.ToolCall); ok {
+					originalToolCalls = append(originalToolCalls, tc)
+				}
+			}
+			var resultToolCalls []llms.ToolCall
+			for _, p := range resultMC.Parts {
+				if tc, ok := p.(llms.ToolCall); ok {
+					resultToolCalls = append(resultToolCalls, tc)
+				}
+			}
+			assert.Len(t, resultToolCalls, len(originalToolCalls))
+			for i, tc := range originalToolCalls {
+				assert.Equal(t, tc.ID, resultToolCalls[i].ID)
+				assert.Equal(t, tc.FunctionCall.Name, resultToolCalls[i].FunctionCall.Name)
+			}
+
+			// Verify tool responses preserved (only ToolCallID and Content, NOT Name)
+			var originalResponses []llms.ToolCallResponse
+			for _, p := range tt.mc.Parts {
+				if tcr, ok := p.(llms.ToolCallResponse); ok {
+					originalResponses = append(originalResponses, tcr)
+				}
+			}
+			var resultResponses []llms.ToolCallResponse
+			for _, p := range resultMC.Parts {
+				if tcr, ok := p.(llms.ToolCallResponse); ok {
+					resultResponses = append(resultResponses, tcr)
+				}
+			}
+			assert.Len(t, resultResponses, len(originalResponses))
+			for i, tcr := range originalResponses {
+				assert.Equal(t, tcr.ToolCallID, resultResponses[i].ToolCallID)
+				assert.Equal(t, tcr.Content, resultResponses[i].Content)
+				// Name is NOT asserted: ToolChatMessage has no Name field
+			}
+		})
+	}
+}
+
+func TestDeepToolCallChainRoundTrip(t *testing.T) {
+	config.SetConfig(&config.Config{CharacterName: "TestBot"})
+
+	chain := []llms.MessageContent{
+		{
+			Role: llms.ChatMessageTypeAI,
+			Parts: []llms.ContentPart{
+				llms.ToolCall{ID: "r1_call", Type: "function", FunctionCall: &llms.FunctionCall{Name: "search", Arguments: `{"q":"a"}`}},
+			},
+			ReasoningContent: "round 1 reasoning",
+		},
+		{
+			Role: llms.ChatMessageTypeTool,
+			Parts: []llms.ContentPart{
+				llms.ToolCallResponse{ToolCallID: "r1_call", Name: "search", Content: "result 1"},
+			},
+		},
+		{
+			Role: llms.ChatMessageTypeAI,
+			Parts: []llms.ContentPart{
+				llms.ToolCall{ID: "r2_call", Type: "function", FunctionCall: &llms.FunctionCall{Name: "read", Arguments: `{"f":"x"}`}},
+			},
+			ReasoningContent: "round 2 reasoning",
+		},
+		{
+			Role: llms.ChatMessageTypeTool,
+			Parts: []llms.ContentPart{
+				llms.ToolCallResponse{ToolCallID: "r2_call", Name: "read", Content: "file contents"},
+			},
+		},
+		{
+			Role: llms.ChatMessageTypeAI,
+			Parts: []llms.ContentPart{
+				llms.ToolCall{ID: "r3_call", Type: "function", FunctionCall: &llms.FunctionCall{Name: "calc", Arguments: `{}`}},
+			},
+			ReasoningContent: "round 3 reasoning",
+		},
+		{
+			Role: llms.ChatMessageTypeTool,
+			Parts: []llms.ContentPart{
+				llms.ToolCallResponse{ToolCallID: "r3_call", Name: "calc", Content: "42"},
+			},
+		},
+	}
+
+	// Full round-trip: MessageContent -> Model -> ChatMessage -> MessageContent
+	var modelMsgs []models.Message
+	for _, mc := range chain {
+		modelMsgs = append(modelMsgs, *bboltstor.MessageContentToModel(mc, "bot"))
+	}
+
+	chatMsgs := make([]llms.ChatMessage, len(modelMsgs))
+	for i := range modelMsgs {
+		chatMsgs[i] = bboltstor.ModelToLangchain(&modelMsgs[i])
+	}
+	resultContents := ChatMessagesToMessageContents(chatMsgs)
+
+	require.Len(t, resultContents, len(chain))
+
+	for i := 0; i < len(chain); i += 2 {
+		assistantMC := resultContents[i]
+		assert.Equal(t, llms.ChatMessageTypeAI, assistantMC.Role)
+
+		var toolCallID string
+		for _, p := range assistantMC.Parts {
+			if tc, ok := p.(llms.ToolCall); ok {
+				toolCallID = tc.ID
+			}
+		}
+		require.NotEmpty(t, toolCallID)
+
+		toolMC := resultContents[i+1]
+		assert.Equal(t, llms.ChatMessageTypeTool, toolMC.Role)
+		for _, p := range toolMC.Parts {
+			if tcr, ok := p.(llms.ToolCallResponse); ok {
+				assert.Equal(t, toolCallID, tcr.ToolCallID)
+			}
+		}
+
+		assert.NotEmpty(t, assistantMC.ReasoningContent,
+			"ReasoningContent must survive for every assistant message in chain, index %d", i)
+	}
+}
+
+func TestPipelineConsistency_FullPipeline(t *testing.T) {
+	config.SetConfig(&config.Config{CharacterName: "TestBot"})
+
+	partsJSON, err := json.Marshal([]llms.ContentPart{
+		llms.ToolCall{ID: "call_1", Type: "function", FunctionCall: &llms.FunctionCall{Name: "test", Arguments: `{}`}},
+	})
+	require.NoError(t, err)
+
+	msg := &models.Message{
+		Role:             "assistant",
+		Text:             "text",
+		ToolCalls:        json.RawMessage(partsJSON),
+		ReasoningContent: "reasoning",
+	}
+
+	chatMsg := bboltstor.ModelToLangchain(msg)
+	mc := ChatMessagesToMessageContents([]llms.ChatMessage{chatMsg})
+
+	require.Len(t, mc, 1)
+	assert.Equal(t, llms.ChatMessageTypeAI, mc[0].Role)
+	assert.Equal(t, "reasoning", mc[0].ReasoningContent)
+
+	countToolCalls := func(mc llms.MessageContent) int {
+		count := 0
+		for _, p := range mc.Parts {
+			if _, ok := p.(llms.ToolCall); ok {
+				count++
+			}
+		}
+		return count
+	}
+	assert.Equal(t, 1, countToolCalls(mc[0]))
 }
