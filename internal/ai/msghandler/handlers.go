@@ -39,7 +39,6 @@ var (
 	handlerStorage               *MessageHandler
 	once                         sync.Once
 	randSrc                      = rand.New(rand.NewSource(time.Now().UnixNano()))
-	saveToolResponses            = false
 	compactedContextKey          = "compacted_context"
 	pinnedMemoryKey              = "pinned_memory"
 	contextLengthKey             = "context_length"
@@ -251,45 +250,35 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 		log.Debug("choice ", i, " content: ", choice.Content)
 	}
 
-	// Add tool output messages to msgsToStore if toolCallHandler added new messages
-	// temporary disabled
-	if historyLenAfter > historyLenBefore && saveToolResponses {
-		// Iterate through new messages added by toolCallHandler
+	if historyLenAfter > historyLenBefore {
 		for i := historyLenBefore; i < historyLenAfter; i++ {
 			msgContent := (*historyptr)[i]
-			// Only store tool output messages (role: tool)
-			if msgContent.Role == llms.ChatMessageTypeTool {
-				// Extract content from tool response
-				for _, part := range msgContent.Parts {
-					if toolResp, ok := part.(llms.ToolCallResponse); ok {
-						toolMsg := models.NewMessage(
-							false,
-							0,
-							toolResp.Name,
-							"tool",
-							toolResp.Content,
-							"",
-							"",
-						)
-						msgsToStore = append(msgsToStore, *toolMsg)
-						log.WithString("toolName", toolResp.Name).
-							WithInt("resultLength", len(toolResp.Content)).
-							Debug("Stored tool output message to conversation history")
-					}
-				}
-			}
+			modelMsg := bboltstor.MessageContentToModel(msgContent, config.GetConfig().CharacterName)
+			msgsToStore = append(msgsToStore, *modelMsg)
+			log.WithString("role", modelMsg.Role).
+				WithInt("messageIndex", i).
+				Debug("Stored tool chain message to conversation history")
 		}
 	}
 
-	msgFromLLM := models.NewMessage(
-		false,
-		0,
-		config.GetConfig().CharacterName,
-		"assistant",
-		resp.Choices[0].Content,
-		"",
-		"",
-	)
+	// msgFromLLM := models.NewMessage(
+	// 	false,
+	// 	0,
+	// 	config.GetConfig().CharacterName,
+	// 	"assistant",
+	// 	resp.Choices[0].Content,
+	// 	"",
+	// 	"",
+	// )
+	msgFromLLM := &models.Message{
+		ID:               0,
+		Username:         config.GetConfig().CharacterName,
+		Role:             "assistant",
+		Text:             resp.Choices[0].Content,
+		Instructions:     "",
+		RelatedMsg:       "",
+		ReasoningContent: resp.Choices[0].ReasoningContent,
+	}
 	if strings.TrimSpace(msgFromLLM.Text) == "" {
 		log.WithString("LLM returned empty response, skipping message creation", msgFromLLM.Text).Warn()
 	} else {
@@ -1204,34 +1193,80 @@ func ChatMessagesToMessageContents(messages []llms.ChatMessage) []llms.MessageCo
 			continue
 		}
 
-		// Extract role and content
 		msgType := msg.GetType()
-		content := msg.GetContent()
 
-		if content == "" {
-			log.Debugf("Converting message with empty content - type: %s", string(msgType))
+		// Handle AI messages with tool calls
+		if aiMsg, ok := msg.(llms.AIChatMessage); ok && len(aiMsg.ToolCalls) > 0 {
+			parts := []llms.ContentPart{}
+			if aiMsg.Content != "" {
+				parts = append(parts, llms.TextPart(aiMsg.Content))
+			}
+			for _, tc := range aiMsg.ToolCalls {
+				parts = append(parts, tc)
+			}
+			mc := llms.MessageContent{
+				Role:  msgType,
+				Parts: parts,
+			}
+			if aiMsg.ReasoningContent != "" {
+				mc.ReasoningContent = aiMsg.ReasoningContent
+			}
+			messageContents = append(messageContents, mc)
+			continue
 		}
 
-		if msgType == llms.ChatMessageTypeFunction || msgType == llms.ChatMessageTypeTool {
-			messageContent := llms.MessageContent{
-				Role: msgType, // Preserve original ChatMessageType
+		// Handle AI messages without tool calls (may still have ReasoningContent)
+		if aiMsg, ok := msg.(llms.AIChatMessage); ok {
+			mc := llms.MessageContent{
+				Role:  msgType,
+				Parts: []llms.ContentPart{llms.TextPart(aiMsg.Content)},
+			}
+			if aiMsg.ReasoningContent != "" {
+				mc.ReasoningContent = aiMsg.ReasoningContent
+			}
+			messageContents = append(messageContents, mc)
+			continue
+		}
+
+		// Handle tool messages with stored ID
+		if toolMsg, ok := msg.(llms.ToolChatMessage); ok {
+			mc := llms.MessageContent{
+				Role: msgType,
 				Parts: []llms.ContentPart{
 					llms.ToolCallResponse{
-						ToolCallID: RandStringBytesMaskImprSrc(8),
-						Content:    content,
+						ToolCallID: toolMsg.ID,
+						Content:    toolMsg.Content,
 					},
 				},
 			}
+			messageContents = append(messageContents, mc)
+			continue
+		}
 
+		// Handle function messages (existing behavior)
+		if msgType == llms.ChatMessageTypeFunction {
+			messageContent := llms.MessageContent{
+				Role: msgType,
+				Parts: []llms.ContentPart{
+					llms.ToolCallResponse{
+						ToolCallID: RandStringBytesMaskImprSrc(8),
+						Content:    msg.GetContent(),
+					},
+				},
+			}
 			messageContents = append(messageContents, messageContent)
 			continue
 		}
-		// Create MessageContent with TextContent part using helper function
+
+		// Default: text-only conversion
+		content := msg.GetContent()
+		if content == "" {
+			log.Debugf("Converting message with empty content - type: %s", string(msgType))
+		}
 		messageContent := llms.MessageContent{
-			Role:  msgType, // Preserve original ChatMessageType
+			Role:  msgType,
 			Parts: []llms.ContentPart{llms.TextPart(content)},
 		}
-
 		messageContents = append(messageContents, messageContent)
 	}
 
@@ -1371,6 +1406,23 @@ func (mh *MessageHandler) checkContextLength(ctx context.Context, chatID int64, 
 	return nil
 }
 
+// filterToolCallMessages removes tool role messages and messages with tool calls
+// from the slice. Used before summarization to avoid sending incomplete tool call
+// sequences to the LLM.
+func filterToolCallMessages(messages []*models.Message) []*models.Message {
+	var filtered []*models.Message
+	for _, msg := range messages {
+		if msg.Role == "tool" {
+			continue
+		}
+		if len(msg.ToolCalls) > 0 {
+			continue
+		}
+		filtered = append(filtered, msg)
+	}
+	return filtered
+}
+
 func (mh *MessageHandler) contextCompaction(ctx context.Context, chatID int64, percentage int) error {
 	if percentage <= 0 {
 		return fmt.Errorf("percentage cannot be zero or negative")
@@ -1415,14 +1467,24 @@ func (mh *MessageHandler) contextCompaction(ctx context.Context, chatID int64, p
 	compactionContext := currentContext[:compactionCount]
 	contextTail := currentContext[compactionCount:]
 
-	compactionPrompt := config.GetConfig().ContextCompactionPrompt
-	summarizedText, err := mh.summarizeMessages(ctx, chatID, compactionPrompt, compactionContext)
-	if err != nil {
-		log.Errorf("Error summarizing messages: %v", err)
-		return fmt.Errorf("failed to summarize messages: %w", err)
+	// Filter tool call messages from compactionContext before summarization.
+	compactionContext = filterToolCallMessages(compactionContext)
+
+	var summarizedText string
+	if len(compactionContext) == 0 {
+		log.Debug("Compaction context empty after tool call filtering, skipping summarization")
+		summarizedText = ""
+	} else {
+		compactionPrompt := config.GetConfig().ContextCompactionPrompt
+		var err error
+		summarizedText, err = mh.summarizeMessages(ctx, chatID, compactionPrompt, compactionContext)
+		if err != nil {
+			log.Errorf("Error summarizing messages: %v", err)
+			return fmt.Errorf("failed to summarize messages: %w", err)
+		}
 	}
 
-	// Store compacted context
+	// Store compacted context (always written, even when empty, to clear stale data)
 	ctxBkt.Set(compactedContextKey, []byte(summarizedText))
 
 	newContext := make([]*models.Message, 0, len(contextTail)+1)
@@ -1431,7 +1493,8 @@ func (mh *MessageHandler) contextCompaction(ctx context.Context, chatID int64, p
 	newContext = append(newContext, contextTail...)
 	ctxBkt.StoreAndSwitchContext("", newContext)
 
-	mh.archiveContextMessages(chatID, compactionContext)
+	// Archive uses original unfiltered head - tool call messages preserved for debugging.
+	mh.archiveContextMessages(chatID, currentContext[:compactionCount])
 
 	// Reset stored tokens to baseline (system prompt estimate)
 	// This ensures next request uses appropriate default parameters
