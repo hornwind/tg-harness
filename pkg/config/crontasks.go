@@ -77,6 +77,12 @@ type CronJobConfig struct {
 	// When true, the task runs as a subagent with access to tools.
 	// When false (default), the prompt is sent directly to the LLM.
 	RunAsSubagent bool `yaml:"run_as_subagent" mapstructure:"run_as_subagent"`
+	// Agent specifies the agent name to use as system prompt for cron runs.
+	Agent string `yaml:"agent" mapstructure:"agent"`
+	// ForkContext indicates whether to include full conversation history.
+	ForkContext bool `yaml:"fork_context" mapstructure:"fork_context"`
+	// Silent suppresses visible output in the Telegram chat when true.
+	Silent bool `yaml:"silent" mapstructure:"silent"`
 }
 
 // DefaultCronTasksConfig returns the default cron-tasks configuration.
@@ -87,7 +93,7 @@ func DefaultCronTasksConfig() CronTasksConfig {
 		ControllerInterval: "30s",
 		ArchiveInterval:    "5m",
 		ArchiveAfter:       "1h",
-		ArchiveDir:         "./archive",
+		ArchiveDir:         "./archive/cron",
 		Jobs:               []CronJobConfig{},
 	}
 }
@@ -132,6 +138,9 @@ func (c *CronTasksConfig) GetJobs() []cron.JobConfig {
 		jobs[i] = cron.JobConfig{
 			Enabled:       job.Enabled,
 			RunAsSubagent: job.RunAsSubagent,
+			Agent:         job.Agent,
+			ForkContext:   job.ForkContext,
+			Silent:        job.Silent,
 			ChatID:        job.ChatID,
 			Timeout:       job.GetTimeoutOrDefault(),
 			Name:          job.Name,

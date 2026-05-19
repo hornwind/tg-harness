@@ -83,13 +83,15 @@ type RunBucket interface {
 type aliasMessage Message
 
 type Message struct {
-	ID           int    `json:"id,omitempty"`
-	Username     string `json:"username"`
-	Role         string `json:"role"`
-	Text         string `json:"text"`
-	Instructions string `json:"instructions"`
-	RelatedMsg   string `json:"related_message"`
-	Timestamp    string `json:"timestamp,omitempty"`
+	ID               int             `json:"id,omitempty"`
+	Username         string          `json:"username"`
+	Role             string          `json:"role"`
+	Text             string          `json:"text"`
+	Instructions     string          `json:"instructions"`
+	RelatedMsg       string          `json:"related_message"`
+	Timestamp        string          `json:"timestamp,omitempty"`
+	ToolCalls        json.RawMessage `json:"tool_calls,omitempty"`
+	ReasoningContent string          `json:"reasoning_content,omitempty"`
 }
 
 // container for message with additional information
@@ -235,8 +237,9 @@ const (
 	MsgTypeReply          MsgType = "reply"
 
 	// Input types (system)
-	MsgTypeCron        MsgType = "system_cron"
-	MsgTypeInputImages MsgType = "input_images"
+	MsgTypeCron             MsgType = "system_cron"
+	MsgTypeInputImages      MsgType = "input_images"
+	MsgTypeInternalThinking MsgType = "internal_thinking"
 
 	// Response types (from AI processing)
 	MsgTypeResponse         MsgType = "response"

@@ -82,8 +82,11 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/tools/sequentialthinking"
 	"github.com/hornwind/tg-harness/internal/ai/tools/agenttool"
 	"github.com/hornwind/tg-harness/internal/ai/tools/thinkingtool"
+	"github.com/hornwind/tg-harness/internal/ai/tools/websearch"
 	"github.com/hornwind/tg-harness/internal/cron"
 	"github.com/hornwind/tg-harness/internal/models"
+	"github.com/hornwind/tg-harness/internal/wiki/linter"
+	"github.com/hornwind/tg-harness/internal/wiki/query"
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/tmc/langchaingo/llms"
@@ -559,6 +562,12 @@ func (te *ToolExecutor) GetFilteredToolSchemas(excludeTools ...string) []llms.To
 	return te.GetToolSchemas(WithoutTools(excludeTools...))
 }
 
+// GetRepository returns the underlying repository for storage access.
+// Used by tools that need to read chat context (e.g., agent tool fork_context).
+func (te *ToolExecutor) GetRepository() models.Repository {
+	return te.repo
+}
+
 // ProcessToolCall processes an OpenAI tool call and returns the result
 func (te *ToolExecutor) ProcessToolCall(ctx context.Context, toolCall llms.ToolCall) (interface{}, error) {
 	// Get tool from registry
@@ -604,6 +613,7 @@ func (te *ToolExecutor) initializeTools() error {
 		thinkingtool.NewPlanTool(),
 		thinkingtool.NewCriticizeTool(),
 		imagegeneration.NewImageGenerationTool(imageGenAPIEndpoint, imagesDir),
+		websearch.NewWebSearchTool(),
 	}
 
 	// Register all tools in LangChainToolRegistry
@@ -709,6 +719,19 @@ func (te *ToolExecutor) initializeTools() error {
 		return tools
 	})
 	log.Info("tool provider configured for aletheia agents")
+
+	// Register wiki tools
+	wikiLinter := linter.NewLinter()
+	if err := te.registry.RegisterTool(wikiLinter); err != nil {
+		return fmt.Errorf("failed to register tool %s: %w", wikiLinter.Name(), err)
+	}
+	log.Infof("registered wiki linter tool: %s", wikiLinter.Name())
+
+	wikiQuery := query.NewQuery()
+	if err := te.registry.RegisterTool(wikiQuery); err != nil {
+		return fmt.Errorf("failed to register tool %s: %w", wikiQuery.Name(), err)
+	}
+	log.Infof("registered wiki query tool: %s", wikiQuery.Name())
 
 	return nil
 }

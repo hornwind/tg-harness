@@ -163,11 +163,11 @@ This tool helps analyze problems through a flexible thinking process that can ad
 Each thought can build on, question, or revise previous insights as understanding deepens.
 
 When to use this tool:
+- Multi-step reasoning
 - Breaking down complex problems into steps
 - Planning and design with room for revision
 - Analysis that might need course correction
 - Problems where the full scope might not be clear initially
-- Problems that require a multi-step solution
 - Tasks that need to maintain context over multiple steps
 - Situations where irrelevant information needs to be filtered out
 
