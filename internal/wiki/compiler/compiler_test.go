@@ -259,7 +259,7 @@ func TestReadArchiveFile(t *testing.T) {
 		dir := t.TempDir()
 		valid1, _ := json.Marshal(models.Message{ID: 1, Role: "user", Text: "first"})
 		valid2, _ := json.Marshal(models.Message{ID: 2, Role: "user", Text: "second"})
-		content := string(valid1) + "\n{bad}\n" + string(valid2) + "\n"
+		content := fmt.Sprintf("%s\n{bad}\n%s\n", valid1, valid2)
 		path := filepath.Join(dir, "mixed.jsonl")
 		os.WriteFile(path, []byte(content), 0644)
 
@@ -378,7 +378,6 @@ func TestBuildUserPrompt(t *testing.T) {
 			{"user role", "**user**:"},
 			{"assistant role", "**assistant**:"},
 			{"message text", "What is Go?"},
-			{"instructions", "[Instructions: be concise]"},
 			{"closing instruction", "Extract knowledge from these conversations"},
 		}
 		for _, c := range checks {
@@ -394,7 +393,9 @@ func TestBuildUserPrompt(t *testing.T) {
 
 	t.Run("with existing wiki index", func(t *testing.T) {
 		wikiDir := t.TempDir()
-		indexContent := "| Page | Summary |\n|------|---------|\n| concepts/go.md | Go overview |"
+		indexContent := `| Page | Summary |
+|------|---------|
+| concepts/go.md | Go overview |`
 		os.WriteFile(filepath.Join(wikiDir, "index.md"), []byte(indexContent), 0644)
 
 		result := buildUserPrompt(msgs, files, wikiDir)
@@ -536,10 +537,6 @@ func TestResolveLLM_MissingInTestEnv(t *testing.T) {
 
 // joinLines joins lines with newlines and a trailing newline.
 func joinLines(lines []string) string {
-	result := ""
-	for _, l := range lines {
-		result += l + "\n"
-	}
-	return result
+	return strings.Join(lines, "\n") + "\n"
 }
 

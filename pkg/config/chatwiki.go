@@ -13,7 +13,7 @@ type ChatWikiConfig struct {
 // DefaultChatWikiConfig returns the default wiki memory configuration.
 func DefaultChatWikiConfig() ChatWikiConfig {
 	return ChatWikiConfig{
-		WikiDir:         "/opt/agent/wiki",
+		WikiDir:         "./wiki",
 		IndexPrompt:     "Below is the wiki index of knowledge compiled from past conversations. Use it as persistent context.",
 		SparseThreshold: 50,
 	}

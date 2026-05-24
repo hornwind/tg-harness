@@ -1,7 +1,3 @@
-# tg-harness Development Guidelines
-
-Comprehensive codebase audit completed: 2026-02-22
-
 ## Project Overview
 
 Enterprise-grade Telegram bot application with AI-powered conversation capabilities. Provides OpenAI/LangChain integration, MCP (Model Context Protocol) support, and multi-agent verification systems (Aletheia).
