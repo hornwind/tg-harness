@@ -505,6 +505,13 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("chat_wiki.wiki_dir", defaultConfig.ChatWiki.WikiDir)
 	v.SetDefault("chat_wiki.index_prompt", defaultConfig.ChatWiki.IndexPrompt)
 	v.SetDefault("chat_wiki.sparse_threshold", defaultConfig.ChatWiki.SparseThreshold)
+	// New ChatWiki defaults
+	v.SetDefault("chat_wiki.enabled", defaultConfig.ChatWiki.Enabled)
+	v.SetDefault("chat_wiki.auto_compile", defaultConfig.ChatWiki.AutoCompile)
+	v.SetDefault("chat_wiki.timeout", defaultConfig.ChatWiki.Timeout)
+	v.SetDefault("chat_wiki.max_files_per_run", defaultConfig.ChatWiki.MaxFilesPerRun)
+	v.SetDefault("chat_wiki.backend_name", defaultConfig.ChatWiki.BackendName)
+	v.SetDefault("chat_wiki.context_window", defaultConfig.ChatWiki.ContextWindow)
 }
 
 func SetFlags(cmd *cobra.Command) {
@@ -696,6 +703,25 @@ func (c *Config) validate() error {
 		return fmt.Errorf("chat_wiki.sparse_threshold must be at least 1, got: %d", c.ChatWiki.SparseThreshold)
 	}
 
+	// Validate new ChatWiki fields
+	if c.ChatWiki.Enabled {
+		if c.ChatWiki.WikiDir == "" {
+			return fmt.Errorf("chat_wiki.wiki_dir is required when wiki is enabled")
+		}
+	}
+	if _, err := time.ParseDuration(c.ChatWiki.Timeout); err != nil {
+		return fmt.Errorf("chat_wiki.timeout must be a valid duration (e.g., \"600s\"), got: %s", c.ChatWiki.Timeout)
+	}
+	if c.ChatWiki.MaxFilesPerRun <= 0 || c.ChatWiki.MaxFilesPerRun > 50 {
+		return fmt.Errorf("chat_wiki.max_files_per_run must be between 1 and 50, got: %d", c.ChatWiki.MaxFilesPerRun)
+	}
+	if c.ChatWiki.BackendName == "" {
+		return fmt.Errorf("chat_wiki.backend_name must not be empty")
+	}
+	if c.ChatWiki.ContextWindow <= 0 {
+		return fmt.Errorf("chat_wiki.context_window must be positive, got: %d", c.ChatWiki.ContextWindow)
+	}
+
 	return nil
 }
 
@@ -777,6 +803,12 @@ func (c *Config) String() string {
 	sb.WriteString(fmt.Sprintf("  WikiDir: %s\n", c.ChatWiki.WikiDir))
 	sb.WriteString(fmt.Sprintf("  IndexPrompt: %s\n", c.ChatWiki.IndexPrompt))
 	sb.WriteString(fmt.Sprintf("  SparseThreshold: %d\n", c.ChatWiki.SparseThreshold))
+	sb.WriteString(fmt.Sprintf("  Enabled: %v\n", c.ChatWiki.Enabled))
+	sb.WriteString(fmt.Sprintf("  AutoCompile: %v\n", c.ChatWiki.AutoCompile))
+	sb.WriteString(fmt.Sprintf("  Timeout: %s\n", c.ChatWiki.Timeout))
+	sb.WriteString(fmt.Sprintf("  MaxFilesPerRun: %d\n", c.ChatWiki.MaxFilesPerRun))
+	sb.WriteString(fmt.Sprintf("  BackendName: %s\n", c.ChatWiki.BackendName))
+	sb.WriteString(fmt.Sprintf("  ContextWindow: %d\n", c.ChatWiki.ContextWindow))
 
 	sb.WriteString("Logging:\n")
 	sb.WriteString(fmt.Sprintf("  Level: %s\n", c.LogLevel))

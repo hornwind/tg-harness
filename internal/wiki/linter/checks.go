@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/hornwind/tg-harness/internal/ai/core"
@@ -55,8 +56,44 @@ type frontmatter struct {
 
 var wikilinkRe = regexp.MustCompile(`\[\[([^\]]+)\]\]`)
 
-// wikiSubdirs is the ordered search path for wikilink resolution.
-var wikiSubdirs = []string{"concepts", "personas", "memories", "connections"}
+// defaultSubdirs is the ordered list of wiki subdirectories used as fallback and priority prefix.
+var defaultSubdirs = []string{"concepts", "personas", "memories", "connections"}
+
+// discoverSubdirs returns the list of wiki subdirectories under wikiDir.
+// It prepends defaultSubdirs first (for priority ordering), then appends any
+// additional discovered subdirs not already in the defaults, deduplicated.
+// On any os.ReadDir error, it logs a warning and returns defaultSubdirs.
+func discoverSubdirs(wikiDir string) []string {
+	entries, err := os.ReadDir(wikiDir)
+	if err != nil {
+		logging.GetLogger().
+			WithError(err).
+			WithString("wikiDir", wikiDir).
+			Warn("discoverSubdirs: failed to read wiki directory, using defaults")
+		return defaultSubdirs
+	}
+
+	seen := make(map[string]bool, len(defaultSubdirs))
+	for _, d := range defaultSubdirs {
+		seen[d] = true
+	}
+
+	result := slices.Clone(defaultSubdirs)
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if len(name) > 0 && (name[0] == '_' || name[0] == '.') {
+			continue
+		}
+		if !seen[name] {
+			seen[name] = true
+			result = append(result, name)
+		}
+	}
+	return result
+}
 
 // RunStructuralChecks parses wiki data from disk and runs all 8 structural checks.
 func RunStructuralChecks(wikiDir string) []LintFinding {
@@ -152,8 +189,9 @@ func RunSemanticCheck(ctx context.Context, wikiDir string) []LintFinding {
 
 // ParseWikiPages lists all .md files in wiki subdirectories and parses frontmatter, wikilinks, word count.
 func ParseWikiPages(wikiDir string) []WikiPage {
+	subdirs := discoverSubdirs(wikiDir)
 	var pages []WikiPage
-	for _, subdir := range wikiSubdirs {
+	for _, subdir := range subdirs {
 		dir := filepath.Join(wikiDir, subdir)
 		entries, err := os.ReadDir(dir)
 		if err != nil {
@@ -339,9 +377,9 @@ func parseID(s string) (int64, error) {
 }
 
 // resolveWikilink resolves a wikilink string to an existing .md file relative path.
-// Order: exact path match, then subdirectory search (concepts > personas > memories > connections).
+// Order: exact path match, then subdirectory search in priority order.
 // Returns empty string if not found.
-func resolveWikilink(wikiDir, link string) string {
+func resolveWikilink(wikiDir, link string, subdirs []string) string {
 	// Exact path match
 	candidate := filepath.Join(wikiDir, link+".md")
 	if fileExists(candidate) {
@@ -354,7 +392,7 @@ func resolveWikilink(wikiDir, link string) string {
 	}
 
 	// Search subdirectories in priority order
-	for _, subdir := range wikiSubdirs {
+	for _, subdir := range subdirs {
 		candidate = filepath.Join(wikiDir, subdir, link+".md")
 		if fileExists(candidate) {
 			return filepath.Join(subdir, link+".md")
@@ -373,10 +411,11 @@ func fileExists(path string) bool {
 
 // E01: Broken wikilinks
 func checkBrokenWikilinks(wikiDir string, pages []WikiPage) []LintFinding {
+	subdirs := discoverSubdirs(wikiDir)
 	var findings []LintFinding
 	for _, page := range pages {
 		for _, link := range page.Wikilinks {
-			resolved := resolveWikilink(wikiDir, link)
+			resolved := resolveWikilink(wikiDir, link, subdirs)
 			if resolved == "" {
 				findings = append(findings, LintFinding{
 					Severity: SeverityError,
@@ -450,6 +489,7 @@ func checkPageNotInIndex(pages []WikiPage, index Index) []LintFinding {
 
 // W01: Orphan pages (zero inbound links)
 func checkOrphanPages(wikiDir string, pages []WikiPage) []LintFinding {
+	subdirs := discoverSubdirs(wikiDir)
 	// Set of page file paths (e.g., "concepts/hub.md") for fast lookup
 	pageSet := make(map[string]bool, len(pages))
 	for _, p := range pages {
@@ -460,7 +500,7 @@ func checkOrphanPages(wikiDir string, pages []WikiPage) []LintFinding {
 	inbound := make(map[string]int, len(pages))
 	for _, page := range pages {
 		for _, link := range page.Wikilinks {
-			resolved := resolveWikilink(wikiDir, link)
+			resolved := resolveWikilink(wikiDir, link, subdirs)
 			if resolved != "" && pageSet[resolved] {
 				inbound[resolved]++
 			}
@@ -529,13 +569,14 @@ func checkStaleSources(chatID int64, pages []WikiPage) []LintFinding {
 
 // S01: Missing backlinks (asymmetric linking)
 func checkMissingBacklinks(wikiDir string, pages []WikiPage) []LintFinding {
+	subdirs := discoverSubdirs(wikiDir)
 	// Build map of page key (without .md) -> set of resolved outbound link keys
 	outbound := make(map[string]map[string]bool, len(pages))
 	for _, page := range pages {
 		key := strings.TrimSuffix(page.Path, ".md")
 		links := make(map[string]bool)
 		for _, link := range page.Wikilinks {
-			resolved := resolveWikilink(wikiDir, link)
+			resolved := resolveWikilink(wikiDir, link, subdirs)
 			if resolved != "" {
 				links[strings.TrimSuffix(resolved, ".md")] = true
 			}
@@ -548,7 +589,7 @@ func checkMissingBacklinks(wikiDir string, pages []WikiPage) []LintFinding {
 	for _, pageA := range pages {
 		keyA := strings.TrimSuffix(pageA.Path, ".md")
 		for _, link := range pageA.Wikilinks {
-			resolved := resolveWikilink(wikiDir, link)
+			resolved := resolveWikilink(wikiDir, link, subdirs)
 			if resolved == "" {
 				continue
 			}

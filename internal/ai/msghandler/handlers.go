@@ -22,6 +22,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/tools"
 	"github.com/hornwind/tg-harness/internal/ai/tools/contextcompaction"
 	"github.com/hornwind/tg-harness/internal/models"
+	"github.com/hornwind/tg-harness/internal/wiki/pipeline"
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/logging"
@@ -1529,6 +1530,11 @@ func (mh *MessageHandler) contextCompaction(ctx context.Context, chatID int64, p
 	if err := agents.GetLoader().Scan(); err != nil {
 		log.WithError(err).Warn("failed to reload agents during context compaction")
 		// Non-fatal: continue with compaction
+	}
+
+	// Trigger wiki pipeline (async, fire-and-forget)
+	if cfg := config.GetConfig(); cfg != nil && cfg.ChatWiki.Enabled && cfg.ChatWiki.AutoCompile {
+		go pipeline.Get().TriggerWikiPipeline(chatID)
 	}
 
 	return nil
