@@ -36,11 +36,8 @@ func TestChatWikiConfigValidation(t *testing.T) {
 		{
 			name: "valid custom wiki dir",
 			config: Config{
-				TgToken: "test-token",
-				ChatWiki: ChatWikiConfig{
-					WikiDir:         "/home/user/wiki",
-					SparseThreshold: 100,
-				},
+				TgToken:  "test-token",
+				ChatWiki: func() ChatWikiConfig { cfg := DefaultChatWikiConfig(); cfg.WikiDir = "/home/user/wiki"; cfg.SparseThreshold = 100; return cfg }(),
 			},
 			expectError: false,
 		},
@@ -48,10 +45,7 @@ func TestChatWikiConfigValidation(t *testing.T) {
 			name: "empty wiki dir is allowed",
 			config: Config{
 				TgToken: "test-token",
-				ChatWiki: ChatWikiConfig{
-					WikiDir:         "",
-					SparseThreshold: 50,
-				},
+				ChatWiki: func() ChatWikiConfig { cfg := DefaultChatWikiConfig(); cfg.WikiDir = ""; cfg.Enabled = false; return cfg }(),
 			},
 			expectError: false,
 		},
@@ -59,10 +53,7 @@ func TestChatWikiConfigValidation(t *testing.T) {
 			name: "relative path rejected",
 			config: Config{
 				TgToken: "test-token",
-				ChatWiki: ChatWikiConfig{
-					WikiDir:         "relative/path",
-					SparseThreshold: 50,
-				},
+				ChatWiki: func() ChatWikiConfig { cfg := DefaultChatWikiConfig(); cfg.WikiDir = "relative/path"; return cfg }(),
 			},
 			expectError:   true,
 			errorContains: "chat_wiki.wiki_dir must be an absolute path",
@@ -71,10 +62,7 @@ func TestChatWikiConfigValidation(t *testing.T) {
 			name: "root directory rejected",
 			config: Config{
 				TgToken: "test-token",
-				ChatWiki: ChatWikiConfig{
-					WikiDir:         "/",
-					SparseThreshold: 50,
-				},
+				ChatWiki: func() ChatWikiConfig { cfg := DefaultChatWikiConfig(); cfg.WikiDir = "/"; return cfg }(),
 			},
 			expectError:   true,
 			errorContains: "chat_wiki.wiki_dir cannot be set to system directory",
@@ -83,10 +71,7 @@ func TestChatWikiConfigValidation(t *testing.T) {
 			name: "etc directory rejected",
 			config: Config{
 				TgToken: "test-token",
-				ChatWiki: ChatWikiConfig{
-					WikiDir:         "/etc",
-					SparseThreshold: 50,
-				},
+				ChatWiki: func() ChatWikiConfig { cfg := DefaultChatWikiConfig(); cfg.WikiDir = "/etc"; return cfg }(),
 			},
 			expectError:   true,
 			errorContains: "chat_wiki.wiki_dir cannot be set to system directory",
@@ -95,10 +80,7 @@ func TestChatWikiConfigValidation(t *testing.T) {
 			name: "usr directory rejected",
 			config: Config{
 				TgToken: "test-token",
-				ChatWiki: ChatWikiConfig{
-					WikiDir:         "/usr",
-					SparseThreshold: 50,
-				},
+				ChatWiki: func() ChatWikiConfig { cfg := DefaultChatWikiConfig(); cfg.WikiDir = "/usr"; return cfg }(),
 			},
 			expectError:   true,
 			errorContains: "chat_wiki.wiki_dir cannot be set to system directory",
@@ -107,10 +89,7 @@ func TestChatWikiConfigValidation(t *testing.T) {
 			name: "threshold zero rejected",
 			config: Config{
 				TgToken: "test-token",
-				ChatWiki: ChatWikiConfig{
-					WikiDir:         "/opt/agent/wiki",
-					SparseThreshold: 0,
-				},
+				ChatWiki: func() ChatWikiConfig { cfg := DefaultChatWikiConfig(); cfg.SparseThreshold = 0; return cfg }(),
 			},
 			expectError:   true,
 			errorContains: "chat_wiki.sparse_threshold must be at least 1",
@@ -119,10 +98,7 @@ func TestChatWikiConfigValidation(t *testing.T) {
 			name: "threshold negative rejected",
 			config: Config{
 				TgToken: "test-token",
-				ChatWiki: ChatWikiConfig{
-					WikiDir:         "/opt/agent/wiki",
-					SparseThreshold: -5,
-				},
+				ChatWiki: func() ChatWikiConfig { cfg := DefaultChatWikiConfig(); cfg.SparseThreshold = -5; return cfg }(),
 			},
 			expectError:   true,
 			errorContains: "chat_wiki.sparse_threshold must be at least 1",
@@ -131,10 +107,7 @@ func TestChatWikiConfigValidation(t *testing.T) {
 			name: "threshold one is valid",
 			config: Config{
 				TgToken: "test-token",
-				ChatWiki: ChatWikiConfig{
-					WikiDir:         "/opt/agent/wiki",
-					SparseThreshold: 1,
-				},
+				ChatWiki: func() ChatWikiConfig { cfg := DefaultChatWikiConfig(); cfg.SparseThreshold = 1; return cfg }(),
 			},
 			expectError: false,
 		},
@@ -142,10 +115,7 @@ func TestChatWikiConfigValidation(t *testing.T) {
 			name: "/var rejected",
 			config: Config{
 				TgToken: "test-token",
-				ChatWiki: ChatWikiConfig{
-					WikiDir:         "/var",
-					SparseThreshold: 50,
-				},
+				ChatWiki: func() ChatWikiConfig { cfg := DefaultChatWikiConfig(); cfg.WikiDir = "/var"; return cfg }(),
 			},
 			expectError:   true,
 			errorContains: "chat_wiki.wiki_dir cannot be set to system directory",
@@ -154,10 +124,7 @@ func TestChatWikiConfigValidation(t *testing.T) {
 			name: "/sys rejected",
 			config: Config{
 				TgToken: "test-token",
-				ChatWiki: ChatWikiConfig{
-					WikiDir:         "/sys",
-					SparseThreshold: 50,
-				},
+				ChatWiki: func() ChatWikiConfig { cfg := DefaultChatWikiConfig(); cfg.WikiDir = "/sys"; return cfg }(),
 			},
 			expectError:   true,
 			errorContains: "chat_wiki.wiki_dir cannot be set to system directory",
@@ -166,10 +133,7 @@ func TestChatWikiConfigValidation(t *testing.T) {
 			name: "/proc rejected",
 			config: Config{
 				TgToken: "test-token",
-				ChatWiki: ChatWikiConfig{
-					WikiDir:         "/proc",
-					SparseThreshold: 50,
-				},
+				ChatWiki: func() ChatWikiConfig { cfg := DefaultChatWikiConfig(); cfg.WikiDir = "/proc"; return cfg }(),
 			},
 			expectError:   true,
 			errorContains: "chat_wiki.wiki_dir cannot be set to system directory",
@@ -178,10 +142,7 @@ func TestChatWikiConfigValidation(t *testing.T) {
 			name: "/dev rejected",
 			config: Config{
 				TgToken: "test-token",
-				ChatWiki: ChatWikiConfig{
-					WikiDir:         "/dev",
-					SparseThreshold: 50,
-				},
+				ChatWiki: func() ChatWikiConfig { cfg := DefaultChatWikiConfig(); cfg.WikiDir = "/dev"; return cfg }(),
 			},
 			expectError:   true,
 			errorContains: "chat_wiki.wiki_dir cannot be set to system directory",
@@ -190,10 +151,7 @@ func TestChatWikiConfigValidation(t *testing.T) {
 			name: "/bin rejected",
 			config: Config{
 				TgToken: "test-token",
-				ChatWiki: ChatWikiConfig{
-					WikiDir:         "/bin",
-					SparseThreshold: 50,
-				},
+				ChatWiki: func() ChatWikiConfig { cfg := DefaultChatWikiConfig(); cfg.WikiDir = "/bin"; return cfg }(),
 			},
 			expectError:   true,
 			errorContains: "chat_wiki.wiki_dir cannot be set to system directory",
@@ -202,10 +160,7 @@ func TestChatWikiConfigValidation(t *testing.T) {
 			name: "/sbin rejected",
 			config: Config{
 				TgToken: "test-token",
-				ChatWiki: ChatWikiConfig{
-					WikiDir:         "/sbin",
-					SparseThreshold: 50,
-				},
+				ChatWiki: func() ChatWikiConfig { cfg := DefaultChatWikiConfig(); cfg.WikiDir = "/sbin"; return cfg }(),
 			},
 			expectError:   true,
 			errorContains: "chat_wiki.wiki_dir cannot be set to system directory",
@@ -214,10 +169,7 @@ func TestChatWikiConfigValidation(t *testing.T) {
 			name: "subdirectory of system dir is allowed",
 			config: Config{
 				TgToken: "test-token",
-				ChatWiki: ChatWikiConfig{
-					WikiDir:         "/var/lib/wiki",
-					SparseThreshold: 50,
-				},
+				ChatWiki: func() ChatWikiConfig { cfg := DefaultChatWikiConfig(); cfg.WikiDir = "/var/lib/wiki"; return cfg }(),
 			},
 			expectError: false,
 		},
@@ -271,11 +223,13 @@ tgToken: "test-token"
 // TestGetChatWikiConfig tests the GetChatWikiConfig method.
 func TestGetChatWikiConfig(t *testing.T) {
 	cfg := &Config{
-		ChatWiki: ChatWikiConfig{
-			WikiDir:         "/test/wiki",
-			IndexPrompt:     "test prompt",
-			SparseThreshold: 25,
-		},
+		ChatWiki: func() ChatWikiConfig {
+			cfg := DefaultChatWikiConfig()
+			cfg.WikiDir = "/test/wiki"
+			cfg.IndexPrompt = "test prompt"
+			cfg.SparseThreshold = 25
+			return cfg
+		}(),
 	}
 
 	wikiCfg := cfg.GetChatWikiConfig()

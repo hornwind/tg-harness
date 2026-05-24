@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/hornwind/tg-harness/internal/models"
+	"github.com/hornwind/tg-harness/pkg/config"
 )
 
 // --- meta.go tests ---
@@ -521,6 +522,7 @@ func TestGetMCPFilesystemTools_MissingInTestEnv(t *testing.T) {
 }
 
 func TestResolveLLM_MissingInTestEnv(t *testing.T) {
+	config.SetConfig(&config.Config{ChatWiki: config.ChatWikiConfig{BackendName: "agent"}})
 	llm, err := resolveLLM()
 	if err == nil {
 		if llm == nil {

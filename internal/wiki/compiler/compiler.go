@@ -23,8 +23,6 @@ import (
 	"github.com/hornwind/tg-harness/pkg/logging"
 )
 
-const maxFilesPerRun = 10
-
 var indexHeader = `| Page | Summary | Updated |
 |------|---------|---------|`
 
@@ -37,6 +35,49 @@ var requiredToolNames = []string{
 	"mcp_rust-mcp-filesystem_create_directory",
 	"mcp_rust-mcp-filesystem_get_file_info",
 	"mcp_rust-mcp-filesystem_search_files",
+}
+
+// DefaultSubdirs holds the bootstrap list of wiki subdirectories.
+// These are created by ensureWikiDir and form the priority prefix in DiscoverSubdirs.
+var DefaultSubdirs = []string{"concepts", "personas", "memories", "connections"}
+
+// DiscoverSubdirs returns the list of wiki subdirectories under wikiDir.
+// It prepends DefaultSubdirs first (for priority ordering), then appends any
+// additional discovered subdirs not already in the defaults, deduplicated.
+// On any os.ReadDir error (not-exist, permission denied, I/O error): logs a
+// warning and returns DefaultSubdirs.
+func DiscoverSubdirs(wikiDir string) []string {
+	entries, err := os.ReadDir(wikiDir)
+	if err != nil {
+		logging.GetLogger().
+			WithError(err).
+			WithString("wikiDir", wikiDir).
+			Warn("DiscoverSubdirs: failed to read wiki directory, using defaults")
+		return DefaultSubdirs
+	}
+
+	seen := make(map[string]bool, len(DefaultSubdirs))
+	for _, d := range DefaultSubdirs {
+		seen[d] = true
+	}
+
+	result := slices.Clone(DefaultSubdirs)
+
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if len(name) > 0 && (name[0] == '_' || name[0] == '.') {
+			continue
+		}
+		if !seen[name] {
+			seen[name] = true
+			result = append(result, name)
+		}
+	}
+
+	return result
 }
 
 // Compile is the main entry point for wiki compilation.
@@ -70,7 +111,8 @@ func Compile(ctx context.Context, chatID int64) error {
 	}
 
 	// Step 6: Limit to maxFilesPerRun
-	files := limitFiles(newFiles, maxFilesPerRun)
+	maxFiles := config.GetConfig().ChatWiki.MaxFilesPerRun
+	files := limitFiles(newFiles, maxFiles)
 
 	// Step 7: Read archive contents
 	var allMessages []models.Message
@@ -107,7 +149,7 @@ func Compile(ctx context.Context, chatID int64) error {
 	}
 
 	// Step 11: Estimate token budget and reduce files if needed
-	contextWindow := 128000
+	contextWindow := config.GetConfig().ChatWiki.ContextWindow
 	logging.GetLogger().WithInt("context_window", contextWindow).Debug("Using context window for token budget")
 	reducedFiles := reduceFilesToFit(submittedFiles, archiveDir, chatID, chatWikiDir, contextWindow)
 	// Re-read messages if files were reduced
@@ -157,15 +199,16 @@ func Compile(ctx context.Context, chatID int64) error {
 	return nil
 }
 
-// resolveLLM gets the "agent" backend LLM from the backend registry.
+// resolveLLM gets the configured backend LLM from the backend registry.
 func resolveLLM() (llms.Model, error) {
-	backend, err := core.GetBackendRegistry().GetBackend("agent")
+	backendName := config.GetConfig().ChatWiki.BackendName
+	backend, err := core.GetBackendRegistry().GetBackend(backendName)
 	if err != nil {
-		return nil, fmt.Errorf("wiki compiler requires 'agent' backend: %w", err)
+		return nil, fmt.Errorf("wiki compiler requires '%s' backend: %w", backendName, err)
 	}
 	llm := backend.GetLLM()
 	if llm == nil {
-		return nil, fmt.Errorf("wiki compiler: 'agent' backend returned nil LLM")
+		return nil, fmt.Errorf("wiki compiler: '%s' backend returned nil LLM", backendName)
 	}
 	return llm, nil
 }
@@ -317,7 +360,7 @@ func ensureWikiDir(wikiDir string, chatID int64) error {
 		return nil
 	}
 
-	subdirs := []string{"concepts", "personas", "memories", "connections"}
+	subdirs := DefaultSubdirs
 	for _, dir := range subdirs {
 		if err := os.MkdirAll(filepath.Join(chatDir, dir), 0755); err != nil {
 			return fmt.Errorf("failed to create wiki subdirectory %q: %w", dir, err)
@@ -417,7 +460,7 @@ func estimateTokens(messages []models.Message, existingPageSizes []int64) int {
 
 // reduceFilesToFit removes newest files until estimated tokens fit within 80% of contextWindow.
 func reduceFilesToFit(files []string, archiveDir string, chatID int64, wikiDir string, contextWindow int) []string {
-	budget := int(float64(contextWindow) * 0.8)
+	budget := int(float64(contextWindow) * 0.75)
 
 	var messages []models.Message
 	var sizes []int64
@@ -472,7 +515,7 @@ func reduceFilesToFit(files []string, archiveDir string, chatID int64, wikiDir s
 // listWikiPages returns a set of all .md files in the wiki directory and its subdirectories.
 func listWikiPages(wikiDir string) (map[string]bool, error) {
 	pages := make(map[string]bool)
-	subdirs := []string{"concepts", "personas", "memories", "connections"}
+	subdirs := DiscoverSubdirs(wikiDir)
 
 	for _, subdir := range subdirs {
 		dir := filepath.Join(wikiDir, subdir)
