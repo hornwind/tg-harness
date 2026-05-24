@@ -39,9 +39,10 @@ func (q *Query) Name() string { return "wiki_query" }
 
 // Description returns the tool description for AI understanding.
 func (q *Query) Description() string {
-	return "Search the wiki knowledge base to answer questions using compiled knowledge. " +
-		"Returns a synthesized answer with citations to relevant wiki pages. " +
-		"Input should be a natural language question (max 1000 characters)."
+	return `Search the wiki knowledge base to answer questions using compiled knowledge.
+Returns a synthesized answer with citations to relevant wiki pages.
+Input should be a natural language question (max 1000 characters).
+`
 }
 
 // HasRequestScopedState returns false -- this tool is stateless.
@@ -145,9 +146,7 @@ func (q *Query) Call(ctx context.Context, input string) (string, error) {
 	llm := backend.GetLLM()
 
 	// 10. Build messages for direct LLM call
-	systemPrompt := "Answer the question using only the provided wiki pages. " +
-		"Include [[wikilinks]] to cited pages in your answer. " +
-		"If the wiki pages do not contain relevant information, say so."
+	systemPrompt := `Answer the question using only the provided wiki pages. Include [[wikilinks]] to cited pages in your answer. If the wiki pages do not contain relevant information, say so.`
 	userMessage := fmt.Sprintf("## Question\n\n%s\n\n## Wiki Pages\n\n%s", question, pagesContent.String())
 
 	messages := []llms.MessageContent{

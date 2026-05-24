@@ -47,9 +47,9 @@ func (l *Linter) Name() string {
 
 // Description returns the tool description for AI understanding.
 func (l *Linter) Description() string {
-	return "Run structural and semantic health checks on the wiki knowledge base for the current chat. " +
-		"Checks include broken wikilinks, missing frontmatter, orphan pages, sparse pages, and more. " +
-		"Returns a formatted report and writes it to _lint-report.md."
+	return `Run structural and semantic health checks on the wiki knowledge base for the current chat.
+Checks include broken wikilinks, missing frontmatter, orphan pages, sparse pages, and more.
+Returns a formatted report and writes it to _lint-report.md.`
 }
 
 // GetOpenAISchema returns the OpenAI function calling schema for this tool.
@@ -87,8 +87,7 @@ func (l *Linter) Call(ctx context.Context, _ string) (string, error) {
 	chatID, ok := requeststate.GetChatIDFromContext(ctx)
 	if !ok {
 		return "", fmt.Errorf(
-			"wiki_linter failed: could not determine chat ID from request context. " +
-				"This tool requires a chat-specific request. Ensure the request context carries a valid request ID.",
+			"wiki_linter failed: could not determine chat ID from request context. This tool requires a chat-specific request. Ensure the request context carries a valid request ID.",
 		)
 	}
 

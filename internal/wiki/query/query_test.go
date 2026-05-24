@@ -140,18 +140,20 @@ func TestQueryParseIndexPaths(t *testing.T) {
 		},
 		{
 			name: "multiple paths",
-			input: "| [[concepts/go]] | Go | 2026-01-01 |\n" +
-				"| [[concepts/rust]] | Rust | 2026-01-02 |",
+			input: `| [[concepts/go]] | Go | 2026-01-01 |
+| [[concepts/rust]] | Rust | 2026-01-02 |`,
 			expected: []string{"concepts/go", "concepts/rust"},
 		},
 		{
 			name:     "deduplicates paths",
-			input:    "| [[concepts/go]] | Go | 2026-01-01 |\n| [[concepts/go]] | Go again | 2026-01-02 |",
+			input: `| [[concepts/go]] | Go | 2026-01-01 |
+| [[concepts/go]] | Go again | 2026-01-02 |`,
 			expected: []string{"concepts/go"},
 		},
 		{
 			name:     "no wikilinks",
-			input:    "| Page | Summary | Updated |\n|------|---------|--------|",
+			input: `| Page | Summary | Updated |
+|------|---------|--------|`,
 			expected: []string{},
 		},
 		{
@@ -179,7 +181,9 @@ func TestQueryMissingPages(t *testing.T) {
 		"| [[concepts/exists]] | Exists | 2026-01-01 |",
 		"| [[concepts/missing]] | Missing | 2026-01-01 |",
 	})
-	writePage(t, chatDir, "concepts/exists.md", "# Exists\n\nThis page exists.")
+	writePage(t, chatDir, "concepts/exists.md", `# Exists
+
+This page exists.`)
 
 	// This test verifies that missing pages are skipped (we can't test the full LLM call
 	// without a mock backend). Test the helper functions instead.
@@ -205,22 +209,22 @@ func TestQueryHasPageRows(t *testing.T) {
 	}{
 		{
 			name: "header only",
-			input: "| Page | Summary | Updated |\n" +
-				"|------|---------|--------|",
+			input: `| Page | Summary | Updated |
+|------|---------|--------|`,
 			expected: false,
 		},
 		{
 			name: "one data row",
-			input: "| Page | Summary | Updated |\n" +
-				"|------|---------|--------|\n" +
-				"| [[concepts/go]] | Go language | 2026-01-01 |",
+			input: `| Page | Summary | Updated |
+|------|---------|--------|
+| [[concepts/go]] | Go language | 2026-01-01 |`,
 			expected: true,
 		},
 		{
 			name: "separator with spaces",
-			input: "| Page | Summary | Updated |\n" +
-				"|------|---------|--------|\n" +
-				"|  (no pages yet)  |  |  |",
+			input: `| Page | Summary | Updated |
+|------|---------|--------|
+|  (no pages yet)  |  |  |`,
 			expected: false,
 		},
 		{

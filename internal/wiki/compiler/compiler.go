@@ -25,7 +25,8 @@ import (
 
 const maxFilesPerRun = 10
 
-var indexHeader = "| Page | Summary | Updated |\n|------|---------|---------|"
+var indexHeader = `| Page | Summary | Updated |
+|------|---------|---------|`
 
 // requiredToolNames lists the MCP filesystem tools the compiler agent needs.
 var requiredToolNames = []string{
@@ -217,9 +218,9 @@ func buildUserPrompt(archiveMessages []models.Message, files []string, wikiDir s
 		if msg.Text != "" {
 			b.WriteString(msg.Text)
 		}
-		if msg.Instructions != "" {
-			fmt.Fprintf(&b, "\n[Instructions: %s]", msg.Instructions)
-		}
+		// if msg.Instructions != "" {
+		// 	fmt.Fprintf(&b, "\n[Instructions: %s]", msg.Instructions)
+		// }
 		b.WriteString("\n\n")
 	}
 
