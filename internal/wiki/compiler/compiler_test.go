@@ -13,6 +13,7 @@ import (
 
 	"github.com/hornwind/tg-harness/internal/ai/tools"
 	"github.com/hornwind/tg-harness/internal/models"
+	"github.com/hornwind/tg-harness/internal/wiki/toolprovider"
 	"github.com/hornwind/tg-harness/pkg/config"
 )
 
@@ -519,10 +520,10 @@ func TestResolveLLM_MissingInTestEnv(t *testing.T) {
 	}
 }
 
-// --- registryProvider tests ---
+// --- toolprovider tests ---
 
 func TestRegistryProvider_GetFilteredToolSchemas_ExcludesTools(t *testing.T) {
-	provider := &registryProvider{}
+	provider := &toolprovider.RegistryProvider{}
 	result := provider.GetFilteredToolSchemas("Agent", "aletheia_solve")
 
 	for _, tool := range result {
@@ -547,7 +548,7 @@ func TestRegistryProvider_ProcessToolCall_Delegates(t *testing.T) {
 	})
 	defer registry.RemoveTool(toolName)
 
-	provider := &registryProvider{}
+	provider := &toolprovider.RegistryProvider{}
 	tc := llms.ToolCall{
 		FunctionCall: &llms.FunctionCall{
 			Name:      toolName,
@@ -565,7 +566,7 @@ func TestRegistryProvider_ProcessToolCall_Delegates(t *testing.T) {
 }
 
 func TestRegistryProvider_ProcessToolCall_ToolNotFound(t *testing.T) {
-	provider := &registryProvider{}
+	provider := &toolprovider.RegistryProvider{}
 	tc := llms.ToolCall{
 		FunctionCall: &llms.FunctionCall{
 			Name:      "nonexistent_tool_xyz",
@@ -583,10 +584,10 @@ func TestRegistryProvider_ProcessToolCall_ToolNotFound(t *testing.T) {
 }
 
 func TestGetToolProvider_ReturnsSingleton(t *testing.T) {
-	p1 := getToolProvider()
-	p2 := getToolProvider()
+	p1 := toolprovider.RegistryProviderInst
+	p2 := toolprovider.RegistryProviderInst
 	if p1 != p2 {
-		t.Fatal("getToolProvider should return the same instance")
+		t.Fatal("RegistryProviderInst should return the same instance")
 	}
 }
 
