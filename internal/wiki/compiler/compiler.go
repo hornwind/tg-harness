@@ -14,8 +14,8 @@ import (
 
 	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
-	"github.com/hornwind/tg-harness/internal/ai/tools"
 	"github.com/hornwind/tg-harness/internal/models"
+	"github.com/hornwind/tg-harness/internal/wiki/toolprovider"
 	"github.com/hornwind/tg-harness/pkg/agentpool"
 	"github.com/hornwind/tg-harness/pkg/config"
 	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
@@ -24,42 +24,6 @@ import (
 
 var indexHeader = `| Page | Summary | Updated |
 |------|---------|---------|`
-
-type toolProvider interface {
-	GetFilteredToolSchemas(excludeTools ...string) []llms.Tool
-	lightweight.ToolExecutor
-}
-
-type registryProvider struct{}
-
-func (r *registryProvider) GetFilteredToolSchemas(excludeTools ...string) []llms.Tool {
-	allTools := tools.GetLangChainToolRegistry().GetOpenAITools()
-	excludeSet := make(map[string]bool, len(excludeTools))
-	for _, name := range excludeTools {
-		excludeSet[name] = true
-	}
-	var filtered []llms.Tool
-	for _, tool := range allTools {
-		if tool.Function != nil && !excludeSet[tool.Function.Name] {
-			filtered = append(filtered, tool)
-		}
-	}
-	return filtered
-}
-
-func (r *registryProvider) ProcessToolCall(ctx context.Context, tc llms.ToolCall) (any, error) {
-	tool, err := tools.GetLangChainToolRegistry().GetTool(tc.FunctionCall.Name)
-	if err != nil {
-		return nil, fmt.Errorf("wiki compiler: tool %q not found", tc.FunctionCall.Name)
-	}
-	return tool.Call(ctx, tc.FunctionCall.Arguments)
-}
-
-var registryProviderInst toolProvider = &registryProvider{}
-
-func getToolProvider() toolProvider {
-	return registryProviderInst
-}
 
 // DefaultSubdirs holds the bootstrap list of wiki subdirectories.
 // These are created by ensureWikiDir and form the priority prefix in DiscoverSubdirs.
@@ -167,7 +131,7 @@ func Compile(ctx context.Context, chatID int64) error {
 	}
 
 	// Step 10: Get tool provider
-	provider := getToolProvider()
+	provider := toolprovider.RegistryProviderInst
 
 	// Step 11: Estimate token budget and reduce files if needed
 	contextWindow := config.GetConfig().ChatWiki.ContextWindow
@@ -276,43 +240,15 @@ func buildUserPrompt(archiveMessages []models.Message, files []string, wikiDir s
 func spawnCompilerAgent(
 	ctx context.Context,
 	llm llms.Model,
-	provider toolProvider,
+	provider toolprovider.Provider,
 	chatID int64,
 	systemPrompt string,
 	userPrompt string,
 ) (*llms.ContentResponse, error) {
 	// Get filtered tool schemas (exclude Agent and aletheia to prevent recursion)
-	excludedTools := []string{
-		"Agent",
-		"aletheia_solve",
-		"mcp_rust-mcp-filesystem_search_files",
-		"mcp_rust-mcp-filesystem_zip_files",
-		"mcp_shell_execute_command",
-		"mcp_shell_list_allowed_commands",
-		"mcp_shell_list_recent_commands",
-		"mcp_lightpanda_goto",
-		"mcp_lightpanda_navigate",
-		"mcp_lightpanda_markdown",
-		"mcp_lightpanda_links",
-		"mcp_lightpanda_evaluate",
-		"mcp_lightpanda_eval",
-		"mcp_lightpanda_semantic_tree",
-		"mcp_lightpanda_nodeDetails",
-		"mcp_lightpanda_interactiveElements",
-		"mcp_lightpanda_structuredData",
-		"mcp_lightpanda_detectForms",
-		"mcp_lightpanda_click",
-		"mcp_lightpanda_fill",
-		"mcp_lightpanda_scroll",
-		"mcp_lightpanda_waitForSelector",
-		"mcp_lightpanda_hover",
-		"mcp_lightpanda_press",
-		"mcp_lightpanda_selectOption",
-		"mcp_lightpanda_setChecked",
-		"mcp_lightpanda_findElement",
-	}
-	filteredTools := provider.GetFilteredToolSchemas(excludedTools...)
+	excludedTools := toolprovider.DefaultExcludedTools
 
+	filteredTools := provider.GetFilteredToolSchemas(excludedTools...)
 	// Create lightweight agent with executor directly
 	logger := logging.GetLogger()
 	agent := lightweight.New(llm, provider,

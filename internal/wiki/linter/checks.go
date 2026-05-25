@@ -144,9 +144,7 @@ func RunSemanticCheck(ctx context.Context, wikiDir string) []LintFinding {
 
 	history := []llms.MessageContent{
 		{Role: llms.ChatMessageTypeSystem, Parts: []llms.ContentPart{
-			llms.TextContent{Text: "You are a wiki consistency checker. Review these pages for factual contradictions. " +
-				"For each contradiction found, specify the two pages and the conflicting claims. " +
-				"If no contradictions exist, respond with 'No contradictions found.'"},
+			llms.TextContent{Text: "You are a wiki consistency checker. Review these pages for factual contradictions. For each contradiction found, specify the two pages and the conflicting claims. If no contradictions exist, respond with 'No contradictions found.'"},
 		}},
 		{Role: llms.ChatMessageTypeHuman, Parts: []llms.ContentPart{
 			llms.TextContent{Text: sb.String()},
@@ -381,9 +379,9 @@ func parseID(s string) (int64, error) {
 // Returns empty string if not found.
 func resolveWikilink(wikiDir, link string, subdirs []string) string {
 	// Exact path match
-	candidate := filepath.Join(wikiDir, link+".md")
+	candidate := filepath.Join(wikiDir, fmt.Sprintf("%s.md", link))
 	if fileExists(candidate) {
-		return link + ".md"
+		return fmt.Sprintf("%s.md", link)
 	}
 
 	// If link already contains path separator, don't search subdirs
@@ -393,9 +391,9 @@ func resolveWikilink(wikiDir, link string, subdirs []string) string {
 
 	// Search subdirectories in priority order
 	for _, subdir := range subdirs {
-		candidate = filepath.Join(wikiDir, subdir, link+".md")
+		candidate = filepath.Join(wikiDir, subdir, fmt.Sprintf("%s.md", link))
 		if fileExists(candidate) {
-			return filepath.Join(subdir, link+".md")
+			return filepath.Join(subdir, fmt.Sprintf("%s.md", link))
 		}
 	}
 	return ""
@@ -602,11 +600,11 @@ func checkMissingBacklinks(wikiDir string, pages []WikiPage) []LintFinding {
 				continue
 			}
 			if !bOut[keyA] {
-				findingKey := keyA + "->" + keyB
+				findingKey := fmt.Sprintf("%s->%s", keyA, keyB)
 				if !seen[findingKey] {
 					seen[findingKey] = true
 					findings = append(findings, LintFinding{
-						Severity: SeveritySuggestion, Code: "S01", File: keyA + ".md",
+						Severity: SeveritySuggestion, Code: "S01", File: fmt.Sprintf("%s.md", keyA),
 						Message: fmt.Sprintf("Missing backlink: %s links to %s, but %s does not link back", keyA, keyB, keyB),
 					})
 				}
