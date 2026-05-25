@@ -22,8 +22,8 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/tools"
 	"github.com/hornwind/tg-harness/internal/ai/tools/contextcompaction"
 	"github.com/hornwind/tg-harness/internal/models"
-	"github.com/hornwind/tg-harness/internal/wiki/pipeline"
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
+	"github.com/hornwind/tg-harness/internal/wiki/pipeline"
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/logging"
 	parameterscaling "github.com/hornwind/tg-harness/pkg/parameter-scaling"
@@ -663,11 +663,18 @@ func (mh *MessageHandler) buildContext(ctx context.Context, chatID int64, addSki
 	if wikiDir := config.GetConfig().ChatWiki.WikiDir; wikiDir != "" {
 		indexPath := filepath.Join(wikiDir, fmt.Sprintf("%d", chatID), "index.md")
 		if content, err := os.ReadFile(indexPath); err == nil {
-			wikiText := config.GetConfig().ChatWiki.IndexPrompt + "\n" + string(content)
+			var wikiBuilder strings.Builder
+			wikiBuilder.WriteString(config.GetConfig().ChatWiki.IndexPrompt)
+			wikiBuilder.WriteByte('\n')
+			wikiBuilder.WriteString("## Wiki Index: ")
+			wikiBuilder.WriteString(filepath.Join(wikiDir, fmt.Sprintf("%d", chatID)))
+			wikiBuilder.WriteByte('\n')
+			wikiBuilder.Write(content)
 			ccm = append(ccm, &models.Message{
 				Role: "system",
-				Text: wikiText,
+				Text: wikiBuilder.String(),
 			})
+			log.Debug("Wiki index injected")
 		}
 	}
 
@@ -1534,6 +1541,7 @@ func (mh *MessageHandler) contextCompaction(ctx context.Context, chatID int64, p
 
 	// Trigger wiki pipeline (async, fire-and-forget)
 	if cfg := config.GetConfig(); cfg != nil && cfg.ChatWiki.Enabled && cfg.ChatWiki.AutoCompile {
+		log.WithInt64("chatID", chatID).Debug("triggering wiki pipeline (async, fire-and-forget)")
 		go pipeline.Get().TriggerWikiPipeline(chatID)
 	}
 

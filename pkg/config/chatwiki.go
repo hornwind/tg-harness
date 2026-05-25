@@ -14,13 +14,14 @@ type ChatWikiConfig struct {
 	// AutoCompile toggles auto-trigger after context compaction.
 	// When false, wiki tools still work but no auto-trigger occurs.
 	AutoCompile bool `yaml:"auto_compile" mapstructure:"auto_compile"`
+	// AutoCompileInterval is the interval between automatic wiki compilations.
+	// Parsed via time.ParseDuration. Must be at least 1 minute.
+	AutoCompileInterval string `yaml:"auto_compile_interval" mapstructure:"auto_compile_interval"`
 	// Timeout is the max duration for the full wiki pipeline (lint + compile).
 	// Parsed via time.ParseDuration.
 	Timeout string `yaml:"timeout" mapstructure:"timeout"`
 	// MaxFilesPerRun is the max archive files processed per compilation run.
 	MaxFilesPerRun int `yaml:"max_files_per_run" mapstructure:"max_files_per_run"`
-	// BackendName is the backend registry name for LLM resolution.
-	BackendName string `yaml:"backend_name" mapstructure:"backend_name"`
 	// ContextWindow is the token budget for context estimation.
 	ContextWindow int `yaml:"context_window" mapstructure:"context_window"`
 }
@@ -28,16 +29,16 @@ type ChatWikiConfig struct {
 // DefaultChatWikiConfig returns the default wiki memory configuration.
 func DefaultChatWikiConfig() ChatWikiConfig {
 	return ChatWikiConfig{
-		WikiDir:         "./wiki",
+		WikiDir:         "./wiki", // must be relative path
 		IndexPrompt:     "Below is the wiki index of knowledge compiled from past conversations. Use it as persistent context.",
 		SparseThreshold: 50,
 
-		Enabled:        false,
-		AutoCompile:    true,
-		Timeout:        "600s",
-		MaxFilesPerRun: 10,
-		BackendName:    "agent",
-		ContextWindow:  200000,
+		Enabled:             false,
+		AutoCompile:         false,
+		AutoCompileInterval: "30m",
+		Timeout:             "600s",
+		MaxFilesPerRun:      8,
+		ContextWindow:       200000,
 	}
 }
 

@@ -1,6 +1,7 @@
 package compiler
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -8,6 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tmc/langchaingo/llms"
+
+	"github.com/hornwind/tg-harness/internal/ai/tools"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/config"
 )
@@ -145,7 +149,7 @@ func TestFindNewArchives(t *testing.T) {
 		dir := filepath.Join(".", "archive", "context_100001")
 		os.MkdirAll(dir, 0755)
 		meta := &Meta{CompiledFiles: []string{}}
-		files, err := findNewArchives(100001, meta)
+		files, err := FindNewArchives(100001, meta)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -161,7 +165,7 @@ func TestFindNewArchives(t *testing.T) {
 			os.WriteFile(filepath.Join(dir, name), []byte(""), 0644)
 		}
 		meta := &Meta{CompiledFiles: []string{"2026-01-01-000000.jsonl"}}
-		files, err := findNewArchives(100002, meta)
+		files, err := FindNewArchives(100002, meta)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -178,7 +182,7 @@ func TestFindNewArchives(t *testing.T) {
 		os.MkdirAll(dir, 0755)
 		os.WriteFile(filepath.Join(dir, "2026-01-01-000000.jsonl"), []byte(""), 0644)
 		meta := &Meta{CompiledFiles: []string{"2026-01-01-000000.jsonl"}}
-		files, err := findNewArchives(100003, meta)
+		files, err := FindNewArchives(100003, meta)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -189,7 +193,7 @@ func TestFindNewArchives(t *testing.T) {
 
 	t.Run("non-existent directory", func(t *testing.T) {
 		meta := &Meta{CompiledFiles: []string{}}
-		files, err := findNewArchives(88888, meta)
+		files, err := FindNewArchives(88888, meta)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -499,30 +503,8 @@ func TestCompileMetaWriteOnlyOnNewPages(t *testing.T) {
 	})
 }
 
-func TestGetMCPFilesystemTools_MissingInTestEnv(t *testing.T) {
-	tools, err := getMCPFilesystemTools()
-	if err == nil {
-		// If somehow tools are registered in test env, verify they were returned
-		if len(tools) != len(requiredToolNames) {
-			t.Fatalf("expected %d tools, got %d", len(requiredToolNames), len(tools))
-		}
-		return
-	}
-
-	// Expected: tools are missing in unit test environment
-	for _, name := range requiredToolNames {
-		if !strings.Contains(err.Error(), name) {
-			t.Errorf("error should mention missing tool %q, got: %v", name, err)
-		}
-	}
-
-	if !strings.Contains(err.Error(), "MCP filesystem tools unavailable") {
-		t.Errorf("error message should mention MCP filesystem tools unavailable, got: %v", err)
-	}
-}
-
 func TestResolveLLM_MissingInTestEnv(t *testing.T) {
-	config.SetConfig(&config.Config{ChatWiki: config.ChatWikiConfig{BackendName: "agent"}})
+	config.SetConfig(&config.Config{ChatWiki: config.ChatWikiConfig{}})
 	llm, err := resolveLLM()
 	if err == nil {
 		if llm == nil {
@@ -536,6 +518,108 @@ func TestResolveLLM_MissingInTestEnv(t *testing.T) {
 		t.Errorf("error should mention 'agent' backend, got: %v", err)
 	}
 }
+
+// --- registryProvider tests ---
+
+func TestRegistryProvider_GetFilteredToolSchemas_ExcludesTools(t *testing.T) {
+	provider := &registryProvider{}
+	result := provider.GetFilteredToolSchemas("Agent", "aletheia_solve")
+
+	for _, tool := range result {
+		if tool.Function != nil {
+			name := tool.Function.Name
+			if name == "Agent" || name == "aletheia_solve" {
+				t.Errorf("filtered result contains excluded tool %q", name)
+			}
+		}
+	}
+}
+
+func TestRegistryProvider_ProcessToolCall_Delegates(t *testing.T) {
+	registry := tools.GetLangChainToolRegistry()
+	toolName := "test_delegates_tool"
+	registry.RegisterTool(&mockLangChainTool{
+		name:        toolName,
+		description: "test",
+		callFunc: func(ctx context.Context, input string) (string, error) {
+			return `{"result":"delegated"}`, nil
+		},
+	})
+	defer registry.RemoveTool(toolName)
+
+	provider := &registryProvider{}
+	tc := llms.ToolCall{
+		FunctionCall: &llms.FunctionCall{
+			Name:      toolName,
+			Arguments: `{"q":"hello"}`,
+		},
+	}
+
+	result, err := provider.ProcessToolCall(t.Context(), tc)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result == nil {
+		t.Fatal("expected non-nil result")
+	}
+}
+
+func TestRegistryProvider_ProcessToolCall_ToolNotFound(t *testing.T) {
+	provider := &registryProvider{}
+	tc := llms.ToolCall{
+		FunctionCall: &llms.FunctionCall{
+			Name:      "nonexistent_tool_xyz",
+			Arguments: "{}",
+		},
+	}
+
+	_, err := provider.ProcessToolCall(t.Context(), tc)
+	if err == nil {
+		t.Fatal("expected error for nonexistent tool")
+	}
+	if !strings.Contains(err.Error(), "nonexistent_tool_xyz") {
+		t.Errorf("error should contain tool name, got: %v", err)
+	}
+}
+
+func TestGetToolProvider_ReturnsSingleton(t *testing.T) {
+	p1 := getToolProvider()
+	p2 := getToolProvider()
+	if p1 != p2 {
+		t.Fatal("getToolProvider should return the same instance")
+	}
+}
+
+type mockLangChainTool struct {
+	name        string
+	description string
+	callFunc    func(ctx context.Context, input string) (string, error)
+}
+
+func (m *mockLangChainTool) Name() string                        { return m.name }
+func (m *mockLangChainTool) Description() string                 { return m.description }
+func (m *mockLangChainTool) Call(ctx context.Context, input string) (string, error) {
+	if m.callFunc != nil {
+		return m.callFunc(ctx, input)
+	}
+	return "mock result", nil
+}
+func (m *mockLangChainTool) GetOpenAISchema() llms.Tool {
+	return llms.Tool{
+		Type: "function",
+		Function: &llms.FunctionDefinition{
+			Name:        m.name,
+			Description: m.description,
+			Parameters: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{},
+				"required":   []string{},
+			},
+		},
+	}
+}
+func (m *mockLangChainTool) ValidateParameters(params map[string]any) error { return nil }
+func (m *mockLangChainTool) HasRequestScopedState() bool                     { return false }
 
 // joinLines joins lines with newlines and a trailing newline.
 func joinLines(lines []string) string {
