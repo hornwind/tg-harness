@@ -12,9 +12,10 @@ import (
 func TestChatWikiConfigDefaults(t *testing.T) {
 	cfg := DefaultChatWikiConfig()
 
-	assert.Equal(t, "/opt/agent/wiki", cfg.WikiDir)
+	assert.Equal(t, "./wiki", cfg.WikiDir)
 	assert.Equal(t, "Below is the wiki index of knowledge compiled from past conversations. Use it as persistent context.", cfg.IndexPrompt)
 	assert.Equal(t, 50, cfg.SparseThreshold)
+	assert.Equal(t, "30m", cfg.AutoCompileInterval)
 }
 
 // TestChatWikiConfigValidation tests validation of ChatWikiConfig fields.
@@ -50,13 +51,12 @@ func TestChatWikiConfigValidation(t *testing.T) {
 			expectError: false,
 		},
 		{
-			name: "relative path rejected",
+			name: "relative path allowed",
 			config: Config{
 				TgToken: "test-token",
 				ChatWiki: func() ChatWikiConfig { cfg := DefaultChatWikiConfig(); cfg.WikiDir = "relative/path"; return cfg }(),
 			},
-			expectError:   true,
-			errorContains: "chat_wiki.wiki_dir must be an absolute path",
+			expectError: false,
 		},
 		{
 			name: "root directory rejected",
@@ -170,6 +170,48 @@ func TestChatWikiConfigValidation(t *testing.T) {
 			config: Config{
 				TgToken: "test-token",
 				ChatWiki: func() ChatWikiConfig { cfg := DefaultChatWikiConfig(); cfg.WikiDir = "/var/lib/wiki"; return cfg }(),
+			},
+			expectError: false,
+		},
+		{
+			name: "valid auto compile interval",
+			config: Config{
+				TgToken: "test-token",
+				ChatWiki: func() ChatWikiConfig { cfg := DefaultChatWikiConfig(); cfg.WikiDir = "/opt/wiki"; cfg.AutoCompileInterval = "30m"; return cfg }(),
+			},
+			expectError: false,
+		},
+		{
+			name: "invalid auto compile interval format",
+			config: Config{
+				TgToken: "test-token",
+				ChatWiki: func() ChatWikiConfig { cfg := DefaultChatWikiConfig(); cfg.WikiDir = "/opt/wiki"; cfg.AutoCompileInterval = "abc"; return cfg }(),
+			},
+			expectError:   true,
+			errorContains: "chat_wiki.auto_compile_interval must be a valid duration",
+		},
+		{
+			name: "auto compile interval too short",
+			config: Config{
+				TgToken: "test-token",
+				ChatWiki: func() ChatWikiConfig { cfg := DefaultChatWikiConfig(); cfg.WikiDir = "/opt/wiki"; cfg.AutoCompileInterval = "30s"; return cfg }(),
+			},
+			expectError:   true,
+			errorContains: "chat_wiki.auto_compile_interval must be at least 1 minute",
+		},
+		{
+			name: "auto compile interval exactly 1 minute",
+			config: Config{
+				TgToken: "test-token",
+				ChatWiki: func() ChatWikiConfig { cfg := DefaultChatWikiConfig(); cfg.WikiDir = "/opt/wiki"; cfg.AutoCompileInterval = "1m"; return cfg }(),
+			},
+			expectError: false,
+		},
+		{
+			name: "auto compile interval empty is allowed",
+			config: Config{
+				TgToken: "test-token",
+				ChatWiki: func() ChatWikiConfig { cfg := DefaultChatWikiConfig(); cfg.WikiDir = "/opt/wiki"; cfg.AutoCompileInterval = ""; return cfg }(),
 			},
 			expectError: false,
 		},

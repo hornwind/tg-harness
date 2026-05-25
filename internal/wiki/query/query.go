@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/hornwind/tg-harness/internal/ai/core"
+	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/logging"
@@ -136,7 +137,7 @@ func (q *Query) Call(ctx context.Context, input string) (string, error) {
 	}
 
 	// 9. Resolve LLM backend ("agent" backend for query synthesis)
-	backend, err := core.GetBackendRegistry().GetBackend("agent")
+	backend, err := core.GetBackendRegistry().GetBackendByPurpose(models.ModelPurposeAgent)
 	if err != nil {
 		return "", fmt.Errorf(
 			"wiki_query failed: AI backend unavailable. The 'agent' backend is not registered. Try again later.",

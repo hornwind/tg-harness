@@ -11,10 +11,9 @@ import (
 	"time"
 
 	"github.com/tmc/langchaingo/llms"
-	toolstmc "github.com/tmc/langchaingo/tools"
 
-	"github.com/hornwind/tg-harness/internal/ai/agents/aletheia"
 	"github.com/hornwind/tg-harness/internal/ai/core"
+	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/ai/tools"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/agentpool"
@@ -26,15 +25,40 @@ import (
 var indexHeader = `| Page | Summary | Updated |
 |------|---------|---------|`
 
-// requiredToolNames lists the MCP filesystem tools the compiler agent needs.
-var requiredToolNames = []string{
-	"mcp_rust-mcp-filesystem_read_file",
-	"mcp_rust-mcp-filesystem_write_file",
-	"mcp_rust-mcp-filesystem_edit_file",
-	"mcp_rust-mcp-filesystem_list_directory",
-	"mcp_rust-mcp-filesystem_create_directory",
-	"mcp_rust-mcp-filesystem_get_file_info",
-	"mcp_rust-mcp-filesystem_search_files",
+type toolProvider interface {
+	GetFilteredToolSchemas(excludeTools ...string) []llms.Tool
+	lightweight.ToolExecutor
+}
+
+type registryProvider struct{}
+
+func (r *registryProvider) GetFilteredToolSchemas(excludeTools ...string) []llms.Tool {
+	allTools := tools.GetLangChainToolRegistry().GetOpenAITools()
+	excludeSet := make(map[string]bool, len(excludeTools))
+	for _, name := range excludeTools {
+		excludeSet[name] = true
+	}
+	var filtered []llms.Tool
+	for _, tool := range allTools {
+		if tool.Function != nil && !excludeSet[tool.Function.Name] {
+			filtered = append(filtered, tool)
+		}
+	}
+	return filtered
+}
+
+func (r *registryProvider) ProcessToolCall(ctx context.Context, tc llms.ToolCall) (any, error) {
+	tool, err := tools.GetLangChainToolRegistry().GetTool(tc.FunctionCall.Name)
+	if err != nil {
+		return nil, fmt.Errorf("wiki compiler: tool %q not found", tc.FunctionCall.Name)
+	}
+	return tool.Call(ctx, tc.FunctionCall.Arguments)
+}
+
+var registryProviderInst toolProvider = &registryProvider{}
+
+func getToolProvider() toolProvider {
+	return registryProviderInst
 }
 
 // DefaultSubdirs holds the bootstrap list of wiki subdirectories.
@@ -100,7 +124,7 @@ func Compile(ctx context.Context, chatID int64) error {
 	}
 
 	// Step 4: Find new archive files
-	newFiles, err := findNewArchives(chatID, meta)
+	newFiles, err := FindNewArchives(chatID, meta)
 	if err != nil {
 		return fmt.Errorf("failed to find archive files: %w", err)
 	}
@@ -142,16 +166,13 @@ func Compile(ctx context.Context, chatID int64) error {
 		return fmt.Errorf("wiki compilation failed: %w", err)
 	}
 
-	// Step 10: Get MCP filesystem tools
-	fsTools, err := getMCPFilesystemTools()
-	if err != nil {
-		return fmt.Errorf("wiki compilation failed: %w", err)
-	}
+	// Step 10: Get tool provider
+	provider := getToolProvider()
 
 	// Step 11: Estimate token budget and reduce files if needed
 	contextWindow := config.GetConfig().ChatWiki.ContextWindow
 	logging.GetLogger().WithInt("context_window", contextWindow).Debug("Using context window for token budget")
-	reducedFiles := reduceFilesToFit(submittedFiles, archiveDir, chatID, chatWikiDir, contextWindow)
+	reducedFiles := reduceFilesToFit(submittedFiles, archiveDir, chatID, wikiDir, contextWindow)
 	// Re-read messages if files were reduced
 	if len(reducedFiles) < len(submittedFiles) {
 		allMessages = nil
@@ -169,7 +190,7 @@ func Compile(ctx context.Context, chatID int64) error {
 	userPrompt := buildUserPrompt(allMessages, submittedFiles, chatWikiDir)
 
 	// Step 13: Spawn agent
-	result, err := spawnCompilerAgent(ctx, llm, fsTools, chatID, compilerSystemPrompt, userPrompt)
+	result, err := spawnCompilerAgent(ctx, llm, provider, chatID, compilerSystemPrompt, userPrompt)
 	if err != nil {
 		logging.GetLogger().WithError(err).WithString("chatID", fmt.Sprintf("%d", chatID)).Error("Wiki compilation agent failed")
 		return fmt.Errorf("wiki compilation agent failed: %w", err)
@@ -201,44 +222,15 @@ func Compile(ctx context.Context, chatID int64) error {
 
 // resolveLLM gets the configured backend LLM from the backend registry.
 func resolveLLM() (llms.Model, error) {
-	backendName := config.GetConfig().ChatWiki.BackendName
-	backend, err := core.GetBackendRegistry().GetBackend(backendName)
+	backend, err := core.GetBackendRegistry().GetBackendByPurpose(models.ModelPurposeAgent)
 	if err != nil {
-		return nil, fmt.Errorf("wiki compiler requires '%s' backend: %w", backendName, err)
+		return nil, fmt.Errorf("wiki compiler requires 'agent' backend: %w", err)
 	}
 	llm := backend.GetLLM()
 	if llm == nil {
-		return nil, fmt.Errorf("wiki compiler: '%s' backend returned nil LLM", backendName)
+		return nil, fmt.Errorf("wiki compiler: 'agent' backend returned nil LLM")
 	}
 	return llm, nil
-}
-
-// getMCPFilesystemTools looks up the required MCP filesystem tools from the global registry.
-// Returns an error listing missing tools if any are unavailable.
-func getMCPFilesystemTools() ([]tools.LangChainTool, error) {
-	registry := tools.GetLangChainToolRegistry()
-
-	var found []tools.LangChainTool
-	var missing []string
-
-	for _, name := range requiredToolNames {
-		tool, err := registry.GetTool(name)
-		if err != nil {
-			missing = append(missing, name)
-			continue
-		}
-		found = append(found, tool)
-	}
-
-	if len(missing) > 0 {
-		return nil, fmt.Errorf(
-			"wiki compiler: %d/%d MCP filesystem tools unavailable (missing: %s). "+
-				"Ensure MCP servers are configured and connected",
-			len(missing), len(requiredToolNames), strings.Join(missing, ", "),
-		)
-	}
-
-	return found, nil
 }
 
 // buildUserPrompt constructs the user prompt from archive messages and current wiki state.
@@ -280,52 +272,64 @@ func buildUserPrompt(archiveMessages []models.Message, files []string, wikiDir s
 	return b.String()
 }
 
-// langChainToolAsTMC wraps a tools.LangChainTool to satisfy toolstmc.Tool.
-// tools.LangChainTool has Name/Description/Call plus extras; this wrapper
-// narrows the interface for the ToolExecutorAdapter.
-type langChainToolAsTMC struct {
-	tools.LangChainTool
-}
-
-// spawnCompilerAgent follows the Aletheia 7-step pattern to create and run a lightweight agent.
+// spawnCompilerAgent creates and runs a lightweight agent using the subagent executor pattern.
 func spawnCompilerAgent(
 	ctx context.Context,
 	llm llms.Model,
-	compilerTools []tools.LangChainTool,
+	provider toolProvider,
 	chatID int64,
 	systemPrompt string,
 	userPrompt string,
 ) (*llms.ContentResponse, error) {
-	// Step 2: Wrap tools.LangChainTool -> toolstmc.Tool for the adapter
-	adaptedTools := make([]toolstmc.Tool, len(compilerTools))
-	for i, t := range compilerTools {
-		adaptedTools[i] = langChainToolAsTMC{LangChainTool: t}
+	// Get filtered tool schemas (exclude Agent and aletheia to prevent recursion)
+	excludedTools := []string{
+		"Agent",
+		"aletheia_solve",
+		"mcp_rust-mcp-filesystem_search_files",
+		"mcp_rust-mcp-filesystem_zip_files",
+		"mcp_shell_execute_command",
+		"mcp_shell_list_allowed_commands",
+		"mcp_shell_list_recent_commands",
+		"mcp_lightpanda_goto",
+		"mcp_lightpanda_navigate",
+		"mcp_lightpanda_markdown",
+		"mcp_lightpanda_links",
+		"mcp_lightpanda_evaluate",
+		"mcp_lightpanda_eval",
+		"mcp_lightpanda_semantic_tree",
+		"mcp_lightpanda_nodeDetails",
+		"mcp_lightpanda_interactiveElements",
+		"mcp_lightpanda_structuredData",
+		"mcp_lightpanda_detectForms",
+		"mcp_lightpanda_click",
+		"mcp_lightpanda_fill",
+		"mcp_lightpanda_scroll",
+		"mcp_lightpanda_waitForSelector",
+		"mcp_lightpanda_hover",
+		"mcp_lightpanda_press",
+		"mcp_lightpanda_selectOption",
+		"mcp_lightpanda_setChecked",
+		"mcp_lightpanda_findElement",
 	}
-	executor := aletheia.NewToolExecutorAdapter(adaptedTools)
+	filteredTools := provider.GetFilteredToolSchemas(excludedTools...)
 
-	// Step 3: Create lightweight agent with logger adapter
+	// Create lightweight agent with executor directly
 	logger := logging.GetLogger()
-	agent := lightweight.New(llm, executor,
-		lightweight.WithLogger(aletheia.NewLoggerAdapter(logger)),
+	agent := lightweight.New(llm, provider,
+		lightweight.WithLogger(logger),
 	)
 
-	// Step 4: Build history with system prompt + user prompt
+	// Build history
 	history := lightweight.BuildHistory(systemPrompt, userPrompt, nil)
 
-	// Step 5: Convert tools to LLM tools (tools.LangChainTool has GetOpenAISchema)
-	llmTools := make([]llms.Tool, len(compilerTools))
-	for i, t := range compilerTools {
-		llmTools[i] = t.GetOpenAISchema()
-	}
-
-	// Step 6: Build LLM options
+	// Build LLM options
 	llmOpts := []llms.CallOption{
 		llms.WithThinkingBudget(16384),
-		llms.WithTools(llmTools),
+		llms.WithTools(filteredTools),
 		llms.WithReturnThinking(true),
 	}
 
-	// Step 7: Submit via agentpool
+	// Submit via agentpool
 	pool := agentpool.GetManager().Pool()
 	if pool == nil {
 		return nil, fmt.Errorf("agent pool not initialized")
@@ -337,6 +341,10 @@ func spawnCompilerAgent(
 		History:    &history,
 		LLMOptions: llmOpts,
 	}
+
+	// Generate request ID for tool state isolation
+	requestID := requeststate.GenerateRequestID(chatID)
+	ctx = requeststate.SetRequestIDInContext(ctx, requestID)
 
 	poolResult, err := pool.SubmitSync(ctx, task)
 	if err != nil {
@@ -374,9 +382,9 @@ func ensureWikiDir(wikiDir string, chatID int64) error {
 	return nil
 }
 
-// findNewArchives lists .jsonl files in the archive directory that haven't been compiled yet.
+// FindNewArchives lists .jsonl files in the archive directory that haven't been compiled yet.
 // Returns files sorted alphabetically (oldest first, since filenames contain timestamps).
-func findNewArchives(chatID int64, meta *Meta) ([]string, error) {
+func FindNewArchives(chatID int64, meta *Meta) ([]string, error) {
 	archiveDir := filepath.Join(".", "archive", fmt.Sprintf("context_%d", chatID))
 
 	entries, err := os.ReadDir(archiveDir)
@@ -460,7 +468,7 @@ func estimateTokens(messages []models.Message, existingPageSizes []int64) int {
 
 // reduceFilesToFit removes newest files until estimated tokens fit within 80% of contextWindow.
 func reduceFilesToFit(files []string, archiveDir string, chatID int64, wikiDir string, contextWindow int) []string {
-	budget := int(float64(contextWindow) * 0.75)
+	budget := int(float64(contextWindow) * 0.5)
 
 	var messages []models.Message
 	var sizes []int64
