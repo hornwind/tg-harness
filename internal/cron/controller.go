@@ -1085,11 +1085,19 @@ func cronMessageToText(msg models.Message) string {
 // cronModelToLangchain converts an internal Message to LangChainGo format.
 // Reimplements bboltstor.ModelToLangchain to avoid import cycle.
 func cronModelToLangchain(msg *models.Message) llms.ChatMessage {
-	if msg.Text == "" {
+	if msg.Text == "" && len(msg.ToolCalls) == 0 {
 		controllerLog.WithString("role", msg.Role).
 			Warn("converting message with empty content")
 	}
 
+	if len(msg.ToolCalls) > 0 {
+		return cronModelToLangchainWithToolCalls(msg)
+	}
+
+	return cronModelToLangchainTextOnly(msg)
+}
+
+func cronModelToLangchainTextOnly(msg *models.Message) llms.ChatMessage {
 	switch msg.Role {
 	case "user":
 		return llms.GenericChatMessage{
@@ -1099,7 +1107,8 @@ func cronModelToLangchain(msg *models.Message) llms.ChatMessage {
 		}
 	case "assistant":
 		return llms.AIChatMessage{
-			Content: cronMessageToText(*msg),
+			Content:          cronMessageToText(*msg),
+			ReasoningContent: msg.ReasoningContent,
 		}
 	case "system":
 		return llms.SystemChatMessage{
@@ -1120,6 +1129,54 @@ func cronModelToLangchain(msg *models.Message) llms.ChatMessage {
 			Name:    msg.Username,
 		}
 	}
+}
+
+func cronModelToLangchainWithToolCalls(msg *models.Message) llms.ChatMessage {
+	parts, err := cronUnmarshalToolCalls(msg.ToolCalls)
+	if err != nil {
+		controllerLog.WithString("role", msg.Role).WithError(err).
+			Warn("failed to unmarshal ToolCalls, falling back to text-only")
+		return cronModelToLangchainTextOnly(msg)
+	}
+
+	switch msg.Role {
+	case "assistant":
+		var toolCalls []llms.ToolCall
+		for _, part := range parts {
+			if tc, ok := part.(llms.ToolCall); ok {
+				toolCalls = append(toolCalls, tc)
+			}
+		}
+		return llms.AIChatMessage{
+			Content:          cronMessageToText(*msg),
+			ToolCalls:        toolCalls,
+			ReasoningContent: msg.ReasoningContent,
+		}
+	case "tool":
+		for _, part := range parts {
+			if tcr, ok := part.(llms.ToolCallResponse); ok {
+				return llms.ToolChatMessage{
+					Content: tcr.Content,
+					ID:      tcr.ToolCallID,
+				}
+			}
+		}
+		controllerLog.Warn("tool message has ToolCalls data but no ToolCallResponse, falling back to text-only")
+		return cronModelToLangchainTextOnly(msg)
+	default:
+		controllerLog.WithString("role", msg.Role).
+			Warn("unexpected role with ToolCalls, falling back to text-only")
+		return cronModelToLangchainTextOnly(msg)
+	}
+}
+
+func cronUnmarshalToolCalls(data json.RawMessage) ([]llms.ContentPart, error) {
+	wrapped := fmt.Sprintf(`{"parts":%s}`, string(data))
+	var mc llms.MessageContent
+	if err := json.Unmarshal([]byte(wrapped), &mc); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal tool calls: %w", err)
+	}
+	return mc.Parts, nil
 }
 
 // cronModelToLangchainBatch converts multiple internal messages to LangChainGo format.
@@ -1153,15 +1210,63 @@ func cronChatMessagesToMessageContents(messages []llms.ChatMessage) []llms.Messa
 		}
 
 		msgType := msg.GetType()
-		content := msg.GetContent()
 
-		if msgType == llms.ChatMessageTypeFunction || msgType == llms.ChatMessageTypeTool {
+		// Handle AI messages with tool calls
+		if aiMsg, ok := msg.(llms.AIChatMessage); ok && len(aiMsg.ToolCalls) > 0 {
+			parts := []llms.ContentPart{}
+			if aiMsg.Content != "" {
+				parts = append(parts, llms.TextPart(aiMsg.Content))
+			}
+			for _, tc := range aiMsg.ToolCalls {
+				parts = append(parts, tc)
+			}
+			mc := llms.MessageContent{
+				Role:  msgType,
+				Parts: parts,
+			}
+			if aiMsg.ReasoningContent != "" {
+				mc.ReasoningContent = aiMsg.ReasoningContent
+			}
+			messageContents = append(messageContents, mc)
+			continue
+		}
+
+		// Handle AI messages without tool calls (preserve ReasoningContent)
+		if aiMsg, ok := msg.(llms.AIChatMessage); ok {
+			mc := llms.MessageContent{
+				Role:  msgType,
+				Parts: []llms.ContentPart{llms.TextPart(aiMsg.Content)},
+			}
+			if aiMsg.ReasoningContent != "" {
+				mc.ReasoningContent = aiMsg.ReasoningContent
+			}
+			messageContents = append(messageContents, mc)
+			continue
+		}
+
+		// Handle tool messages with stored ID
+		if toolMsg, ok := msg.(llms.ToolChatMessage); ok {
+			mc := llms.MessageContent{
+				Role: msgType,
+				Parts: []llms.ContentPart{
+					llms.ToolCallResponse{
+						ToolCallID: toolMsg.ID,
+						Content:    toolMsg.Content,
+					},
+				},
+			}
+			messageContents = append(messageContents, mc)
+			continue
+		}
+
+		// Handle function messages (no stored ID, generate random)
+		if msgType == llms.ChatMessageTypeFunction {
 			messageContent := llms.MessageContent{
 				Role: msgType,
 				Parts: []llms.ContentPart{
 					llms.ToolCallResponse{
 						ToolCallID: cronRandHex(8),
-						Content:    content,
+						Content:    msg.GetContent(),
 					},
 				},
 			}
@@ -1169,6 +1274,8 @@ func cronChatMessagesToMessageContents(messages []llms.ChatMessage) []llms.Messa
 			continue
 		}
 
+		// Default: text-only conversion
+		content := msg.GetContent()
 		messageContent := llms.MessageContent{
 			Role:  msgType,
 			Parts: []llms.ContentPart{llms.TextPart(content)},
