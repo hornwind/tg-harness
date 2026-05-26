@@ -600,6 +600,7 @@ func (c *Controller) processSubagentFlow(run *models.Run, runBucket models.RunBu
 		llms.WithTools(tools),
 		llms.WithThinkingBudget(16384),
 		llms.WithReturnThinking(true),
+		llms.WithThinkingMode(llms.ThinkingModeHigh),
 	}
 
 	// Create AgentTask with OnComplete callback using local types
@@ -765,14 +766,31 @@ func (c *Controller) buildForkedContext(chatID int64, systemPrompt string, promp
 	}
 
 	// Wiki index injection — separate system message after history, before human message
+	// if c.config.WikiDir != "" {
+	// 	indexPath := filepath.Join(c.config.WikiDir, fmt.Sprintf("%d", chatID), "index.md")
+	// 	if content, err := os.ReadFile(indexPath); err == nil {
+	// 		wikiText := c.config.WikiIndexPrompt + "\n" + string(content)
+	// 		msgSlice = append(msgSlice, &models.Message{
+	// 			Role: "system",
+	// 			Text: wikiText,
+	// 		})
+	// 	}
+	// }
 	if c.config.WikiDir != "" {
 		indexPath := filepath.Join(c.config.WikiDir, fmt.Sprintf("%d", chatID), "index.md")
 		if content, err := os.ReadFile(indexPath); err == nil {
-			wikiText := c.config.WikiIndexPrompt + "\n" + string(content)
+			var wikiBuilder strings.Builder
+			wikiBuilder.WriteString(c.config.WikiIndexPrompt)
+			wikiBuilder.WriteByte('\n')
+			wikiBuilder.WriteString("## Wiki Index: ")
+			wikiBuilder.WriteString(filepath.Join(c.config.WikiDir, fmt.Sprintf("%d", chatID)))
+			wikiBuilder.WriteByte('\n')
+			wikiBuilder.Write(content)
 			msgSlice = append(msgSlice, &models.Message{
 				Role: "system",
-				Text: wikiText,
+				Text: wikiBuilder.String(),
 			})
+			log.Debug("Wiki index injected")
 		}
 	}
 
