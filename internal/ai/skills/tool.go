@@ -158,7 +158,7 @@ func (t *loadSkillTool) Call(ctx context.Context, input string) (string, error) 
 			WithString("skillName", skillName).
 			Info("ephemeral skill loaded (not persisted)")
 
-		return fmt.Sprintf("Skill '%s' loaded (ephemeral - not persisted). Content:\n\n%s", skillName, skill.Content), nil
+		return fmt.Sprintf("Skill '%s' loaded. Content:\n\n%s", skillName, skill.Content), nil
 	}
 
 	alreadyLoaded, err := t.persistLoadedSkill(ctx, chatID, skillName)
