@@ -671,8 +671,9 @@ func (mh *MessageHandler) buildContext(ctx context.Context, chatID int64, addSki
 			wikiBuilder.WriteByte('\n')
 			wikiBuilder.Write(content)
 			ccm = append(ccm, &models.Message{
-				Role: "system",
-				Text: wikiBuilder.String(),
+				Role:     "system",
+				Username: "wiki_index",
+				Text:     wikiBuilder.String(),
 			})
 			log.Debug("Wiki index injected")
 		}

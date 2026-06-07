@@ -787,8 +787,9 @@ func (c *Controller) buildForkedContext(chatID int64, systemPrompt string, promp
 			wikiBuilder.WriteByte('\n')
 			wikiBuilder.Write(content)
 			msgSlice = append(msgSlice, &models.Message{
-				Role: "system",
-				Text: wikiBuilder.String(),
+				Role:     "system",
+				Username: "wiki_index",
+				Text:     wikiBuilder.String(),
 			})
 			log.Debug("Wiki index injected")
 		}
