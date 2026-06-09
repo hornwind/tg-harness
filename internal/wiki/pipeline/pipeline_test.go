@@ -3,7 +3,13 @@ package pipeline
 import (
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
+
+	"github.com/hornwind/tg-harness/pkg/config"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestDiscoverChatIDs(t *testing.T) {
@@ -134,4 +140,159 @@ func TestDiscoverChatIDs_PathIsArchive(t *testing.T) {
 	if len(got) != 1 || got[0] != 999 {
 		t.Fatalf("discoverChatIDs() = %v, want [999]", got)
 	}
+}
+
+func TestPostCompileFunc_NilDoesNotPanic(t *testing.T) {
+	p := &Pipeline{
+		sem:  nil,
+		done: make(chan struct{}),
+	}
+	// PostCompileFunc is nil -- calling nil-check must not panic
+	assert.Nil(t, p.PostCompileFunc)
+	// The nil-check pattern used in TriggerWikiPipeline
+	if p.PostCompileFunc != nil {
+		p.PostCompileFunc(123)
+	}
+}
+
+func TestPostCompileFunc_CalledWithCorrectChatID(t *testing.T) {
+	var called atomic.Int64
+	p := &Pipeline{
+		sem:  nil,
+		done: make(chan struct{}),
+		PostCompileFunc: func(chatID int64) {
+			called.Store(chatID)
+		},
+	}
+
+	p.PostCompileFunc(42)
+	assert.Equal(t, int64(42), called.Load())
+}
+
+func TestPostCompileFunc_FieldIsSettable(t *testing.T) {
+	var count atomic.Int32
+	p := &Pipeline{
+		sem:  nil,
+		done: make(chan struct{}),
+	}
+
+	// Initially nil
+	assert.Nil(t, p.PostCompileFunc)
+
+	// Set after construction
+	p.PostCompileFunc = func(chatID int64) {
+		count.Add(1)
+	}
+
+	p.PostCompileFunc(1)
+	p.PostCompileFunc(2)
+	assert.Equal(t, int32(2), count.Load())
+}
+
+// TestTriggerWikiPipeline_PostCompileCallback tests the PostCompileFunc
+// callback through the full TriggerWikiPipeline flow.
+func TestTriggerWikiPipeline_PostCompileCallback(t *testing.T) {
+	t.Run("callback called after successful compile", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		origDir, err := os.Getwd()
+		require.NoError(t, err)
+		require.NoError(t, os.Chdir(tmpDir))
+		defer os.Chdir(origDir)
+
+		wikiDir := filepath.Join(tmpDir, "wiki")
+		require.NoError(t, os.MkdirAll(wikiDir, 0o755))
+
+		config.SetConfig(&config.Config{
+			ChatWiki: config.ChatWikiConfig{
+				Enabled: true,
+				WikiDir: wikiDir,
+				Timeout: "60s",
+			},
+		})
+		defer config.SetConfig(nil)
+
+		var callbackChatID atomic.Int64
+		var callbackCalled atomic.Bool
+		p := &Pipeline{
+			done: make(chan struct{}),
+			PostCompileFunc: func(chatID int64) {
+				callbackChatID.Store(chatID)
+				callbackCalled.Store(true)
+			},
+		}
+
+		p.TriggerWikiPipeline(998877)
+
+		assert.True(t, callbackCalled.Load(), "PostCompileFunc should be called after successful compile")
+		assert.Equal(t, int64(998877), callbackChatID.Load(), "callback should receive correct chatID")
+	})
+
+	t.Run("callback not called when compile fails", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		origDir, err := os.Getwd()
+		require.NoError(t, err)
+		require.NoError(t, os.Chdir(tmpDir))
+		defer os.Chdir(origDir)
+
+		// Use an impossible path as wiki dir -- ensureWikiDir will fail
+		// because it cannot create subdirs under /proc.
+		config.SetConfig(&config.Config{
+			ChatWiki: config.ChatWikiConfig{
+				Enabled: true,
+				WikiDir: "/proc/nonexistent/impossible/wiki",
+				Timeout: "60s",
+			},
+		})
+		defer config.SetConfig(nil)
+
+		var callbackCalled atomic.Bool
+		p := &Pipeline{
+			done: make(chan struct{}),
+			PostCompileFunc: func(chatID int64) {
+				callbackCalled.Store(true)
+			},
+		}
+
+		p.TriggerWikiPipeline(554433)
+
+		assert.False(t, callbackCalled.Load(), "PostCompileFunc should NOT be called when compile fails")
+	})
+
+	t.Run("nil callback does not panic", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		origDir, err := os.Getwd()
+		require.NoError(t, err)
+		require.NoError(t, os.Chdir(tmpDir))
+		defer os.Chdir(origDir)
+
+		wikiDir := filepath.Join(tmpDir, "wiki")
+		require.NoError(t, os.MkdirAll(wikiDir, 0o755))
+
+		config.SetConfig(&config.Config{
+			ChatWiki: config.ChatWikiConfig{
+				Enabled: true,
+				WikiDir: wikiDir,
+				Timeout: "60s",
+			},
+		})
+		defer config.SetConfig(nil)
+
+		p := &Pipeline{
+			done:            make(chan struct{}),
+			PostCompileFunc: nil, // explicitly nil
+		}
+
+		// Must not panic
+		assert.NotPanics(t, func() {
+			p.TriggerWikiPipeline(112233)
+		})
+	})
+}
+
+// resetPipelineSingleton resets the package-level singleton so tests
+// don't interfere with each other. Not used currently but available
+// if singleton tests are added later.
+func resetPipelineSingleton() {
+	once = sync.Once{}
+	instance = nil
 }

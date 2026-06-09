@@ -56,6 +56,50 @@ type MessageHandler struct {
 	stateManager requeststate.RequestStateManager
 }
 
+// appendWikiIndexToContext reads the wiki index for a chat and appends it as a
+// system_reminder message to the active context bucket. Extracted as a testable
+// helper from the PostCompileFunc closure.
+func appendWikiIndexToContext(repo models.Repository, chatID int64) {
+	cfg := config.GetConfig()
+	if cfg == nil || cfg.ChatWiki.WikiDir == "" {
+		return
+	}
+
+	indexPath := filepath.Join(cfg.ChatWiki.WikiDir, fmt.Sprintf("%d", chatID), "index.md")
+	content, err := os.ReadFile(indexPath)
+	if err != nil {
+		log.WithError(err).WithInt64("chatID", chatID).
+			Warn("PostCompileFunc: failed to read wiki index, skipping")
+		return
+	}
+
+	var text strings.Builder
+	text.WriteString(cfg.ChatWiki.IndexPrompt)
+	text.WriteByte('\n')
+	text.WriteString("## Wiki Index: ")
+	text.WriteString(filepath.Join(cfg.ChatWiki.WikiDir, fmt.Sprintf("%d", chatID)))
+	text.WriteByte('\n')
+	text.Write(content)
+
+	bucketName := strconv.FormatInt(chatID, 10)
+	ctxBkt, err := repo.GetCtxBucket(bucketName)
+	if err != nil {
+		log.WithError(err).WithInt64("chatID", chatID).
+			Warn("PostCompileFunc: failed to get context bucket, skipping")
+		return
+	}
+
+	msg := models.Message{
+		Role:     "system",
+		Username: "system_reminder",
+		Text:     text.String(),
+	}
+	if err := ctxBkt.StoreMessages("", []models.Message{msg}); err != nil {
+		log.WithError(err).WithInt64("chatID", chatID).
+			Warn("PostCompileFunc: failed to store wiki index message")
+	}
+}
+
 func NewMessageHandler(storage models.Repository) *MessageHandler {
 	once.Do(func() {
 		// Initialize tool executor with repository
@@ -89,6 +133,12 @@ func NewMessageHandler(storage models.Repository) *MessageHandler {
 			} else {
 				log.Info("Context compaction tool registered successfully")
 			}
+		}
+
+		// Set PostCompileFunc on wiki pipeline singleton to store wiki index
+		// as a system_reminder message after successful compilation.
+		pipeline.Get().PostCompileFunc = func(chatID int64) {
+			appendWikiIndexToContext(handlerStorage.storage, chatID)
 		}
 	})
 	return handlerStorage
@@ -611,17 +661,6 @@ func (mh *MessageHandler) buildContext(ctx context.Context, chatID int64, addSki
 		// Don't fail pipeline
 	}
 
-	// Get available skills metadata
-	skillMeta := skills.GetLoader().GetMeta()
-	availableSkills := skills.FormatSkillsMetadata(skillMeta)
-
-	// Log skill names only (without descriptions)
-	skillNames := make([]string, len(skillMeta))
-	for i, meta := range skillMeta {
-		skillNames[i] = meta.Name
-	}
-	log.WithString("skills", strings.Join(skillNames, ", ")).Debug("Available skills")
-
 	// Get available agents metadata (FR-10)
 	agentMeta := agents.GetLoader().GetMeta()
 	availableAgents := agents.FormatAgentsMetadata(agentMeta)
@@ -633,7 +672,7 @@ func (mh *MessageHandler) buildContext(ctx context.Context, chatID int64, addSki
 	}
 	log.WithString("agents", strings.Join(agentNames, ", ")).Debug("Available agents")
 
-	firstSystemMsg, err := PrepareSystemPromptMsg(mainSystemPrompt, string(cc), string(pinnedMemory), availableSkills, availableAgents, skills.GetLoader().SkillsDir)
+	firstSystemMsg, err := PrepareSystemPromptMsg(mainSystemPrompt, string(cc), string(pinnedMemory), "", availableAgents, "")
 
 	ccm = append(ccm, firstSystemMsg)
 
@@ -659,72 +698,12 @@ func (mh *MessageHandler) buildContext(ctx context.Context, chatID int64, addSki
 	// Add context messages from database
 	ccm = append(ccm, contextFromDB...)
 
-	// Wiki index injection
-	if wikiDir := config.GetConfig().ChatWiki.WikiDir; wikiDir != "" {
-		indexPath := filepath.Join(wikiDir, fmt.Sprintf("%d", chatID), "index.md")
-		if content, err := os.ReadFile(indexPath); err == nil {
-			var wikiBuilder strings.Builder
-			wikiBuilder.WriteString(config.GetConfig().ChatWiki.IndexPrompt)
-			wikiBuilder.WriteByte('\n')
-			wikiBuilder.WriteString("## Wiki Index: ")
-			wikiBuilder.WriteString(filepath.Join(wikiDir, fmt.Sprintf("%d", chatID)))
-			wikiBuilder.WriteByte('\n')
-			wikiBuilder.Write(content)
-			ccm = append(ccm, &models.Message{
-				Role:     "system",
-				Username: "wiki_index",
-				Text:     wikiBuilder.String(),
-			})
-			log.Debug("Wiki index injected")
-		}
-	}
-
-	// Inject loaded skill content as system messages at end of context
-	loadedSkills, err := skills.GetLoadedSkillsFromBucket(ctxBkt)
-	if err != nil {
-		log.WithError(err).Warn("failed to get loaded skills, skipping skill injection")
-	}
-
-	// Build set of loaded skills for deduplication
-	loadedSkillSet := make(map[string]struct{})
-	if loadedSkills != nil {
-		for _, skillName := range loadedSkills.Skills {
-			loadedSkillSet[skillName] = struct{}{}
-		}
-	}
-
 	loader := skills.GetLoader()
 
-	// Inject loaded skills from bucket
-	if loadedSkills != nil && len(loadedSkills.Skills) > 0 {
-		for _, skillName := range loadedSkills.Skills {
-			skill, err := loader.GetSkill(skillName)
-			if err != nil {
-				log.WithError(err).
-					WithString("skillName", skillName).
-					Warn("failed to load skill for context injection, skipping")
-				continue
-			}
-			// Inject as system message with skill content
-			skillMsg := &models.Message{
-				ID:   0,
-				Role: "system",
-				Text: fmt.Sprintf("<loaded_skill name=\"%s\">\n%s\n</loaded_skill>", skillName, skill.Content),
-			}
-			ccm = append(ccm, skillMsg)
-		}
-		log.WithInt("count", len(loadedSkills.Skills)).Debug("injected loaded skills into context")
-	}
-
-	// Inject additional skills from addSkills (not already loaded)
+	// Inject additional skills from addSkills
 	if len(addSkills) > 0 {
 		injectedCount := 0
 		for _, skillName := range addSkills {
-			// Skip if already in loaded skills
-			if _, exists := loadedSkillSet[skillName]; exists {
-				continue
-			}
-
 			skill, err := loader.GetSkill(skillName)
 			if err != nil {
 				log.WithError(err).
@@ -1495,10 +1474,33 @@ func (mh *MessageHandler) contextCompaction(ctx context.Context, chatID int64, p
 	// Store compacted context (always written, even when empty, to clear stale data)
 	ctxBkt.Set(compactedContextKey, []byte(summarizedText))
 
-	newContext := make([]*models.Message, 0, len(contextTail)+1)
+	// Reload skills from disk to pick up any file changes before building new context
+	if err := skills.GetLoader().Scan(); err != nil {
+		log.WithError(err).Warn("failed to reload skills during context compaction")
+		// Non-fatal: continue with compaction
+	}
+
+	newContext := make([]*models.Message, 0, len(contextTail)+2)
 	// Start new context from summarized part
 	// newContext = append(newContext, summarized)
 	newContext = append(newContext, contextTail...)
+
+	// Prepend skills system_reminder to new context
+	skillMeta := skills.GetLoader().GetMeta()
+	if len(skillMeta) > 0 {
+		skillsList := skills.FormatSkillsMetadata(skillMeta)
+		if rendered, err := skills.RenderSkillsReminder(skills.GetLoader().SkillsDir, skillsList); err != nil {
+			log.WithError(err).Warn("failed to render skills system_reminder, skipping")
+		} else {
+			skillsMsg := &models.Message{
+				Role:     "system",
+				Username: "system_reminder",
+				Text:     rendered,
+			}
+			newContext = append([]*models.Message{skillsMsg}, newContext...)
+		}
+	}
+
 	ctxBkt.StoreAndSwitchContext("", newContext)
 
 	// Archive uses original unfiltered head - tool call messages preserved for debugging.
@@ -1526,12 +1528,6 @@ func (mh *MessageHandler) contextCompaction(ctx context.Context, chatID int64, p
 		// Non-fatal: continue with compaction
 	} else {
 		log.WithInt64("chatID", chatID).Debug("cleared loaded_skills during context compaction")
-	}
-
-	// Reload skills from disk to pick up any file changes
-	if err := skills.GetLoader().Scan(); err != nil {
-		log.WithError(err).Warn("failed to reload skills during context compaction")
-		// Non-fatal: continue with compaction
 	}
 
 	// Reload agents during compaction (FR-9)
@@ -1839,13 +1835,6 @@ func PrepareSystemPromptMsg(systemPrompt, context, memory, availableSkills, avai
 </pinned_memory>
 {{ end }}
 
-{{- if .AvailableSkills }}
-Skills are located at {{ .SkillsPath }}/<skill-name>/SKILL.md. To use a skill, call the load_skill tool with the skill_name parameter. Each skill directory may contain additional files beyond SKILL.md.
-<available_skills>
-{{ .AvailableSkills }}
-</available_skills>
-{{ end }}
-
 {{- if .AvailableAgents }}
 <available_agents>
 {{ .AvailableAgents }}
@@ -1856,9 +1845,7 @@ Skills are located at {{ .SkillsPath }}/<skill-name>/SKILL.md. To use a skill, c
 		"SystemPrompt":    systemPrompt,
 		"Context":         context,
 		"PinnedMemory":    memory,
-		"AvailableSkills": availableSkills,
 		"AvailableAgents": availableAgents,
-		"SkillsPath":      skillsPath,
 	}
 	promptMsg, err := prompts.RenderTemplate(tpl, prompts.TemplateFormatGoTemplate, values)
 	if err != nil {
