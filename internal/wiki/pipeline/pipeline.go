@@ -23,9 +23,10 @@ const defaultCooldown = 30 * time.Minute
 
 // Pipeline orchestrates the lint-then-compile wiki workflow with per-chat cooldown.
 type Pipeline struct {
-	lastRun sync.Map            // map[int64]time.Time -- per-chat cooldown tracking
-	sem     *semaphore.Weighted // bounds concurrent periodic-triggered compilations
-	done    chan struct{}       // closed to signal timer goroutine to stop
+	lastRun         sync.Map            // map[int64]time.Time -- per-chat cooldown tracking
+	sem             *semaphore.Weighted // bounds concurrent periodic-triggered compilations
+	done            chan struct{}       // closed to signal timer goroutine to stop
+	PostCompileFunc func(chatID int64)  // called after successful Compile()
 }
 
 var (
@@ -119,6 +120,11 @@ func (p *Pipeline) TriggerWikiPipeline(chatID int64) {
 			WithString("chatID", chatIDStr).
 			WithError(err).
 			Error("Wiki pipeline: compilation failed")
+		return
+	}
+
+	if p.PostCompileFunc != nil {
+		p.PostCompileFunc(chatID)
 	}
 
 	logging.GetLogger().

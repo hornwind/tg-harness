@@ -814,7 +814,6 @@ func TestPrepareSystemPromptMsg_WithAgents(t *testing.T) {
 		systemPrompt     string
 		context          string
 		memory           string
-		availableSkills  string
 		availableAgents  string
 		expectedContains []string
 		notContains      []string
@@ -824,7 +823,6 @@ func TestPrepareSystemPromptMsg_WithAgents(t *testing.T) {
 			systemPrompt:    "You are a helpful AI assistant.",
 			context:         "Previous conversation context",
 			memory:          "Important facts to remember",
-			availableSkills: "- skill1: A useful skill\n- skill2: Another skill\n",
 			availableAgents: "- agent1: A specialized agent\n- agent2: Another agent\n",
 			expectedContains: []string{
 				"You are a helpful AI assistant.",
@@ -834,9 +832,6 @@ func TestPrepareSystemPromptMsg_WithAgents(t *testing.T) {
 				"<pinned_memory>",
 				"Important facts to remember",
 				"</pinned_memory>",
-				"<available_skills>",
-				"- skill1: A useful skill",
-				"</available_skills>",
 				"<available_agents>",
 				"- agent1: A specialized agent",
 				"</available_agents>",
@@ -848,7 +843,6 @@ func TestPrepareSystemPromptMsg_WithAgents(t *testing.T) {
 			systemPrompt:    "System prompt",
 			context:         "",
 			memory:          "",
-			availableSkills: "",
 			availableAgents: "- researcher: Research agent\n",
 			expectedContains: []string{
 				"System prompt",
@@ -863,17 +857,13 @@ func TestPrepareSystemPromptMsg_WithAgents(t *testing.T) {
 			},
 		},
 		{
-			name:            "agents and skills but no context or memory",
+			name:            "agents but no context or memory",
 			systemPrompt:    "Base prompt",
 			context:         "",
 			memory:          "",
-			availableSkills: "- skill1: Description\n",
 			availableAgents: "- agent1: Description\n",
 			expectedContains: []string{
 				"Base prompt",
-				"<available_skills>",
-				"- skill1: Description",
-				"</available_skills>",
 				"<available_agents>",
 				"- agent1: Description",
 				"</available_agents>",
@@ -891,9 +881,9 @@ func TestPrepareSystemPromptMsg_WithAgents(t *testing.T) {
 				tc.systemPrompt,
 				tc.context,
 				tc.memory,
-				tc.availableSkills,
+				"",
 				tc.availableAgents,
-				"./skills",
+				"",
 			)
 
 			require.NoError(t, err)
@@ -921,7 +911,6 @@ func TestPrepareSystemPromptMsg_NoAgents(t *testing.T) {
 		systemPrompt     string
 		context          string
 		memory           string
-		availableSkills  string
 		availableAgents  string
 		expectedContains []string
 		notContains      []string
@@ -931,7 +920,6 @@ func TestPrepareSystemPromptMsg_NoAgents(t *testing.T) {
 			systemPrompt:    "Test prompt",
 			context:         "",
 			memory:          "",
-			availableSkills: "",
 			availableAgents: "",
 			expectedContains: []string{
 				"Test prompt",
@@ -944,30 +932,10 @@ func TestPrepareSystemPromptMsg_NoAgents(t *testing.T) {
 			},
 		},
 		{
-			name:            "skills but no agents",
-			systemPrompt:    "System",
-			context:         "",
-			memory:          "",
-			availableSkills: "- skill1: A skill\n",
-			availableAgents: "",
-			expectedContains: []string{
-				"System",
-				"<available_skills>",
-				"- skill1: A skill",
-				"</available_skills>",
-			},
-			notContains: []string{
-				"<available_agents>",
-				"<context_summary>",
-				"<pinned_memory>",
-			},
-		},
-		{
 			name:            "context and memory but no agents",
 			systemPrompt:    "Base",
 			context:         "Some context",
 			memory:          "Some memory",
-			availableSkills: "",
 			availableAgents: "",
 			expectedContains: []string{
 				"Base",
@@ -991,9 +959,9 @@ func TestPrepareSystemPromptMsg_NoAgents(t *testing.T) {
 				tc.systemPrompt,
 				tc.context,
 				tc.memory,
-				tc.availableSkills,
+				"",
 				tc.availableAgents,
-				"./skills",
+				"",
 			)
 
 			require.NoError(t, err)
@@ -1023,15 +991,15 @@ func TestPrepareSystemPromptMsg_EmptySystemPrompt(t *testing.T) {
 }
 
 // TestPrepareSystemPromptMsg_BlockOrder tests that blocks appear in correct order:
-// system prompt -> context -> memory -> skills -> agents
+// system prompt -> context -> memory -> agents
 func TestPrepareSystemPromptMsg_BlockOrder(t *testing.T) {
 	msg, err := PrepareSystemPromptMsg(
 		"SYSTEM_PROMPT_TEXT",
 		"CONTEXT_TEXT",
 		"MEMORY_TEXT",
-		"SKILLS_TEXT",
+		"",
 		"AGENTS_TEXT",
-		"./skills",
+		"",
 	)
 
 	require.NoError(t, err)
@@ -1041,14 +1009,12 @@ func TestPrepareSystemPromptMsg_BlockOrder(t *testing.T) {
 	systemIdx := strings.Index(msg.Text, "SYSTEM_PROMPT_TEXT")
 	contextIdx := strings.Index(msg.Text, "CONTEXT_TEXT")
 	memoryIdx := strings.Index(msg.Text, "MEMORY_TEXT")
-	skillsIdx := strings.Index(msg.Text, "SKILLS_TEXT")
 	agentsIdx := strings.Index(msg.Text, "AGENTS_TEXT")
 
-	// Verify order: system < context < memory < skills < agents
+	// Verify order: system < context < memory < agents
 	assert.Less(t, systemIdx, contextIdx, "system prompt should come before context")
 	assert.Less(t, contextIdx, memoryIdx, "context should come before memory")
-	assert.Less(t, memoryIdx, skillsIdx, "memory should come before skills")
-	assert.Less(t, skillsIdx, agentsIdx, "skills should come before agents")
+	assert.Less(t, memoryIdx, agentsIdx, "memory should come before agents")
 	// No wiki_index block when wikiIndex is empty
 }
 
@@ -1391,4 +1357,135 @@ func TestPipelineConsistency_FullPipeline(t *testing.T) {
 		return count
 	}
 	assert.Equal(t, 1, countToolCalls(mc[0]))
+}
+
+func TestAppendWikiIndexToContext(t *testing.T) {
+	t.Run("stores wiki index as system_reminder message", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		chatID := int64(123456)
+
+		// Create wiki index file
+		chatWikiDir := filepath.Join(tmpDir, fmt.Sprintf("%d", chatID))
+		require.NoError(t, os.MkdirAll(chatWikiDir, 0o755))
+		indexContent := "# Wiki Index\n\n| Article |\n|\n| foo |\n"
+		require.NoError(t, os.WriteFile(
+			filepath.Join(chatWikiDir, "index.md"),
+			[]byte(indexContent),
+			0o644,
+		))
+
+		// Set config with wiki dir and index prompt
+		origCfg := config.GetConfig()
+		defer config.SetConfig(origCfg)
+		config.SetConfig(&config.Config{
+			CharacterName: "TestBot",
+			ChatWiki: config.ChatWikiConfig{
+				WikiDir:     tmpDir,
+				IndexPrompt: "Below is the wiki index.",
+			},
+		})
+
+		// Set up mock repo
+		repo := NewMockRepository()
+		require.NoError(t, repo.CreateBucket(fmt.Sprintf("%d", chatID)))
+
+		appendWikiIndexToContext(repo, chatID)
+
+		// Verify the message was stored
+		bucket, err := repo.GetCtxBucket(fmt.Sprintf("%d", chatID))
+		require.NoError(t, err)
+		mockBucket := bucket.(*MockContextBucket)
+		msgs, err := mockBucket.GetCurrentContext("")
+		require.NoError(t, err)
+		require.Len(t, msgs, 1)
+
+		assert.Equal(t, "system", msgs[0].Role)
+		assert.Equal(t, "system_reminder", msgs[0].Username)
+		expectedPath := filepath.Join(tmpDir, fmt.Sprintf("%d", chatID))
+		assert.Contains(t, msgs[0].Text, "Below is the wiki index.")
+		assert.Contains(t, msgs[0].Text, "## Wiki Index: "+expectedPath)
+		assert.Contains(t, msgs[0].Text, indexContent)
+	})
+
+	t.Run("skips when index.md does not exist", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		chatID := int64(999999)
+
+		origCfg := config.GetConfig()
+		defer config.SetConfig(origCfg)
+		config.SetConfig(&config.Config{
+			CharacterName: "TestBot",
+			ChatWiki: config.ChatWikiConfig{
+				WikiDir:     tmpDir,
+				IndexPrompt: "prompt",
+			},
+		})
+
+		repo := NewMockRepository()
+		require.NoError(t, repo.CreateBucket(fmt.Sprintf("%d", chatID)))
+
+		// Should not panic or store anything
+		appendWikiIndexToContext(repo, chatID)
+
+		bucket, err := repo.GetCtxBucket(fmt.Sprintf("%d", chatID))
+		require.NoError(t, err)
+		mockBucket := bucket.(*MockContextBucket)
+		msgs, err := mockBucket.GetCurrentContext("")
+		require.NoError(t, err)
+		assert.Empty(t, msgs)
+	})
+
+	t.Run("skips when config is nil", func(t *testing.T) {
+		origCfg := config.GetConfig()
+		defer config.SetConfig(origCfg)
+		config.SetConfig(nil)
+
+		repo := NewMockRepository()
+		// Should not panic
+		appendWikiIndexToContext(repo, 123456)
+	})
+
+	t.Run("skips when wiki dir is empty", func(t *testing.T) {
+		origCfg := config.GetConfig()
+		defer config.SetConfig(origCfg)
+		config.SetConfig(&config.Config{
+			CharacterName: "TestBot",
+			ChatWiki: config.ChatWikiConfig{
+				WikiDir: "",
+			},
+		})
+
+		repo := NewMockRepository()
+		// Should not panic or store anything
+		appendWikiIndexToContext(repo, 123456)
+	})
+
+	t.Run("skips when GetCtxBucket fails", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		chatID := int64(555555)
+
+		chatWikiDir := filepath.Join(tmpDir, fmt.Sprintf("%d", chatID))
+		require.NoError(t, os.MkdirAll(chatWikiDir, 0o755))
+		require.NoError(t, os.WriteFile(
+			filepath.Join(chatWikiDir, "index.md"),
+			[]byte("content"),
+			0o644,
+		))
+
+		origCfg := config.GetConfig()
+		defer config.SetConfig(origCfg)
+		config.SetConfig(&config.Config{
+			CharacterName: "TestBot",
+			ChatWiki: config.ChatWikiConfig{
+				WikiDir:     tmpDir,
+				IndexPrompt: "prompt",
+			},
+		})
+
+		repo := NewMockRepository()
+		repo.errorOnGet = true
+
+		// Should not panic
+		appendWikiIndexToContext(repo, chatID)
+	})
 }

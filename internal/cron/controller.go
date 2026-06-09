@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
-	"github.com/hornwind/tg-harness/internal/ai/skills"
 	"github.com/hornwind/tg-harness/internal/models"
 	agent "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/hornwind/tg-harness/pkg/logging"
@@ -693,7 +692,7 @@ func (c *Controller) handleSubagentComplete(
 }
 
 // buildForkedContext constructs a full message history for forked runs by reading
-// compacted context, pinned memory, message history, skills, and agents metadata
+// compacted context, pinned memory, message history, and agents metadata
 // from the chat's context bucket, then assembling them into []llms.MessageContent.
 //
 // Functions from msghandler, bboltstor, and agents are reimplemented inline
@@ -729,10 +728,6 @@ func (c *Controller) buildForkedContext(chatID int64, systemPrompt string, promp
 		pinnedBytes = pb
 	}
 
-	// Get skills metadata
-	skillMeta := skills.GetLoader().GetMeta()
-	availableSkills := skills.FormatSkillsMetadata(skillMeta)
-
 	// Get agents metadata via AgentResolver (avoids importing agents package)
 	var availableAgents string
 	if c.agentResolver != nil {
@@ -744,9 +739,7 @@ func (c *Controller) buildForkedContext(chatID int64, systemPrompt string, promp
 		systemPrompt,
 		string(compactedBytes),
 		string(pinnedBytes),
-		availableSkills,
 		availableAgents,
-		skills.GetLoader().SkillsDir,
 	)
 	if err != nil {
 		controllerLog.WithError(err).Warn("PrepareSystemPromptMsg failed, using bare system prompt")
@@ -763,36 +756,6 @@ func (c *Controller) buildForkedContext(chatID int64, systemPrompt string, promp
 			Warn("failed to read message history")
 	} else if len(history) > 0 {
 		msgSlice = append(msgSlice, history...)
-	}
-
-	// Wiki index injection — separate system message after history, before human message
-	// if c.config.WikiDir != "" {
-	// 	indexPath := filepath.Join(c.config.WikiDir, fmt.Sprintf("%d", chatID), "index.md")
-	// 	if content, err := os.ReadFile(indexPath); err == nil {
-	// 		wikiText := c.config.WikiIndexPrompt + "\n" + string(content)
-	// 		msgSlice = append(msgSlice, &models.Message{
-	// 			Role: "system",
-	// 			Text: wikiText,
-	// 		})
-	// 	}
-	// }
-	if c.config.WikiDir != "" {
-		indexPath := filepath.Join(c.config.WikiDir, fmt.Sprintf("%d", chatID), "index.md")
-		if content, err := os.ReadFile(indexPath); err == nil {
-			var wikiBuilder strings.Builder
-			wikiBuilder.WriteString(c.config.WikiIndexPrompt)
-			wikiBuilder.WriteByte('\n')
-			wikiBuilder.WriteString("## Wiki Index: ")
-			wikiBuilder.WriteString(filepath.Join(c.config.WikiDir, fmt.Sprintf("%d", chatID)))
-			wikiBuilder.WriteByte('\n')
-			wikiBuilder.Write(content)
-			msgSlice = append(msgSlice, &models.Message{
-				Role:     "system",
-				Username: "wiki_index",
-				Text:     wikiBuilder.String(),
-			})
-			log.Debug("Wiki index injected")
-		}
 	}
 
 	// Convert through inline type pipeline (matches bboltstor + msghandler conversion)
@@ -1005,7 +968,7 @@ func (c *Controller) archiveRunsForBucket(bucketName string, runs []*models.Run,
 
 // cronPrepareSystemPromptMsg creates a system prompt message.
 // Reimplements msghandler.PrepareSystemPromptMsg to avoid import cycle.
-func cronPrepareSystemPromptMsg(systemPrompt, context, memory, availableSkills, availableAgents, skillsPath string) (*models.Message, error) {
+func cronPrepareSystemPromptMsg(systemPrompt, context, memory, availableAgents string) (*models.Message, error) {
 	if systemPrompt == "" {
 		return nil, fmt.Errorf("system prompt is empty")
 	}
@@ -1025,13 +988,6 @@ func cronPrepareSystemPromptMsg(systemPrompt, context, memory, availableSkills, 
 </pinned_memory>
 {{ end }}
 
-{{- if .AvailableSkills }}
-Skills are located at {{ .SkillsPath }}/<skill-name>/SKILL.md. To use a skill, call the load_skill tool with the skill_name parameter. Each skill directory may contain additional files beyond SKILL.md.
-<available_skills>
-{{ .AvailableSkills }}
-</available_skills>
-{{ end }}
-
 {{- if .AvailableAgents }}
 <available_agents>
 {{ .AvailableAgents }}
@@ -1042,9 +998,7 @@ Skills are located at {{ .SkillsPath }}/<skill-name>/SKILL.md. To use a skill, c
 		"SystemPrompt":    systemPrompt,
 		"Context":         context,
 		"PinnedMemory":    memory,
-		"AvailableSkills": availableSkills,
 		"AvailableAgents": availableAgents,
-		"SkillsPath":      skillsPath,
 	}
 	promptMsg, err := prompts.RenderTemplate(tpl, prompts.TemplateFormatGoTemplate, values)
 	if err != nil {
