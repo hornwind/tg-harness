@@ -43,9 +43,9 @@ var (
 	compactedContextKey          = "compacted_context"
 	pinnedMemoryKey              = "pinned_memory"
 	contextLengthKey             = "context_length"
-	compactionPercentage         = 90
+	compactionPercentage         = 82
 	autoCompactPercentage        = 75
-	autoCompactTriggerPercentage = 45
+	autoCompactTriggerPercentage = 55
 )
 
 type MessageHandler struct {
@@ -1410,6 +1410,18 @@ func filterToolCallMessages(messages []*models.Message) []*models.Message {
 	return filtered
 }
 
+// trimLeadingToolResponses removes leading tool-role messages from the slice.
+// This prevents orphaned tool responses at the start of compacted context,
+// which would cause LLM API errors (tool response without preceding tool_calls).
+func trimLeadingToolResponses(messages []*models.Message) []*models.Message {
+	for i, msg := range messages {
+		if msg.Role != "tool" {
+			return messages[i:]
+		}
+	}
+	return []*models.Message{}
+}
+
 func (mh *MessageHandler) contextCompaction(ctx context.Context, chatID int64, percentage int) error {
 	if percentage <= 0 {
 		return fmt.Errorf("percentage cannot be zero or negative")
@@ -1453,6 +1465,7 @@ func (mh *MessageHandler) contextCompaction(ctx context.Context, chatID int64, p
 	compactionCount := len(currentContext) * percentage / 100
 	compactionContext := currentContext[:compactionCount]
 	contextTail := currentContext[compactionCount:]
+	contextTail = trimLeadingToolResponses(contextTail)
 
 	// Filter tool call messages from compactionContext before summarization.
 	compactionContext = filterToolCallMessages(compactionContext)
