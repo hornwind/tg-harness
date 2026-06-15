@@ -22,6 +22,10 @@ import (
 	"github.com/hornwind/tg-harness/pkg/logging"
 )
 
+// ErrNoPagesUpdated is returned by Compile when the agent completes
+// successfully but writes no new wiki pages.
+var ErrNoPagesUpdated = fmt.Errorf("wiki compilation: no pages updated or created")
+
 var indexHeader = `| Page | Summary | Updated |
 |------|---------|---------|`
 
@@ -179,6 +183,7 @@ func Compile(ctx context.Context, chatID int64) error {
 			WithString("chatID", fmt.Sprintf("%d", chatID)).
 			WithInt("submitted_files", len(submittedFiles)).
 			Warn("Wiki compilation: agent completed but wrote no pages, skipping _meta.json update so files are retried next run")
+		return ErrNoPagesUpdated
 	}
 
 	return nil

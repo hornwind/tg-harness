@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -115,11 +116,18 @@ func (p *Pipeline) TriggerWikiPipeline(chatID int64) {
 	defer cancel()
 
 	if err := compiler.Compile(ctx, chatID); err != nil {
-		logging.GetLogger().
-			WithString("component", "wiki-pipeline").
-			WithString("chatID", chatIDStr).
-			WithError(err).
-			Error("Wiki pipeline: compilation failed")
+		if errors.Is(err, compiler.ErrNoPagesUpdated) {
+			logging.GetLogger().
+				WithString("component", "wiki-pipeline").
+				WithString("chatID", chatIDStr).
+				Warn("Wiki pipeline: agent completed but no pages updated")
+		} else {
+			logging.GetLogger().
+				WithString("component", "wiki-pipeline").
+				WithString("chatID", chatIDStr).
+				WithError(err).
+				Error("Wiki pipeline: compilation failed")
+		}
 		return
 	}
 
