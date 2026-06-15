@@ -140,18 +140,20 @@ func TestQueryParseIndexPaths(t *testing.T) {
 		},
 		{
 			name: "multiple paths",
-			input: "| [[concepts/go]] | Go | 2026-01-01 |\n" +
-				"| [[concepts/rust]] | Rust | 2026-01-02 |",
+			input: `| [[concepts/go]] | Go | 2026-01-01 |
+| [[concepts/rust]] | Rust | 2026-01-02 |`,
 			expected: []string{"concepts/go", "concepts/rust"},
 		},
 		{
 			name:     "deduplicates paths",
-			input:    "| [[concepts/go]] | Go | 2026-01-01 |\n| [[concepts/go]] | Go again | 2026-01-02 |",
+			input: `| [[concepts/go]] | Go | 2026-01-01 |
+| [[concepts/go]] | Go again | 2026-01-02 |`,
 			expected: []string{"concepts/go"},
 		},
 		{
 			name:     "no wikilinks",
-			input:    "| Page | Summary | Updated |\n|------|---------|--------|",
+			input: `| Page | Summary | Updated |
+|------|---------|--------|`,
 			expected: []string{},
 		},
 		{
@@ -179,7 +181,9 @@ func TestQueryMissingPages(t *testing.T) {
 		"| [[concepts/exists]] | Exists | 2026-01-01 |",
 		"| [[concepts/missing]] | Missing | 2026-01-01 |",
 	})
-	writePage(t, chatDir, "concepts/exists.md", "# Exists\n\nThis page exists.")
+	writePage(t, chatDir, "concepts/exists.md", `# Exists
+
+This page exists.`)
 
 	// This test verifies that missing pages are skipped (we can't test the full LLM call
 	// without a mock backend). Test the helper functions instead.
@@ -205,22 +209,22 @@ func TestQueryHasPageRows(t *testing.T) {
 	}{
 		{
 			name: "header only",
-			input: "| Page | Summary | Updated |\n" +
-				"|------|---------|--------|",
+			input: `| Page | Summary | Updated |
+|------|---------|--------|`,
 			expected: false,
 		},
 		{
 			name: "one data row",
-			input: "| Page | Summary | Updated |\n" +
-				"|------|---------|--------|\n" +
-				"| [[concepts/go]] | Go language | 2026-01-01 |",
+			input: `| Page | Summary | Updated |
+|------|---------|--------|
+| [[concepts/go]] | Go language | 2026-01-01 |`,
 			expected: true,
 		},
 		{
 			name: "separator with spaces",
-			input: "| Page | Summary | Updated |\n" +
-				"|------|---------|--------|\n" +
-				"|  (no pages yet)  |  |  |",
+			input: `| Page | Summary | Updated |
+|------|---------|--------|
+|  (no pages yet)  |  |  |`,
 			expected: false,
 		},
 		{
@@ -363,6 +367,30 @@ func TestQueryChatIDFromContext(t *testing.T) {
 	extractedID, ok := requeststate.GetChatIDFromContext(ctx)
 	require.True(t, ok)
 	assert.Equal(t, chatID, extractedID)
+}
+
+func TestQuery_SubagentSpawn_ErrorPaths(t *testing.T) {
+	t.Run("backend unavailable", func(t *testing.T) {
+		// In test environment, the backend registry is empty,
+		// so resolveLLM should fail with a descriptive error.
+		_, err := resolveLLM()
+		if err == nil {
+			// Backend happened to be registered (unlikely in unit tests).
+			// Just verify no panic occurred.
+			return
+		}
+		assert.Contains(t, err.Error(), "wiki query")
+	})
+
+	t.Run("pool not initialized", func(t *testing.T) {
+		// spawnQueryAgent checks agentpool.GetManager().Pool() for nil,
+		// but GetManager() auto-initializes via sync.Once, so Pool()
+		// always returns non-nil. The nil-pool branch is a defensive guard
+		// that cannot be triggered without replacing the package-level
+		// singleton -- which would require modifying production code.
+		// Follow the same pattern as TestVerifier_PoolNotInitialized_ReturnsDefaultOutput.
+		t.Skip("agentpool.GetManager() auto-initializes; nil-pool branch is unreachable without production changes")
+	})
 }
 
 func TestQueryInputParsing_Integration(t *testing.T) {

@@ -1,0 +1,120 @@
+package toolprovider
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/tmc/langchaingo/llms"
+
+	"github.com/hornwind/tg-harness/internal/ai/tools"
+)
+
+type mockLangChainTool struct {
+	name        string
+	description string
+	callFunc    func(ctx context.Context, input string) (string, error)
+}
+
+func (m *mockLangChainTool) Name() string                        { return m.name }
+func (m *mockLangChainTool) Description() string                 { return m.description }
+func (m *mockLangChainTool) Call(ctx context.Context, input string) (string, error) {
+	if m.callFunc != nil {
+		return m.callFunc(ctx, input)
+	}
+	return "mock result", nil
+}
+func (m *mockLangChainTool) GetOpenAISchema() llms.Tool {
+	return llms.Tool{
+		Type: "function",
+		Function: &llms.FunctionDefinition{
+			Name:        m.name,
+			Description: m.description,
+			Parameters: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{},
+				"required":   []string{},
+			},
+		},
+	}
+}
+func (m *mockLangChainTool) ValidateParameters(params map[string]any) error { return nil }
+func (m *mockLangChainTool) HasRequestScopedState() bool                     { return false }
+
+func TestRegistryProvider_GetFilteredToolSchemas_ExcludesTools(t *testing.T) {
+	provider := &RegistryProvider{}
+	result := provider.GetFilteredToolSchemas("Agent", "aletheia_solve")
+
+	for _, tool := range result {
+		if tool.Function != nil {
+			name := tool.Function.Name
+			if name == "Agent" || name == "aletheia_solve" {
+				t.Errorf("filtered result contains excluded tool %q", name)
+			}
+		}
+	}
+}
+
+func TestRegistryProvider_GetFilteredToolSchemas_EmptyExclude(t *testing.T) {
+	provider := &RegistryProvider{}
+	// Just verify no panic; registry may be empty in test env.
+	_ = provider.GetFilteredToolSchemas()
+}
+
+func TestRegistryProvider_ProcessToolCall_Delegates(t *testing.T) {
+	registry := tools.GetLangChainToolRegistry()
+	toolName := "test_toolprovider_delegates_tool"
+	registry.RegisterTool(&mockLangChainTool{
+		name:        toolName,
+		description: "test",
+		callFunc: func(ctx context.Context, input string) (string, error) {
+			return `{"result":"delegated"}`, nil
+		},
+	})
+	defer registry.RemoveTool(toolName)
+
+	provider := &RegistryProvider{}
+	tc := llms.ToolCall{
+		FunctionCall: &llms.FunctionCall{
+			Name:      toolName,
+			Arguments: `{"q":"hello"}`,
+		},
+	}
+
+	result, err := provider.ProcessToolCall(t.Context(), tc)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result == nil {
+		t.Fatal("expected non-nil result")
+	}
+}
+
+func TestRegistryProvider_ProcessToolCall_ToolNotFound(t *testing.T) {
+	provider := &RegistryProvider{}
+	tc := llms.ToolCall{
+		FunctionCall: &llms.FunctionCall{
+			Name:      "nonexistent_tool_xyz",
+			Arguments: "{}",
+		},
+	}
+
+	_, err := provider.ProcessToolCall(t.Context(), tc)
+	if err == nil {
+		t.Fatal("expected error for nonexistent tool")
+	}
+	if !strings.Contains(err.Error(), "nonexistent_tool_xyz") {
+		t.Errorf("error should contain tool name, got: %v", err)
+	}
+	if !strings.Contains(err.Error(), "wiki tool provider:") {
+		t.Errorf("error should contain provider prefix, got: %v", err)
+	}
+}
+
+func TestRegistryProvider_Singleton(t *testing.T) {
+	p1 := RegistryProviderInst
+	p2 := RegistryProviderInst
+	if p1 != p2 {
+		t.Fatal("RegistryProviderInst should be the same instance")
+	}
+}

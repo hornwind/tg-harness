@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"text/template"
 
 	"github.com/hornwind/tg-harness/internal/models"
 )
@@ -118,4 +119,36 @@ func FormatSkillsMetadata(skillMeta []SkillMeta) string {
 		sb.WriteString("\n")
 	}
 	return sb.String()
+}
+
+const skillsReminderTemplate = `<system-reminder>
+The following skills are available for use with the Skill tool:
+Skills are located at {{ .SkillsPath }}/<skill-name>/SKILL.md. To use a skill, call the load_skill tool with the skill_name parameter. Each skill directory may contain additional files beyond SKILL.md.
+
+{{ .SkillsList }}
+</system-reminder>`
+
+// RenderSkillsReminder renders the skills system_reminder message using a Go template.
+// skillsPath is the base path to the skills directory.
+// skillsList is the formatted list of skills (typically from FormatSkillsMetadata).
+func RenderSkillsReminder(skillsPath, skillsList string) (string, error) {
+	tmpl, err := template.New("skillsReminder").Parse(skillsReminderTemplate)
+	if err != nil {
+		return "", fmt.Errorf("failed to parse skills reminder template: %w", err)
+	}
+
+	var buf strings.Builder
+	data := struct {
+		SkillsPath string
+		SkillsList string
+	}{
+		SkillsPath: skillsPath,
+		SkillsList: skillsList,
+	}
+
+	if err := tmpl.Execute(&buf, data); err != nil {
+		return "", fmt.Errorf("failed to render skills reminder template: %w", err)
+	}
+
+	return buf.String(), nil
 }

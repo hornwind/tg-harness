@@ -2,6 +2,7 @@ package linter
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,7 +28,7 @@ func writePage(t *testing.T, wikiDir, relPath, frontmatter, body string) {
 	os.MkdirAll(filepath.Dir(fullPath), 0755)
 	var content string
 	if frontmatter != "" {
-		content = "---\n" + frontmatter + "\n---\n" + body
+		content = fmt.Sprintf("---\n%s\n---\n%s", frontmatter, body)
 	} else {
 		content = body
 	}
@@ -70,7 +71,11 @@ func TestBrokenWikilinks(t *testing.T) {
 	dir := setupWikiDir(t)
 
 	writePage(t, dir, "concepts/go.md",
-		"title: Go\nsources:\n  - a.jsonl\ncreated: 2026-01-01\nupdated: 2026-01-01",
+		`title: Go
+sources:
+  - a.jsonl
+created: 2026-01-01
+updated: 2026-01-01`,
 		"Go is a language. See [[nonexistent]] for more.",
 	)
 	writeIndex(t, dir, []string{"| [[concepts/go]] | Go language | 2026-01-01 |"})
@@ -156,7 +161,13 @@ func TestMissingFrontmatter_CompletePage(t *testing.T) {
 	dir := setupWikiDir(t)
 
 	writePage(t, dir, "concepts/full.md",
-		"title: Full\ntags:\n  - go\nsources:\n  - a.jsonl\ncreated: 2026-01-01\nupdated: 2026-01-02",
+		`title: Full
+tags:
+  - go
+sources:
+  - a.jsonl
+created: 2026-01-01
+updated: 2026-01-02`,
 		"Some body text.",
 	)
 
@@ -302,7 +313,9 @@ func TestStaleSources(t *testing.T) {
 	chatID := int64(999997)
 
 	writePage(t, dir, "concepts/stale.md",
-		"title: Stale\nsources:\n  - nonexistent.jsonl",
+		`title: Stale
+sources:
+  - nonexistent.jsonl`,
 		"Content.",
 	)
 
@@ -527,7 +540,14 @@ func TestParseWikiPages_Frontmatter(t *testing.T) {
 	dir := setupWikiDir(t)
 
 	writePage(t, dir, "concepts/go.md",
-		"title: Go\ntags:\n  - language\n  - compiled\nsources:\n  - a.jsonl\ncreated: 2026-01-01\nupdated: 2026-01-02",
+		`title: Go
+tags:
+  - language
+  - compiled
+sources:
+  - a.jsonl
+created: 2026-01-01
+updated: 2026-01-02`,
 		"Go is a statically typed language. [[rust]] is another.",
 	)
 

@@ -814,7 +814,6 @@ func TestPrepareSystemPromptMsg_WithAgents(t *testing.T) {
 		systemPrompt     string
 		context          string
 		memory           string
-		availableSkills  string
 		availableAgents  string
 		expectedContains []string
 		notContains      []string
@@ -824,7 +823,6 @@ func TestPrepareSystemPromptMsg_WithAgents(t *testing.T) {
 			systemPrompt:    "You are a helpful AI assistant.",
 			context:         "Previous conversation context",
 			memory:          "Important facts to remember",
-			availableSkills: "- skill1: A useful skill\n- skill2: Another skill\n",
 			availableAgents: "- agent1: A specialized agent\n- agent2: Another agent\n",
 			expectedContains: []string{
 				"You are a helpful AI assistant.",
@@ -834,9 +832,6 @@ func TestPrepareSystemPromptMsg_WithAgents(t *testing.T) {
 				"<pinned_memory>",
 				"Important facts to remember",
 				"</pinned_memory>",
-				"<available_skills>",
-				"- skill1: A useful skill",
-				"</available_skills>",
 				"<available_agents>",
 				"- agent1: A specialized agent",
 				"</available_agents>",
@@ -848,7 +843,6 @@ func TestPrepareSystemPromptMsg_WithAgents(t *testing.T) {
 			systemPrompt:    "System prompt",
 			context:         "",
 			memory:          "",
-			availableSkills: "",
 			availableAgents: "- researcher: Research agent\n",
 			expectedContains: []string{
 				"System prompt",
@@ -863,17 +857,13 @@ func TestPrepareSystemPromptMsg_WithAgents(t *testing.T) {
 			},
 		},
 		{
-			name:            "agents and skills but no context or memory",
+			name:            "agents but no context or memory",
 			systemPrompt:    "Base prompt",
 			context:         "",
 			memory:          "",
-			availableSkills: "- skill1: Description\n",
 			availableAgents: "- agent1: Description\n",
 			expectedContains: []string{
 				"Base prompt",
-				"<available_skills>",
-				"- skill1: Description",
-				"</available_skills>",
 				"<available_agents>",
 				"- agent1: Description",
 				"</available_agents>",
@@ -892,9 +882,8 @@ func TestPrepareSystemPromptMsg_WithAgents(t *testing.T) {
 				tc.context,
 				tc.memory,
 				"",
-				tc.availableSkills,
 				tc.availableAgents,
-				"./skills",
+				"",
 			)
 
 			require.NoError(t, err)
@@ -922,7 +911,6 @@ func TestPrepareSystemPromptMsg_NoAgents(t *testing.T) {
 		systemPrompt     string
 		context          string
 		memory           string
-		availableSkills  string
 		availableAgents  string
 		expectedContains []string
 		notContains      []string
@@ -932,7 +920,6 @@ func TestPrepareSystemPromptMsg_NoAgents(t *testing.T) {
 			systemPrompt:    "Test prompt",
 			context:         "",
 			memory:          "",
-			availableSkills: "",
 			availableAgents: "",
 			expectedContains: []string{
 				"Test prompt",
@@ -945,30 +932,10 @@ func TestPrepareSystemPromptMsg_NoAgents(t *testing.T) {
 			},
 		},
 		{
-			name:            "skills but no agents",
-			systemPrompt:    "System",
-			context:         "",
-			memory:          "",
-			availableSkills: "- skill1: A skill\n",
-			availableAgents: "",
-			expectedContains: []string{
-				"System",
-				"<available_skills>",
-				"- skill1: A skill",
-				"</available_skills>",
-			},
-			notContains: []string{
-				"<available_agents>",
-				"<context_summary>",
-				"<pinned_memory>",
-			},
-		},
-		{
 			name:            "context and memory but no agents",
 			systemPrompt:    "Base",
 			context:         "Some context",
 			memory:          "Some memory",
-			availableSkills: "",
 			availableAgents: "",
 			expectedContains: []string{
 				"Base",
@@ -993,9 +960,8 @@ func TestPrepareSystemPromptMsg_NoAgents(t *testing.T) {
 				tc.context,
 				tc.memory,
 				"",
-				tc.availableSkills,
 				tc.availableAgents,
-				"./skills",
+				"",
 			)
 
 			require.NoError(t, err)
@@ -1017,7 +983,7 @@ func TestPrepareSystemPromptMsg_NoAgents(t *testing.T) {
 
 // TestPrepareSystemPromptMsg_EmptySystemPrompt tests error handling for empty system prompt.
 func TestPrepareSystemPromptMsg_EmptySystemPrompt(t *testing.T) {
-	msg, err := PrepareSystemPromptMsg("", "", "", "", "", "", "")
+	msg, err := PrepareSystemPromptMsg("", "", "", "", "", "")
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "system prompt is empty")
@@ -1025,16 +991,15 @@ func TestPrepareSystemPromptMsg_EmptySystemPrompt(t *testing.T) {
 }
 
 // TestPrepareSystemPromptMsg_BlockOrder tests that blocks appear in correct order:
-// system prompt -> context -> memory -> wiki -> skills -> agents
+// system prompt -> context -> memory -> agents
 func TestPrepareSystemPromptMsg_BlockOrder(t *testing.T) {
 	msg, err := PrepareSystemPromptMsg(
 		"SYSTEM_PROMPT_TEXT",
 		"CONTEXT_TEXT",
 		"MEMORY_TEXT",
 		"",
-		"SKILLS_TEXT",
 		"AGENTS_TEXT",
-		"./skills",
+		"",
 	)
 
 	require.NoError(t, err)
@@ -1044,114 +1009,23 @@ func TestPrepareSystemPromptMsg_BlockOrder(t *testing.T) {
 	systemIdx := strings.Index(msg.Text, "SYSTEM_PROMPT_TEXT")
 	contextIdx := strings.Index(msg.Text, "CONTEXT_TEXT")
 	memoryIdx := strings.Index(msg.Text, "MEMORY_TEXT")
-	skillsIdx := strings.Index(msg.Text, "SKILLS_TEXT")
 	agentsIdx := strings.Index(msg.Text, "AGENTS_TEXT")
 
-	// Verify order: system < context < memory < skills < agents
+	// Verify order: system < context < memory < agents
 	assert.Less(t, systemIdx, contextIdx, "system prompt should come before context")
 	assert.Less(t, contextIdx, memoryIdx, "context should come before memory")
-	assert.Less(t, memoryIdx, skillsIdx, "memory should come before skills")
-	assert.Less(t, skillsIdx, agentsIdx, "skills should come before agents")
+	assert.Less(t, memoryIdx, agentsIdx, "memory should come before agents")
 	// No wiki_index block when wikiIndex is empty
-	assert.NotContains(t, msg.Text, "<wiki_index>")
 }
 
 // TestPrepareSystemPromptMsg_BlockOrderWithWiki tests wiki_index block positioning.
-func TestPrepareSystemPromptMsg_BlockOrderWithWiki(t *testing.T) {
-	msg, err := PrepareSystemPromptMsg(
-		"SYSTEM_PROMPT_TEXT",
-		"CONTEXT_TEXT",
-		"MEMORY_TEXT",
-		"WIKI_INDEX_TEXT",
-		"SKILLS_TEXT",
-		"AGENTS_TEXT",
-		"./skills",
-	)
-
-	require.NoError(t, err)
-	require.NotNil(t, msg)
-
-	// Find positions of each block
-	systemIdx := strings.Index(msg.Text, "SYSTEM_PROMPT_TEXT")
-	contextIdx := strings.Index(msg.Text, "CONTEXT_TEXT")
-	memoryIdx := strings.Index(msg.Text, "MEMORY_TEXT")
-	wikiIdx := strings.Index(msg.Text, "WIKI_INDEX_TEXT")
-	skillsIdx := strings.Index(msg.Text, "SKILLS_TEXT")
-	agentsIdx := strings.Index(msg.Text, "AGENTS_TEXT")
-
-	// Verify order: system < context < memory < wiki < skills < agents
-	assert.Less(t, systemIdx, contextIdx, "system prompt should come before context")
-	assert.Less(t, contextIdx, memoryIdx, "context should come before memory")
-	assert.Less(t, memoryIdx, wikiIdx, "memory should come before wiki index")
-	assert.Less(t, wikiIdx, skillsIdx, "wiki index should come before skills")
-	assert.Less(t, skillsIdx, agentsIdx, "skills should come before agents")
-}
 
 // TestWikiIndexOmittedWhenEmpty verifies no <wiki_index> block when wikiIndex is empty.
-func TestWikiIndexOmittedWhenEmpty(t *testing.T) {
-	msg, err := PrepareSystemPromptMsg(
-		"You are a helpful assistant.",
-		"some context",
-		"some memory",
-		"",
-		"some skills",
-		"some agents",
-		"./skills",
-	)
-
-	require.NoError(t, err)
-	require.NotNil(t, msg)
-	assert.NotContains(t, msg.Text, "<wiki_index>")
-}
 
 // TestWikiIndexRenderedWithContent verifies <wiki_index> block contains the provided content.
-func TestWikiIndexRenderedWithContent(t *testing.T) {
-	wikiContent := "Page | Summary\n--- | ---\n[[concepts/test]] | A test | 2026-04-20"
-
-	msg, err := PrepareSystemPromptMsg(
-		"You are a helpful assistant.",
-		"some context",
-		"some memory",
-		wikiContent,
-		"some skills",
-		"some agents",
-		"./skills",
-	)
-
-	require.NoError(t, err)
-	require.NotNil(t, msg)
-	assert.Contains(t, msg.Text, "<wiki_index>")
-	assert.Contains(t, msg.Text, wikiContent)
-	assert.Contains(t, msg.Text, "</wiki_index>")
-}
 
 // TestWikiIndexTemplateInjectionSafety verifies that Go template syntax in wikiIndex
 // is rendered literally, not interpolated.
-func TestWikiIndexTemplateInjectionSafety(t *testing.T) {
-	msg, err := PrepareSystemPromptMsg(
-		"YOU_ARE_SYSTEM",
-		"",
-		"",
-		"{{ .SystemPrompt }}",
-		"",
-		"",
-		"./skills",
-	)
-
-	require.NoError(t, err)
-	require.NotNil(t, msg)
-
-	// The literal string "{{ .SystemPrompt }}" must appear inside the wiki_index block.
-	// This proves Go templates do not recursively parse string values.
-	assert.Contains(t, msg.Text, "<wiki_index>")
-	assert.Contains(t, msg.Text, "{{ .SystemPrompt }}")
-	// The wiki_index block should contain the literal template syntax, not the system prompt value.
-	wikiStart := strings.Index(msg.Text, "<wiki_index>")
-	wikiEnd := strings.Index(msg.Text, "</wiki_index>")
-	wikiBlock := msg.Text[wikiStart+len("<wiki_index>"):wikiEnd]
-	assert.Contains(t, wikiBlock, "{{ .SystemPrompt }}",
-		"wiki_index block should contain literal template syntax, not interpolated value")
-}
 
 func TestFilterToolCallMessages(t *testing.T) {
 	partsJSON, _ := json.Marshal([]llms.ContentPart{
@@ -1250,13 +1124,13 @@ func TestToolCallRoundTrip(t *testing.T) {
 				Role: llms.ChatMessageTypeAI,
 				Parts: []llms.ContentPart{
 					llms.ToolCall{
-						ID:   "call_1",
-						Type: "function",
+						ID:           "call_1",
+						Type:         "function",
 						FunctionCall: &llms.FunctionCall{Name: "search", Arguments: `{}`},
 					},
 					llms.ToolCall{
-						ID:   "call_2",
-						Type: "function",
+						ID:           "call_2",
+						Type:         "function",
 						FunctionCall: &llms.FunctionCall{Name: "read_file", Arguments: `{"path":"/tmp/x"}`},
 					},
 				},
@@ -1483,4 +1357,221 @@ func TestPipelineConsistency_FullPipeline(t *testing.T) {
 		return count
 	}
 	assert.Equal(t, 1, countToolCalls(mc[0]))
+}
+
+func TestAppendWikiIndexToContext(t *testing.T) {
+	t.Run("stores wiki index as system_reminder message", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		chatID := int64(123456)
+
+		// Create wiki index file
+		chatWikiDir := filepath.Join(tmpDir, fmt.Sprintf("%d", chatID))
+		require.NoError(t, os.MkdirAll(chatWikiDir, 0o755))
+		indexContent := "# Wiki Index\n\n| Article |\n|\n| foo |\n"
+		require.NoError(t, os.WriteFile(
+			filepath.Join(chatWikiDir, "index.md"),
+			[]byte(indexContent),
+			0o644,
+		))
+
+		// Set config with wiki dir and index prompt
+		origCfg := config.GetConfig()
+		defer config.SetConfig(origCfg)
+		config.SetConfig(&config.Config{
+			CharacterName: "TestBot",
+			ChatWiki: config.ChatWikiConfig{
+				WikiDir:     tmpDir,
+				IndexPrompt: "Below is the wiki index.",
+			},
+		})
+
+		// Set up mock repo
+		repo := NewMockRepository()
+		require.NoError(t, repo.CreateBucket(fmt.Sprintf("%d", chatID)))
+
+		appendWikiIndexToContext(repo, chatID)
+
+		// Verify the message was stored
+		bucket, err := repo.GetCtxBucket(fmt.Sprintf("%d", chatID))
+		require.NoError(t, err)
+		mockBucket := bucket.(*MockContextBucket)
+		msgs, err := mockBucket.GetCurrentContext("")
+		require.NoError(t, err)
+		require.Len(t, msgs, 1)
+
+		assert.Equal(t, "system", msgs[0].Role)
+		assert.Equal(t, "system_reminder", msgs[0].Username)
+		expectedPath := filepath.Join(tmpDir, fmt.Sprintf("%d", chatID))
+		assert.Contains(t, msgs[0].Text, "Below is the wiki index.")
+		assert.Contains(t, msgs[0].Text, "## Wiki Index: "+expectedPath)
+		assert.Contains(t, msgs[0].Text, indexContent)
+	})
+
+	t.Run("skips when index.md does not exist", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		chatID := int64(999999)
+
+		origCfg := config.GetConfig()
+		defer config.SetConfig(origCfg)
+		config.SetConfig(&config.Config{
+			CharacterName: "TestBot",
+			ChatWiki: config.ChatWikiConfig{
+				WikiDir:     tmpDir,
+				IndexPrompt: "prompt",
+			},
+		})
+
+		repo := NewMockRepository()
+		require.NoError(t, repo.CreateBucket(fmt.Sprintf("%d", chatID)))
+
+		// Should not panic or store anything
+		appendWikiIndexToContext(repo, chatID)
+
+		bucket, err := repo.GetCtxBucket(fmt.Sprintf("%d", chatID))
+		require.NoError(t, err)
+		mockBucket := bucket.(*MockContextBucket)
+		msgs, err := mockBucket.GetCurrentContext("")
+		require.NoError(t, err)
+		assert.Empty(t, msgs)
+	})
+
+	t.Run("skips when config is nil", func(t *testing.T) {
+		origCfg := config.GetConfig()
+		defer config.SetConfig(origCfg)
+		config.SetConfig(nil)
+
+		repo := NewMockRepository()
+		// Should not panic
+		appendWikiIndexToContext(repo, 123456)
+	})
+
+	t.Run("skips when wiki dir is empty", func(t *testing.T) {
+		origCfg := config.GetConfig()
+		defer config.SetConfig(origCfg)
+		config.SetConfig(&config.Config{
+			CharacterName: "TestBot",
+			ChatWiki: config.ChatWikiConfig{
+				WikiDir: "",
+			},
+		})
+
+		repo := NewMockRepository()
+		// Should not panic or store anything
+		appendWikiIndexToContext(repo, 123456)
+	})
+
+	t.Run("skips when GetCtxBucket fails", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		chatID := int64(555555)
+
+		chatWikiDir := filepath.Join(tmpDir, fmt.Sprintf("%d", chatID))
+		require.NoError(t, os.MkdirAll(chatWikiDir, 0o755))
+		require.NoError(t, os.WriteFile(
+			filepath.Join(chatWikiDir, "index.md"),
+			[]byte("content"),
+			0o644,
+		))
+
+		origCfg := config.GetConfig()
+		defer config.SetConfig(origCfg)
+		config.SetConfig(&config.Config{
+			CharacterName: "TestBot",
+			ChatWiki: config.ChatWikiConfig{
+				WikiDir:     tmpDir,
+				IndexPrompt: "prompt",
+			},
+		})
+
+		repo := NewMockRepository()
+		repo.errorOnGet = true
+
+		// Should not panic
+		appendWikiIndexToContext(repo, chatID)
+	})
+}
+
+func TestTrimLeadingToolResponses(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    []*models.Message
+		wantLen  int
+		wantRole string // first element's role, empty means expect empty slice
+	}{
+		{
+			name:    "nil input returns empty slice",
+			input:   nil,
+			wantLen: 0,
+		},
+		{
+			name:    "empty slice returns empty slice",
+			input:   []*models.Message{},
+			wantLen: 0,
+		},
+		{
+			name: "no tool messages returns full slice",
+			input: []*models.Message{
+				{Role: "user", Text: "hello"},
+				{Role: "assistant", Text: "hi"},
+				{Role: "user", Text: "bye"},
+			},
+			wantLen:  3,
+			wantRole: "user",
+		},
+		{
+			name: "all tool messages returns empty slice",
+			input: []*models.Message{
+				{Role: "tool", Text: "result1"},
+				{Role: "tool", Text: "result2"},
+				{Role: "tool", Text: "result3"},
+			},
+			wantLen: 0,
+		},
+		{
+			name: "leading tool messages trimmed",
+			input: []*models.Message{
+				{Role: "tool", Text: "orphan1"},
+				{Role: "tool", Text: "orphan2"},
+				{Role: "assistant", Text: "response"},
+				{Role: "user", Text: "follow-up"},
+			},
+			wantLen:  2,
+			wantRole: "assistant",
+		},
+		{
+			name: "compaction split scenario",
+			input: []*models.Message{
+				{Role: "tool", Text: ""},
+				{Role: "tool", Text: ""},
+				{Role: "assistant", Text: "result"},
+				{Role: "user", Text: "follow-up"},
+			},
+			wantLen:  2,
+			wantRole: "assistant",
+		},
+		{
+			name:    "single tool message returns empty slice",
+			input:   []*models.Message{{Role: "tool", Text: "result"}},
+			wantLen: 0,
+		},
+		{
+			name:     "single non-tool message returns it",
+			input:    []*models.Message{{Role: "user", Text: "hello"}},
+			wantLen:  1,
+			wantRole: "user",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := trimLeadingToolResponses(tt.input)
+
+			assert.Len(t, result, tt.wantLen)
+			if tt.wantLen > 0 {
+				assert.Equal(t, tt.wantRole, result[0].Role)
+			} else {
+				assert.Empty(t, result)
+				assert.NotNil(t, result)
+			}
+		})
+	}
 }

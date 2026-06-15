@@ -148,8 +148,13 @@ func modelToLangchainTextOnly(msg *models.Message) llms.ChatMessage {
 			ReasoningContent: msg.ReasoningContent,
 		}
 	case "system":
-		return llms.SystemChatMessage{
+		// return llms.SystemChatMessage{
+		// 	Content: utils.MessageToStringWithMeta(*msg),
+		// }
+		return llms.GenericChatMessage{
+			Role:    "system",
 			Content: utils.MessageToStringWithMeta(*msg),
+			Name:    msg.Username,
 		}
 	case "tool":
 		return llms.ToolChatMessage{
