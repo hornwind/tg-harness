@@ -1468,7 +1468,7 @@ func (mh *MessageHandler) contextCompaction(ctx context.Context, chatID int64, p
 	contextTail = trimLeadingToolResponses(contextTail)
 
 	// Filter tool call messages from compactionContext before summarization.
-	compactionContext = filterToolCallMessages(compactionContext)
+	// compactionContext = filterToolCallMessages(compactionContext)
 
 	var summarizedText string
 	if len(compactionContext) == 0 {

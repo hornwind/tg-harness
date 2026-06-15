@@ -1124,13 +1124,13 @@ func TestToolCallRoundTrip(t *testing.T) {
 				Role: llms.ChatMessageTypeAI,
 				Parts: []llms.ContentPart{
 					llms.ToolCall{
-						ID:   "call_1",
-						Type: "function",
+						ID:           "call_1",
+						Type:         "function",
 						FunctionCall: &llms.FunctionCall{Name: "search", Arguments: `{}`},
 					},
 					llms.ToolCall{
-						ID:   "call_2",
-						Type: "function",
+						ID:           "call_2",
+						Type:         "function",
 						FunctionCall: &llms.FunctionCall{Name: "read_file", Arguments: `{"path":"/tmp/x"}`},
 					},
 				},
@@ -1488,4 +1488,90 @@ func TestAppendWikiIndexToContext(t *testing.T) {
 		// Should not panic
 		appendWikiIndexToContext(repo, chatID)
 	})
+}
+
+func TestTrimLeadingToolResponses(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    []*models.Message
+		wantLen  int
+		wantRole string // first element's role, empty means expect empty slice
+	}{
+		{
+			name:    "nil input returns empty slice",
+			input:   nil,
+			wantLen: 0,
+		},
+		{
+			name:    "empty slice returns empty slice",
+			input:   []*models.Message{},
+			wantLen: 0,
+		},
+		{
+			name: "no tool messages returns full slice",
+			input: []*models.Message{
+				{Role: "user", Text: "hello"},
+				{Role: "assistant", Text: "hi"},
+				{Role: "user", Text: "bye"},
+			},
+			wantLen:  3,
+			wantRole: "user",
+		},
+		{
+			name: "all tool messages returns empty slice",
+			input: []*models.Message{
+				{Role: "tool", Text: "result1"},
+				{Role: "tool", Text: "result2"},
+				{Role: "tool", Text: "result3"},
+			},
+			wantLen: 0,
+		},
+		{
+			name: "leading tool messages trimmed",
+			input: []*models.Message{
+				{Role: "tool", Text: "orphan1"},
+				{Role: "tool", Text: "orphan2"},
+				{Role: "assistant", Text: "response"},
+				{Role: "user", Text: "follow-up"},
+			},
+			wantLen:  2,
+			wantRole: "assistant",
+		},
+		{
+			name: "compaction split scenario",
+			input: []*models.Message{
+				{Role: "tool", Text: ""},
+				{Role: "tool", Text: ""},
+				{Role: "assistant", Text: "result"},
+				{Role: "user", Text: "follow-up"},
+			},
+			wantLen:  2,
+			wantRole: "assistant",
+		},
+		{
+			name:    "single tool message returns empty slice",
+			input:   []*models.Message{{Role: "tool", Text: "result"}},
+			wantLen: 0,
+		},
+		{
+			name:     "single non-tool message returns it",
+			input:    []*models.Message{{Role: "user", Text: "hello"}},
+			wantLen:  1,
+			wantRole: "user",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := trimLeadingToolResponses(tt.input)
+
+			assert.Len(t, result, tt.wantLen)
+			if tt.wantLen > 0 {
+				assert.Equal(t, tt.wantRole, result[0].Role)
+			} else {
+				assert.Empty(t, result)
+				assert.NotNil(t, result)
+			}
+		})
+	}
 }
