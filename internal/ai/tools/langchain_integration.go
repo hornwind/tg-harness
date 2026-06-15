@@ -732,6 +732,7 @@ func (te *ToolExecutor) initializeTools() error {
 		return fmt.Errorf("failed to register tool %s: %w", wikiQuery.Name(), err)
 	}
 	log.Infof("registered wiki query tool: %s", wikiQuery.Name())
+	query.SetToolProvider(te)
 
 	return nil
 }

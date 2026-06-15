@@ -34,7 +34,6 @@ package config
 
 import (
 	"fmt"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -505,6 +504,13 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("chat_wiki.wiki_dir", defaultConfig.ChatWiki.WikiDir)
 	v.SetDefault("chat_wiki.index_prompt", defaultConfig.ChatWiki.IndexPrompt)
 	v.SetDefault("chat_wiki.sparse_threshold", defaultConfig.ChatWiki.SparseThreshold)
+	// New ChatWiki defaults
+	v.SetDefault("chat_wiki.enabled", defaultConfig.ChatWiki.Enabled)
+	v.SetDefault("chat_wiki.auto_compile", defaultConfig.ChatWiki.AutoCompile)
+	v.SetDefault("chat_wiki.auto_compile_interval", defaultConfig.ChatWiki.AutoCompileInterval)
+	v.SetDefault("chat_wiki.timeout", defaultConfig.ChatWiki.Timeout)
+	v.SetDefault("chat_wiki.max_files_per_run", defaultConfig.ChatWiki.MaxFilesPerRun)
+	v.SetDefault("chat_wiki.context_window", defaultConfig.ChatWiki.ContextWindow)
 }
 
 func SetFlags(cmd *cobra.Command) {
@@ -682,9 +688,6 @@ func (c *Config) validate() error {
 
 	// Validate ChatWiki configuration
 	if c.ChatWiki.WikiDir != "" {
-		if !filepath.IsAbs(c.ChatWiki.WikiDir) {
-			return fmt.Errorf("chat_wiki.wiki_dir must be an absolute path, got: %s", c.ChatWiki.WikiDir)
-		}
 		forbidden := []string{"/", "/etc", "/usr", "/bin", "/sbin", "/var", "/sys", "/proc", "/dev"}
 		for _, d := range forbidden {
 			if c.ChatWiki.WikiDir == d {
@@ -694,6 +697,31 @@ func (c *Config) validate() error {
 	}
 	if c.ChatWiki.SparseThreshold < 1 {
 		return fmt.Errorf("chat_wiki.sparse_threshold must be at least 1, got: %d", c.ChatWiki.SparseThreshold)
+	}
+
+	// Validate new ChatWiki fields
+	if c.ChatWiki.Enabled {
+		if c.ChatWiki.WikiDir == "" {
+			return fmt.Errorf("chat_wiki.wiki_dir is required when wiki is enabled")
+		}
+	}
+	if _, err := time.ParseDuration(c.ChatWiki.Timeout); err != nil {
+		return fmt.Errorf("chat_wiki.timeout must be a valid duration (e.g., \"600s\"), got: %s", c.ChatWiki.Timeout)
+	}
+	if c.ChatWiki.MaxFilesPerRun <= 0 || c.ChatWiki.MaxFilesPerRun > 50 {
+		return fmt.Errorf("chat_wiki.max_files_per_run must be between 1 and 50, got: %d", c.ChatWiki.MaxFilesPerRun)
+	}
+	if c.ChatWiki.ContextWindow <= 0 {
+		return fmt.Errorf("chat_wiki.context_window must be positive, got: %d", c.ChatWiki.ContextWindow)
+	}
+	if c.ChatWiki.AutoCompileInterval != "" {
+		interval, err := time.ParseDuration(c.ChatWiki.AutoCompileInterval)
+		if err != nil {
+			return fmt.Errorf("chat_wiki.auto_compile_interval must be a valid duration (e.g., \"30m\"), got: %s", c.ChatWiki.AutoCompileInterval)
+		}
+		if interval < time.Minute {
+			return fmt.Errorf("chat_wiki.auto_compile_interval must be at least 1 minute, got: %s", c.ChatWiki.AutoCompileInterval)
+		}
 	}
 
 	return nil
@@ -777,6 +805,12 @@ func (c *Config) String() string {
 	sb.WriteString(fmt.Sprintf("  WikiDir: %s\n", c.ChatWiki.WikiDir))
 	sb.WriteString(fmt.Sprintf("  IndexPrompt: %s\n", c.ChatWiki.IndexPrompt))
 	sb.WriteString(fmt.Sprintf("  SparseThreshold: %d\n", c.ChatWiki.SparseThreshold))
+	sb.WriteString(fmt.Sprintf("  Enabled: %v\n", c.ChatWiki.Enabled))
+	sb.WriteString(fmt.Sprintf("  AutoCompile: %v\n", c.ChatWiki.AutoCompile))
+	sb.WriteString(fmt.Sprintf("  AutoCompileInterval: %s\n", c.ChatWiki.AutoCompileInterval))
+	sb.WriteString(fmt.Sprintf("  Timeout: %s\n", c.ChatWiki.Timeout))
+	sb.WriteString(fmt.Sprintf("  MaxFilesPerRun: %d\n", c.ChatWiki.MaxFilesPerRun))
+	sb.WriteString(fmt.Sprintf("  ContextWindow: %d\n", c.ChatWiki.ContextWindow))
 
 	sb.WriteString("Logging:\n")
 	sb.WriteString(fmt.Sprintf("  Level: %s\n", c.LogLevel))

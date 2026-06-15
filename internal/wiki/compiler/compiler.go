@@ -11,31 +11,65 @@ import (
 	"time"
 
 	"github.com/tmc/langchaingo/llms"
-	toolstmc "github.com/tmc/langchaingo/tools"
 
-	"github.com/hornwind/tg-harness/internal/ai/agents/aletheia"
 	"github.com/hornwind/tg-harness/internal/ai/core"
-	"github.com/hornwind/tg-harness/internal/ai/tools"
+	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/models"
+	"github.com/hornwind/tg-harness/internal/wiki/toolprovider"
 	"github.com/hornwind/tg-harness/pkg/agentpool"
 	"github.com/hornwind/tg-harness/pkg/config"
 	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/hornwind/tg-harness/pkg/logging"
 )
 
-const maxFilesPerRun = 10
+// ErrNoPagesUpdated is returned by Compile when the agent completes
+// successfully but writes no new wiki pages.
+var ErrNoPagesUpdated = fmt.Errorf("wiki compilation: no pages updated or created")
 
-var indexHeader = "| Page | Summary | Updated |\n|------|---------|---------|"
+var indexHeader = `| Page | Summary | Updated |
+|------|---------|---------|`
 
-// requiredToolNames lists the MCP filesystem tools the compiler agent needs.
-var requiredToolNames = []string{
-	"mcp_rust-mcp-filesystem_read_file",
-	"mcp_rust-mcp-filesystem_write_file",
-	"mcp_rust-mcp-filesystem_edit_file",
-	"mcp_rust-mcp-filesystem_list_directory",
-	"mcp_rust-mcp-filesystem_create_directory",
-	"mcp_rust-mcp-filesystem_get_file_info",
-	"mcp_rust-mcp-filesystem_search_files",
+// DefaultSubdirs holds the bootstrap list of wiki subdirectories.
+// These are created by ensureWikiDir and form the priority prefix in DiscoverSubdirs.
+var DefaultSubdirs = []string{"concepts", "personas", "memories", "connections"}
+
+// DiscoverSubdirs returns the list of wiki subdirectories under wikiDir.
+// It prepends DefaultSubdirs first (for priority ordering), then appends any
+// additional discovered subdirs not already in the defaults, deduplicated.
+// On any os.ReadDir error (not-exist, permission denied, I/O error): logs a
+// warning and returns DefaultSubdirs.
+func DiscoverSubdirs(wikiDir string) []string {
+	entries, err := os.ReadDir(wikiDir)
+	if err != nil {
+		logging.GetLogger().
+			WithError(err).
+			WithString("wikiDir", wikiDir).
+			Warn("DiscoverSubdirs: failed to read wiki directory, using defaults")
+		return DefaultSubdirs
+	}
+
+	seen := make(map[string]bool, len(DefaultSubdirs))
+	for _, d := range DefaultSubdirs {
+		seen[d] = true
+	}
+
+	result := slices.Clone(DefaultSubdirs)
+
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if len(name) > 0 && (name[0] == '_' || name[0] == '.') {
+			continue
+		}
+		if !seen[name] {
+			seen[name] = true
+			result = append(result, name)
+		}
+	}
+
+	return result
 }
 
 // Compile is the main entry point for wiki compilation.
@@ -58,7 +92,7 @@ func Compile(ctx context.Context, chatID int64) error {
 	}
 
 	// Step 4: Find new archive files
-	newFiles, err := findNewArchives(chatID, meta)
+	newFiles, err := FindNewArchives(chatID, meta)
 	if err != nil {
 		return fmt.Errorf("failed to find archive files: %w", err)
 	}
@@ -69,7 +103,8 @@ func Compile(ctx context.Context, chatID int64) error {
 	}
 
 	// Step 6: Limit to maxFilesPerRun
-	files := limitFiles(newFiles, maxFilesPerRun)
+	maxFiles := config.GetConfig().ChatWiki.MaxFilesPerRun
+	files := limitFiles(newFiles, maxFiles)
 
 	// Step 7: Read archive contents
 	var allMessages []models.Message
@@ -99,16 +134,13 @@ func Compile(ctx context.Context, chatID int64) error {
 		return fmt.Errorf("wiki compilation failed: %w", err)
 	}
 
-	// Step 10: Get MCP filesystem tools
-	fsTools, err := getMCPFilesystemTools()
-	if err != nil {
-		return fmt.Errorf("wiki compilation failed: %w", err)
-	}
+	// Step 10: Get tool provider
+	provider := toolprovider.RegistryProviderInst
 
 	// Step 11: Estimate token budget and reduce files if needed
-	contextWindow := 128000
+	contextWindow := config.GetConfig().ChatWiki.ContextWindow
 	logging.GetLogger().WithInt("context_window", contextWindow).Debug("Using context window for token budget")
-	reducedFiles := reduceFilesToFit(submittedFiles, archiveDir, chatID, chatWikiDir, contextWindow)
+	reducedFiles := reduceFilesToFit(submittedFiles, archiveDir, chatID, wikiDir, contextWindow)
 	// Re-read messages if files were reduced
 	if len(reducedFiles) < len(submittedFiles) {
 		allMessages = nil
@@ -126,7 +158,7 @@ func Compile(ctx context.Context, chatID int64) error {
 	userPrompt := buildUserPrompt(allMessages, submittedFiles, chatWikiDir)
 
 	// Step 13: Spawn agent
-	result, err := spawnCompilerAgent(ctx, llm, fsTools, chatID, compilerSystemPrompt, userPrompt)
+	result, err := spawnCompilerAgent(ctx, llm, provider, chatID, compilerSystemPrompt, userPrompt)
 	if err != nil {
 		logging.GetLogger().WithError(err).WithString("chatID", fmt.Sprintf("%d", chatID)).Error("Wiki compilation agent failed")
 		return fmt.Errorf("wiki compilation agent failed: %w", err)
@@ -151,14 +183,15 @@ func Compile(ctx context.Context, chatID int64) error {
 			WithString("chatID", fmt.Sprintf("%d", chatID)).
 			WithInt("submitted_files", len(submittedFiles)).
 			Warn("Wiki compilation: agent completed but wrote no pages, skipping _meta.json update so files are retried next run")
+		return ErrNoPagesUpdated
 	}
 
 	return nil
 }
 
-// resolveLLM gets the "agent" backend LLM from the backend registry.
+// resolveLLM gets the configured backend LLM from the backend registry.
 func resolveLLM() (llms.Model, error) {
-	backend, err := core.GetBackendRegistry().GetBackend("agent")
+	backend, err := core.GetBackendRegistry().GetBackendByPurpose(models.ModelPurposeAgent)
 	if err != nil {
 		return nil, fmt.Errorf("wiki compiler requires 'agent' backend: %w", err)
 	}
@@ -167,34 +200,6 @@ func resolveLLM() (llms.Model, error) {
 		return nil, fmt.Errorf("wiki compiler: 'agent' backend returned nil LLM")
 	}
 	return llm, nil
-}
-
-// getMCPFilesystemTools looks up the required MCP filesystem tools from the global registry.
-// Returns an error listing missing tools if any are unavailable.
-func getMCPFilesystemTools() ([]tools.LangChainTool, error) {
-	registry := tools.GetLangChainToolRegistry()
-
-	var found []tools.LangChainTool
-	var missing []string
-
-	for _, name := range requiredToolNames {
-		tool, err := registry.GetTool(name)
-		if err != nil {
-			missing = append(missing, name)
-			continue
-		}
-		found = append(found, tool)
-	}
-
-	if len(missing) > 0 {
-		return nil, fmt.Errorf(
-			"wiki compiler: %d/%d MCP filesystem tools unavailable (missing: %s). "+
-				"Ensure MCP servers are configured and connected",
-			len(missing), len(requiredToolNames), strings.Join(missing, ", "),
-		)
-	}
-
-	return found, nil
 }
 
 // buildUserPrompt constructs the user prompt from archive messages and current wiki state.
@@ -217,9 +222,9 @@ func buildUserPrompt(archiveMessages []models.Message, files []string, wikiDir s
 		if msg.Text != "" {
 			b.WriteString(msg.Text)
 		}
-		if msg.Instructions != "" {
-			fmt.Fprintf(&b, "\n[Instructions: %s]", msg.Instructions)
-		}
+		// if msg.Instructions != "" {
+		// 	fmt.Fprintf(&b, "\n[Instructions: %s]", msg.Instructions)
+		// }
 		b.WriteString("\n\n")
 	}
 
@@ -236,52 +241,36 @@ func buildUserPrompt(archiveMessages []models.Message, files []string, wikiDir s
 	return b.String()
 }
 
-// langChainToolAsTMC wraps a tools.LangChainTool to satisfy toolstmc.Tool.
-// tools.LangChainTool has Name/Description/Call plus extras; this wrapper
-// narrows the interface for the ToolExecutorAdapter.
-type langChainToolAsTMC struct {
-	tools.LangChainTool
-}
-
-// spawnCompilerAgent follows the Aletheia 7-step pattern to create and run a lightweight agent.
+// spawnCompilerAgent creates and runs a lightweight agent using the subagent executor pattern.
 func spawnCompilerAgent(
 	ctx context.Context,
 	llm llms.Model,
-	compilerTools []tools.LangChainTool,
+	provider toolprovider.Provider,
 	chatID int64,
 	systemPrompt string,
 	userPrompt string,
 ) (*llms.ContentResponse, error) {
-	// Step 2: Wrap tools.LangChainTool -> toolstmc.Tool for the adapter
-	adaptedTools := make([]toolstmc.Tool, len(compilerTools))
-	for i, t := range compilerTools {
-		adaptedTools[i] = langChainToolAsTMC{LangChainTool: t}
-	}
-	executor := aletheia.NewToolExecutorAdapter(adaptedTools)
+	// Get filtered tool schemas (exclude Agent and aletheia to prevent recursion)
+	excludedTools := toolprovider.DefaultExcludedTools
 
-	// Step 3: Create lightweight agent with logger adapter
+	filteredTools := provider.GetFilteredToolSchemas(excludedTools...)
+	// Create lightweight agent with executor directly
 	logger := logging.GetLogger()
-	agent := lightweight.New(llm, executor,
-		lightweight.WithLogger(aletheia.NewLoggerAdapter(logger)),
+	agent := lightweight.New(llm, provider,
+		lightweight.WithLogger(logger),
 	)
 
-	// Step 4: Build history with system prompt + user prompt
+	// Build history
 	history := lightweight.BuildHistory(systemPrompt, userPrompt, nil)
 
-	// Step 5: Convert tools to LLM tools (tools.LangChainTool has GetOpenAISchema)
-	llmTools := make([]llms.Tool, len(compilerTools))
-	for i, t := range compilerTools {
-		llmTools[i] = t.GetOpenAISchema()
-	}
-
-	// Step 6: Build LLM options
+	// Build LLM options
 	llmOpts := []llms.CallOption{
 		llms.WithThinkingBudget(16384),
-		llms.WithTools(llmTools),
+		llms.WithTools(filteredTools),
 		llms.WithReturnThinking(true),
 	}
 
-	// Step 7: Submit via agentpool
+	// Submit via agentpool
 	pool := agentpool.GetManager().Pool()
 	if pool == nil {
 		return nil, fmt.Errorf("agent pool not initialized")
@@ -293,6 +282,10 @@ func spawnCompilerAgent(
 		History:    &history,
 		LLMOptions: llmOpts,
 	}
+
+	// Generate request ID for tool state isolation
+	requestID := requeststate.GenerateRequestID(chatID)
+	ctx = requeststate.SetRequestIDInContext(ctx, requestID)
 
 	poolResult, err := pool.SubmitSync(ctx, task)
 	if err != nil {
@@ -316,7 +309,7 @@ func ensureWikiDir(wikiDir string, chatID int64) error {
 		return nil
 	}
 
-	subdirs := []string{"concepts", "personas", "memories", "connections"}
+	subdirs := DefaultSubdirs
 	for _, dir := range subdirs {
 		if err := os.MkdirAll(filepath.Join(chatDir, dir), 0755); err != nil {
 			return fmt.Errorf("failed to create wiki subdirectory %q: %w", dir, err)
@@ -330,9 +323,9 @@ func ensureWikiDir(wikiDir string, chatID int64) error {
 	return nil
 }
 
-// findNewArchives lists .jsonl files in the archive directory that haven't been compiled yet.
+// FindNewArchives lists .jsonl files in the archive directory that haven't been compiled yet.
 // Returns files sorted alphabetically (oldest first, since filenames contain timestamps).
-func findNewArchives(chatID int64, meta *Meta) ([]string, error) {
+func FindNewArchives(chatID int64, meta *Meta) ([]string, error) {
 	archiveDir := filepath.Join(".", "archive", fmt.Sprintf("context_%d", chatID))
 
 	entries, err := os.ReadDir(archiveDir)
@@ -416,7 +409,7 @@ func estimateTokens(messages []models.Message, existingPageSizes []int64) int {
 
 // reduceFilesToFit removes newest files until estimated tokens fit within 80% of contextWindow.
 func reduceFilesToFit(files []string, archiveDir string, chatID int64, wikiDir string, contextWindow int) []string {
-	budget := int(float64(contextWindow) * 0.8)
+	budget := int(float64(contextWindow) * 0.5)
 
 	var messages []models.Message
 	var sizes []int64
@@ -471,7 +464,7 @@ func reduceFilesToFit(files []string, archiveDir string, chatID int64, wikiDir s
 // listWikiPages returns a set of all .md files in the wiki directory and its subdirectories.
 func listWikiPages(wikiDir string) (map[string]bool, error) {
 	pages := make(map[string]bool)
-	subdirs := []string{"concepts", "personas", "memories", "connections"}
+	subdirs := DiscoverSubdirs(wikiDir)
 
 	for _, subdir := range subdirs {
 		dir := filepath.Join(wikiDir, subdir)

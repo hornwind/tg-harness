@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
-	"github.com/hornwind/tg-harness/internal/ai/skills"
 	"github.com/hornwind/tg-harness/internal/models"
 	agent "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/hornwind/tg-harness/pkg/logging"
@@ -600,6 +599,7 @@ func (c *Controller) processSubagentFlow(run *models.Run, runBucket models.RunBu
 		llms.WithTools(tools),
 		llms.WithThinkingBudget(16384),
 		llms.WithReturnThinking(true),
+		llms.WithThinkingMode(llms.ThinkingModeHigh),
 	}
 
 	// Create AgentTask with OnComplete callback using local types
@@ -692,7 +692,7 @@ func (c *Controller) handleSubagentComplete(
 }
 
 // buildForkedContext constructs a full message history for forked runs by reading
-// compacted context, pinned memory, message history, skills, and agents metadata
+// compacted context, pinned memory, message history, and agents metadata
 // from the chat's context bucket, then assembling them into []llms.MessageContent.
 //
 // Functions from msghandler, bboltstor, and agents are reimplemented inline
@@ -728,25 +728,10 @@ func (c *Controller) buildForkedContext(chatID int64, systemPrompt string, promp
 		pinnedBytes = pb
 	}
 
-	// Get skills metadata
-	skillMeta := skills.GetLoader().GetMeta()
-	availableSkills := skills.FormatSkillsMetadata(skillMeta)
-
 	// Get agents metadata via AgentResolver (avoids importing agents package)
 	var availableAgents string
 	if c.agentResolver != nil {
 		availableAgents = c.agentResolver.FormatAgentsMetadata()
-	}
-
-	// Read wiki index for this chat
-	var wikiIndex string
-	if c.config.WikiDir != "" {
-		indexPath := filepath.Join(c.config.WikiDir, fmt.Sprintf("%d", chatID), "index.md")
-		content, err := os.ReadFile(indexPath)
-		if err == nil {
-			wikiIndex = c.config.WikiIndexPrompt + "\n" + string(content)
-		}
-		// If file doesn't exist, wikiIndex stays empty -- wiki block omitted
 	}
 
 	// Render system message using inline template (matches msghandler.PrepareSystemPromptMsg)
@@ -754,10 +739,7 @@ func (c *Controller) buildForkedContext(chatID int64, systemPrompt string, promp
 		systemPrompt,
 		string(compactedBytes),
 		string(pinnedBytes),
-		wikiIndex,
-		availableSkills,
 		availableAgents,
-		skills.GetLoader().SkillsDir,
 	)
 	if err != nil {
 		controllerLog.WithError(err).Warn("PrepareSystemPromptMsg failed, using bare system prompt")
@@ -986,7 +968,7 @@ func (c *Controller) archiveRunsForBucket(bucketName string, runs []*models.Run,
 
 // cronPrepareSystemPromptMsg creates a system prompt message.
 // Reimplements msghandler.PrepareSystemPromptMsg to avoid import cycle.
-func cronPrepareSystemPromptMsg(systemPrompt, context, memory, wikiIndex, availableSkills, availableAgents, skillsPath string) (*models.Message, error) {
+func cronPrepareSystemPromptMsg(systemPrompt, context, memory, availableAgents string) (*models.Message, error) {
 	if systemPrompt == "" {
 		return nil, fmt.Errorf("system prompt is empty")
 	}
@@ -1006,19 +988,6 @@ func cronPrepareSystemPromptMsg(systemPrompt, context, memory, wikiIndex, availa
 </pinned_memory>
 {{ end }}
 
-{{- if .WikiIndex }}
-<wiki_index>
-{{ .WikiIndex }}
-</wiki_index>
-{{ end }}
-
-{{- if .AvailableSkills }}
-Skills are located at {{ .SkillsPath }}/<skill-name>/SKILL.md. To use a skill, call the load_skill tool with the skill_name parameter. Each skill directory may contain additional files beyond SKILL.md.
-<available_skills>
-{{ .AvailableSkills }}
-</available_skills>
-{{ end }}
-
 {{- if .AvailableAgents }}
 <available_agents>
 {{ .AvailableAgents }}
@@ -1029,10 +998,7 @@ Skills are located at {{ .SkillsPath }}/<skill-name>/SKILL.md. To use a skill, c
 		"SystemPrompt":    systemPrompt,
 		"Context":         context,
 		"PinnedMemory":    memory,
-		"WikiIndex":       wikiIndex,
-		"AvailableSkills": availableSkills,
 		"AvailableAgents": availableAgents,
-		"SkillsPath":      skillsPath,
 	}
 	promptMsg, err := prompts.RenderTemplate(tpl, prompts.TemplateFormatGoTemplate, values)
 	if err != nil {
@@ -1074,11 +1040,19 @@ func cronMessageToText(msg models.Message) string {
 // cronModelToLangchain converts an internal Message to LangChainGo format.
 // Reimplements bboltstor.ModelToLangchain to avoid import cycle.
 func cronModelToLangchain(msg *models.Message) llms.ChatMessage {
-	if msg.Text == "" {
+	if msg.Text == "" && len(msg.ToolCalls) == 0 {
 		controllerLog.WithString("role", msg.Role).
 			Warn("converting message with empty content")
 	}
 
+	if len(msg.ToolCalls) > 0 {
+		return cronModelToLangchainWithToolCalls(msg)
+	}
+
+	return cronModelToLangchainTextOnly(msg)
+}
+
+func cronModelToLangchainTextOnly(msg *models.Message) llms.ChatMessage {
 	switch msg.Role {
 	case "user":
 		return llms.GenericChatMessage{
@@ -1088,7 +1062,8 @@ func cronModelToLangchain(msg *models.Message) llms.ChatMessage {
 		}
 	case "assistant":
 		return llms.AIChatMessage{
-			Content: cronMessageToText(*msg),
+			Content:          cronMessageToText(*msg),
+			ReasoningContent: msg.ReasoningContent,
 		}
 	case "system":
 		return llms.SystemChatMessage{
@@ -1109,6 +1084,54 @@ func cronModelToLangchain(msg *models.Message) llms.ChatMessage {
 			Name:    msg.Username,
 		}
 	}
+}
+
+func cronModelToLangchainWithToolCalls(msg *models.Message) llms.ChatMessage {
+	parts, err := cronUnmarshalToolCalls(msg.ToolCalls)
+	if err != nil {
+		controllerLog.WithString("role", msg.Role).WithError(err).
+			Warn("failed to unmarshal ToolCalls, falling back to text-only")
+		return cronModelToLangchainTextOnly(msg)
+	}
+
+	switch msg.Role {
+	case "assistant":
+		var toolCalls []llms.ToolCall
+		for _, part := range parts {
+			if tc, ok := part.(llms.ToolCall); ok {
+				toolCalls = append(toolCalls, tc)
+			}
+		}
+		return llms.AIChatMessage{
+			Content:          cronMessageToText(*msg),
+			ToolCalls:        toolCalls,
+			ReasoningContent: msg.ReasoningContent,
+		}
+	case "tool":
+		for _, part := range parts {
+			if tcr, ok := part.(llms.ToolCallResponse); ok {
+				return llms.ToolChatMessage{
+					Content: tcr.Content,
+					ID:      tcr.ToolCallID,
+				}
+			}
+		}
+		controllerLog.Warn("tool message has ToolCalls data but no ToolCallResponse, falling back to text-only")
+		return cronModelToLangchainTextOnly(msg)
+	default:
+		controllerLog.WithString("role", msg.Role).
+			Warn("unexpected role with ToolCalls, falling back to text-only")
+		return cronModelToLangchainTextOnly(msg)
+	}
+}
+
+func cronUnmarshalToolCalls(data json.RawMessage) ([]llms.ContentPart, error) {
+	wrapped := fmt.Sprintf(`{"parts":%s}`, string(data))
+	var mc llms.MessageContent
+	if err := json.Unmarshal([]byte(wrapped), &mc); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal tool calls: %w", err)
+	}
+	return mc.Parts, nil
 }
 
 // cronModelToLangchainBatch converts multiple internal messages to LangChainGo format.
@@ -1142,15 +1165,63 @@ func cronChatMessagesToMessageContents(messages []llms.ChatMessage) []llms.Messa
 		}
 
 		msgType := msg.GetType()
-		content := msg.GetContent()
 
-		if msgType == llms.ChatMessageTypeFunction || msgType == llms.ChatMessageTypeTool {
+		// Handle AI messages with tool calls
+		if aiMsg, ok := msg.(llms.AIChatMessage); ok && len(aiMsg.ToolCalls) > 0 {
+			parts := []llms.ContentPart{}
+			if aiMsg.Content != "" {
+				parts = append(parts, llms.TextPart(aiMsg.Content))
+			}
+			for _, tc := range aiMsg.ToolCalls {
+				parts = append(parts, tc)
+			}
+			mc := llms.MessageContent{
+				Role:  msgType,
+				Parts: parts,
+			}
+			if aiMsg.ReasoningContent != "" {
+				mc.ReasoningContent = aiMsg.ReasoningContent
+			}
+			messageContents = append(messageContents, mc)
+			continue
+		}
+
+		// Handle AI messages without tool calls (preserve ReasoningContent)
+		if aiMsg, ok := msg.(llms.AIChatMessage); ok {
+			mc := llms.MessageContent{
+				Role:  msgType,
+				Parts: []llms.ContentPart{llms.TextPart(aiMsg.Content)},
+			}
+			if aiMsg.ReasoningContent != "" {
+				mc.ReasoningContent = aiMsg.ReasoningContent
+			}
+			messageContents = append(messageContents, mc)
+			continue
+		}
+
+		// Handle tool messages with stored ID
+		if toolMsg, ok := msg.(llms.ToolChatMessage); ok {
+			mc := llms.MessageContent{
+				Role: msgType,
+				Parts: []llms.ContentPart{
+					llms.ToolCallResponse{
+						ToolCallID: toolMsg.ID,
+						Content:    toolMsg.Content,
+					},
+				},
+			}
+			messageContents = append(messageContents, mc)
+			continue
+		}
+
+		// Handle function messages (no stored ID, generate random)
+		if msgType == llms.ChatMessageTypeFunction {
 			messageContent := llms.MessageContent{
 				Role: msgType,
 				Parts: []llms.ContentPart{
 					llms.ToolCallResponse{
 						ToolCallID: cronRandHex(8),
-						Content:    content,
+						Content:    msg.GetContent(),
 					},
 				},
 			}
@@ -1158,6 +1229,8 @@ func cronChatMessagesToMessageContents(messages []llms.ChatMessage) []llms.Messa
 			continue
 		}
 
+		// Default: text-only conversion
+		content := msg.GetContent()
 		messageContent := llms.MessageContent{
 			Role:  msgType,
 			Parts: []llms.ContentPart{llms.TextPart(content)},

@@ -1,6 +1,6 @@
 // Package query implements the wiki_query LangChainTool for LLM-assisted knowledge retrieval.
-// It reads the wiki index and all referenced pages, then makes a single direct LLM call
-// to synthesize an answer. No agent loop or tool loop is involved.
+// It reads the wiki index and all referenced pages, then uses a lightweight agent with
+// filtered tools to synthesize an answer.
 package query
 
 import (
@@ -11,12 +11,18 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
+	"time"
+
+	"github.com/tmc/langchaingo/llms"
 
 	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/internal/models"
+	"github.com/hornwind/tg-harness/pkg/agentpool"
 	"github.com/hornwind/tg-harness/pkg/config"
+	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/hornwind/tg-harness/pkg/logging"
-	"github.com/tmc/langchaingo/llms"
 )
 
 const maxQuestionLen = 1000
@@ -24,7 +30,25 @@ const maxQuestionLen = 1000
 var (
 	wikilinkRe = regexp.MustCompile(`\[\[([^\]]+)\]\]`)
 	log        = logging.GetLogger()
+
+	providerMu sync.RWMutex
+	provider   toolProvider
 )
+
+// SetToolProvider injects the tool provider from the tools package at init time.
+// This breaks the import cycle: the tools package (which imports query) calls this
+// with its ToolExecutor during tool registration.
+func SetToolProvider(p toolProvider) {
+	providerMu.Lock()
+	defer providerMu.Unlock()
+	provider = p
+}
+
+func getProvider() toolProvider {
+	providerMu.RLock()
+	defer providerMu.RUnlock()
+	return provider
+}
 
 // Query implements the LangChainTool interface for wiki knowledge retrieval.
 type Query struct{}
@@ -39,9 +63,10 @@ func (q *Query) Name() string { return "wiki_query" }
 
 // Description returns the tool description for AI understanding.
 func (q *Query) Description() string {
-	return "Search the wiki knowledge base to answer questions using compiled knowledge. " +
-		"Returns a synthesized answer with citations to relevant wiki pages. " +
-		"Input should be a natural language question (max 1000 characters)."
+	return `Search the wiki knowledge base to answer questions using compiled knowledge.
+Returns a synthesized answer with citations to relevant wiki pages.
+Input should be a natural language question (max 1000 characters).
+`
 }
 
 // HasRequestScopedState returns false -- this tool is stateless.
@@ -72,14 +97,13 @@ func (q *Query) GetOpenAISchema() llms.Tool {
 }
 
 // Call executes the wiki query tool. It reads the wiki index and pages for the chat,
-// then makes a single direct LLM call to synthesize an answer.
+// then uses a lightweight agent with filtered tools to synthesize an answer.
 func (q *Query) Call(ctx context.Context, input string) (string, error) {
 	// 1. Resolve chatID from context
 	chatID, ok := requeststate.GetChatIDFromContext(ctx)
 	if !ok {
 		return "", fmt.Errorf(
-			"wiki_query failed: could not determine chat ID from request context. " +
-				"This tool requires a chat-specific request.",
+			"wiki_query failed: could not determine chat ID from request context. This tool requires a chat-specific request.",
 		)
 	}
 
@@ -88,7 +112,7 @@ func (q *Query) Call(ctx context.Context, input string) (string, error) {
 
 	// 3. Truncate if exceeds limit
 	if len(question) > maxQuestionLen {
-		question = "Note: question was truncated.\n\n" + question[:maxQuestionLen]
+		question = fmt.Sprintf("Note: question was truncated.\n\n%s", question[:maxQuestionLen])
 	}
 
 	// 4. Build wiki directory path
@@ -121,7 +145,7 @@ func (q *Query) Call(ctx context.Context, input string) (string, error) {
 		if strings.Contains(pagePath, "..") {
 			continue
 		}
-		fullPath := filepath.Join(chatWikiDir, pagePath+".md")
+		fullPath := filepath.Join(chatWikiDir, fmt.Sprintf("%s.md", pagePath))
 		content, err := os.ReadFile(fullPath)
 		if err != nil {
 			log.WithError(err).WithString("page", pagePath).Warn("Failed to read wiki page, skipping")
@@ -134,47 +158,40 @@ func (q *Query) Call(ctx context.Context, input string) (string, error) {
 		return "Wiki pages could not be read. The wiki index references pages that are missing from disk.", nil
 	}
 
-	// 9. Resolve LLM backend ("agent" backend for query synthesis)
-	backend, err := core.GetBackendRegistry().GetBackend("agent")
+	// 9. Resolve LLM backend
+	llm, err := resolveLLM()
 	if err != nil {
 		return "", fmt.Errorf(
-			"wiki_query failed: AI backend unavailable. The 'agent' backend is not registered. Try again later.",
+			"wiki_query failed: AI backend unavailable. %s. Try again later.",
+			err.Error(),
 		)
 	}
 
-	llm := backend.GetLLM()
-
-	// 10. Build messages for direct LLM call
-	systemPrompt := "Answer the question using only the provided wiki pages. " +
-		"Include [[wikilinks]] to cited pages in your answer. " +
-		"If the wiki pages do not contain relevant information, say so."
-	userMessage := fmt.Sprintf("## Question\n\n%s\n\n## Wiki Pages\n\n%s", question, pagesContent.String())
-
-	messages := []llms.MessageContent{
-		{
-			Role:  llms.ChatMessageTypeSystem,
-			Parts: []llms.ContentPart{llms.TextContent{Text: systemPrompt}},
-		},
-		{
-			Role:  llms.ChatMessageTypeHuman,
-			Parts: []llms.ContentPart{llms.TextContent{Text: userMessage}},
-		},
+	// 10. Get tool provider
+	p := getProvider()
+	if p == nil {
+		return "", fmt.Errorf(
+			"wiki_query failed: tool provider not initialized. Ensure the tool registry is set up before running queries.",
+		)
 	}
 
-	// 11. Direct LLM call -- no tools, no agent loop
-	resp, err := llm.GenerateContent(ctx, messages)
+	// 11. Build prompts and spawn query agent
+	userPrompt := fmt.Sprintf("## Question\n\n%s\n\n## Wiki Pages\n\n%s", question, pagesContent.String())
+	result, err := spawnQueryAgent(ctx, llm, p, chatID, querySystemPrompt, userPrompt)
 	if err != nil {
 		return "", fmt.Errorf(
-			"wiki_query failed: could not generate answer from the LLM. Try again later.",
+			"wiki_query failed: could not generate answer from the LLM. %s. Try again later.",
+			err.Error(),
 		)
 	}
 
 	// 12. Extract response text
-	if len(resp.Choices) == 0 || resp.Choices[0].Content == "" {
+	if result == nil || len(result.Choices) == 0 || result.Choices[0].Content == "" {
+		log.Warn("wiki_query: agent returned empty response")
 		return "Could not generate an answer from the wiki pages.", nil
 	}
 
-	return resp.Choices[0].Content, nil
+	return result.Choices[0].Content, nil
 }
 
 // extractQuestion parses the input string. If it's valid JSON with a "question" field,
@@ -222,4 +239,112 @@ func parseIndexPaths(indexContent string) []string {
 		}
 	}
 	return paths
+}
+
+// resolveLLM gets the configured backend LLM from the backend registry.
+func resolveLLM() (llms.Model, error) {
+	backend, err := core.GetBackendRegistry().GetBackendByPurpose(models.ModelPurposeAgent)
+	if err != nil {
+		return nil, fmt.Errorf("wiki query requires 'agent' backend: %w", err)
+	}
+	llm := backend.GetLLM()
+	if llm == nil {
+		return nil, fmt.Errorf("wiki query: 'agent' backend returned nil LLM")
+	}
+	return llm, nil
+}
+
+// toolProvider mirrors toolprovider.Provider (see internal/wiki/toolprovider/toolprovider.go
+// for the canonical definition). Kept local to avoid import cycle:
+// toolprovider -> tools -> query (so query cannot import toolprovider).
+type toolProvider interface {
+	GetFilteredToolSchemas(excludeTools ...string) []llms.Tool
+	lightweight.ToolExecutor
+}
+
+// spawnQueryAgent creates and runs a lightweight agent for wiki query answering.
+// It follows the same pattern as the compiler's spawnCompilerAgent.
+func spawnQueryAgent(
+	ctx context.Context,
+	llm llms.Model,
+	prov toolProvider,
+	chatID int64,
+	systemPrompt string,
+	userPrompt string,
+) (*llms.ContentResponse, error) {
+	// Excluded tools list mirrors toolprovider.DefaultExcludedTools.
+	// Kept local because query cannot import toolprovider (import cycle: tools -> query).
+	excludedTools := []string{
+		"Agent",
+		"aletheia_solve",
+		"mcp_rust-mcp-filesystem_search_files",
+		"mcp_rust-mcp-filesystem_zip_files",
+		"mcp_shell_execute_command",
+		"mcp_shell_list_allowed_commands",
+		"mcp_shell_list_recent_commands",
+		"mcp_lightpanda_goto",
+		"mcp_lightpanda_navigate",
+		"mcp_lightpanda_markdown",
+		"mcp_lightpanda_links",
+		"mcp_lightpanda_evaluate",
+		"mcp_lightpanda_eval",
+		"mcp_lightpanda_semantic_tree",
+		"mcp_lightpanda_nodeDetails",
+		"mcp_lightpanda_interactiveElements",
+		"mcp_lightpanda_structuredData",
+		"mcp_lightpanda_detectForms",
+		"mcp_lightpanda_click",
+		"mcp_lightpanda_fill",
+		"mcp_lightpanda_scroll",
+		"mcp_lightpanda_waitForSelector",
+		"mcp_lightpanda_hover",
+		"mcp_lightpanda_press",
+		"mcp_lightpanda_selectOption",
+		"mcp_lightpanda_setChecked",
+		"mcp_lightpanda_findElement",
+	}
+	filteredTools := prov.GetFilteredToolSchemas(excludedTools...)
+
+	// Create lightweight agent
+	logger := logging.GetLogger()
+	agent := lightweight.New(llm, prov,
+		lightweight.WithLogger(logger),
+	)
+
+	// Build history
+	history := lightweight.BuildHistory(systemPrompt, userPrompt, nil)
+
+	// Build LLM options
+	llmOpts := []llms.CallOption{
+		llms.WithThinkingBudget(16384),
+		llms.WithTools(filteredTools),
+		llms.WithReturnThinking(true),
+	}
+
+	// Submit via agentpool
+	pool := agentpool.GetManager().Pool()
+	if pool == nil {
+		return nil, fmt.Errorf("wiki query agent: agent pool not initialized. Ensure the agent pool is configured before running queries")
+	}
+
+	task := &agentpool.AgentTask{
+		ID:         fmt.Sprintf("wiki-query-%d-%d", chatID, time.Now().Unix()),
+		Agent:      agent,
+		History:    &history,
+		LLMOptions: llmOpts,
+	}
+
+	// Generate request ID for tool state isolation
+	requestID := requeststate.GenerateRequestID(chatID)
+	ctx = requeststate.SetRequestIDInContext(ctx, requestID)
+
+	poolResult, err := pool.SubmitSync(ctx, task)
+	if err != nil {
+		return nil, fmt.Errorf("wiki query agent: pool submission failed: %w", err)
+	}
+	if poolResult.Error != nil {
+		return nil, fmt.Errorf("wiki query agent: execution failed: %w", poolResult.Error)
+	}
+
+	return poolResult.Response, nil
 }
