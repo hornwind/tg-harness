@@ -46,6 +46,9 @@ var (
 	compactionPercentage         = 82
 	autoCompactPercentage        = 75
 	autoCompactTriggerPercentage = 55
+	persistedSkills              = []string{
+		"improved-thinking",
+	}
 )
 
 type MessageHandler struct {
@@ -207,7 +210,6 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 
 	// Skill injection
 	injectAdditionalSkills := make([]string, 0)
-	injectAdditionalSkills = append(injectAdditionalSkills, "improved-thinking")
 	if carriage.MsgType == models.MsgTypeSummary {
 		injectAdditionalSkills = append(injectAdditionalSkills, "summary-answering-rules")
 	}
@@ -692,7 +694,8 @@ func (mh *MessageHandler) buildContext(ctx context.Context, chatID int64, addSki
 
 	if len(contextFromDB) == 0 {
 		log.Debug("Context from DB is empty, using system prompt only")
-		return bboltstor.ModelToLangchainBatch(ccm), nil
+		// return bboltstor.ModelToLangchainBatch(ccm), nil
+		addSkills = append(addSkills, persistedSkills...)
 	}
 
 	// Add context messages from database
@@ -1512,6 +1515,45 @@ func (mh *MessageHandler) contextCompaction(ctx context.Context, chatID int64, p
 			}
 			newContext = append([]*models.Message{skillsMsg}, newContext...)
 		}
+	}
+
+	// Skills injected once per fresh context (after compaction), replacing the former
+	// per-turn buildContext injection to avoid re-sending skill content on every message.
+	injectedCount := 0
+	for _, skillName := range persistedSkills {
+		// Skip if the skill is already present in the fresh context (prevents
+		// duplicates when a prior injection survived into the kept tail).
+		marker := fmt.Sprintf("<loaded_skill name=\"%s\">", skillName)
+		alreadyPresent := false
+		for _, m := range newContext {
+			if m != nil && strings.Contains(m.Text, marker) {
+				alreadyPresent = true
+				break
+			}
+		}
+		if alreadyPresent {
+			continue
+		}
+
+		skill, err := skills.GetLoader().GetSkill(skillName)
+		if err != nil {
+			log.WithError(err).
+				WithString("skillName", skillName).
+				Warn("failed to load skill for context compaction, skipping")
+			continue
+		}
+
+		newContext = append(newContext, &models.Message{
+			ID:   0,
+			Role: "system",
+			Text: fmt.Sprintf("<loaded_skill name=\"%s\">\n%s\n</loaded_skill>", skillName, skill.Content),
+		})
+		injectedCount++
+	}
+	if injectedCount > 0 {
+		log.WithInt("count", injectedCount).
+			WithInt64("chatID", chatID).
+			Debug("injected skills into fresh context after compaction")
 	}
 
 	ctxBkt.StoreAndSwitchContext("", newContext)
