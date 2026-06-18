@@ -1,0 +1,482 @@
+package msghandler
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/hornwind/tg-harness/internal/ai/agents"
+	"github.com/hornwind/tg-harness/internal/ai/core"
+	"github.com/hornwind/tg-harness/internal/ai/skills"
+	"github.com/hornwind/tg-harness/internal/models"
+	"github.com/hornwind/tg-harness/internal/wiki/pipeline"
+	"github.com/hornwind/tg-harness/pkg/config"
+	"github.com/tmc/langchaingo/llms"
+)
+
+// filterToolCallMessages removes tool role messages and messages with tool calls
+// from the slice. Used before summarization to avoid sending incomplete tool call
+// sequences to the LLM.
+func filterToolCallMessages(messages []*models.Message) []*models.Message {
+	var filtered []*models.Message
+	for _, msg := range messages {
+		if msg.Role == "tool" {
+			continue
+		}
+		if len(msg.ToolCalls) > 0 {
+			continue
+		}
+		filtered = append(filtered, msg)
+	}
+	return filtered
+}
+
+// trimLeadingToolResponses removes leading tool-role messages from the slice.
+// This prevents orphaned tool responses at the start of compacted context,
+// which would cause LLM API errors (tool response without preceding tool_calls).
+func trimLeadingToolResponses(messages []*models.Message) []*models.Message {
+	for i, msg := range messages {
+		if msg.Role != "tool" {
+			return messages[i:]
+		}
+	}
+	return []*models.Message{}
+}
+
+func (mh *MessageHandler) contextCompaction(ctx context.Context, chatID int64, percentage int) error {
+	if percentage <= 0 {
+		return fmt.Errorf("percentage cannot be zero or negative")
+	}
+	bucketName := strconv.FormatInt(chatID, 10)
+	// Get context from database
+	ctxBkt, err := mh.storage.GetCtxBucket(bucketName)
+	if err != nil {
+		return fmt.Errorf("failed to get context bucket %s: %w", bucketName, err)
+	}
+
+	prevCompactedContext, err := ctxBkt.Get(compactedContextKey)
+	if err != nil {
+		log.Errorf("Error getting compacted context from DB: %v", err)
+	}
+
+	contextFromDB, err := ctxBkt.GetCurrentContext("")
+	if err != nil {
+		log.Errorf("Error getting context from DB: %v", err)
+		return fmt.Errorf("failed to get current context: %w", err)
+	}
+
+	if len(contextFromDB) == 0 {
+		log.Debug("Context from DB is empty, using system prompt only")
+		return nil
+	}
+
+	currentContext := make([]*models.Message, 0, len(contextFromDB)+1)
+
+	if len(prevCompactedContext) > 0 { // append previous compacted context to current context
+		currentContext = append(currentContext, &models.Message{
+			ID:       1,
+			Role:     "user",
+			Username: "previous_compacted_context",
+			Text:     string(prevCompactedContext),
+		})
+	}
+
+	currentContext = append(currentContext, contextFromDB...)
+
+	compactionCount := len(currentContext) * percentage / 100
+	compactionContext := currentContext[:compactionCount]
+	contextTail := currentContext[compactionCount:]
+	contextTail = trimLeadingToolResponses(contextTail)
+
+	// Filter tool call messages from compactionContext before summarization.
+	// compactionContext = filterToolCallMessages(compactionContext)
+
+	var summarizedText string
+	if len(compactionContext) == 0 {
+		log.Debug("Compaction context empty after tool call filtering, skipping summarization")
+		summarizedText = ""
+	} else {
+		compactionPrompt := config.GetConfig().ContextCompactionPrompt
+		var err error
+		summarizedText, err = mh.summarizeMessages(ctx, chatID, compactionPrompt, compactionContext)
+		if err != nil {
+			log.Errorf("Error summarizing messages: %v", err)
+			return fmt.Errorf("failed to summarize messages: %w", err)
+		}
+	}
+
+	// Store compacted context (always written, even when empty, to clear stale data)
+	ctxBkt.Set(compactedContextKey, []byte(summarizedText))
+
+	// Reload skills from disk to pick up any file changes before building new context
+	if err := skills.GetLoader().Scan(); err != nil {
+		log.WithError(err).Warn("failed to reload skills during context compaction")
+		// Non-fatal: continue with compaction
+	}
+
+	newContext := make([]*models.Message, 0, len(contextTail)+2)
+	// Start new context from summarized part
+	// newContext = append(newContext, summarized)
+	newContext = append(newContext, contextTail...)
+
+	// Prepend skills system_reminder to new context
+	skillMeta := skills.GetLoader().GetMeta()
+	if len(skillMeta) > 0 {
+		skillsList := skills.FormatSkillsMetadata(skillMeta)
+		if rendered, err := skills.RenderSkillsReminder(skills.GetLoader().SkillsDir, skillsList); err != nil {
+			log.WithError(err).Warn("failed to render skills system_reminder, skipping")
+		} else {
+			skillsMsg := &models.Message{
+				Role:     "system",
+				Username: "system_reminder",
+				Text:     rendered,
+			}
+			newContext = append([]*models.Message{skillsMsg}, newContext...)
+		}
+	}
+
+	// Skills injected once per fresh context (after compaction), replacing the former
+	// per-turn buildContext injection to avoid re-sending skill content on every message.
+	injectedCount := 0
+	for _, skillName := range persistedSkills {
+		// Skip if the skill is already present in the fresh context (prevents
+		// duplicates when a prior injection survived into the kept tail).
+		marker := fmt.Sprintf("<loaded_skill name=\"%s\">", skillName)
+		alreadyPresent := false
+		for _, m := range newContext {
+			if m != nil && strings.Contains(m.Text, marker) {
+				alreadyPresent = true
+				break
+			}
+		}
+		if alreadyPresent {
+			continue
+		}
+
+		skill, err := skills.GetLoader().GetSkill(skillName)
+		if err != nil {
+			log.WithError(err).
+				WithString("skillName", skillName).
+				Warn("failed to load skill for context compaction, skipping")
+			continue
+		}
+
+		newContext = append(newContext, &models.Message{
+			ID:   0,
+			Role: "system",
+			Text: fmt.Sprintf("<loaded_skill name=\"%s\">\n%s\n</loaded_skill>", skillName, skill.Content),
+		})
+		injectedCount++
+	}
+	if injectedCount > 0 {
+		log.WithInt("count", injectedCount).
+			WithInt64("chatID", chatID).
+			Debug("injected skills into fresh context after compaction")
+	}
+
+	ctxBkt.StoreAndSwitchContext("", newContext)
+
+	// Archive uses original unfiltered head - tool call messages preserved for debugging.
+	mh.archiveContextMessages(chatID, currentContext[:compactionCount])
+
+	// Reset stored tokens to baseline (system prompt estimate)
+	// This ensures next request uses appropriate default parameters
+	if err := mh.storeContextLength(ctx, chatID, 512); err != nil {
+		log.Warn("failed to reset context length after compaction",
+			"error", err,
+			"chatID", chatID)
+		// Don't fail the compaction - token reset is non-critical
+	} else {
+		log.Debug("context length reset after compaction",
+			"chatID", chatID,
+			"resetTokens", 512)
+	}
+
+	// Clear loaded skills during context rotation
+	// This ensures fresh skill loading after compaction
+	if err := ctxBkt.Set("loaded_skills", nil); err != nil {
+		log.WithError(err).
+			WithInt64("chatID", chatID).
+			Warn("failed to clear loaded_skills during compaction")
+		// Non-fatal: continue with compaction
+	} else {
+		log.WithInt64("chatID", chatID).Debug("cleared loaded_skills during context compaction")
+	}
+
+	// Reload agents during compaction (FR-9)
+	if err := agents.GetLoader().Scan(); err != nil {
+		log.WithError(err).Warn("failed to reload agents during context compaction")
+		// Non-fatal: continue with compaction
+	}
+
+	// Trigger wiki pipeline (async, fire-and-forget)
+	if cfg := config.GetConfig(); cfg != nil && cfg.ChatWiki.Enabled && cfg.ChatWiki.AutoCompile {
+		log.WithInt64("chatID", chatID).Debug("triggering wiki pipeline (async, fire-and-forget)")
+		go pipeline.Get().TriggerWikiPipeline(chatID)
+	}
+
+	return nil
+}
+
+func (mh *MessageHandler) archiveContextMessages(chatID int64, messages []*models.Message) {
+	if len(messages) == 0 {
+		return
+	}
+
+	dir := fmt.Sprintf("./archive/context_%d", chatID)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		log.WithError(err).WithInt64("chatID", chatID).Warn("failed to create context archive directory")
+		return
+	}
+
+	fileName := fmt.Sprintf("%s_%d.jsonl", time.Now().Format("2006-01-02-150405"), chatID)
+	path := filepath.Join(dir, fileName)
+
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+	if err != nil {
+		log.WithError(err).WithString("path", path).Warn("failed to open context archive file")
+		return
+	}
+	defer f.Close()
+
+	encoder := json.NewEncoder(f)
+	for _, msg := range messages {
+		if err := encoder.Encode(msg); err != nil {
+			log.WithError(err).Warn("failed to encode message to context archive")
+		}
+	}
+
+	if err := f.Sync(); err != nil {
+		log.WithError(err).WithString("path", path).Warn("failed to sync context archive file")
+		return
+	}
+
+	log.WithString("path", path).
+		WithInt("messages", len(messages)).
+		WithInt64("chatID", chatID).
+		Info("context archived after compaction")
+}
+
+// CompactContextWithInstructions performs context compaction with custom summarization instructions.
+//
+// This method implements the context compaction tool functionality, allowing the AI to proactively
+// request conversation context reduction when it grows too large. The compaction uses a fixed 75%
+// percentage (same as auto-compaction) and accepts custom instructions for the summarization process.
+//
+// The instructions parameter allows the AI to specify what aspects of the conversation to focus on
+// during summarization (e.g., "preserve technical decisions", "focus on action items", "keep API details").
+//
+// Parameters:
+//   - ctx: Context for operation cancellation and timeout handling
+//   - chatID: Unique identifier for the chat whose context should be compacted
+//   - instructions: Custom instructions for the summarization process
+//
+// Returns:
+//   - error: Error if context bucket access, summarization, or storage fails
+//
+// Compaction Strategy:
+// 1. Retrieve current context from database
+// 2. Handle empty context gracefully (returns nil, no error)
+// 3. Calculate compaction count: 75% of context length
+// 4. Summarize the first 75% with custom instructions
+// 5. Create new context: [summary] + [remaining 25%]
+// 6. Persist via StoreAndSwitchContext
+//
+// Error Handling:
+// - Empty context returns nil (graceful no-op)
+// - Storage failures return wrapped error
+// - Summarization failures return wrapped error
+func (mh *MessageHandler) CompactContextWithPinnedMemory(
+	ctx context.Context,
+	chatID int64,
+	memory string,
+) error {
+	bucketName := strconv.FormatInt(chatID, 10)
+
+	// Get context from database
+	ctxBkt, err := mh.storage.GetCtxBucket(bucketName)
+	if err != nil {
+		return fmt.Errorf("failed to get context bucket %s: %w", bucketName, err)
+	}
+
+	contextFromDB, err := ctxBkt.GetCurrentContext("")
+	if err != nil {
+		return fmt.Errorf("failed to get current context: %w", err)
+	}
+
+	if len(contextFromDB) == 0 {
+		log.WithInt64("chatID", chatID).
+			Debug("Context from DB is empty, nothing to compact")
+		return nil
+	}
+
+	if err := ctxBkt.Set(pinnedMemoryKey, []byte(memory)); err != nil {
+		return fmt.Errorf("failed to set pinned memory: %w", err)
+	}
+
+	if err := mh.contextCompaction(ctx, chatID, compactionPercentage); err != nil {
+		return fmt.Errorf("failed to compact context: %w", err)
+	}
+
+	log.WithInt64("chatID", chatID).
+		WithInt("originalCount", len(contextFromDB)).
+		// WithInt("compactedCount", compactionCount).
+		// WithInt("newCount", len(newContext)).
+		WithString("memory", memory).
+		Info("context compacted with pinned memory")
+
+	return nil
+}
+
+// summarizeMessagesWithInstructions summarizes messages with custom instructions.
+//
+// This helper method wraps the existing summarizeMessages functionality, integrating custom
+// instructions into the summarization process. The instructions are appended to the system
+// prompt to guide the AI's summarization focus (e.g., "preserve technical decisions",
+// "focus on action items", "keep API details").
+//
+// Parameters:
+//   - ctx: Context for operation cancellation and timeout handling
+//   - chatID: Unique identifier for the chat (used for logging and backend selection)
+//   - messages: Slice of messages to be summarized
+//   - instructions: Custom instructions for the summarization process
+//
+// Returns:
+//   - string: AI-generated summary of the messages
+//   - error: Error if backend retrieval, summarization, or tool execution fails
+//
+// Implementation Strategy:
+// The method creates a modified system prompt by appending the instructions to the base
+// summarization prompt. This allows the AI to use the instructions during the summarization
+// process rather than just prepending them to the result.
+func (mh *MessageHandler) summarizeMessagesWithInstructions(
+	ctx context.Context,
+	chatID int64,
+	messages []*models.Message,
+	instructions string,
+) (string, error) {
+	if len(messages) == 0 {
+		log.WithInt64("chatID", chatID).
+			Debug("No messages to summarize with instructions")
+		return "", nil
+	}
+
+	log.WithInt64("chatID", chatID).
+		WithString("operation", "summarizeMessagesWithInstructions").
+		WithString("instructions", instructions).
+		Debug("Starting message summarization with instructions")
+
+	// Retrieve the summarization AI backend from the global registry
+	backend, err := core.GetBackendRegistry().GetBackendByPurpose(models.ModelPurposeSummarization)
+	if err != nil {
+		log.WithInt64("chatID", chatID).
+			WithError(err).
+			Error("Failed to get summarization AI backend")
+		return "", fmt.Errorf("failed to get AI backend: %w", err)
+	}
+	llm := backend.GetLLM()
+	if llm == nil {
+		log.WithInt64("chatID", chatID).
+			Error("AI backend is nil")
+		return "", fmt.Errorf("AI backend is nil")
+	}
+
+	// Build modified system prompt with instructions
+	baseSummarizationPrompt := config.GetConfig().SummarizationPrompt
+	modifiedPrompt := baseSummarizationPrompt
+	if instructions != "" {
+		modifiedPrompt = fmt.Sprintf("%s\n\nAdditional Instructions: %s", baseSummarizationPrompt, instructions)
+	}
+
+	msgs := []llms.MessageContent{
+		{
+			Role: llms.ChatMessageTypeSystem,
+			Parts: []llms.ContentPart{
+				llms.TextPart(modifiedPrompt),
+			},
+		},
+	}
+
+	// Efficiently concatenate message texts with usernames for context preservation
+	var builder strings.Builder
+	for _, msg := range messages {
+		builder.WriteString(fmt.Sprintf("%s\n", msg.StringForSummarization()))
+	}
+	conversationText := builder.String()
+
+	log.WithInt64("chatID", chatID).
+		WithInt("messageCount", len(messages)).
+		Debug("Concatenated messages for summarization with instructions")
+
+	// Add the conversation as a user message
+	msgs = append(msgs, llms.MessageContent{
+		Role: llms.ChatMessageTypeHuman,
+		Parts: []llms.ContentPart{
+			llms.TextPart(conversationText),
+		},
+	})
+
+	// Get tools from tool executor (only thinking tools for summarization)
+	var toolsList []llms.Tool
+	if mh.toolExecutor != nil {
+		toolsList = mh.toolExecutor.GetToolSchemas()
+		log.WithInt("toolsCount", len(toolsList)).Debug("Loaded thinking tools from executor for summarization with instructions")
+	} else {
+		toolsList = make([]llms.Tool, 0)
+		log.Warn("No tool executor available for summarization, using empty tool list")
+	}
+
+	// Generate summary using GenerateContent with tools
+	resp0, err := llm.GenerateContent(
+		ctx,
+		msgs,
+		llms.WithTemperature(
+			float64(backend.GetTemperature())),
+		llms.WithTools(toolsList),
+		llms.WithThinkingBudget(65536),
+		llms.WithReturnThinking(true),
+		llms.WithThinkingMode(llms.ThinkingModeHigh),
+	)
+	if err != nil {
+		log.WithInt64("chatID", chatID).
+			WithError(err).
+			Error("Failed to generate AI summary with instructions")
+		return "", fmt.Errorf("failed to generate summary: %w", err)
+	}
+
+	// Handle tool calls if present
+	historyptr := &msgs
+	// Use fixed backend parameters for summarization (not context-scaled)
+	summarizationParams := core.ScaledParameters{
+		Temperature:      float64(backend.GetTemperature()),
+		TopP:             float64(backend.GetTopP()),
+		FrequencyPenalty: float64(backend.GetFrequencyPenalty()),
+		PresencePenalty:  float64(backend.GetPresencePenalty()),
+	}
+	resp, err := mh.toolCallHandler(ctx, chatID, backend, historyptr, &toolsList, resp0, summarizationParams)
+	if err != nil {
+		log.WithInt64("chatID", chatID).
+			WithError(err).
+			Error("Summarization toolCallHandler failed with instructions")
+		return "", fmt.Errorf("process failed in toolCallHandler during summarization: %w", err)
+	}
+
+	// Extract the summary content
+	summary := resp.Choices[0].Content
+	if strings.TrimSpace(summary) == "" {
+		log.WithInt64("chatID", chatID).
+			Warn("LLM returned empty summary during summarization with instructions")
+		return "", fmt.Errorf("LLM returned empty summary")
+	}
+
+	log.WithInt64("chatID", chatID).
+		WithInt("summaryLength", len(summary)).
+		Debug("Generated AI summary with instructions")
+
+	return summary, nil
+}
