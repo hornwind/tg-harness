@@ -14,6 +14,11 @@ import (
 	"github.com/tmc/langchaingo/llms"
 )
 
+var (
+	// replyMessageTimeout is the maximum duration for AI operations.
+	replyMessageTimeout = 50 * time.Minute
+)
+
 // HandleReplyResponse processes reply messages with AI-powered context injection and summarization.
 //
 // This function implements the core reply message workflow that enhances AI responses by
@@ -53,7 +58,7 @@ func (mh *MessageHandler) HandleReplyResponse(ctx context.Context, chatID int64,
 	notifier.Notify(chatID)
 	// Phase 1: Timeout Setup - Create timeout context for AI operations
 	// This ensures the entire workflow completes within reasonable time
-	ctxWithTimeout, cancel := context.WithTimeout(ctx, 480*time.Second)
+	ctxWithTimeout, cancel := context.WithTimeout(ctx, replyMessageTimeout)
 	defer cancel()
 
 	// Phase 2: Storage Access - Get context bucket for this chat

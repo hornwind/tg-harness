@@ -16,17 +16,37 @@ import (
 var ErrInvalidParameters = fmt.Errorf("invalid tool parameters")
 
 // ToolExecutionError wraps execution errors with tool context.
+//
+// The LLM-facing message is carried verbatim by Message; it is built once
+// from already-translated plain-language inputs (MCPClient.CallTool returns
+// *ErrConnectionFailed or *translatedTransportError, both of which are
+// plain-language). Err is preserved solely via Unwrap for tests / internal
+// inspection; it MUST NOT be formatted into the user-facing message
+// (see .claude/rules/tool-error-messages.md).
 type ToolExecutionError struct {
 	// ToolName is the name of the tool that failed
 	ToolName string
+
+	// Message is the actionable, plain-language error string the LLM sees.
+	// It is built from the underlying error's Error() (which is already
+	// translated) so no raw Go-internal text leaks.
+	Message string
 
 	// Err is the underlying error that caused the execution failure
 	Err error
 }
 
-// Error returns a formatted error message including tool name and error details.
+// Error returns the actionable message. It surfaces Message verbatim and
+// never formats Err via %v / %s, so raw Go-internal error text cannot leak
+// to the LLM.
 func (e *ToolExecutionError) Error() string {
-	return fmt.Sprintf("tool execution failed for '%s': %v", e.ToolName, e.Err)
+	if e.Message != "" {
+		return e.Message
+	}
+	// Defensive: if a caller constructed the struct without setting Message,
+	// fall back to a plain-language string naming the tool. The raw Err is
+	// still available via Unwrap for internal code.
+	return fmt.Sprintf("tool execution failed for '%s'", e.ToolName)
 }
 
 // Unwrap returns the underlying error for use with errors.Is() and errors.As().
@@ -113,8 +133,16 @@ func (a *MCPToolAdapter) Call(ctx context.Context, input string) (string, error)
 	result, err := a.client.CallTool(ctx, a.tool.Name, params)
 	if err != nil {
 		logger.WithError(err).Error("MCP tool call failed")
+		// Surface the actionable plain-language message verbatim. The
+		// underlying err is already translated by MCPClient.CallTool
+		// (*ErrConnectionFailed for down-signal / budget paths,
+		// *translatedTransportError for timeout / non-down / cancel paths).
+		// Message carries the actionable string the LLM sees; Err is kept
+		// only via Unwrap for tests / internal code so raw Go-internal text
+		// cannot leak.
 		return "", &ToolExecutionError{
 			ToolName: a.Name(),
+			Message:  err.Error(),
 			Err:      err,
 		}
 	}

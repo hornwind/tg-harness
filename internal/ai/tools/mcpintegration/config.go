@@ -55,6 +55,10 @@ type MCPServerConfig struct {
 	// Timeout specifies the maximum duration to wait for server responses
 	// If zero or unspecified, defaults to 30 seconds
 	Timeout time.Duration `yaml:"timeout" mapstructure:"timeout" json:"timeout"`
+
+	// MaxFailures caps reconnect attempts within a single CallTool/ListTools
+	// when a down-signal is detected. Defaults to 3 when unset.
+	MaxFailures int `yaml:"max_failures" mapstructure:"max_failures" json:"max_failures"`
 }
 
 // MCPConfig defines the top-level configuration for all MCP servers.
@@ -79,6 +83,15 @@ func (m *MCPServerConfig) GetTimeout() time.Duration {
 	return m.Timeout
 }
 
+// GetMaxFailures returns the max reconnect attempts per CallTool/ListTools,
+// defaulting to 3 when unset or non-positive.
+func (m *MCPServerConfig) GetMaxFailures() int {
+	if m.MaxFailures <= 0 {
+		return 3
+	}
+	return m.MaxFailures
+}
+
 // DefaultMCPConfig returns the default MCP configuration.
 func DefaultMCPConfig() MCPConfig {
 	return MCPConfig{
@@ -92,6 +105,12 @@ func DefaultMCPConfig() MCPConfig {
 func (c *MCPServerConfig) Validate() error {
 	if c.Command == "" {
 		return newInvalidConfigError("server command cannot be empty")
+	}
+	if c.MaxFailures < 0 {
+		return newInvalidConfigError(
+			"max_failures must not be negative (got %d); use a positive value or omit it to use the default of 3",
+			c.MaxFailures,
+		)
 	}
 	return nil
 }
