@@ -682,9 +682,19 @@ func (te *ToolExecutor) initializeTools() error {
 			continue
 		}
 
-		mcpTools, err := client.ListTools(context.Background())
+		// Bound the startup ListTools call so a hung MCP server cannot
+		// block bot startup. Skip this server's tools on timeout or error;
+		// init continues with the remaining servers.
+		serverCfg := te.config.MCP.Servers[serverName]
+		listToolsCtx, listToolsCancel := context.WithTimeout(
+			context.Background(), serverCfg.GetTimeout())
+		mcpTools, err := client.ListTools(listToolsCtx)
+		listToolsCancel()
 		if err != nil {
-			log.WithError(err).WithString("server", serverName).Warn("Failed to list MCP tools")
+			log.WithString("component", "mcp").
+				WithString("server", serverName).
+				WithError(err).
+				Warn("MCP startup ListTools failed or timed out; skipping this server's tools")
 			continue
 		}
 

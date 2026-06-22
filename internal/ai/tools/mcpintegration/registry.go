@@ -79,7 +79,21 @@ func (r *MCPClientRegistry) Register(name string, config *MCPServerConfig) error
 	// Check if client already exists
 	if existingClient, clientExists := r.clients[name]; clientExists {
 		logging.GetLogger().Warnf("MCP client %s already exists, shutting down and replacing", name)
-		if err := existingClient.Disconnect(); err != nil {
+		// Set shutdown + Disconnect atomically w.r.t. any in-flight Reconnect
+		// on the same client. Reconnect holds c.mu across its
+		// shutdown-guard check AND its connectLocked WRITE of c.client; if
+		// this teardown runs without c.mu, an in-flight Reconnect that
+		// passed the guard BEFORE the flag was set proceeds to WRITE
+		// c.client (connectLocked, mcp.go) while Disconnect reads it ->
+		// DATA RACE. Wrap both steps in client.mu so they are atomic
+		// w.r.t. the mu-protected reconnect window. Disconnect itself does
+		// NOT acquire mu (Reconnect calls it under mu), so this cannot
+		// self-deadlock.
+		existingClient.mu.Lock()
+		existingClient.shutdown.Store(true)
+		err := existingClient.Disconnect()
+		existingClient.mu.Unlock()
+		if err != nil {
 			logging.GetLogger().WithError(err).WithString("server", name).Warn("failed to shutdown existing MCP client")
 		}
 	}
@@ -173,6 +187,10 @@ func (r *MCPClientRegistry) ListServers() []string {
 // Shutdown disconnects all MCP clients and clears the registry.
 // This should be called during application shutdown to ensure clean
 // disconnection from all MCP servers.
+//
+// Each client's shutdown flag is set BEFORE Disconnect so an in-flight
+// Reconnect's shutdown guard trips before respawning (closing the
+// teardown-vs-inflight-reconnect race).
 func (r *MCPClientRegistry) Shutdown() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -181,7 +199,18 @@ func (r *MCPClientRegistry) Shutdown() error {
 	shutdownCount := 0
 
 	for name, client := range r.clients {
-		if err := client.Disconnect(); err != nil {
+		// Set shutdown + Disconnect atomically w.r.t. any in-flight
+		// Reconnect on the same client. Reconnect holds c.mu across its
+		// shutdown-guard check AND its connectLocked WRITE of c.client; an
+		// unwrapped teardown here races an in-flight Reconnect that passed
+		// the guard BEFORE the flag was set (it proceeds to WRITE c.client
+		// in connectLocked while Disconnect READS it). Wrap both steps in
+		// client.mu. Disconnect itself does NOT acquire mu, so no deadlock.
+		client.mu.Lock()
+		client.shutdown.Store(true)
+		err := client.Disconnect()
+		client.mu.Unlock()
+		if err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
@@ -201,6 +230,9 @@ func (r *MCPClientRegistry) Shutdown() error {
 
 // Remove removes an MCP client from the registry.
 // The client is disconnected before being removed.
+//
+// The shutdown flag is set BEFORE Disconnect so an in-flight Reconnect
+// aborts its respawn instead of leaking a child after removal.
 func (r *MCPClientRegistry) Remove(name string) error {
 	if name == "" {
 		return fmt.Errorf("server name cannot be empty")
@@ -211,7 +243,14 @@ func (r *MCPClientRegistry) Remove(name string) error {
 
 	client, exists := r.clients[name]
 	if exists {
-		if err := client.Disconnect(); err != nil {
+		// Set shutdown + Disconnect atomically w.r.t. any in-flight
+		// Reconnect (see Shutdown comment for the race). Disconnect does
+		// NOT acquire mu, so wrapping cannot self-deadlock.
+		client.mu.Lock()
+		client.shutdown.Store(true)
+		err := client.Disconnect()
+		client.mu.Unlock()
+		if err != nil {
 			logging.GetLogger().WithError(err).WithString("server", name).Warn("failed to disconnect MCP client during removal")
 		}
 		delete(r.clients, name)
@@ -273,7 +312,14 @@ func (r *MCPClientRegistry) InitializeServer(name string, config *MCPServerConfi
 	// Check if client already exists
 	if existingClient, exists := r.clients[name]; exists {
 		logging.GetLogger().WithString("server", name).Warn("MCP client already exists, replacing")
-		if err := existingClient.Disconnect(); err != nil {
+		// Set shutdown + Disconnect atomically w.r.t. any in-flight
+		// Reconnect on the same client (see Shutdown comment for the race).
+		// Disconnect does NOT acquire mu, so wrapping cannot self-deadlock.
+		existingClient.mu.Lock()
+		existingClient.shutdown.Store(true)
+		err := existingClient.Disconnect()
+		existingClient.mu.Unlock()
+		if err != nil {
 			logging.GetLogger().WithError(err).WithString("server", name).Warn("failed to disconnect existing MCP client")
 		}
 	}
@@ -324,6 +370,9 @@ func (r *MCPClientRegistry) GetManager(name string) (*MCPClient, bool) {
 //
 // This is an alias for Shutdown() for compatibility with external callers.
 //
+// Each client's shutdown flag is set BEFORE Disconnect so an in-flight
+// Reconnect aborts its respawn instead of leaking a child.
+//
 // Returns the first error encountered, or nil if all clients closed successfully.
 func (r *MCPClientRegistry) CloseAll() error {
 	r.mu.Lock()
@@ -340,7 +389,14 @@ func (r *MCPClientRegistry) CloseAll() error {
 	logging.GetLogger().WithInt("server_count", serverCount).Info("closing all MCP servers")
 
 	for name, client := range r.clients {
-		if err := client.Disconnect(); err != nil {
+		// Set shutdown + Disconnect atomically w.r.t. any in-flight
+		// Reconnect (see Shutdown comment for the race). Disconnect does
+		// NOT acquire mu, so wrapping cannot self-deadlock.
+		client.mu.Lock()
+		client.shutdown.Store(true)
+		err := client.Disconnect()
+		client.mu.Unlock()
+		if err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
