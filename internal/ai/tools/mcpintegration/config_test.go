@@ -92,6 +92,30 @@ func TestMCPServerConfigValidate(t *testing.T) {
 			},
 			wantErr: true,
 		},
+		{
+			name: "valid with max_failures set",
+			config: MCPServerConfig{
+				Command:     "/bin/test",
+				MaxFailures: 5,
+			},
+			wantErr: false,
+		},
+		{
+			name: "max_failures zero allowed",
+			config: MCPServerConfig{
+				Command:     "/bin/test",
+				MaxFailures: 0,
+			},
+			wantErr: false,
+		},
+		{
+			name: "max_failures negative rejected",
+			config: MCPServerConfig{
+				Command:     "/bin/test",
+				MaxFailures: -1,
+			},
+			wantErr: true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -170,6 +194,50 @@ func TestMCPServerConfigGetTimeout(t *testing.T) {
 			result := tt.config.GetTimeout()
 			if result != tt.expected {
 				t.Errorf("GetTimeout() = %v, want %v", result, tt.expected)
+			}
+		})
+	}
+}
+
+func TestMCPServerConfigGetMaxFailures(t *testing.T) {
+	tests := []struct {
+		name     string
+		config   MCPServerConfig
+		expected int
+	}{
+		{
+			name: "explicit positive value",
+			config: MCPServerConfig{
+				MaxFailures: 5,
+			},
+			expected: 5,
+		},
+		{
+			name:     "zero defaults to 3",
+			config:   MCPServerConfig{},
+			expected: 3,
+		},
+		{
+			name: "negative defaults to 3",
+			config: MCPServerConfig{
+				MaxFailures: -2,
+			},
+			expected: 3,
+		},
+		{
+			name: "explicit value of 1",
+			config: MCPServerConfig{
+				MaxFailures: 1,
+			},
+			expected: 1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := tt.config.GetMaxFailures()
+			if result != tt.expected {
+				t.Errorf("GetMaxFailures() = %d, want %d", result, tt.expected)
 			}
 		})
 	}
