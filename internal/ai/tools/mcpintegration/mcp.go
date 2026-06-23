@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/hornwind/tg-harness/pkg/logging"
 	langchaingomcpadapter "github.com/i2y/langchaingo-mcp-adapter"
-	"github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/tmc/langchaingo/tools"
 )
@@ -16,43 +16,92 @@ import (
 // Package logger
 var log = logging.GetLogger()
 
-// MCPClient wraps the mark3labs/mcp-go client with lazy initialization.
-// This struct provides a simplified interface for connecting to MCP servers,
-// listing available tools, and calling tools with proper error handling.
+// MCPClient wraps a ClientConn produced by a ConnFactory with lazy
+// initialization. This struct provides a simplified interface for connecting
+// to MCP servers, listing available tools, and calling tools with proper
+// error handling.
 //
 // The client uses sync.Once for lazy initialization, ensuring that the
-// underlying stdio client is only created when first needed.
+// underlying connection is only created when first needed. The ConnFactory
+// (defaulted to NewStdioConnFactory in the constructor) owns the transport
+// lifecycle (spawn + Start + Initialize); tests inject a fake factory.
 type MCPClient struct {
 	// Connected indicates whether the client is currently connected (thread-safe)
 	// Use .Load() to read, .Store() to write.
+	//
+	// Invariant: Connected is true ONLY when a live ClientConn is held.
+	// Disconnect resets it to false; Connect sets it to true on success. It
+	// never stays true after a reconnect-attempted death.
 	Connected atomic.Bool
 
 	// Config is the server configuration for this MCP client
 	Config *MCPServerConfig
 
-	// client is the underlying MCP stdio client (lazy initialized)
-	client *client.Client
+	// factory produces a ready-to-use ClientConn (spawn + Initialize).
+	// Defaults to NewStdioConnFactory in NewMCPClient.
+	factory ConnFactory
+
+	// client is the live MCP connection (lazy initialized via factory).
+	// Typed as the ClientConn interface; the concrete *stdioConn is
+	// recovered via type assertion only where the langchaingo adapter
+	// needs the raw mark3labs client (see GetTools).
+	client ClientConn
 
 	// adapter is the LangChain-compatible MCP adapter (lazy initialized)
 	// Created on-demand when GetTools() is called
 	adapter *langchaingomcpadapter.MCPAdapter
 
-	// clientOnce ensures the client is initialized only once
+	// clientOnce ensures the connection is initialized only once per
+	// Connect cycle (reset by Disconnect to allow reconnection).
 	clientOnce sync.Once
 
-	// adapterOnce ensures the adapter is initialized only once
+	// adapterOnce ensures the adapter is initialized only once per
+	// Connect cycle (reset by Disconnect to allow reconnection).
 	adapterOnce sync.Once
 
 	// Name is the unique identifier for this MCP server
 	Name string
 
-	// initError stores any error that occurred during initialization
+	// initError stores any error that occurred during the CURRENT connect
+	// cycle (the most recent run of connectLocked's clientOnce.Do body).
+	// It is cleared by Disconnect, which is the unconditional reset seam
+	// for cycle state. Without that clear, a failed Reconnect (which sets
+	// initError but leaves Connected false) would poison every subsequent
+	// Reconnect: Disconnect short-circuits on Connected==false and would
+	// skip the reset, leaving the stale initError to block healing.
 	initError error
+
+	// mu guards the held-ClientConn swap and serializes Reconnect.
+	// It is held for the WHOLE Disconnect+Connect sequence inside
+	// Reconnect. It does NOT guard individual transport calls
+	// (CallTool/ListTools) — the retry loop fetches the ClientConn pointer
+	// once under mu and then releases it before calling the transport.
+	//
+	// Locking contract: Connect and Disconnect MUST NOT acquire mu. They
+	// rely on clientOnce/adapterOnce for their own safety. Reconnect
+	// acquires mu and calls the shared connectLocked helper (which also
+	// does not acquire mu). This avoids a self-deadlock where Reconnect
+	// (holding mu) calls Connect/Disconnect (which would block on mu).
+	mu sync.Mutex
+
+	// generation counts successful reconnects. Callers that observe a
+	// death at generation G later call Reconnect(ctx, G); if generation
+	// has already advanced past G, the respawn is skipped (another caller
+	// already healed it). Incremented ONLY on a successful connect inside
+	// Reconnect.
+	generation atomic.Int64
+
+	// shutdown gates respawn after teardown. When true, Reconnect aborts
+	// without respawning, so a teardown cannot observe a leaked child.
+	// Set by registry.Shutdown/CloseAll/Remove BEFORE calling Disconnect.
+	shutdown atomic.Bool
 }
 
 // NewMCPClient creates a new MCP client with the given name and configuration.
 // The client is not connected until Connect() is called or the first
-// operation that requires a connection is performed.
+// operation that requires a connection is performed. The real
+// NewStdioConnFactory is used by default so production behavior is
+// unchanged; tests inject a fake factory by setting the field directly.
 func NewMCPClient(name string, config *MCPServerConfig) (*MCPClient, error) {
 	if name == "" {
 		return nil, fmt.Errorf("name cannot be empty")
@@ -66,88 +115,70 @@ func NewMCPClient(name string, config *MCPServerConfig) (*MCPClient, error) {
 	}
 
 	return &MCPClient{
-		Name:   name,
-		Config: config,
+		Name:    name,
+		Config:  config,
+		factory: NewStdioConnFactory(),
 		// Connected is zero-value (false) by default for atomic.Bool
 	}, nil
 }
 
-// initClient initializes the underlying MCP stdio client.
-// This method uses sync.Once to ensure initialization happens only once.
-func (c *MCPClient) initClient() error {
+// Connect establishes a connection to the MCP server by invoking the
+// ConnFactory, which performs spawn + Start + Initialize and returns a
+// ready-to-use ClientConn. The connection is established lazily on first
+// use if Connect() is not called explicitly.
+//
+// This method uses sync.Once to ensure initialization happens only once per
+// Connect cycle (the Once is reset by Disconnect); the cached initError is
+// returned on subsequent calls within the same cycle.
+//
+// Connect does NOT acquire c.mu. See the mu field doc for the locking
+// contract. Reconnect (which holds mu) calls connectLocked directly to avoid
+// a self-deadlock.
+func (c *MCPClient) Connect(ctx context.Context) error {
+	return c.connectLocked(ctx)
+}
+
+// connectLocked is the shared connect body used by Connect (standalone) and
+// Reconnect (already holding c.mu). The caller MUST NOT rely on this method
+// acquiring c.mu; it does not. It only touches clientOnce / adapterOnce /
+// Connected, which are safe regardless of whether mu is held.
+//
+// Behavior is identical to the legacy Connect body: clientOnce.Do
+// performs the factory call exactly once per cycle, caches any error in
+// initError, and stores the live ClientConn. Connected is set to true only
+// on a successful (nil initError) path.
+//
+// initError is cleared by Disconnect (the unconditional cycle reset seam),
+// not here; see the initError field doc and Disconnect for the rationale.
+func (c *MCPClient) connectLocked(ctx context.Context) error {
 	c.clientOnce.Do(func() {
 		log.WithString("server", c.Name).
 			WithString("command", c.Config.Command).
-			Info("initializing MCP client")
+			Info("initializing MCP client via conn factory")
 
-		// Convert Env map to []string format required by NewStdioMCPClient
-		env := c.Config.EnvSlice()
-
-		// Build complete args using centralized config method
-		// fullArgs := c.Config.BuildCommandArgs()
-
-		log.WithString("server", c.Name).
-			WithString("command", c.Config.Command).
-			WithString("args", fmt.Sprintf("%v", c.Config.Args)).
-			WithString("env", fmt.Sprintf("%v", env)).
-			Debug("MCP client invocation details")
-
-		// Create stdio MCP client with command, env, and args
-		var err error
-		c.client, err = client.NewStdioMCPClient(
-			c.Config.Command,
-			env,
-			c.Config.Args..., // Now includes allowed directories
-		)
+		conn, err := c.factory(ctx, c.Name, c.Config)
 		if err != nil {
-			c.initError = fmt.Errorf("failed to create MCP client: %w", err)
+			c.initError = err
 			return
 		}
-
-		log.WithString("server", c.Name).Debug("MCP client created")
+		c.client = conn
 	})
 
-	return c.initError
-}
-
-// Connect establishes a connection to the MCP server.
-// This method initializes the underlying client and sends the initialize request.
-// The connection is established lazily on first use if Connect() is not called explicitly.
-func (c *MCPClient) Connect(ctx context.Context) error {
-	if err := c.initClient(); err != nil {
-		return fmt.Errorf("failed to initialize client: %w", err)
+	if c.initError != nil {
+		// The lazy-connect / Reconnect failure path reaches the LLM via
+		// CallTool / ListTools (which do not go through the retry loop's
+		// down-signal classifier on a first-connect failure). Translate the
+		// raw factory error to a plain-language, actionable message naming
+		// the server, WITHOUT embedding raw "exec:" / "fork/exec" / "no such
+		// file or directory" text. The raw cause stays in the chain via
+		// Unwrap for tests / internal inspection. This mirrors
+		// translateNonDownCallError but for the connect-time seam.
+		return c.translateConnectError(c.initError)
 	}
 
 	if c.Connected.Load() {
 		log.WithString("server", c.Name).Debug("already connected to MCP server")
 		return nil
-	}
-
-	log.WithString("server", c.Name).Info("connecting to MCP server")
-
-	// Create initialize request with client capabilities
-	initRequest := mcp.InitializeRequest{
-		Params: mcp.InitializeParams{
-			ProtocolVersion: "2024-11-05",
-			Capabilities:    mcp.ClientCapabilities{
-				// Empty capabilities - we don't declare any specific features
-			},
-			ClientInfo: mcp.Implementation{
-				Name:    "tg-harness",
-				Version: "1.0.0",
-			},
-		},
-	}
-
-	// Create timeout context for initialization
-	timeoutCtx, cancel := context.WithTimeout(ctx, c.Config.GetTimeout())
-	defer cancel()
-
-	// Send initialize request with timeout context
-	_, err := c.client.Initialize(timeoutCtx, initRequest)
-	if err != nil {
-		c.initError = fmt.Errorf("failed to initialize MCP connection: %w", err)
-		return c.initError
 	}
 
 	c.Connected.Store(true)
@@ -156,34 +187,227 @@ func (c *MCPClient) Connect(ctx context.Context) error {
 	return nil
 }
 
-// Disconnect closes the connection to the MCP server.
-// This method closes the underlying client connection.
+// Disconnect closes the connection to the MCP server and resets the
+// per-cycle connect state so the client can be reconnected. The cycle
+// reset (clientOnce / adapterOnce / initError) runs UNCONDITIONALLY, even
+// when Connected is already false: a failed Reconnect leaves Connected
+// false but the Once consumed and initError set, and without an
+// unconditional reset here the next Reconnect would observe the stale
+// initError and never heal. Only the transport Close
+// and the Connected toggle are skipped when there is nothing to close.
 func (c *MCPClient) Disconnect() error {
-	if !c.Connected.Load() {
-		log.WithString("server", c.Name).Debug("not connected to MCP server, skipping disconnect")
-		return nil
-	}
+	if c.Connected.Load() {
+		log.WithString("server", c.Name).Info("disconnecting from MCP server")
 
-	log.WithString("server", c.Name).Info("disconnecting from MCP server")
-
-	// Close the client connection
-	if c.client != nil {
-		if err := c.client.Close(); err != nil {
-			log.WithError(err).WithString("server", c.Name).Warn("failed to close MCP client")
+		// Close the ClientConn. The context is unused by the stdio transport
+		// today; context.TODO() matches the pre-refactor signature which took
+		// no context.
+		if c.client != nil {
+			if err := c.client.Close(context.TODO()); err != nil {
+				log.WithError(err).WithString("server", c.Name).Warn("failed to close MCP client")
+			}
 		}
+
+		c.Connected.Store(false)
+		c.adapter = nil
+		log.WithString("server", c.Name).Info("disconnected from MCP server")
+	} else {
+		log.WithString("server", c.Name).Debug("not connected to MCP server, skipping transport close")
 	}
 
-	c.Connected.Store(false)
-	c.adapter = nil
+	// Unconditional cycle reset. This is what enables reconnection after
+	// Disconnect, including after a failed Reconnect (where Connected is
+	// already false but the Once was consumed and initError is set).
 	c.adapterOnce = sync.Once{} // Reset for potential reconnection
 	c.clientOnce = sync.Once{}  // Reset for potential reconnection
-	log.WithString("server", c.Name).Info("disconnected from MCP server")
+	c.initError = nil           // Clear so a failed cycle does not poison the next Reconnect
 
 	return nil
 }
 
+// Reconnect revives a dead MCP client by tearing it down and re-establishing
+// a fresh connection via the factory. It implements an 8-step algorithm:
+// mu-serialized, deduped by the generation guard, and aborted if shutdown is
+// in progress.
+//
+// callerGen is the generation the caller observed when it decided to
+// reconnect (e.g. the generation at which a down-signal was classified). If
+// the current generation has already advanced past callerGen, another caller
+// healed the client and this call is a no-op (returns nil).
+//
+// The Disconnect + Connect sequence runs under c.mu. The factory call uses
+// a FRESH context bounded by Config.GetTimeout() — NOT the caller's ctx — so
+// a caller cancelling its own request cannot abort healing. This satisfies
+// the requirement that a per-request cancellation does not stop background
+// healing of the shared connection.
+//
+// On a failed respawn, Connected stays false; on success, generation
+// increments and Connected becomes true.
+//
+// Locking contract: Reconnect acquires c.mu and calls connectLocked (which
+// does NOT acquire mu). Disconnect is called while mu is held; Disconnect
+// does not acquire mu either. This is deadlock-free.
+//
+// Disconnect errors are swallowed (Close errors are already logged inside
+// Disconnect). They do NOT abort the reconnect, avoiding orphaned children
+// and leaked file descriptors.
+func (c *MCPClient) Reconnect(ctx context.Context, callerGen int64) error {
+	// ctx is intentionally not used for connect; connect uses a fresh
+	// context.Background() bounded by GetTimeout() so a caller cancelling
+	// its own request cannot abort healing. The ctx parameter is
+	// accepted for API symmetry with Connect and for future use (e.g. a
+	// caller-bound heal deadline if the design ever changes).
+	// Step 1: acquire mu for the whole Disconnect+Connect sequence.
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	// Step 2: shutdown guard. If teardown set the flag, do NOT respawn —
+	// return an error so the caller surfaces the abort. No child leak.
+	if c.shutdown.Load() {
+		return fmt.Errorf(
+			"reconnect aborted for MCP server %q: client is shutting down; no respawn performed",
+			c.Name,
+		)
+	}
+
+	// Step 3: dedup guard. If another caller already healed the client
+	// past callerGen, skip the respawn entirely. The caller will retry its
+	// operation against the now-healed client.
+	if c.generation.Load() > callerGen {
+		return nil
+	}
+
+	// Step 4: Disconnect. Errors are non-fatal: a Close failure must not
+	// orphan a child or leak file descriptors. Today Disconnect swallows
+	// Close errors internally; the explicit ignore documents intent and
+	// keeps the contract stable if Disconnect ever starts propagating them
+	// (any Close failure is already surfaced at Warn level inside Disconnect).
+	if err := c.Disconnect(); err != nil {
+		// Surfaced at Warn level inside Disconnect; nothing more to do here.
+		_ = err
+	}
+
+	// Step 5: Connect via the factory with a FRESH GetTimeout()-bounded
+	// context. Using context.Background() (not the caller's ctx) ensures a
+	// caller cancelling its own request does not abort healing of the
+	// shared connection.
+	connCtx, cancel := context.WithTimeout(context.Background(), c.Config.GetTimeout())
+	defer cancel()
+
+	if err := c.connectLocked(connCtx); err != nil {
+		// Step 7: failure. Connected stays false (Disconnect already reset
+		// it); do NOT advance generation. Surface the error so the retry
+		// loop can decide what to do.
+		return fmt.Errorf("reconnect failed for MCP server %q: %w", c.Name, err)
+	}
+
+	// Step 6: success. Connected is now true (set by connectLocked). Bump
+	// generation so any in-flight or stale callers dedup against this heal.
+	c.generation.Add(1)
+	return nil
+}
+
+// clientConnSnapshot returns the current ClientConn and its reconnect
+// generation, read under c.mu. Callers release the lock before invoking
+// the transport (concurrent calls do not serialize on the transport) and
+// pass the returned generation to Reconnect for dedup.
+//
+// This is the ONLY place the call path reads c.client. Reading the pointer
+// without mu closes the TOCTOU window where a concurrent Reconnect swaps
+// c.client mid-call (closing the latent reconnect-swap race).
+func (c *MCPClient) clientConnSnapshot() (ClientConn, int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.client, c.generation.Load()
+}
+
+// translateConnectError builds a plain-language, actionable error for a
+// connect-time (lazy-connect or Reconnect) factory failure. It names the
+// server, states what happened, and gives recovery guidance WITHOUT embedding
+// the raw factory error text ("exec:", "fork/exec", "no such file or
+// directory", spawn-handshake noise, etc.). The raw cause is preserved
+// solely via Unwrap for tests / internal inspection.
+//
+// This closes the connect-seam integration gap: the lazy-connect path (which
+// returns directly from CallTool/ListTools without entering the retry loop's
+// down-signal classifier) must not leak raw Go-internal spawn text to the
+// LLM. The retry-loop branches already translate via translateTransportError
+// and budgetExhaustedError; this helper covers the connect seam.
+//
+// A context.DeadlineExceeded cause (connect timeout) is surfaced with the
+// timeout phrasing; context.Canceled with the cancellation phrasing;
+// everything else falls back to the generic "could not start" message. The
+// raw error never appears in the string.
+func (c *MCPClient) translateConnectError(cause error) error {
+	var msg string
+	switch {
+	case isTimeoutError(cause):
+		msg = fmt.Sprintf(
+			"failed to connect to MCP server '%s': the connection attempt timed out. "+
+				"Check that the server command exists and responds, then retry the request.",
+			c.Name,
+		)
+	case isCancelError(cause):
+		msg = fmt.Sprintf(
+			"failed to connect to MCP server '%s': the connection attempt was cancelled. "+
+				"Retry the request if still needed.",
+			c.Name,
+		)
+	default:
+		msg = fmt.Sprintf(
+			"failed to connect to MCP server '%s': the server process could not be started. "+
+				"Check that the command exists and is executable, then retry the request.",
+			c.Name,
+		)
+	}
+	return &translatedConnectError{message: msg, cause: cause}
+}
+
+// budgetExhaustedError builds the plain-language error returned when a
+// CallTool / ListTools invocation has spent all MaxFailures reconnect
+// attempts and the server is still down. The error MUST NOT leak raw
+// io.EOF / *os.PathError / "file already closed" / "exec:" / spawn-error
+// text: it is built from the classifier's Cause and the server name ONLY.
+//
+// The fallback branch is hit when the budget was exhausted because
+// Reconnect KEPT FAILING (lastErr is a reconnect failure, not a
+// classified down-signal). Its message is plain-language and
+// self-contained (what/why/what-to-do) WITHOUT embedding the raw
+// lastErr: the LLM-facing string must not contain Go-internal error text.
+// lastErr is still wrapped via ErrConnectionFailed.Err so tests and
+// internal code can inspect it via Unwrap.
+func (c *MCPClient) budgetExhaustedError(maxFailures int, lastErr error) error {
+	if classified, ok := classifyDownSignal(lastErr); ok && classified != nil {
+		return &ErrConnectionFailed{
+			Server: c.Name,
+			Cause: fmt.Sprintf(
+				"%s; reconnection failed after %d attempt(s) - MCP server appears to be down",
+				classified.Cause, maxFailures,
+			),
+			Err: lastErr,
+		}
+	}
+	return &ErrConnectionFailed{
+		Server: c.Name,
+		Cause: fmt.Sprintf(
+			"MCP server is unavailable: reconnection failed after %d attempt(s); "+
+				"the server process could not be restarted. It will be retried on the next call.",
+			maxFailures,
+		),
+		Err: lastErr,
+	}
+}
+
 // ListTools retrieves the list of available tools from the MCP server.
 // This method ensures the client is connected before listing tools.
+//
+// When the transport returns a down-signal (the stdio child died),
+// ListTools performs up to MaxFailures reconnect attempts WITHIN this
+// single call, re-fetching the ClientConn pointer under mu before each
+// retry (closing the reconnect-swap TOCTOU race). A non-down error
+// (including the per-call deadline timeout from withCallDeadline)
+// returns immediately with no reconnect. Exhausting the budget returns a
+// plain-language error built from the classifier's Cause.
 func (c *MCPClient) ListTools(ctx context.Context) ([]mcp.Tool, error) {
 	if err := c.ensureConnected(ctx); err != nil {
 		return nil, err
@@ -191,17 +415,79 @@ func (c *MCPClient) ListTools(ctx context.Context) ([]mcp.Tool, error) {
 
 	log.WithString("server", c.Name).Debug("listing tools from MCP server")
 
-	// List tools from server
-	toolsResponse, err := c.client.ListTools(ctx, mcp.ListToolsRequest{})
-	if err != nil {
-		return nil, fmt.Errorf("failed to list tools: %w", err)
+	// Per-call logger with server + component tags for observability.
+	// c.Config.Env (may contain secrets) is NEVER referenced on this
+	// logger or any of its derivatives in this method.
+	mcpLog := logging.GetLogger().
+		WithString("component", "mcp").
+		WithString("server", c.Name)
+
+	maxFailures := c.Config.GetMaxFailures()
+	var lastErr error
+	for attempt := 1; attempt <= maxFailures; attempt++ {
+		// Defensive: if the caller gave up, bail BEFORE reconnecting so a
+		// cancelled caller does not trigger a reconnect storm.
+		if err := ctx.Err(); err != nil {
+			// Translate caller cancellation to a plain-language,
+			// actionable message. Raw context.Canceled text never leaks.
+			return nil, translateTransportError(c.Name, "", false, err)
+		}
+
+		// Close the reconnect-swap race: fetch the pointer + generation UNDER mu.
+		// mu is released here; all logging below happens OUTSIDE any
+		// mu-held section (logging under mu can deadlock / slow the hot
+		// path). The snapshot helper acquires+releases mu itself.
+		conn, gen := c.clientConnSnapshot()
+
+		// FRESH per-attempt deadline; no lock held during transport.
+		callCtx, cancel := c.withCallDeadline(ctx)
+		tools, err := conn.ListTools(callCtx)
+		cancel()
+		if err == nil {
+			log.WithString("server", c.Name).
+				WithInt("tool_count", len(tools)).
+				Info("retrieved tools from MCP server")
+			return tools, nil
+		}
+		lastErr = err
+
+		classified, isDown := classifyDownSignal(err)
+		if !isDown {
+			// Non-down error (timeout, cancellation, etc.) -> no reconnect.
+			// Translate to a plain-language, actionable message. Raw
+			// context.DeadlineExceeded / transport error text never leaks.
+			return nil, translateTransportError(c.Name, "", false, err)
+		}
+		if classified != nil {
+			classified.Server = c.Name
+		}
+
+		// Down-signal detected. classifyDownSignal is pure (no side effects);
+		// the Warn happens here in the retry loop where mu is NOT held.
+		mcpLog.WithError(err).Warn("MCP transport down-signal detected; initiating reconnect")
+
+		// Down-signal: reconnect with a FRESH context (Reconnect bounds the
+		// connect internally by GetTimeout; passing the caller's ctx would
+		// let a caller cancelling its own request abort healing of the
+		// shared connection).
+		if rcErr := c.Reconnect(context.Background(), gen); rcErr != nil {
+			// Reconnect failed (shutdown, spawn failure, etc.). Loop and
+			// retry up to MaxFailures.
+			mcpLog.WithInt("attempt", attempt).WithError(rcErr).Error("MCP reconnect attempt failed")
+			lastErr = rcErr
+			continue
+		}
+		// Reconnect succeeded OR was deduped-skipped (another caller healed).
+		// A respawn is an unexpected event worth flagging even on success;
+		// loop top re-fetches the fresh pointer + generation and retries.
+		mcpLog.WithInt("attempt", attempt).Warn("MCP reconnect succeeded")
 	}
 
-	log.WithString("server", c.Name).
-		WithInt("tool_count", len(toolsResponse.Tools)).
-		Info("retrieved tools from MCP server")
-
-	return toolsResponse.Tools, nil
+	// Budget exhausted: translate to plain-language; never leak raw err.
+	// The returned message is the actionable *ErrConnectionFailed string;
+	// no bare %w wrap that could surface raw text.
+	mcpLog.WithInt("attempts", maxFailures).Error("MCP reconnect budget exhausted; propagating error to caller")
+	return nil, c.budgetExhaustedError(maxFailures, lastErr)
 }
 
 // CallTool invokes a tool on the MCP server with the given arguments.
@@ -209,6 +495,14 @@ func (c *MCPClient) ListTools(ctx context.Context) ([]mcp.Tool, error) {
 //
 // The arguments map should contain the tool parameters as specified by the
 // tool's input schema. The response contains the tool's output.
+//
+// When the transport returns a down-signal (the stdio child died),
+// CallTool performs up to MaxFailures reconnect attempts WITHIN this
+// single call, re-fetching the ClientConn pointer under mu before each
+// retry (closing the reconnect-swap TOCTOU race). A non-down error
+// (including the per-call deadline timeout from withCallDeadline)
+// returns immediately with no reconnect. Exhausting the budget returns a
+// plain-language error built from the classifier's Cause.
 func (c *MCPClient) CallTool(ctx context.Context, toolName string, arguments map[string]any) (*mcp.CallToolResult, error) {
 	if err := c.ensureConnected(ctx); err != nil {
 		return nil, err
@@ -227,35 +521,133 @@ func (c *MCPClient) CallTool(ctx context.Context, toolName string, arguments map
 		arguments = make(map[string]any)
 	}
 
-	// Call tool on server with params nested properly
-	callRequest := mcp.CallToolRequest{
-		Params: mcp.CallToolParams{
-			Name:      toolName,
-			Arguments: arguments,
-		},
+	// Per-call logger with server + component tags for observability.
+	// c.Config.Env (may contain secrets) is NEVER referenced on this
+	// logger or any of its derivatives in this method.
+	mcpLog := logging.GetLogger().
+		WithString("component", "mcp").
+		WithString("server", c.Name)
+
+	maxFailures := c.Config.GetMaxFailures()
+	var lastErr error
+	for attempt := 1; attempt <= maxFailures; attempt++ {
+		// Defensive: if the caller gave up, bail BEFORE reconnecting so a
+		// cancelled caller does not trigger a reconnect storm.
+		if err := ctx.Err(); err != nil {
+			// Translate caller cancellation to a plain-language,
+			// actionable message. Raw context.Canceled text never leaks.
+			return nil, translateTransportError(c.Name, toolName, true, err)
+		}
+
+		// Close the reconnect-swap race: fetch the pointer + generation UNDER mu.
+		// mu is released here; all logging below happens OUTSIDE any
+		// mu-held section (logging under mu can deadlock / slow the hot
+		// path). The snapshot helper acquires+releases mu itself.
+		conn, gen := c.clientConnSnapshot()
+
+		// FRESH per-attempt deadline; no lock held during transport.
+		callCtx, cancel := c.withCallDeadline(ctx)
+		result, err := conn.CallTool(callCtx, toolName, arguments)
+		cancel()
+		if err == nil {
+			log.WithString("server", c.Name).
+				WithString("tool", toolName).
+				Debug("tool call completed successfully")
+			return result, nil
+		}
+		lastErr = err
+
+		classified, isDown := classifyDownSignal(err)
+		if !isDown {
+			// Non-down error (timeout, cancellation, etc.) -> no reconnect.
+			// Translate to a plain-language, actionable message. Raw
+			// context.DeadlineExceeded / transport error text never leaks.
+			return nil, translateTransportError(c.Name, toolName, true, err)
+		}
+		if classified != nil {
+			classified.Server = c.Name
+		}
+
+		// Down-signal detected. classifyDownSignal is pure (no side effects);
+		// the Warn happens here in the retry loop where mu is NOT held.
+		mcpLog.WithError(err).Warn("MCP transport down-signal detected; initiating reconnect")
+
+		// Down-signal: reconnect with a FRESH context (Reconnect bounds the
+		// connect internally by GetTimeout; passing the caller's ctx would
+		// let a caller cancelling its own request abort healing of the
+		// shared connection).
+		if rcErr := c.Reconnect(context.Background(), gen); rcErr != nil {
+			// Reconnect failed (shutdown, spawn failure, etc.). Loop and
+			// retry up to MaxFailures.
+			mcpLog.WithInt("attempt", attempt).WithError(rcErr).Error("MCP reconnect attempt failed")
+			lastErr = rcErr
+			continue
+		}
+		// Reconnect succeeded OR was deduped-skipped (another caller healed).
+		// A respawn is an unexpected event worth flagging even on success;
+		// loop top re-fetches the fresh pointer + generation and retries.
+		mcpLog.WithInt("attempt", attempt).Warn("MCP reconnect succeeded")
 	}
 
-	result, err := c.client.CallTool(ctx, callRequest)
-	if err != nil {
-		return nil, fmt.Errorf("failed to call tool '%s': %w", toolName, err)
-	}
-
-	log.WithString("server", c.Name).
-		WithString("tool", toolName).
-		Debug("tool call completed successfully")
-
-	return result, nil
+	// Budget exhausted: translate to plain-language; never leak raw err.
+	// The returned message is the actionable *ErrConnectionFailed string;
+	// no bare %w wrap that could surface raw text.
+	mcpLog.WithInt("attempts", maxFailures).Error("MCP reconnect budget exhausted; propagating error to caller")
+	return nil, c.budgetExhaustedError(maxFailures, lastErr)
 }
 
 // ensureConnected ensures the client is connected before performing operations.
 // This method uses lazy initialization to connect on first use.
+//
+// The lazy connect is serialized against Reconnect via c.mu. Without this,
+// a concurrent Reconnect's Disconnect (which resets clientOnce / initError)
+// races with connectLocked's read of those fields. Connect / connectLocked
+// themselves do NOT acquire mu (Reconnect calls them while holding mu);
+// ensureConnected is the call-path seam that acquires mu so the lazy
+// first-connect is mutually exclusive with any reconnect.
+//
+// mu is held for the duration of the factory call (spawn + Initialize),
+// which can block up to GetTimeout(). This is acceptable: a first connect
+// is a one-time event, and you cannot call tools before you are connected.
+// Concurrent transport calls (CallTool/ListTools on the live ClientConn)
+// are NOT serialized — mu is released before the retry loop invokes the
+// transport.
 func (c *MCPClient) ensureConnected(ctx context.Context) error {
 	if c.Connected.Load() {
 		return nil
 	}
 
-	// Lazy initialization - connect on first use
-	return c.Connect(ctx)
+	// Lazy initialization - connect on first use. Acquire mu to serialize
+	// against any concurrent Reconnect (which resets cycle state under mu).
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.connectLocked(ctx)
+}
+
+// withCallDeadline returns a child context whose deadline is the configured
+// per-call timeout (Config.GetTimeout), capped by the caller's existing
+// deadline if that is sooner. The returned cancel MUST be deferred by the
+// caller. A timeout surfaced through this context is returned as-is by the
+// caller; reconnect / classifier handling lives in the retry loop.
+//
+// A zero-value or negative configured timeout yields no deadline (the caller's
+// context is returned unchanged), preserving historical behavior for callers
+// that have not opted into a per-call timeout.
+func (c *MCPClient) withCallDeadline(ctx context.Context) (context.Context, context.CancelFunc) {
+	cfgTimeout := c.Config.GetTimeout()
+	if cfgTimeout <= 0 {
+		return context.WithCancel(ctx)
+	}
+
+	// If the caller already has a tighter deadline, keep it (do not extend).
+	if parentDL, ok := ctx.Deadline(); ok {
+		remaining := time.Until(parentDL)
+		if remaining <= cfgTimeout {
+			return context.WithCancel(ctx)
+		}
+	}
+
+	return context.WithTimeout(ctx, cfgTimeout)
 }
 
 // GetTools returns the list of available tools from the MCP server with timeout.
@@ -265,22 +657,48 @@ func (c *MCPClient) ensureConnected(ctx context.Context) error {
 // The adapter is created on-demand when GetTools() is called and is transparent
 // to callers. Each call to GetTools() uses a fresh timeout based on the provided
 // context and the configured server timeout.
+//
+// c.client is read ONLY via clientConnSnapshot() (under c.mu) so a concurrent
+// Reconnect cannot swap the pointer mid-call (same TOCTOU class
+// CallTool/ListTools already closed; this method was the last unguarded
+// read site).
 func (c *MCPClient) GetTools(ctx context.Context) ([]tools.Tool, error) {
 	// Step 1: Ensure client is connected first
 	if err := c.ensureConnected(ctx); err != nil {
 		return nil, fmt.Errorf("failed to connect to MCP server: %w", err)
 	}
 
-	// Step 2: Verify client is not nil after connection
-	if c.client == nil {
+	// Step 2: Verify client is not nil after connection. Read the pointer
+	// via the snapshot accessor (under mu) so a concurrent Reconnect's
+	// connectLocked WRITE of c.client cannot race this read.
+	conn, _ := c.clientConnSnapshot()
+	if conn == nil {
 		return nil, fmt.Errorf("MCP client is nil after connection")
 	}
 
-	// Step 3: Lazy-initialize the adapter using sync.Once
+	// Step 3: Lazy-initialize the adapter using sync.Once.
+	//
+	// The langchaingo MCP adapter (langchaingomcpadapter.New) requires the
+	// raw mark3labs *client.Client because it calls Initialize / ListTools
+	// / CallTool with mark3labs-specific request types internally. Our
+	// ClientConn interface intentionally exposes a simpler signature
+	// (toolName + arguments map), so we recover the underlying *stdioConn
+	// (which holds the raw client) via a type assertion. The real factory
+	// always returns *stdioConn; this assertion only fails if a future
+	// fake factory is injected that does not wrap a real subprocess client.
+	// The snapshot was taken under mu above; a nil interface asserts to
+	// (*stdioConn)(nil) with ok=false, which is covered by the same error
+	// path as a non-*stdioConn concrete type.
 	var adapterError error
 	c.adapterOnce.Do(func() {
 		log.WithString("server", c.Name).Debug("creating MCP LangChain adapter")
-		c.adapter, adapterError = langchaingomcpadapter.New(c.client)
+		stdio, ok := conn.(*stdioConn)
+		if !ok {
+			adapterError = fmt.Errorf("failed to create MCP adapter: underlying ClientConn is not a *stdioConn")
+			log.WithString("server", c.Name).Error("MCP adapter requires a *stdioConn ClientConn")
+			return
+		}
+		c.adapter, adapterError = langchaingomcpadapter.New(stdio.client)
 		if adapterError != nil {
 			log.WithError(adapterError).WithString("server", c.Name).Error("failed to create MCP adapter")
 			adapterError = fmt.Errorf("failed to create MCP adapter: %w", adapterError)

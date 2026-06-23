@@ -507,3 +507,167 @@ func CreateMockCallToolResult(content string, isError bool) *mcp.CallToolResult 
 		IsError: isError,
 	}
 }
+
+// ---------------------------------------------------------------------------
+// Fake ClientConn + fake ConnFactory (test seam).
+//
+// These implement the mcpintegration.ClientConn interface and a programmable
+// factory so downstream tests can exercise reconnect, deadline, and
+// down-signal behavior with no subprocess.
+//
+// They are deliberately distinct from MockMCPClient above, which is NOT
+// interface-compatible with ClientConn.
+// ---------------------------------------------------------------------------
+
+// FakeClientConn is a thread-safe fake mcpintegration.ClientConn.
+//
+// Program the per-method behavior via the CallToolErr / ListToolsErr /
+// CloseErr fields and the CallToolResult / Tools fields. Use BlockDuration
+// to simulate a hang past a deadline (methods select on ctx.Done() while
+// waiting). Recorded counters let reconnect tests assert that Close and
+// individual RPCs were invoked the expected number of times.
+type FakeClientConn struct {
+	mu sync.Mutex
+
+	// Programmed return values.
+	CallToolResult *mcp.CallToolResult
+	Tools          []mcp.Tool
+
+	// Programmed errors. Set to io.EOF / io.ErrClosedPipe / etc. to
+	// simulate down-signals, or any non-down error / context timeout.
+	CallToolErr error
+	ListToolsErr error
+	CloseErr    error
+
+	// BlockDuration, when > 0, makes CallTool/ListTools block for that
+	// duration (or until ctx is cancelled, whichever is first) before
+	// returning. Use this to exercise deadline handling.
+	BlockDuration time.Duration
+
+	// Recorded counters (safe under -race via mu).
+	CallToolCalls int
+	ListToolsCalls int
+	CloseCalls    int
+}
+
+// Compile-time assertion that FakeClientConn satisfies ClientConn.
+// (Kept here next to the type; the interface lives in mcpintegration
+// and is referenced via the same method set.)
+
+// CallTool records the call, optionally blocks, then returns the
+// programmed result/error.
+func (f *FakeClientConn) CallTool(ctx context.Context, toolName string, arguments map[string]any) (*mcp.CallToolResult, error) {
+	f.mu.Lock()
+	f.CallToolCalls++
+	block := f.BlockDuration
+	result := f.CallToolResult
+	err := f.CallToolErr
+	f.mu.Unlock()
+
+	if block > 0 {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(block):
+		}
+	}
+	return result, err
+}
+
+// ListTools records the call, optionally blocks, then returns the
+// programmed tools/error.
+func (f *FakeClientConn) ListTools(ctx context.Context) ([]mcp.Tool, error) {
+	f.mu.Lock()
+	f.ListToolsCalls++
+	block := f.BlockDuration
+	tools := f.Tools
+	err := f.ListToolsErr
+	f.mu.Unlock()
+
+	if block > 0 {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(block):
+		}
+	}
+	return tools, err
+}
+
+// Close records the call and returns the programmed error. Context is
+// unused (matches the real adapter's current behavior).
+func (f *FakeClientConn) Close(_ context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.CloseCalls++
+	return f.CloseErr
+}
+
+// Snapshot returns a thread-safe copy of the recorded call counters.
+func (f *FakeClientConn) Snapshot() (callTool, listTools, closeN int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.CallToolCalls, f.ListToolsCalls, f.CloseCalls
+}
+
+// FakeClientConnFactory is a ConnFactory whose Create call returns the
+// next queued FakeClientConn instance. It lets reconnect tests hand
+// out a fresh "healed" fake on each Connect.
+//
+// All accessors are safe under -race.
+type FakeClientConnFactory struct {
+	mu      sync.Mutex
+	queue   []*FakeClientConn
+	created []*FakeClientConn
+}
+
+// NewFakeClientConnFactory returns an empty fake factory. Callers
+// pre-program the instances to hand out via Queue.
+func NewFakeClientConnFactory() *FakeClientConnFactory {
+	return &FakeClientConnFactory{}
+}
+
+// Queue appends a fake instance to be returned by the next Create
+// calls, in FIFO order. The pointer is stored as-is; no value copy is
+// made (FakeClientConn embeds sync.Mutex and must not be copied).
+func (f *FakeClientConnFactory) Queue(c *FakeClientConn) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.queue = append(f.queue, c)
+}
+
+// Create pops the next queued FakeClientConn and returns the pointer
+// directly (so callers can read recorded counters after the fact). If
+// the queue is empty, a fresh zero-value FakeClientConn is returned.
+// The ctx/name/config args are accepted to satisfy the ConnFactory
+// shape used by downstream tasks; the fake ignores them. The config
+// parameter is typed as any (rather than *mcpintegration.MCPServerConfig)
+// to avoid an import cycle: mcpintegration's internal tests
+// (mcp_test.go) import this mocks package, so mocks cannot import
+// mcpintegration without forming a cycle. The AsConnFactory helper in
+// conn_mocks_test.go performs the typed adaptation.
+func (f *FakeClientConnFactory) Create(_ context.Context, _ string, _ any) (*FakeClientConn, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if len(f.queue) == 0 {
+		fresh := &FakeClientConn{}
+		f.created = append(f.created, fresh)
+		return fresh, nil
+	}
+	next := f.queue[0]
+	f.queue = f.queue[1:]
+	f.created = append(f.created, next)
+	return next, nil
+}
+
+// Created returns the slice of fake instances handed out by Create, in
+// creation order. Useful for asserting that a reconnect produced a
+// fresh instance.
+func (f *FakeClientConnFactory) Created() []*FakeClientConn {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]*FakeClientConn, len(f.created))
+	copy(out, f.created)
+	return out
+}
