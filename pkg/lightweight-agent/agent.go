@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"fmt"
-	"io"
 	"sync"
 
 	"github.com/tmc/langchaingo/llms"
@@ -53,20 +52,20 @@ func (a *Agent) Execute(
 	}
 
 	// we'll save firstResp if tool call exists in tool loop
-	// appendAssistantMessage(history, firstResp)
+	// appendAssistantMessage(history, firstResp, a.options.Logger)
 
 	// Enter tool loop
 	finalResp, err := a.toolLoop(ctx, history, firstResp, llmOpts, 0)
 	if err != nil {
-		// ShowMessageContents requires io.Writer - check if logger implements it
-		if w, ok := a.options.Logger.(io.Writer); ok {
-			llms.ShowMessageContents(w, *history)
+		// ShowMessageContents requires io.Writer; *logging.Logger implements it via Write.
+		if a.options.Logger != nil {
+			llms.ShowMessageContents(a.options.Logger, *history)
 		}
 		return nil, fmt.Errorf("process failed in toolCallHandler: %w", err)
 	}
 
 	a.mu.Lock()
-	appendAssistantMessage(history, finalResp)
+	appendAssistantMessage(history, finalResp, a.options.Logger)
 	a.mu.Unlock()
 
 	return finalResp, err
