@@ -225,10 +225,8 @@ func (p *AgentPool) callOnComplete(task *AgentTask, result *AgentResult) {
 	defer func() {
 		if r := recover(); r != nil {
 			if p.options.Logger != nil {
-				p.options.Logger.Error("callback panic recovered",
-					"taskID", task.ID,
-					"panic", r,
-				)
+				p.options.Logger.WithString("taskID", task.ID).WithAny("panic", r).
+					Error("callback panic recovered")
 			}
 		}
 	}()
