@@ -23,11 +23,11 @@ func (a *Agent) toolLoop(
 
 	// Add first response to history (protected by mutex)
 	a.mu.Lock()
-	appendAssistantMessage(history, resp)
+	appendAssistantMessage(history, resp, a.options.Logger)
 	a.mu.Unlock()
 
 	if a.options.Logger != nil {
-		a.options.Logger.Debug("Tool calls detected", "count", len(resp.Choices[0].ToolCalls), "depth", depth)
+		a.options.Logger.WithInt("count", len(resp.Choices[0].ToolCalls)).WithInt("depth", depth).Debug("Tool calls detected")
 	}
 
 	// Execute tool calls (appends results to history)
@@ -41,7 +41,7 @@ func (a *Agent) toolLoop(
 		return nil, err
 	}
 
-	// appendAssistantMessage(history, nextResp)
+	// appendAssistantMessage(history, nextResp, a.options.Logger)
 
 	// Recurse if more tool calls
 	if len(nextResp.Choices[0].ToolCalls) > 0 {

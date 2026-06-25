@@ -10,7 +10,7 @@
 //   - Recursive tool calling: Handles multi-step tool interactions
 //   - ReasoningContent preservation: DeepSeek-style reasoning preserved correctly
 //   - Configurable iterations: Prevent infinite loops with max iteration limit
-//   - Optional logging: Plug in any logger implementing the Logger interface
+//   - Optional logging: Plug in a *logging.Logger instance
 //
 // # Basic Usage
 //

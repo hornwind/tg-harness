@@ -118,11 +118,11 @@ var currentToolProvider ToolProvider = defaultToolProvider
 // This should be called during application initialization by the tools package
 // to register its tool provider. Example:
 //
-//		func init() {
-//			aletheia.SetToolProvider(func() []toolstmc.Tool {
-//				// Return tools from registry, adapted for langchaingo
-//			})
-//		}
+//	func init() {
+//		aletheia.SetToolProvider(func() []toolstmc.Tool {
+//			// Return tools from registry, adapted for langchaingo
+//		})
+//	}
 func SetToolProvider(provider ToolProvider) {
 	if provider != nil {
 		currentToolProvider = provider
@@ -178,35 +178,3 @@ func ToolsToLLMTools(tools []toolstmc.Tool) []llms.Tool {
 	}
 	return result
 }
-
-// LoggerAdapter adapts pkg/logging.Logger to lightweight-agent's Logger interface.
-// This adapter passes through logging calls to the underlying logger.
-type LoggerAdapter struct {
-	log DebugLogger
-}
-
-// DebugLogger is an interface matching the Debug method from pkg/logging.Logger
-type DebugLogger interface {
-	Debug(args ...interface{})
-	Debugf(template string, args ...interface{})
-	Error(args ...interface{})
-	Errorf(template string, args ...interface{})
-}
-
-// NewLoggerAdapter creates a new LoggerAdapter from a DebugLogger.
-func NewLoggerAdapter(l DebugLogger) *LoggerAdapter {
-	return &LoggerAdapter{log: l}
-}
-
-// Debug implements lightweight.Logger interface.
-func (a *LoggerAdapter) Debug(args ...interface{}) {
-	a.log.Debug(args...)
-}
-
-// Error implements lightweight.Logger interface.
-func (a *LoggerAdapter) Error(args ...interface{}) {
-	a.log.Error(args...)
-}
-
-// Compile-time assertion that LoggerAdapter implements lightweight.Logger
-var _ lightweight.Logger = (*LoggerAdapter)(nil)

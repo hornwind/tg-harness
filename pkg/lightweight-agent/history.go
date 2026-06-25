@@ -6,6 +6,8 @@ import (
 	"fmt"
 
 	"github.com/tmc/langchaingo/llms"
+
+	"github.com/hornwind/tg-harness/pkg/logging"
 )
 
 // BuildHistory creates a message history from system prompt and user request.
@@ -49,7 +51,7 @@ func BuildHistoryWithParts(systemPrompt string, userParts []llms.ContentPart, me
 	return history
 }
 
-func appendAssistantMessage(messageHistory *[]llms.MessageContent, resp *llms.ContentResponse) {
+func appendAssistantMessage(messageHistory *[]llms.MessageContent, resp *llms.ContentResponse, logger *logging.Logger) {
 	respchoice := resp.Choices[0]
 	parts := make([]string, 0, 1)
 	if respchoice.Content != "" {
@@ -65,7 +67,9 @@ func appendAssistantMessage(messageHistory *[]llms.MessageContent, resp *llms.Co
 	}
 
 	*messageHistory = append(*messageHistory, assistantResponse)
-	fmt.Println("[LW AGENT] appended history length:", len(*messageHistory)) // TODO: better logging
+	if logger != nil {
+		logger.WithInt("length", len(*messageHistory)).Debug("appended assistant message to history")
+	}
 }
 
 // ToolExecutor executes tool calls and returns results.
@@ -76,22 +80,24 @@ type ToolExecutor interface {
 
 // executeToolCalls executes all tool calls and appends results to history.
 // Errors from tool execution are added as tool responses, not returned.
-func (a *Agent) executeToolCalls(ctx context.Context, executor ToolExecutor, toolCalls []llms.ToolCall, history *[]llms.MessageContent, logger Logger) error {
+func (a *Agent) executeToolCalls(ctx context.Context, executor ToolExecutor, toolCalls []llms.ToolCall, history *[]llms.MessageContent, logger *logging.Logger) error {
 	if executor == nil || history == nil || len(toolCalls) == 0 {
-		logger.Debug("No history or tool calls to execute. executeToolCalls in lightweight agent exiting.")
+		if logger != nil {
+			logger.Debug("No history or tool calls to execute. executeToolCalls in lightweight agent exiting.")
+		}
 		return nil
 	}
 
 	for _, tc := range toolCalls {
 		if logger != nil {
-			logger.Debug("Executing tool", "tool", tc.FunctionCall.Name, "id", tc.ID)
+			logger.WithString("tool", tc.FunctionCall.Name).WithString("id", tc.ID).Debug("Executing tool")
 		}
 
 		result, err := executor.ProcessToolCall(ctx, tc)
 		content := marshalToolResult(result, err)
 
 		if err != nil && logger != nil {
-			logger.Error("Tool execution failed", "tool", tc.FunctionCall.Name, "error", err)
+			logger.WithString("tool", tc.FunctionCall.Name).WithError(err).Error("Tool execution failed")
 		}
 
 		// Append tool response to history
