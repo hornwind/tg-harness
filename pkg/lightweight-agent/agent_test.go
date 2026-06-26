@@ -3,11 +3,17 @@ package agent
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tmc/langchaingo/llms"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
+
+	"github.com/hornwind/tg-harness/pkg/logging"
 )
 
 // mockLLM implements llms.Model for testing
@@ -56,26 +62,15 @@ func (m *mockExecutor) ProcessToolCall(ctx context.Context, tc llms.ToolCall) (i
 	return m.results[tc.FunctionCall.Name], nil
 }
 
-// mockLogger implements Logger for testing
-type mockLogger struct {
-	debugMsgs []string
-	errorMsgs []string
-}
-
-func (m *mockLogger) Debug(args ...interface{}) {
-	if len(args) > 0 {
-		if msg, ok := args[0].(string); ok {
-			m.debugMsgs = append(m.debugMsgs, msg)
+// hasLogMessage reports whether logs contain an entry at the given level whose
+// message contains substr. Used to assert on structured logging output.
+func hasLogMessage(logs *observer.ObservedLogs, level zapcore.Level, substr string) bool {
+	for _, e := range logs.All() {
+		if e.Level == level && strings.Contains(e.Message, substr) {
+			return true
 		}
 	}
-}
-
-func (m *mockLogger) Error(args ...interface{}) {
-	if len(args) > 0 {
-		if msg, ok := args[0].(string); ok {
-			m.errorMsgs = append(m.errorMsgs, msg)
-		}
-	}
+	return false
 }
 
 func TestAgent_NoToolCalls(t *testing.T) {
@@ -146,9 +141,9 @@ func TestAgent_SingleToolCall(t *testing.T) {
 
 	// Verify history contains: system, user, assistant (tool call), tool response, assistant (final)
 	assert.Len(t, history, 5)
-	assert.Equal(t, llms.ChatMessageTypeAI, history[2].Role)  // assistant with tool call
+	assert.Equal(t, llms.ChatMessageTypeAI, history[2].Role)   // assistant with tool call
 	assert.Equal(t, llms.ChatMessageTypeTool, history[3].Role) // tool response
-	assert.Equal(t, llms.ChatMessageTypeAI, history[4].Role)  // final assistant response
+	assert.Equal(t, llms.ChatMessageTypeAI, history[4].Role)   // final assistant response
 }
 
 func TestAgent_RecursiveToolCalls(t *testing.T) {
@@ -205,14 +200,15 @@ func TestAgent_MaxIterations(t *testing.T) {
 		},
 	}
 	executor := &mockExecutor{results: map[string]interface{}{"loop": "result"}}
-	logger := &mockLogger{}
+	observedCore, logs := observer.New(zapcore.DebugLevel)
+	logger := &logging.Logger{SugaredLogger: zap.New(observedCore).Sugar()}
 	agent := New(llm, executor, WithMaxIterations(2), WithLogger(logger))
 
 	history := BuildHistory("You are helpful.", "Loop", nil)
 	_, err := agent.Execute(context.Background(), &history, nil)
 
 	assert.ErrorIs(t, err, ErrMaxIterationsExceeded)
-	assert.Contains(t, logger.errorMsgs, "Max iterations exceeded")
+	assert.True(t, hasLogMessage(logs, zapcore.ErrorLevel, "Max iterations exceeded"))
 }
 
 func TestAgent_ReasoningContentPreserved(t *testing.T) {
@@ -293,7 +289,8 @@ func TestAgent_ToolError(t *testing.T) {
 	executor := &mockExecutor{
 		errors: map[string]error{"failing_tool": errors.New("tool failed")},
 	}
-	logger := &mockLogger{}
+	observedCore, logs := observer.New(zapcore.DebugLevel)
+	logger := &logging.Logger{SugaredLogger: zap.New(observedCore).Sugar()}
 	agent := New(llm, executor, WithLogger(logger))
 
 	history := BuildHistory("You are helpful.", "Test", nil)
@@ -303,7 +300,8 @@ func TestAgent_ToolError(t *testing.T) {
 	assert.Equal(t, "I see the tool failed, let me help anyway.", resp.Choices[0].Content)
 
 	// Verify error was logged
-	assert.Contains(t, logger.errorMsgs, "Tool execution failed")
+	assert.True(t, hasLogMessage(logs, zapcore.ErrorLevel, "Tool execution failed"),
+		"expected error log for tool execution failure")
 
 	// Verify tool response contains error
 	assert.Equal(t, llms.ChatMessageTypeTool, history[3].Role)
@@ -371,9 +369,9 @@ func TestBuildHistory(t *testing.T) {
 			expectedLen: 2,
 		},
 		{
-			name:        "with memory",
-			system:      "You are helpful.",
-			user:        "Continue",
+			name:   "with memory",
+			system: "You are helpful.",
+			user:   "Continue",
 			memory: []llms.MessageContent{
 				llms.TextParts(llms.ChatMessageTypeHuman, "Previous"),
 				llms.TextParts(llms.ChatMessageTypeAI, "Response"),
@@ -481,12 +479,12 @@ func TestAppendAssistantMessage(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if tt.name == "nil history" {
-				appendAssistantMessage(nil, tt.resp)
+				appendAssistantMessage(nil, tt.resp, nil)
 				return
 			}
 
 			var history []llms.MessageContent
-			appendAssistantMessage(&history, tt.resp)
+			appendAssistantMessage(&history, tt.resp, nil)
 
 			require.Len(t, history, 1)
 			assert.Equal(t, tt.expected.Role, history[0].Role)

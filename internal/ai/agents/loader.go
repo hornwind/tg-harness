@@ -45,10 +45,9 @@ type AgentLoader struct {
 // Note: Scan() must be called separately to populate the registry.
 func GetLoader() *AgentLoader {
 	loaderOnce.Do(func() {
-		cfg := config.GetConfig()
-		agentsDir := cfg.AgentsDir
-		if agentsDir == "" {
-			agentsDir = "./agents" // default fallback
+		agentsDir := "./agents" // default fallback
+		if cfg := config.GetConfig(); cfg != nil && cfg.AgentsDir != "" {
+			agentsDir = cfg.AgentsDir
 		}
 		defaultLoader = &AgentLoader{
 			registry:  &AgentRegistry{},

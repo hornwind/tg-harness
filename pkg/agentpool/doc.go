@@ -77,7 +77,7 @@
 //	}
 //	if errors.Is(err, agentpool.ErrInvalidTask) {
 //	    // Task configuration is invalid (nil agent, nil history)
-//	    log.Error("invalid task", "error", err)
+//	    log.WithError(err).Error("invalid task")
 //	}
 //
 // # Monitoring

@@ -122,7 +122,7 @@ func (c *ContextBucket) GetLastMessage(prefix string) (*models.Message, error) {
 		}
 		_, v := curCtxBkt.Cursor().Last()
 		if v == nil {
-			log.Debug("no messages found", "context", ctxName)
+			log.WithString("context", ctxName).Debug("no messages found")
 			return nil
 		}
 		msg := &models.Message{}
@@ -557,4 +557,3 @@ func (c *ContextBucket) ListAllRuns() ([]*models.Run, error) {
 
 	return runs, err
 }
-

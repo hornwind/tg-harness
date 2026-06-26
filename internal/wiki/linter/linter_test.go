@@ -123,6 +123,63 @@ func TestBrokenWikilinks_SubdirResolution(t *testing.T) {
 	}
 }
 
+func TestBrokenWikilinks_Alias(t *testing.T) {
+	dir := setupWikiDir(t)
+
+	writePage(t, dir, "concepts/go.md", "title: Go", "See [[concepts/rust|Rust]] for comparison.")
+	writePage(t, dir, "concepts/rust.md", "title: Rust", "Rust is another language.")
+
+	pages := ParseWikiPages(dir)
+	findings := checkBrokenWikilinks(dir, pages)
+
+	if len(findings) != 0 {
+		t.Fatalf("expected aliased wikilink to resolve, got: %v", findings)
+	}
+}
+
+func TestBrokenWikilinks_BareAlias(t *testing.T) {
+	dir := setupWikiDir(t)
+
+	// Alias + bare name (no subdir prefix) must resolve via subdir search.
+	writePage(t, dir, "concepts/go.md", "title: Go", "See [[rust|Rust]] for comparison.")
+	writePage(t, dir, "concepts/rust.md", "title: Rust", "Rust content.")
+
+	pages := ParseWikiPages(dir)
+	findings := checkBrokenWikilinks(dir, pages)
+
+	if len(findings) != 0 {
+		t.Fatalf("expected bare aliased wikilink to resolve, got: %v", findings)
+	}
+}
+
+func TestBrokenWikilinks_Anchor(t *testing.T) {
+	dir := setupWikiDir(t)
+
+	writePage(t, dir, "concepts/go.md", "title: Go", "See [[concepts/rust#Syntax]] for details.")
+	writePage(t, dir, "concepts/rust.md", "title: Rust", "Rust content.")
+
+	pages := ParseWikiPages(dir)
+	findings := checkBrokenWikilinks(dir, pages)
+
+	if len(findings) != 0 {
+		t.Fatalf("expected anchored wikilink to resolve, got: %v", findings)
+	}
+}
+
+func TestBrokenWikilinks_BlockRef(t *testing.T) {
+	dir := setupWikiDir(t)
+
+	writePage(t, dir, "concepts/go.md", "title: Go", "See [[concepts/rust^abc123]] for the block.")
+	writePage(t, dir, "concepts/rust.md", "title: Rust", "Rust content.")
+
+	pages := ParseWikiPages(dir)
+	findings := checkBrokenWikilinks(dir, pages)
+
+	if len(findings) != 0 {
+		t.Fatalf("expected block-ref wikilink to resolve, got: %v", findings)
+	}
+}
+
 func TestMissingFrontmatter(t *testing.T) {
 	dir := setupWikiDir(t)
 
@@ -253,6 +310,34 @@ func TestOrphanPages_BareWikilink(t *testing.T) {
 	for _, f := range findings {
 		if f.Code == "W01" && (strings.Contains(f.File, "hub") || strings.Contains(f.File, "external")) {
 			t.Errorf("bare wikilink not resolved: unexpected W01 for %s", f.File)
+		}
+	}
+
+	orphanFound := false
+	for _, f := range findings {
+		if f.Code == "W01" && strings.Contains(f.File, "orphan") {
+			orphanFound = true
+		}
+	}
+	if !orphanFound {
+		t.Error("expected W01 finding for orphan page")
+	}
+}
+
+func TestOrphanPages_AliasLink(t *testing.T) {
+	dir := setupWikiDir(t)
+
+	// hub and external link to each other via aliased wikilinks
+	writePage(t, dir, "concepts/hub.md", "title: Hub", "See [[concepts/external|External]].")
+	writePage(t, dir, "concepts/external.md", "title: External", "See [[concepts/hub|Hub]].")
+	writePage(t, dir, "concepts/orphan.md", "title: Orphan", "Nobody links here.")
+
+	pages := ParseWikiPages(dir)
+	findings := checkOrphanPages(dir, pages)
+
+	for _, f := range findings {
+		if f.Code == "W01" && (strings.Contains(f.File, "hub") || strings.Contains(f.File, "external")) {
+			t.Errorf("aliased wikilink not resolved: unexpected W01 for %s", f.File)
 		}
 	}
 
