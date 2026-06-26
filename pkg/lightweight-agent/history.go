@@ -52,6 +52,9 @@ func BuildHistoryWithParts(systemPrompt string, userParts []llms.ContentPart, me
 }
 
 func appendAssistantMessage(messageHistory *[]llms.MessageContent, resp *llms.ContentResponse, logger *logging.Logger) {
+	if messageHistory == nil {
+		return
+	}
 	respchoice := resp.Choices[0]
 	parts := make([]string, 0, 1)
 	if respchoice.Content != "" {
@@ -120,29 +123,24 @@ func (a *Agent) executeToolCalls(ctx context.Context, executor ToolExecutor, too
 }
 
 // marshalToolResult converts tool result to JSON string.
-// On error, returns the error message as content (including JSON marshaling errors).
+// nil/empty result returns "". On error, returns the error message as content.
 func marshalToolResult(result interface{}, err error) string {
 	if err != nil {
 		return err.Error()
 	}
 
-	if result == nil {
-		return "{}"
+	if result == nil || result == "" {
+		return ""
 	}
 
-	// Handle different result types (matching handlers.go behavior)
-	switch v := result.(type) {
-	case string:
-		return v
-	case []byte:
+	// Handle []byte directly as already-serialized content.
+	if v, ok := result.([]byte); ok {
 		return string(v)
-	default:
-		// interface{} result - marshal to JSON
-		bytes, jsonErr := json.Marshal(result)
-		if jsonErr != nil {
-			// Return error to LLM so it can handle it
-			return fmt.Sprintf("Failed to marshal tool result: %s", jsonErr.Error())
-		}
-		return string(bytes)
 	}
+
+	bytes, jsonErr := json.Marshal(result)
+	if jsonErr != nil {
+		return fmt.Sprintf("Failed to marshal tool result: %s", jsonErr.Error())
+	}
+	return string(bytes)
 }

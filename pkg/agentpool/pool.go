@@ -64,6 +64,10 @@ type AgentPool struct {
 	// stopOnce ensures Stop() is idempotent.
 	// Multiple calls to Stop() are safe.
 	stopOnce sync.Once
+
+	// stopped is set to true when Stop() is called.
+	// Checked by Submit/SubmitSync/SubmitGroup to reject new tasks.
+	stopped atomic.Bool
 }
 
 // New creates a new agent pool with the given options.
@@ -161,10 +165,17 @@ func (p *AgentPool) Submit(ctx context.Context, task *AgentTask) error {
 		task.ID = id.String()
 	}
 
-	// Check if pool is stopped
+	// Check if pool is stopped (explicit flag, not caller context)
+	if p.stopped.Load() {
+		return ErrPoolStopped
+	}
+
+	// Reject a dead caller context promptly with the correct error.
+	// The stopped flag above handles an actual pool Stop(); this handles
+	// a caller context that is already cancelled or expired.
 	select {
 	case <-ctx.Done():
-		return ErrPoolStopped
+		return ctx.Err()
 	default:
 	}
 
@@ -305,10 +316,15 @@ func (p *AgentPool) SubmitSync(ctx context.Context, task *AgentTask) (*AgentResu
 		return nil, ErrInvalidTask
 	}
 
-	// Check if pool is stopped
+	// Check if pool is stopped (explicit flag, not caller context)
+	if p.stopped.Load() {
+		return nil, ErrPoolStopped
+	}
+
+	// Reject a dead caller context promptly with the correct error.
 	select {
 	case <-ctx.Done():
-		return nil, ErrPoolStopped
+		return nil, ctx.Err()
 	default:
 	}
 
@@ -389,10 +405,15 @@ func (p *AgentPool) SubmitGroup(ctx context.Context, tasks []*AgentTask) error {
 		}
 	}
 
-	// Check if pool is stopped
+	// Check if pool is stopped (explicit flag, not caller context)
+	if p.stopped.Load() {
+		return ErrPoolStopped
+	}
+
+	// Reject a dead caller context promptly with the correct error.
 	select {
 	case <-ctx.Done():
-		return ErrPoolStopped
+		return ctx.Err()
 	default:
 	}
 
@@ -467,8 +488,9 @@ func (p *AgentPool) SubmitGroup(ctx context.Context, tasks []*AgentTask) error {
 //	// In-flight tasks continue running
 func (p *AgentPool) Stop() {
 	p.stopOnce.Do(func() {
-		p.cancel()    // Cancel context (signals all tasks)
-		p.pool.Stop() // Stop accepting new tasks in pond
+		p.stopped.Store(true) // Reject new submissions before cancelling
+		p.cancel()            // Cancel context (signals all tasks)
+		p.pool.Stop()         // Stop accepting new tasks in pond
 	})
 }
 
