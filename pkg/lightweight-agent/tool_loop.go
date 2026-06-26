@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/tmc/langchaingo/llms"
 )
@@ -15,9 +16,25 @@ func (a *Agent) toolLoop(
 	llmOpts []llms.CallOption,
 	depth int,
 ) (*llms.ContentResponse, error) {
-	// Check for tool calls in response
-	if len(resp.Choices) == 0 || len(resp.Choices[0].ToolCalls) == 0 {
-		// No tool calls - return the response
+	// Enforce max iterations (0 = unlimited). Check before doing any work at
+	// this depth so the limit is the number of tool-call rounds executed.
+	if a.options.MaxIterations > 0 && depth >= a.options.MaxIterations {
+		if a.options.Logger != nil {
+			a.options.Logger.
+				WithInt("max_iterations", a.options.MaxIterations).
+				WithInt("depth", depth).
+				Error("Max iterations exceeded: stopping tool loop to prevent runaway recursion")
+		}
+		return nil, fmt.Errorf("%w: reached %d iterations", ErrMaxIterationsExceeded, depth)
+	}
+
+	// Empty response (no choices) is an error per the package contract.
+	if len(resp.Choices) == 0 {
+		return nil, fmt.Errorf("%w: LLM returned a response with no choices", ErrNoContent)
+	}
+
+	// No tool calls - return the response.
+	if len(resp.Choices[0].ToolCalls) == 0 {
 		return resp, nil
 	}
 
@@ -42,6 +59,13 @@ func (a *Agent) toolLoop(
 	}
 
 	// appendAssistantMessage(history, nextResp, a.options.Logger)
+
+	// Guard against empty Choices on the follow-up response (e.g. model
+	// stopped, hit max tokens, or returned no content). Per the package
+	// contract this is an error, not a success.
+	if len(nextResp.Choices) == 0 {
+		return nil, fmt.Errorf("%w: LLM returned a follow-up response with no choices after tool execution", ErrNoContent)
+	}
 
 	// Recurse if more tool calls
 	if len(nextResp.Choices[0].ToolCalls) > 0 {

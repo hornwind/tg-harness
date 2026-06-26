@@ -80,8 +80,8 @@ func (q *Query) GetOpenAISchema() llms.Tool {
 	return llms.Tool{
 		Type: "function",
 		Function: &llms.FunctionDefinition{
-			Name:        "wiki_query",
-			Description: "Search the wiki knowledge base to answer questions using compiled knowledge. Returns a synthesized answer with citations to relevant wiki pages. Input should be a natural language question (max 1000 characters).",
+			Name:        q.Name(),
+			Description: q.Description(),
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{

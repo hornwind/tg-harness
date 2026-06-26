@@ -285,7 +285,7 @@ func TestSendNotification_CreatesCorrectCarriage(t *testing.T) {
 	assert.NotNil(t, capturedCarriage, "Carriage should be created")
 
 	// Verify carriage was created correctly
-	assert.Equal(t, "notifier", capturedCarriage.MsgType, "MsgType should be 'notifier'")
+	assert.Equal(t, models.MsgType("notifier"), capturedCarriage.MsgType, "MsgType should be 'notifier'")
 	assert.Equal(t, chatID, capturedCarriage.ChatID, "ChatID should match")
 	assert.Equal(t, "chat", capturedCarriage.Recipient, "Recipient should be 'chat'")
 	assert.NotNil(t, capturedCarriage.Msg, "Msg should not be nil")

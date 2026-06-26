@@ -92,8 +92,10 @@ func TestLoggerConfiguration(t *testing.T) {
 		config.Level.Level(),
 	)
 
-	// Create a logger with the same caller skip as the actual implementation
-	testLogger := zap.New(core, zap.AddCaller(), zap.AddCallerSkip(1))
+	// Create a logger with the same caller skip as the actual implementation.
+	// Production uses skip=0: *Logger embeds *zap.SugaredLogger, so promoted
+	// methods add no extra frame and zap already accounts for its Sugar.* frame.
+	testLogger := zap.New(core, zap.AddCaller())
 	sugar := testLogger.Sugar()
 
 	// Test logging with our test logger
@@ -136,8 +138,9 @@ func TestCallerSkipInDirectCall(t *testing.T) {
 		config.Level.Level(),
 	)
 
-	// Create a logger with the same caller skip as the actual implementation
-	testLogger := zap.New(core, zap.AddCaller(), zap.AddCallerSkip(1))
+	// Create a logger with the same caller skip as the actual implementation.
+	// Production uses skip=0 (see TestLoggerConfiguration for rationale).
+	testLogger := zap.New(core, zap.AddCaller())
 	sugar := testLogger.Sugar()
 
 	// Call the logger directly from this function
