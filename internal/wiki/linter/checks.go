@@ -374,10 +374,31 @@ func parseID(s string) (int64, error) {
 	return id, nil
 }
 
+// normalizeLinkTarget strips Obsidian alias (|alias), anchor (#heading),
+// and block-ref (^id) suffixes from a wikilink, returning the page target.
+// The target is always the prefix before any delimiter, so the first of
+// |, #, or ^ marks where the target ends.
+//
+//	[[target]]         -> target
+//	[[target|alias]]   -> target
+//	[[target#heading]] -> target
+//	[[target^id]]      -> target
+//	[[target#h|alias]] -> target
+func normalizeLinkTarget(link string) string {
+	if i := strings.IndexAny(link, "|#^"); i >= 0 {
+		link = link[:i]
+	}
+	return strings.TrimSpace(link)
+}
+
 // resolveWikilink resolves a wikilink string to an existing .md file relative path.
 // Order: exact path match, then subdirectory search in priority order.
-// Returns empty string if not found.
+// Returns empty string if not found. Obsidian suffixes (alias/anchor/block-ref)
+// are stripped before resolution.
 func resolveWikilink(wikiDir, link string, subdirs []string) string {
+	// Strip Obsidian alias/anchor/block-ref suffixes
+	link = normalizeLinkTarget(link)
+
 	// Exact path match
 	candidate := filepath.Join(wikiDir, fmt.Sprintf("%s.md", link))
 	if fileExists(candidate) {
