@@ -174,9 +174,8 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 	// Calculate scaled parameters based on context utilization
 	params, err := mh.calculateScaledParameters(ctx, chatID, backend)
 	if err != nil {
-		log.Warn("failed to calculate scaled parameters, using defaults",
-			"error", err,
-			"chatID", chatID)
+		log.WithError(err).WithInt64("chatID", chatID).
+			Warn("failed to calculate scaled parameters, using defaults")
 		// Fall back to fixed backend values
 		params = core.ScaledParameters{
 			Temperature:      float64(backend.GetTemperature()),

@@ -99,10 +99,12 @@ func (l *Logger) SetLogLevel(level string) error {
 	config.DisableStacktrace = true
 	config.DisableCaller = false
 
-	// Create new logger
-	newLogger, err := config.Build(
-		zap.AddCallerSkip(1),
-	)
+	// Create new logger.
+	// AddCallerSkip is intentionally omitted (skip=0): *Logger embeds
+	// *zap.SugaredLogger, so promoted methods (Info/Warn/...) add no extra
+	// stack frame. zap already accounts for its own Sugar.* frame, so any
+	// non-zero skip over-reports the caller's caller (verified empirically).
+	newLogger, err := config.Build()
 	if err != nil {
 		return err
 	}
@@ -121,10 +123,9 @@ func init() {
 	config.Encoding = "console"
 	config.DisableCaller = false
 
-	// Build the logger
-	logger, err := config.Build(
-		zap.AddCallerSkip(1),
-	)
+	// Build the logger.
+	// No AddCallerSkip: see SetLogLevel for why skip=0 is correct.
+	logger, err := config.Build()
 	if err != nil {
 		panic(err)
 	}

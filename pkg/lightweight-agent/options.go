@@ -1,9 +1,13 @@
 package agent
 
+import (
+	"github.com/hornwind/tg-harness/pkg/logging"
+)
+
 // Options configures the agent behavior
 type Options struct {
-	MaxIterations int    // 0 = unlimited, default 25
-	Logger        Logger // Optional logger
+	MaxIterations int             // 0 = unlimited, default 25
+	Logger        *logging.Logger // Optional logger
 }
 
 // Option is a functional option
@@ -17,7 +21,7 @@ func WithMaxIterations(n int) Option {
 }
 
 // WithLogger sets a custom logger
-func WithLogger(l Logger) Option {
+func WithLogger(l *logging.Logger) Option {
 	return func(o *Options) {
 		o.Logger = l
 	}
@@ -35,10 +39,4 @@ func (o *Options) apply(opts ...Option) {
 	for _, opt := range opts {
 		opt(o)
 	}
-}
-
-// Logger interface for optional logging
-type Logger interface {
-	Debug(args ...interface{})
-	Error(args ...interface{})
 }

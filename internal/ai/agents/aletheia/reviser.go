@@ -117,7 +117,7 @@ func (r *ReviserAgent) Revise(ctx context.Context, problem string, solution *Sol
 	// Create lightweight agent
 	agent := lightweight.New(llm, executor,
 		lightweight.WithMaxIterations(25),
-		lightweight.WithLogger(NewLoggerAdapter(r.logger)),
+		lightweight.WithLogger(r.logger),
 	)
 
 	// Join issues for the prompt
