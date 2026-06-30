@@ -1,6 +1,6 @@
 # No String Concatenation with `+` Operator (CRITICAL)
 
-Never use `+` to concatenate strings. Always use `fmt.Sprintf` or single string literals.
+Never use `+` to concatenate strings.
 
 ```go
 // WRONG
