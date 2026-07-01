@@ -12,6 +12,10 @@ import (
 // QueueIntegration handles integration between TGRouter and QueuePool
 type QueueIntegration struct {
 	queuePool *queuepool.QueuePool
+	// sendFunc, when non-nil, overrides the production Offer path. It is a
+	// test seam (TASK-006) so the intake handler can be tested without the
+	// global queuepool singleton. Production leaves it nil.
+	sendFunc func(context.Context, *models.Carriage) error
 }
 
 // NewQueueIntegration creates a new queue integration instance
@@ -25,6 +29,9 @@ func NewQueueIntegration() *QueueIntegration {
 func (qi *QueueIntegration) SendMessageToQueue(ctx context.Context, carriage *models.Carriage) error {
 	if carriage == nil {
 		return fmt.Errorf("carriage cannot be nil")
+	}
+	if qi.sendFunc != nil {
+		return qi.sendFunc(ctx, carriage)
 	}
 
 	// Get or create chat queue

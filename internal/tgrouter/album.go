@@ -1,0 +1,232 @@
+package tgrouter
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/hornwind/tg-harness/internal/models"
+	"github.com/hornwind/tg-harness/pkg/logging"
+	goopenai "github.com/sashabaranov/go-openai"
+	tele "gopkg.in/telebot.v4"
+)
+
+// albumFlushDelay is the debounce window for collecting a Telegram media group.
+// It is reset on every arriving photo of an album; when it expires with no new
+// photo, the buffered album flushes as a single carriage. Telegram sends no
+// end-of-album signal, so this quiet-period detection is how we know the burst
+// is complete.
+//
+// 3s was chosen (up from 1.0s) to absorb slow photo delivery on mobile and
+// avoid splitting a single album into two carriages (a 1.0s window occasionally
+// fired mid-burst under network jitter). Telegram's own media-group burst is
+// typically <1s, so 3s still flushes promptly.
+//
+// Package var (not const) so tests may shorten it, but tests should prefer
+// calling flushAlbum directly: that bypasses the real timer entirely and keeps
+// the suite deterministic (no real sleeps).
+var albumFlushDelay = 3 * time.Second
+
+// albumFile is one buffered photo of an album: its on-disk local path and the
+// originating Telegram message ID (kept for diagnostics; the leader's ID is
+// what the flushed carriage reports).
+type albumFile struct {
+	localPath string
+	msgID     int
+}
+
+// albumBatch is the buffered state for one Telegram media group, keyed by
+// AlbumID. The chat fields are captured from the leader (first) photo; they are
+// identical across an album sent from one chat, so capturing once is correct.
+type albumBatch struct {
+	chatID      int64
+	recipient   string
+	chatType    models.MsgType
+	sender      string
+	leaderMsgID int
+	files       []albumFile
+	caption     string // first non-empty caption in arrival order
+	timer       *time.Timer
+}
+
+// albumBuffer collects Telegram album (media-group) photos and flushes each
+// album as one carriage. It is safe for concurrent use: OnPhoto/OnDocument
+// updates for different albums (and even the same album) may arrive on
+// different worker goroutines.
+//
+// Lifecycle: the per-album debounce timer is a one-shot time.AfterFunc. On
+// fire it calls flushAlbum, which deletes the map entry before enqueuing, so a
+// late-arriving photo (rare; telebot delivers albums in order) starts a fresh
+// batch instead of appending to a flushed one. Pending batches are abandoned
+// on shutdown via Stop (never enqueued, so no orphan carriages) - documented v1
+// behavior. Stop stops every armed timer and drops the buffered batches without
+// calling flushAlbum / without enqueuing.
+type albumBuffer struct {
+	mu      sync.Mutex
+	batches map[string]*albumBatch
+	router  *routerOptions // reaches queueIntegration at flush time
+}
+
+func newAlbumBuffer(router *routerOptions) *albumBuffer {
+	return &albumBuffer{
+		batches: make(map[string]*albumBatch),
+		router:  router,
+	}
+}
+
+// Stop abandons every pending album batch: it stops each armed debounce timer
+// and drops the buffered photos without enqueuing them. This implements the
+// documented v1 shutdown behavior ("pending batches are abandoned on shutdown,
+// never enqueued, so no orphan carriages"): a tearing-down queue must not
+// receive carriages whose downloads already succeeded. Stop is idempotent
+// (time.Timer.Stop on an already-fired one-shot timer is a safe no-op, and a
+// cleared map makes a second call a no-op).
+//
+// Call EARLY in the router shutdown sequence, before the worker supervisor and
+// queue tear down, so no in-flight AfterFunc callback races the queue teardown.
+func (b *albumBuffer) Stop() {
+	log := logging.GetLogger().WithString("component", "vision-album")
+	b.mu.Lock()
+	abandoned := len(b.batches)
+	for albumID, batch := range b.batches {
+		if batch.timer != nil {
+			batch.timer.Stop()
+		}
+		delete(b.batches, albumID)
+	}
+	b.mu.Unlock()
+	log.WithInt("abandoned", abandoned).Info("album buffer stopped; pending album batches abandoned (not enqueued)")
+}
+
+// add appends a downloaded album photo to its batch and (re)starts the
+// debounce timer. The photo is NOT enqueued here; flushAlbum does that once
+// the burst completes. Mirrors imageIntakeHandler: errors are logged (not
+// propagated) and the update is accepted.
+func (b *albumBuffer) add(c tele.Context, localPath, caption string) error {
+	tgMsg := c.Message()
+	albumID := tgMsg.AlbumID
+
+	b.mu.Lock()
+	batch, ok := b.batches[albumID]
+	if !ok {
+		// Leader photo: capture the chat fields needed to build the carriage
+		// at flush time. They are identical across an album from one chat.
+		// Sender may be nil for channel posts and some forwards; read the
+		// username defensively (empty string is the documented fallback).
+		sender := ""
+		if tgMsg.Sender != nil {
+			sender = tgMsg.Sender.Username
+		}
+		batch = &albumBatch{
+			chatID:      c.Chat().ID,
+			recipient:   c.Chat().Recipient(),
+			chatType:    selectMsgType(c.Chat().Type),
+			sender:      sender,
+			leaderMsgID: tgMsg.ID,
+		}
+		b.batches[albumID] = batch
+	}
+	batch.files = append(batch.files, albumFile{localPath: localPath, msgID: tgMsg.ID})
+	// First non-empty caption wins (arrival order). A caption on a later photo
+	// is only used if no earlier photo carried one.
+	if batch.caption == "" && caption != "" {
+		batch.caption = caption
+	}
+	// (Re)start the debounce timer. Reset on each arrival so the whole burst
+	// is collected; a one-shot AfterFunc fires once when the window expires.
+	if batch.timer != nil {
+		batch.timer.Reset(albumFlushDelay)
+	} else {
+		batch.timer = time.AfterFunc(albumFlushDelay, func() { b.flushAlbum(albumID) })
+	}
+	b.mu.Unlock()
+
+	return c.Accept()
+}
+
+// flushAlbum builds and enqueues ONE carriage for the album, then drops the
+// batch. It is both the timer callback and the test seam: tests call it
+// directly to bypass the real timer (deterministic, no sleeps).
+//
+// The map entry is deleted under the lock BEFORE building/enqueuing, so (a) a
+// late-arriving photo starts a fresh batch and (b) the potentially blocking
+// SendMessageToQueue call does not hold the mutex (other albums can keep
+// arriving concurrently).
+func (b *albumBuffer) flushAlbum(albumID string) {
+	log := logging.GetLogger().WithString("component", "vision-album")
+
+	b.mu.Lock()
+	batch, ok := b.batches[albumID]
+	if !ok {
+		// Already flushed (e.g. a duplicate timer fire) or never buffered.
+		b.mu.Unlock()
+		return
+	}
+	// Stop the timer (no-op if it already fired, since AfterFunc is one-shot)
+	// and delete before enqueue: a stray late photo starts a fresh batch, and
+	// a direct flushAlbum call (the test seam) leaves no armed timer behind.
+	if batch.timer != nil {
+		batch.timer.Stop()
+	}
+	delete(b.batches, albumID)
+	b.mu.Unlock()
+
+	paths := make([]string, 0, len(batch.files))
+	for _, f := range batch.files {
+		paths = append(paths, f.localPath)
+	}
+	text := buildAlbumText(batch.caption, len(paths), paths)
+
+	carriage := models.Carriage{
+		Recipient: batch.recipient,
+		ChatID:    batch.chatID,
+		MsgType:   batch.chatType,
+		Msg:       models.NewMessage(true, batch.leaderMsgID, batch.sender, goopenai.ChatMessageRoleUser, text, "", ""),
+		Images:    paths,
+	}
+	// The per-update ctx is gone by timer-fire time; the downloads already
+	// succeeded in the handler. Use a background ctx so only the queue send
+	// is cancellable, not the (already-done) intake.
+	if err := b.router.queueIntegration.SendMessageToQueue(context.Background(), &carriage); err != nil {
+		log.WithError(err).
+			WithString("albumID", albumID).
+			WithInt("images", len(paths)).
+			Error("failed to send album carriage to queue")
+		return
+	}
+	log.WithString("albumID", albumID).
+		WithInt("images", len(paths)).
+		Info("album flushed as one carriage")
+}
+
+// buildAlbumText composes the user-visible Text for a batched album.
+// Layout (Algorithm F): caption (if any) on its own line, then the
+// "(album of N images)" note on its own line, then the <list_of_images>
+// block (one path per line) produced by buildImageListBlock (TASK-007).
+// All joins use fmt.Sprintf (never "+").
+func buildAlbumText(caption string, n int, paths []string) string {
+	note := fmt.Sprintf("(album of %d images)", n)
+	block := buildImageListBlock(paths)
+	if caption == "" {
+		return fmt.Sprintf("%s\n%s", note, block)
+	}
+	return fmt.Sprintf("%s\n%s\n%s", caption, note, block)
+}
+
+// selectMsgType maps a telebot chat type to the models.MsgType used for
+// routing. It is shared by imageIntakeHandler (standalone photos) and the
+// album buffer so an album carriage routes identically to a single-photo
+// carriage (spec: do not diverge).
+func selectMsgType(chatType tele.ChatType) models.MsgType {
+	switch chatType {
+	case tele.ChatGroup:
+		return models.MsgTypeGroup
+	case tele.ChatSuperGroup:
+		return models.MsgTypeSupergroup
+	case tele.ChatChannel:
+		return models.MsgTypeChannel
+	default:
+		return models.MsgTypePrivate
+	}
+}
