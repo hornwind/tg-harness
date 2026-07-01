@@ -40,14 +40,17 @@ type albumFile struct {
 // AlbumID. The chat fields are captured from the leader (first) photo; they are
 // identical across an album sent from one chat, so capturing once is correct.
 type albumBatch struct {
-	chatID      int64
-	recipient   string
-	chatType    models.MsgType
-	sender      string
-	leaderMsgID int
-	files       []albumFile
-	caption     string // first non-empty caption in arrival order
-	timer       *time.Timer
+	chatID          int64
+	recipient       string
+	chatType        models.MsgType
+	sender          string
+	leaderMsgID     int
+	files           []albumFile
+	caption         string // first non-empty caption in arrival order
+	replyToBot      bool   // leader's reply-to-bot flag (parity with single-photo intake)
+	replyToText     string // leader's ReplyTo.Text, empty if no reply (parity with aiReplyHandler)
+	captionEntities tele.Entities
+	timer           *time.Timer
 }
 
 // albumBuffer collects Telegram album (media-group) photos and flushes each
@@ -118,20 +121,32 @@ func (b *albumBuffer) add(c tele.Context, localPath, caption string) error {
 		if tgMsg.Sender != nil {
 			sender = tgMsg.Sender.Username
 		}
+		replyToBot := tgMsg.ReplyTo != nil &&
+			tgMsg.ReplyTo.Sender != nil &&
+			tgMsg.ReplyTo.Sender.Username == b.router.Bot.Me.Username
+		replyToText := ""
+		if tgMsg.ReplyTo != nil {
+			replyToText = tgMsg.ReplyTo.Text
+		}
 		batch = &albumBatch{
 			chatID:      c.Chat().ID,
 			recipient:   c.Chat().Recipient(),
 			chatType:    selectMsgType(c.Chat().Type),
 			sender:      sender,
 			leaderMsgID: tgMsg.ID,
+			replyToBot:  replyToBot,
+			replyToText: replyToText,
 		}
 		b.batches[albumID] = batch
 	}
 	batch.files = append(batch.files, albumFile{localPath: localPath, msgID: tgMsg.ID})
 	// First non-empty caption wins (arrival order). A caption on a later photo
-	// is only used if no earlier photo carried one.
+	// is only used if no earlier photo carried one. captionEntities is captured
+	// from the same photo that owns the caption so classifyImageTurn can detect
+	// mentions.
 	if batch.caption == "" && caption != "" {
 		batch.caption = caption
+		batch.captionEntities = tgMsg.CaptionEntities
 	}
 	// (Re)start the debounce timer. Reset on each arrival so the whole burst
 	// is collected; a one-shot AfterFunc fires once when the window expires.
@@ -176,13 +191,20 @@ func (b *albumBuffer) flushAlbum(albumID string) {
 	for _, f := range batch.files {
 		paths = append(paths, f.localPath)
 	}
-	text := buildAlbumText(batch.caption, len(paths), paths)
+
+	msgType, caption := b.router.classifyImageTurn(batch.replyToBot, batch.caption, batch.captionEntities, batch.chatType)
+	replyToID := 0
+	if msgType == models.MsgTypeReply || msgType == models.MsgTypeMention {
+		replyToID = batch.leaderMsgID
+	}
+	text := buildAlbumText(caption, len(paths), paths)
 
 	carriage := models.Carriage{
 		Recipient: batch.recipient,
 		ChatID:    batch.chatID,
-		MsgType:   batch.chatType,
-		Msg:       models.NewMessage(true, batch.leaderMsgID, batch.sender, goopenai.ChatMessageRoleUser, text, "", ""),
+		MsgType:   msgType,
+		ReplyTo:   replyToID,
+		Msg:       models.NewMessage(true, batch.leaderMsgID, batch.sender, goopenai.ChatMessageRoleUser, text, "", batch.replyToText),
 		Images:    paths,
 	}
 	// The per-update ctx is gone by timer-fire time; the downloads already

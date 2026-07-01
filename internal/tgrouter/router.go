@@ -613,11 +613,21 @@ func (o *routerOptions) imageIntakeHandler(ctx context.Context, c tele.Context, 
 		return o.albumBuffer.add(c, localPath, tgMsg.Caption)
 	}
 
-	// Step 5: build the user text. The caption is composed with the
-	// <list_of_images> block (Algorithm B) so the model knows images exist and
-	// can pass the path to vision_analyze. The same path slice feeds
-	// Carriage.Images below (single source of truth).
-	caption := tgMsg.Caption
+	// Step 5: classify the turn (reply/mention/default) the same way text
+	// messages are dispatched in aiStoreHandler/aiReplyHandler/
+	// aiAnswerByMention. Photos only ever fire OnPhoto, so the image intake
+	// must do this dispatch itself. replyToBot mirrors the nil-guarded check
+	// in album.go; relatedMsg mirrors aiReplyHandler:738-741.
+	replyToBot := tgMsg.ReplyTo != nil &&
+		tgMsg.ReplyTo.Sender != nil &&
+		tgMsg.ReplyTo.Sender.Username == o.Bot.Me.Username
+	relatedMsg := ""
+	if tgMsg.ReplyTo != nil {
+		relatedMsg = tgMsg.ReplyTo.Text
+	}
+
+	chatTypeDefault := selectMsgType(c.Chat().Type)
+	msgType, caption := o.classifyImageTurn(replyToBot, tgMsg.Caption, tgMsg.CaptionEntities, chatTypeDefault)
 	imagePaths := []string{localPath}
 	userText := buildImageText(caption, imagePaths)
 
@@ -627,17 +637,21 @@ func (o *routerOptions) imageIntakeHandler(ctx context.Context, c tele.Context, 
 	// defensively (empty string is the documented fallback). NOTE: the
 	// pre-existing aiStoreHandler (~router.go:498) is intentionally NOT touched
 	// per task scope; only the new vision-intake code guards here.
-	chatType := selectMsgType(c.Chat().Type)
 	recipient := c.Chat().Recipient()
 	sender := ""
 	if tgMsg.Sender != nil {
 		sender = tgMsg.Sender.Username
 	}
-	msg := models.NewMessage(true, msgID, sender, goopenai.ChatMessageRoleUser, userText, "", "")
+	replyToID := 0
+	if msgType == models.MsgTypeReply || msgType == models.MsgTypeMention {
+		replyToID = msgID
+	}
+	msg := models.NewMessage(true, msgID, sender, goopenai.ChatMessageRoleUser, userText, "", relatedMsg)
 	carriage := models.Carriage{
 		Recipient: recipient,
 		ChatID:    chatID,
-		MsgType:   chatType,
+		MsgType:   msgType,
+		ReplyTo:   replyToID,
 		Msg:       msg,
 		Images:    imagePaths,
 	}
@@ -648,6 +662,26 @@ func (o *routerOptions) imageIntakeHandler(ctx context.Context, c tele.Context, 
 		return err
 	}
 	return c.Accept()
+}
+
+// classifyImageTurn decides how an inbound image (photo or image document)
+// should route, mirroring the reply/mention dispatch that text messages get in
+// aiStoreHandler/aiReplyHandler/aiAnswerByMention. Photos only ever fire
+// OnPhoto, so the image intake must do this dispatch itself. replyToBot
+// indicates the image is a Telegram reply to the bot; caption/entities are the
+// media caption and its CaptionEntities (NOT Text/Entities - photos have none).
+// defaultType is the chat-type-derived MsgType used when the image is neither
+// reply nor mention. Returns the effective MsgType and the caption to render
+// (@bot replaced by the bot first name on the mention path, matching
+// aiAnswerByMention router.go:698).
+func (o *routerOptions) classifyImageTurn(replyToBot bool, caption string, entities tele.Entities, defaultType models.MsgType) (models.MsgType, string) {
+	if replyToBot {
+		return models.MsgTypeReply, caption
+	}
+	if o.myMention(caption, entities) {
+		return models.MsgTypeMention, strings.ReplaceAll(caption, fmt.Sprintf("@%s", o.Bot.Me.Username), o.Bot.Me.FirstName)
+	}
+	return defaultType, caption
 }
 
 func (o *routerOptions) myMention(msg string, entities tele.Entities) bool {
