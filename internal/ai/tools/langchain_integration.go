@@ -75,13 +75,13 @@ import (
 
 	"github.com/hornwind/tg-harness/internal/ai/agents/aletheia"
 	"github.com/hornwind/tg-harness/internal/ai/skills"
+	"github.com/hornwind/tg-harness/internal/ai/tools/agenttool"
 	"github.com/hornwind/tg-harness/internal/ai/tools/imagegeneration"
 	"github.com/hornwind/tg-harness/internal/ai/tools/mcpintegration"
 	"github.com/hornwind/tg-harness/internal/ai/tools/memorygraph"
 	"github.com/hornwind/tg-harness/internal/ai/tools/scheduler"
 	"github.com/hornwind/tg-harness/internal/ai/tools/sequentialthinking"
-	"github.com/hornwind/tg-harness/internal/ai/tools/agenttool"
-	"github.com/hornwind/tg-harness/internal/ai/tools/thinkingtool"
+	"github.com/hornwind/tg-harness/internal/ai/tools/vision"
 	"github.com/hornwind/tg-harness/internal/ai/tools/websearch"
 	"github.com/hornwind/tg-harness/internal/cron"
 	"github.com/hornwind/tg-harness/internal/models"
@@ -610,10 +610,14 @@ func (te *ToolExecutor) initializeTools() error {
 		// memorygraph.NewCreateKnowledgeTool(te.memoryGraph),
 		// memorygraph.NewQueryGraphTool(te.memoryGraph),
 		sequentialthinking.NewSequentialThinkingTool(),
-		thinkingtool.NewPlanTool(),
-		thinkingtool.NewCriticizeTool(),
+		// thinkingtool.NewPlanTool(),
+		// thinkingtool.NewCriticizeTool(),
 		imagegeneration.NewImageGenerationTool(imageGenAPIEndpoint, imagesDir),
 		websearch.NewWebSearchTool(),
+		// vision_analyze: resolves its backend via GetBackendByPurpose(models.ModelPurposeVision).
+		// A backend with purpose "vision" must be present in config (see internal/ai/core/fillregistry.go)
+		// for the tool to function; otherwise Call returns an actionable "no vision model configured" error.
+		vision.NewVisionTool(),
 	}
 
 	// Register all tools in LangChainToolRegistry
