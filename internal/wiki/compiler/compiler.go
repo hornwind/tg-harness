@@ -158,9 +158,15 @@ func Compile(ctx context.Context, chatID int64) error {
 	userPrompt := buildUserPrompt(allMessages, submittedFiles, chatWikiDir)
 
 	// Step 13: Spawn agent
+	agentStart := time.Now()
 	result, err := spawnCompilerAgent(ctx, llm, provider, chatID, compilerSystemPrompt, userPrompt)
+	operationTime := time.Since(agentStart)
 	if err != nil {
-		logging.GetLogger().WithError(err).WithString("chatID", fmt.Sprintf("%d", chatID)).Error("Wiki compilation agent failed")
+		logging.GetLogger().
+			WithError(err).
+			WithString("chatID", fmt.Sprintf("%d", chatID)).
+			WithString("operation_time", operationTime.String()).
+			Error("Wiki compilation agent failed")
 		return fmt.Errorf("wiki compilation agent failed: %w", err)
 	}
 	if result != nil && len(result.Choices) > 0 {

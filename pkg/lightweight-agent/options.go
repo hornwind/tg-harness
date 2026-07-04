@@ -2,7 +2,7 @@ package agent
 
 // Options configures the agent behavior
 type Options struct {
-	MaxIterations int    // 0 = unlimited, default 25
+	MaxIterations int    // 0 = unlimited, default 256
 	Logger        Logger // Optional logger
 }
 
@@ -26,7 +26,7 @@ func WithLogger(l Logger) Option {
 // defaultOptions returns the default configuration
 func defaultOptions() Options {
 	return Options{
-		MaxIterations: 25,
+		MaxIterations: 256,
 	}
 }
 
