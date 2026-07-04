@@ -54,6 +54,7 @@ type ModelConfig struct {
 	Url                 string  `yaml:"url"`
 	ApiKey              string  `yaml:"apiKey"`
 	Model               string  `yaml:"model"`
+	RequestTimeout      string  `yaml:"requestTimeout"`
 	ContextLength       int     `yaml:"contextLength"`
 	TriggerCompactionAt int     `yaml:"triggerCompactionAt"`
 
