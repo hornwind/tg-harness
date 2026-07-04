@@ -126,10 +126,8 @@ func initializeFromConfig() {
 
 	taskTimeout, err := cfg.GetTaskTimeout()
 	if err != nil {
-		logging.GetLogger().Warn("failed to parse agentPool.taskTimeout, using default",
-			"error", err,
-			"default", "30m",
-		)
+		logging.GetLogger().WithError(err).WithString("default", "30m").
+			Warn("failed to parse agentPool.taskTimeout, using default")
 		taskTimeout = 30 * time.Minute
 	}
 

@@ -34,6 +34,8 @@ package config
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -859,11 +861,11 @@ func formatHealthCheck(hc *HealthCheckConfig) string {
 	if len(hc.Headers) > 0 {
 		sb.WriteString(" Headers:{")
 		first := true
-		for k, v := range hc.Headers {
+		for _, k := range slices.Sorted(maps.Keys(hc.Headers)) {
 			if !first {
 				sb.WriteString(", ")
 			}
-			sb.WriteString(fmt.Sprintf("%s:%s", k, maskString(v)))
+			sb.WriteString(fmt.Sprintf("%s:%s", k, maskString(hc.Headers[k])))
 			first = false
 		}
 		sb.WriteString("}")

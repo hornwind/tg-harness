@@ -124,7 +124,7 @@ func (v *VerifierAgent) Verify(ctx context.Context, problem string, solution *So
 	// Create lightweight agent
 	agent := lightweight.New(llm, executor,
 		lightweight.WithMaxIterations(25),
-		lightweight.WithLogger(NewLoggerAdapter(v.logger)),
+		lightweight.WithLogger(v.logger),
 	)
 
 	// Build the verification prompt

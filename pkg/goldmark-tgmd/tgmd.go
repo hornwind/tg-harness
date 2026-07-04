@@ -5,6 +5,7 @@ import (
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	ext "github.com/yuin/goldmark/extension/ast"
+	"github.com/yuin/goldmark/parser"
 	"github.com/yuin/goldmark/renderer"
 	textm "github.com/yuin/goldmark/text"
 	"github.com/yuin/goldmark/util"
@@ -16,6 +17,17 @@ func TGMD() goldmark.Markdown {
 		goldmark.WithRenderer(
 			renderer.NewRenderer(
 				renderer.WithNodeRenderers(util.Prioritized(NewRenderer(), 1000)),
+			),
+		),
+		// Register ThematicBreakParser at priority 50 so it takes precedence
+		// over the default SetextHeadingParser (priority 100). Without this,
+		// "text\n---\ntext" parses as a setext H2 heading and the "---" line
+		// is consumed as the heading underline, dropping the separator from
+		// the output. With thematic break first, "---" becomes a ThematicBreak
+		// node that the renderer emits as a literal "---".
+		goldmark.WithParserOptions(
+			parser.WithBlockParsers(
+				util.Prioritized(parser.NewThematicBreakParser(), 50),
 			),
 		),
 		goldmark.WithExtensions(Strikethroughs),
@@ -49,6 +61,7 @@ func (r *Renderer) RegisterFuncs(reg renderer.NodeRendererFuncRegisterer) {
 	reg.Register(ast.KindBlockquote, r.blockquote)
 	reg.Register(ast.KindFencedCodeBlock, r.code)
 	reg.Register(ast.KindCodeSpan, r.codeSpan)
+	reg.Register(ast.KindThematicBreak, r.thematicBreak)
 
 	reg.Register(ext.KindStrikethrough, r.strikethrough)
 	reg.Register(KindHidden, r.hidden)
@@ -211,6 +224,17 @@ func (r *Renderer) blockquote(w util.BufWriter, _ []byte, _ ast.Node, entering b
 	if entering {
 		writeNewLine(w)
 		writeRowBytes(w, []byte{GreaterThanChar.Byte()})
+	}
+	return ast.WalkContinue, nil
+}
+
+func (r *Renderer) thematicBreak(w util.BufWriter, _ []byte, _ ast.Node, entering bool) (
+	ast.WalkStatus, error,
+) {
+	if entering {
+		writeNewLine(w)
+		writeRowBytes(w, []byte("---"))
+		writeNewLine(w)
 	}
 	return ast.WalkContinue, nil
 }

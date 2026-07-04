@@ -191,14 +191,12 @@ func (mh *MessageHandler) contextCompaction(ctx context.Context, chatID int64, p
 	// Reset stored tokens to baseline (system prompt estimate)
 	// This ensures next request uses appropriate default parameters
 	if err := mh.storeContextLength(ctx, chatID, 512); err != nil {
-		log.Warn("failed to reset context length after compaction",
-			"error", err,
-			"chatID", chatID)
+		log.WithError(err).WithInt64("chatID", chatID).
+			Warn("failed to reset context length after compaction")
 		// Don't fail the compaction - token reset is non-critical
 	} else {
-		log.Debug("context length reset after compaction",
-			"chatID", chatID,
-			"resetTokens", 512)
+		log.WithInt64("chatID", chatID).WithInt("resetTokens", 512).
+			Debug("context length reset after compaction")
 	}
 
 	// Clear loaded skills during context rotation
