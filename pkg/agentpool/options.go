@@ -1,6 +1,10 @@
 package agentpool
 
-import "time"
+import (
+	"time"
+
+	"github.com/hornwind/tg-harness/pkg/logging"
+)
 
 // Options contains pool configuration.
 type Options struct {
@@ -42,16 +46,7 @@ type Options struct {
 
 	// Logger is an optional logger for debugging.
 	// Default: nil (no logging)
-	//
-	// Implement the Logger interface to receive debug/error messages.
-	Logger Logger
-}
-
-// Logger interface for optional logging.
-// Compatible with pkg/logging.Logger and zap.SugaredLogger.
-type Logger interface {
-	Debug(args ...interface{})
-	Error(args ...interface{})
+	Logger *logging.Logger
 }
 
 // Option is a functional option for pool configuration.
@@ -113,9 +108,7 @@ func WithTaskTimeout(d time.Duration) Option {
 
 // WithLogger sets the logger for debugging.
 // Default: nil (no logging)
-//
-// Pass any logger implementing the Logger interface.
-func WithLogger(l Logger) Option {
+func WithLogger(l *logging.Logger) Option {
 	return func(o *Options) {
 		o.Logger = l
 	}

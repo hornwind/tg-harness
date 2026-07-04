@@ -418,7 +418,7 @@ type ModelsResponse struct {
 // HealthCheckError is the base interface for all health check error types.
 type HealthCheckError interface {
 	error
-	IsHealthCheckError()
+	IsHealthCheckError() bool
 	Type() string
 	Retryable() bool
 }
@@ -571,7 +571,19 @@ func validateBackendURL(backendURL string) error {
 	// Parse the URL
 	parsedURL, err := url.Parse(backendURL)
 	if err != nil {
-		return fmt.Errorf("failed to parse backend URL: %w", err)
+		// url.Parse rejects invalid host characters (e.g. spaces) with a message
+		// like: parse "...": invalid character " " in host name. Translate that
+		// into an actionable, LLM-legible message naming the cause.
+		if strings.Contains(err.Error(), "invalid character") {
+			return fmt.Errorf(
+				"backend URL contains invalid characters in host name (%q); remove any spaces or illegal characters and try again. URL: %s",
+				err.Error(), backendURL,
+			)
+		}
+		return fmt.Errorf(
+			"failed to parse backend URL %q: %w. Check that the URL is well-formed (scheme, host, path) and try again",
+			backendURL, err,
+		)
 	}
 
 	// Validate scheme (must be http or https)

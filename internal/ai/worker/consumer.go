@@ -36,6 +36,13 @@ var (
 	accumulationDebounce           time.Duration = 4 * time.Minute
 	accumulationThresholdDecrement int64         = 32
 	accumulationFlushInterval      time.Duration = 3 * time.Hour
+
+	// silentOutputToken is the wire-protocol sentinel the LLM emits to request
+	// "no visible output" for system-initiated turns (cron and summarization).
+	// The agent instruction prompt (out of scope for this package) must emit
+	// exactly this token when it has nothing to report; drift between the prompt
+	// and this value breaks suppression. See features/silent-output/spec/spec.md.
+	silentOutputToken = "SILENT_OUTPUT"
 )
 
 // -------------------- Consumer Architecture --------------------
@@ -223,7 +230,7 @@ func (mr *MessageRuler) msgRuler(ctx context.Context) error {
 		// *mr.lastAnswer = time.Now()
 		// return mr.queue.Outputs.Offer(answerCarriage)
 
-	case models.MsgTypeMention, models.MsgTypeCron, models.MsgTypeReply:
+	case models.MsgTypeMention, models.MsgTypeReply:
 		// Handle mention message the same as reply with context injection and summarization
 		answerCarriage, err := handler.HandleReplyResponse(ctx, mr.chatID, carriage)
 		if err != nil {
@@ -236,6 +243,16 @@ func (mr *MessageRuler) msgRuler(ctx context.Context) error {
 		atomic.StoreInt64(mr.accumulationLim, maxWordAccumulation)
 		*mr.lastAnswer = time.Now()
 		return mr.queue.Outputs.Offer(answerCarriage)
+
+	case models.MsgTypeCron:
+		answerCarriage, err := handler.HandleReplyResponse(ctx, mr.chatID, carriage)
+		if err != nil {
+			log.WithString("chatID", fmt.Sprintf("%d", mr.chatID)).
+				WithString("MsgType", string(carriage.MsgType)).
+				WithError(err).
+				Warn("Handle cron ReplyResponse failed")
+		}
+		return mr.offerCronAnswer(carriage, answerCarriage)
 	}
 
 	// Accumulate message
@@ -399,6 +416,67 @@ func updateLastResponseTime(chatID int64) {
 	}
 }
 
+// isSilentAnswer reports whether c is a "stay silent" answer: the trimmed
+// answer text equals silentOutputToken (case-insensitive, full-token equality).
+// It is nil-safe over both the *Carriage and its *Message and never panics;
+// this covers the TOCTOU in checkAccumulation where HandleAccumulationResponse
+// can return (nil, nil) after its independent re-read of the accumulation bucket.
+func isSilentAnswer(c *models.Carriage) bool {
+	if c == nil || c.Msg == nil {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(c.Msg.Text), silentOutputToken)
+}
+
+// offerCronAnswer completes a MsgTypeCron turn: run the per-turn resets, then
+// either suppress (log + skip Offer) when the answer is the sentinel, or Offer
+// the answer as before. Suppression is part of the silent-output feature; see
+// features/silent-output/spec/spec.md (FR-2, FR-6).
+func (mr *MessageRuler) offerCronAnswer(inCarriage, answerCarriage *models.Carriage) error {
+	// Thread-safe atomic reset of accumulation limit
+	atomic.StoreInt64(mr.accumulationLim, maxWordAccumulation)
+	*mr.lastAnswer = time.Now()
+	if isSilentAnswer(answerCarriage) {
+		log.WithInt64("chatID", mr.chatID).
+			WithString("msgType", string(inCarriage.MsgType)).
+			Info("output suppressed: sentinel answer")
+		return nil
+	}
+	return mr.queue.Outputs.Offer(answerCarriage)
+}
+
+// sendSummaryAnswer sends a summarization turn's answer to the output queue,
+// unless the answer is the silent sentinel (in which case it logs the
+// suppression and returns nil without sending). A non-sentinel send error is
+// returned to the caller; the per-turn resets in checkAccumulation run only
+// when this returns nil. See features/silent-output/spec/spec.md (FR-3, FR-5, FR-6).
+func (mr *MessageRuler) sendSummaryAnswer(sumAnswer *models.Carriage) error {
+	// FR-5: a nil carriage is neither a silent answer nor a real answer. This
+	// guard executes before the offer/send call and before isSilentAnswer, so it
+	// also covers the TOCTOU window in checkAccumulation where
+	// HandleAccumulationResponse can return (nil, nil) after the accumulation
+	// bucket is emptied between the consumer's pre-check and the handler's
+	// independent re-read. Returning nil here (no suppression log, no send)
+	// prevents sendResponseToQueue from dereferencing the nil carriage and
+	// panicking on its success log.
+	if sumAnswer == nil {
+		return nil
+	}
+	if isSilentAnswer(sumAnswer) {
+		log.WithInt64("chatID", mr.chatID).
+			WithString("msgType", string(sumAnswer.MsgType)).
+			Info("output suppressed: sentinel answer")
+		return nil
+	}
+	if err := mr.sendResponseToQueue(sumAnswer); err != nil {
+		log.WithError(err).
+			WithInt64("chatID", mr.chatID).
+			Error("failed to send response to queue")
+		return fmt.Errorf("failed to send response to queue for chat %d: %w", mr.chatID, err)
+	}
+	return nil
+}
+
 // sendResponseToQueue sends a response carriage to the Outputs queue
 func (mr *MessageRuler) sendResponseToQueue(carriage *models.Carriage) error {
 	// Use the blocking queue's Offer method to send the response
@@ -484,12 +562,13 @@ func (mr *MessageRuler) checkAccumulation(ctx context.Context) error {
 			Error("failed to handle accumulation response")
 		return fmt.Errorf("failed to handle accumulation response for chat %d: %w", mr.chatID, err)
 	}
-	err = mr.sendResponseToQueue(sumAnswer)
-	if err != nil {
-		log.WithError(err).
-			WithInt64("chatID", mr.chatID).
-			Error("failed to send response to queue")
-		return fmt.Errorf("failed to send response to queue for chat %d: %w", mr.chatID, err)
+	// Suppression convention: if the summary answer is exactly silentOutputToken,
+	// skip the output-queue send and complete the turn normally (resets still run).
+	// On a non-sentinel answer, send as today; a send error returns early and the
+	// resets below do NOT run (existing error path, unchanged).
+	// See features/silent-output/spec/spec.md.
+	if err := mr.sendSummaryAnswer(sumAnswer); err != nil {
+		return err
 	}
 
 	mr.backoff.Reset()

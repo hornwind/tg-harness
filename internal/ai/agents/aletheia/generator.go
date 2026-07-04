@@ -73,7 +73,7 @@ func (g *GeneratorAgent) generate(ctx context.Context, problem, contextStr, feed
 	// Create lightweight agent
 	agent := lightweight.New(llm, executor,
 		lightweight.WithMaxIterations(25),
-		lightweight.WithLogger(NewLoggerAdapter(g.logger)),
+		lightweight.WithLogger(g.logger),
 	)
 
 	// Build prompt (feedback may be empty for initial generation)

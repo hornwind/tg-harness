@@ -69,9 +69,7 @@ func (mh *MessageHandler) calculateScaledParameters(ctx context.Context, chatID 
 	// Get stored token count
 	storedTokens, err := mh.getStoredContextLength(ctx, chatID)
 	if err != nil {
-		log.Warn("failed to get stored tokens",
-			"error", err,
-			"chatID", chatID)
+		log.WithError(err).WithInt64("chatID", chatID).Warn("failed to get stored tokens")
 		return core.ScaledParameters{}, err
 	}
 
