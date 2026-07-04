@@ -2,7 +2,9 @@ package core
 
 import (
 	"fmt"
+	"net/http"
 	"slices"
+	"time"
 
 	"github.com/hornwind/tg-harness/internal/ai/agents"
 	"github.com/hornwind/tg-harness/internal/ai/skills"
@@ -10,6 +12,23 @@ import (
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/tmc/langchaingo/llms/openai"
 )
+
+// defaultRequestTimeout bounds a single LLM HTTP call when a model does not
+// override it via requestTimeout. Generous on purpose: above any legitimate
+// single call, but frees pool workers from genuinely hung connections.
+const defaultRequestTimeout = 15 * time.Minute
+
+// resolveRequestTimeout parses a model's requestTimeout string; empty or
+// invalid values fall back to defaultRequestTimeout.
+func resolveRequestTimeout(s string) time.Duration {
+	if s == "" {
+		return defaultRequestTimeout
+	}
+	if d, err := time.ParseDuration(s); err == nil {
+		return d
+	}
+	return defaultRequestTimeout
+}
 
 // env "log" already exported
 
@@ -26,6 +45,7 @@ func FillRegistry(cfg *config.Config) error {
 			openai.WithModel(model.Model),
 			openai.WithBaseURL(model.Url),
 			openai.WithToken(model.ApiKey),
+			openai.WithHTTPClient(&http.Client{Timeout: resolveRequestTimeout(model.RequestTimeout)}),
 		)
 		if err != nil {
 			log.WithError(err).WithString("model", model.Name).Error("Failed to create OpenAI backend")
@@ -41,6 +61,7 @@ func FillRegistry(cfg *config.Config) error {
 			openai.WithModel(cfg.Models[0].Model),
 			openai.WithBaseURL(cfg.Models[0].Url),
 			openai.WithToken(cfg.Models[0].ApiKey),
+			openai.WithHTTPClient(&http.Client{Timeout: resolveRequestTimeout(cfg.Models[0].RequestTimeout)}),
 		)
 		if err != nil {
 			log.WithError(err).Error("Failed to create default OpenAI backend")

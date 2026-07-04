@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -29,6 +30,34 @@ import (
 var (
 	logger = logging.GetLogger()
 )
+
+// imagesDir is the local folder for downloaded Telegram images.
+// It is a package var (not const) so intake tests can override it with a
+// temp directory (spec Decision 7). It MUST stay in sync with the vision
+// tool's imagesDir in internal/ai/tools/vision/ (both use the literal
+// "./images"); downloaded paths are only analyzable while they agree.
+var imagesDir = "./images"
+
+// imageDownloader decouples the intake handler from *tele.Bot so the handler
+// is unit-testable without a real Telegram token. Production wires the bot via
+// teleBotDownloader; tests inject a fake.
+type imageDownloader interface {
+	FileByID(fileID string) (tele.File, error)
+	Download(file *tele.File, localPath string) error
+}
+
+// teleBotDownloader adapts *tele.Bot to imageDownloader.
+type teleBotDownloader struct {
+	bot *tele.Bot
+}
+
+func (d *teleBotDownloader) FileByID(fileID string) (tele.File, error) {
+	return d.bot.FileByID(fileID)
+}
+
+func (d *teleBotDownloader) Download(file *tele.File, localPath string) error {
+	return d.bot.Download(file, localPath)
+}
 
 // ChatWhitelist is a middleware that restricts access to specific chats
 // For group chats, it checks if chat ID is in allowChatList
@@ -91,6 +120,13 @@ type routerOptions struct {
 	allowChatMap             map[int64]struct{}
 	// New fields for QueuePool integration
 	queueIntegration *QueueIntegration
+	// downloader abstracts Telegram file download for testability (TASK-006).
+	// nil defaults to a teleBotDownloader wrapping o.Bot at Run time.
+	downloader imageDownloader
+	// albumBuffer batches Telegram media-group photos into one carriage
+	// (TASK-008, FR-7). nil until initialized in Run; intake tests that do not
+	// exercise albums leave it nil.
+	albumBuffer *albumBuffer
 	// Cron system components (nil if disabled)
 	cronScheduler  *cron.Scheduler
 	cronController *cron.Controller
@@ -159,6 +195,16 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 
 	// Initialize queue integration
 	o.queueIntegration = NewQueueIntegration()
+	// Default downloader wraps the bot; tests inject a fake before calling
+	// the handler directly.
+	if o.downloader == nil {
+		o.downloader = &teleBotDownloader{bot: bot}
+	}
+	// Album buffer flushes carriages through queueIntegration, so it must be
+	// constructed after queueIntegration is wired (TASK-008, FR-7).
+	if o.albumBuffer == nil {
+		o.albumBuffer = newAlbumBuffer(o)
+	}
 	eg, egCtx := errgroup.WithContext(ctx)
 
 	// Register backends from configuration using new package structure
@@ -234,6 +280,16 @@ func (o *routerOptions) botKeeper(ctx context.Context, supervisor *worker.Superv
 		return o.aiReplyHandler(ctx, c)
 	}, o.ChatWhitelist())
 
+	logger.Debug("Adding handler for photos")
+	o.Bot.Handle(tele.OnPhoto, func(c tele.Context) error {
+		return o.imageIntakeHandler(ctx, c, false)
+	}, o.ChatWhitelist())
+
+	logger.Debug("Adding handler for documents")
+	o.Bot.Handle(tele.OnDocument, func(c tele.Context) error {
+		return o.imageIntakeHandler(ctx, c, true)
+	}, o.ChatWhitelist())
+
 	// o.Bot.Handle("/compactContextPercentage", func(c tele.Context) error {
 	// 	args := c.Args()
 	// 	percentStr := args[0]
@@ -251,6 +307,15 @@ func (o *routerOptions) botKeeper(ctx context.Context, supervisor *worker.Superv
 	<-ctx.Done()
 	logger.Debug("Stopping bot")
 	o.Bot.Stop()
+
+	// Stop the album buffer FIRST, before the supervisor/queue tear down: its
+	// per-album AfterFunc timers call SendMessageToQueue, so they must be
+	// disarmed while the queue is still intact. Abandons pending batches
+	// (documented v1 behavior: never enqueue on shutdown).
+	if o.albumBuffer != nil {
+		logger.Debug("Stopping album buffer")
+		o.albumBuffer.Stop()
+	}
 
 	logger.Debug("Stopping supervisor")
 	supervisor.Stop()
@@ -453,6 +518,170 @@ func (o *routerOptions) aiStoreHandler(ctx context.Context, c tele.Context) erro
 	}
 	//nolint:errcheck // Accept error is not critical for message processing
 	return c.Accept()
+}
+
+// imageIntakeHandler downloads an inbound image to imagesDir/tg_<chatID>_<msgID>,
+// builds a carriage carrying the image path, and enqueues it. For documents,
+// only image/* MIME types are processed; non-image documents are ignored.
+//
+// Implements Algorithm A (spec FR-2): intake, download, carriage construction,
+// enqueue. The <list_of_images> block rendering (Algorithm B) is TASK-007;
+// album batching (Algorithm E) is TASK-008.
+func (o *routerOptions) imageIntakeHandler(ctx context.Context, c tele.Context, isDocument bool) error {
+	tgMsg := c.Message()
+	if tgMsg == nil {
+		return nil
+	}
+	log := logging.GetLogger().WithString("component", "vision-intake")
+
+	// Step 1: (Document only) gate to image/* MIME; (Photo) always an image.
+	if isDocument {
+		if tgMsg.Document == nil {
+			return c.Accept()
+		}
+		if !strings.HasPrefix(tgMsg.Document.MIME, "image/") {
+			log.WithString("mime", tgMsg.Document.MIME).Debug("non-image document ignored")
+			return c.Accept()
+		}
+	} else {
+		if tgMsg.Photo == nil {
+			return c.Accept()
+		}
+	}
+
+	chatID := c.Chat().ID
+	msgID := tgMsg.ID
+
+	// Step 2: obtain the file identifier and extension.
+	var fileID string
+	var ext string
+	if isDocument && tgMsg.Document != nil {
+		fileID = tgMsg.Document.FileID
+		ext = filepath.Ext(tgMsg.Document.FileName)
+		if ext == "" { // need sec reeview
+			ext = ".jpg"
+		}
+	} else if tgMsg.Photo != nil {
+		fileID = tgMsg.Photo.FileID
+		ext = ".jpg"
+	} else {
+		return c.Accept()
+	}
+
+	// Step 3: compose the unique filename (no sequence suffix - Decision Q13).
+	// localPath uses fmt.Sprintf (NOT filepath.Join): Join runs filepath.Clean,
+	// which strips the leading "./" from the package default "./images". The
+	// <list_of_images> block and the vision_analyze schema/examples render the
+	// path WITH the "./" prefix, so the rendered path must match. The trailing
+	// os.MkdirAll(imagesDir, ...) and Download(&file, localPath) below work
+	// identically on this CWD-relative form.
+	filename := fmt.Sprintf("tg_%d_%d%s", chatID, msgID, ext)
+	localPath := fmt.Sprintf("%s/%s", imagesDir, filename)
+
+	// Step 4: ensure imagesDir exists, check context, then download.
+	if err := os.MkdirAll(imagesDir, 0o755); err != nil {
+		log.WithError(err).WithString("dir", imagesDir).Error("failed to create images directory")
+		return c.Accept()
+	}
+
+	// Context check BEFORE the download (telebot Download is not context-aware).
+	if err := ctx.Err(); err != nil {
+		log.WithError(err).Warn("intake cancelled before download")
+		return c.Accept()
+	}
+
+	// Resolve and download. Telegram's getFile limits downloads to ~20MB;
+	// larger files fail (Decision Q11: let it fail with an actionable error).
+	file, err := o.downloader.FileByID(fileID)
+	if err != nil {
+		log.WithError(err).WithString("fileID", fileID).Error("failed to resolve Telegram file")
+		return c.Accept()
+	}
+	if err := o.downloader.Download(&file, localPath); err != nil {
+		log.WithError(err).WithString("path", localPath).Error("failed to download image")
+		return c.Accept()
+	}
+	log.WithString("path", localPath).WithInt("msgID", msgID).Info("image downloaded")
+
+	// Album branch (TASK-008, FR-7): if this photo belongs to a Telegram media
+	// group (tgMsg.AlbumID != ""), do NOT enqueue here. Hand the downloaded
+	// path off to the album buffer, which collects the whole group and
+	// debounce-flushes it as a single carriage (all paths + album note). The
+	// download already succeeded, so buffering here is safe even if the update
+	// handler returns immediately after.
+	if tgMsg.AlbumID != "" {
+		return o.albumBuffer.add(c, localPath, tgMsg.Caption)
+	}
+
+	// Step 5: classify the turn (reply/mention/default) the same way text
+	// messages are dispatched in aiStoreHandler/aiReplyHandler/
+	// aiAnswerByMention. Photos only ever fire OnPhoto, so the image intake
+	// must do this dispatch itself. replyToBot mirrors the nil-guarded check
+	// in album.go; relatedMsg mirrors aiReplyHandler:738-741.
+	replyToBot := tgMsg.ReplyTo != nil &&
+		tgMsg.ReplyTo.Sender != nil &&
+		tgMsg.ReplyTo.Sender.Username == o.Bot.Me.Username
+	relatedMsg := ""
+	if tgMsg.ReplyTo != nil {
+		relatedMsg = tgMsg.ReplyTo.Text
+	}
+
+	chatTypeDefault := selectMsgType(c.Chat().Type)
+	msgType, caption := o.classifyImageTurn(replyToBot, tgMsg.Caption, tgMsg.CaptionEntities, chatTypeDefault)
+	imagePaths := []string{localPath}
+	userText := buildImageText(caption, imagePaths)
+
+	// Step 6: build the Message and Carriage mirroring aiStoreHandler (same
+	// MsgType routing so image carriages route identically to text carriages).
+	// Sender may be nil for channel posts and some forwards; read the username
+	// defensively (empty string is the documented fallback). NOTE: the
+	// pre-existing aiStoreHandler (~router.go:498) is intentionally NOT touched
+	// per task scope; only the new vision-intake code guards here.
+	recipient := c.Chat().Recipient()
+	sender := ""
+	if tgMsg.Sender != nil {
+		sender = tgMsg.Sender.Username
+	}
+	replyToID := 0
+	if msgType == models.MsgTypeReply || msgType == models.MsgTypeMention {
+		replyToID = msgID
+	}
+	msg := models.NewMessage(true, msgID, sender, goopenai.ChatMessageRoleUser, userText, "", relatedMsg)
+	carriage := models.Carriage{
+		Recipient: recipient,
+		ChatID:    chatID,
+		MsgType:   msgType,
+		ReplyTo:   replyToID,
+		Msg:       msg,
+		Images:    imagePaths,
+	}
+
+	// Step 7: enqueue.
+	if err := o.queueIntegration.SendMessageToQueue(ctx, &carriage); err != nil {
+		log.WithError(err).Error("failed to send image carriage to queue")
+		return err
+	}
+	return c.Accept()
+}
+
+// classifyImageTurn decides how an inbound image (photo or image document)
+// should route, mirroring the reply/mention dispatch that text messages get in
+// aiStoreHandler/aiReplyHandler/aiAnswerByMention. Photos only ever fire
+// OnPhoto, so the image intake must do this dispatch itself. replyToBot
+// indicates the image is a Telegram reply to the bot; caption/entities are the
+// media caption and its CaptionEntities (NOT Text/Entities - photos have none).
+// defaultType is the chat-type-derived MsgType used when the image is neither
+// reply nor mention. Returns the effective MsgType and the caption to render
+// (@bot replaced by the bot first name on the mention path, matching
+// aiAnswerByMention router.go:698).
+func (o *routerOptions) classifyImageTurn(replyToBot bool, caption string, entities tele.Entities, defaultType models.MsgType) (models.MsgType, string) {
+	if replyToBot {
+		return models.MsgTypeReply, caption
+	}
+	if o.myMention(caption, entities) {
+		return models.MsgTypeMention, strings.ReplaceAll(caption, fmt.Sprintf("@%s", o.Bot.Me.Username), o.Bot.Me.FirstName)
+	}
+	return defaultType, caption
 }
 
 func (o *routerOptions) myMention(msg string, entities tele.Entities) bool {

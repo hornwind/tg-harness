@@ -38,6 +38,15 @@ func (a *Agent) toolLoop(
 		return resp, nil
 	}
 
+	// Enforce max iterations (0 = unlimited). Checked before appending the
+	// tool-call message so history never ends with an unanswered tool_call.
+	if a.options.MaxIterations > 0 && depth >= a.options.MaxIterations {
+		if a.options.Logger != nil {
+			a.options.Logger.Error("Max iterations exceeded", "depth", depth, "max", a.options.MaxIterations)
+		}
+		return nil, ErrMaxIterationsExceeded
+	}
+
 	// Add first response to history (protected by mutex)
 	a.mu.Lock()
 	appendAssistantMessage(history, resp, a.options.Logger)
