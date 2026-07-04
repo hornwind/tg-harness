@@ -8,6 +8,7 @@ require (
 	github.com/alitto/pond/v2 v2.6.0
 	github.com/cenkalti/backoff/v5 v5.0.3
 	github.com/go-playground/validator/v10 v10.30.1
+	github.com/h2non/bimg v1.1.9
 	github.com/i2y/langchaingo-mcp-adapter v0.0.0-20250623114610-a01671e1c8df
 	github.com/mark3labs/mcp-go v0.43.2
 	github.com/netresearch/go-cron v0.13.1

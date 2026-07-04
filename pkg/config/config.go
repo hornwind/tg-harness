@@ -47,16 +47,18 @@ import (
 
 // ModelConfig holds configuration for an AI model
 type ModelConfig struct {
-	Temperature      float32 `yaml:"temperature"`
-	TopP             float32 `yaml:"topP"`
-	FrequencyPenalty float32 `yaml:"frequencyPenalty"`
-	PresencePenalty  float32 `yaml:"presencePenalty"`
-	MaxTokens        int     `yaml:"maxTokens"`
-	Name             string  `yaml:"name"`
-	Url              string  `yaml:"url"`
-	ApiKey           string  `yaml:"apiKey"`
-	Model            string  `yaml:"model"`
-	ContextLength    int     `yaml:"contextLength"`
+	Temperature         float32 `yaml:"temperature"`
+	TopP                float32 `yaml:"topP"`
+	FrequencyPenalty    float32 `yaml:"frequencyPenalty"`
+	PresencePenalty     float32 `yaml:"presencePenalty"`
+	MaxTokens           int     `yaml:"maxTokens"`
+	Name                string  `yaml:"name"`
+	Url                 string  `yaml:"url"`
+	ApiKey              string  `yaml:"apiKey"`
+	Model               string  `yaml:"model"`
+	RequestTimeout      string  `yaml:"requestTimeout"`
+	ContextLength       int     `yaml:"contextLength"`
+	TriggerCompactionAt int     `yaml:"triggerCompactionAt"`
 
 	// HealthCheck configuration for this model (optional)
 	HealthCheck *HealthCheckConfig `yaml:"healthCheck,omitempty"`

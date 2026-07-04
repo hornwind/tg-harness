@@ -19,6 +19,8 @@ var (
 	globalRegistry *BackendRegistry
 )
 
+const autoCompactTriggerPercentage = 75
+
 // BackendRegistry implements a registry for managing LmBackend instances
 type BackendRegistry struct {
 	backends map[string]*Backend
@@ -35,20 +37,16 @@ type HealthStatus struct {
 }
 
 type Backend struct {
-	mu                  sync.RWMutex
 	available           bool
+	healthCheckEnabled  bool
 	temperature         float32
 	topP                float32
 	frequencyPenalty    float32
 	presencePenalty     float32
 	llmBackend          *openai.LLM
 	contextLength       int
-	purpose             models.ModelPurpose
-	healthCheckEnabled  bool
-	lastHealthCheck     time.Time
+	triggerCompactionAt int
 	consecutiveFailures int
-	healthCheckURL      string
-	apiKey              string // API key for authentication in health checks
 
 	// Parameter scaling fields
 	scalingConfig          *config.ScalingConfig            // Scaling configuration (nil = disabled)
@@ -56,6 +54,12 @@ type Backend struct {
 	topPScaler             parameterscaling.ParameterScaler // Scaler for topP
 	frequencyPenaltyScaler parameterscaling.ParameterScaler // Scaler for frequency penalty
 	presencePenaltyScaler  parameterscaling.ParameterScaler // Scaler for presence penalty
+
+	purpose         models.ModelPurpose
+	healthCheckURL  string
+	apiKey          string // API key for authentication in health checks
+	lastHealthCheck time.Time
+	mu              sync.RWMutex
 }
 
 // SetBackendAvailability sets the availability status of a backend (thread-safe)
@@ -96,6 +100,10 @@ func (b *Backend) GetPurpose() models.ModelPurpose {
 }
 func (b *Backend) GetContextLength() int {
 	return b.contextLength
+}
+
+func (b *Backend) GetTriggerCompactionAt() int {
+	return b.triggerCompactionAt
 }
 
 func (b *Backend) GetLLM() *openai.LLM {
@@ -284,6 +292,11 @@ func (r *BackendRegistry) RegisterBackend(name string, model config.ModelConfig,
 		log.Debugf("parameter scaling enabled for backend %s", name)
 	}
 
+	// Default trigger compaction at 75% of context length if not provided
+	if model.TriggerCompactionAt == 0 {
+		model.TriggerCompactionAt = model.ContextLength * autoCompactTriggerPercentage / 100
+	}
+
 	r.backends[name] = &Backend{
 		available:           available,
 		temperature:         model.Temperature,
@@ -291,6 +304,7 @@ func (r *BackendRegistry) RegisterBackend(name string, model config.ModelConfig,
 		frequencyPenalty:    model.FrequencyPenalty,
 		presencePenalty:     model.PresencePenalty,
 		contextLength:       model.ContextLength,
+		triggerCompactionAt: model.TriggerCompactionAt,
 		purpose:             purpose,
 		llmBackend:          backend,
 		healthCheckEnabled:  false,       // Default to disabled for backward compatibility

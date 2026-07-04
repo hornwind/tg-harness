@@ -21,6 +21,11 @@ import (
 	"github.com/tmc/langchaingo/prompts"
 )
 
+var (
+	autoCompactPercentage = 75
+	// autoCompactTriggerPercentage = 75
+)
+
 func (mh *MessageHandler) HandleInternalThinking(ctx context.Context, chatID int64, carriage *models.Carriage) error {
 	msgToSave := carriage.Msg
 	msgToSave.Role = "system"
@@ -77,9 +82,7 @@ func (mh *MessageHandler) calculateScaledParameters(ctx context.Context, chatID 
 	}
 
 	// Calculate utilization using stored tokens and context length
-	// The formula: tokens / (contextLength * 0.4) where 0.4 is the 100% utilization
-	// and compaction trigger is at 0.4
-	utilization := parameterscaling.Ratio(storedTokens, int(float64(contextLength)*0.4))
+	utilization := parameterscaling.Ratio(storedTokens, int(float64(contextLength)))
 	scaledParams := backend.GetScaledParameters(utilization)
 
 	log.WithInt("chatID", int(chatID)).
@@ -249,8 +252,14 @@ func (mh *MessageHandler) checkContextLength(ctx context.Context, chatID int64, 
 	if err != nil {
 		return err
 	}
-	maxContextLength := conversationBackend.GetContextLength()
-	contextSumTriggerAt := maxContextLength * autoCompactTriggerPercentage / 100
+	// maxContextLength := conversationBackend.GetContextLength()
+	// contextSumTriggerAt := maxContextLength * autoCompactTriggerPercentage / 100
+	contextSumTriggerAt := conversationBackend.GetTriggerCompactionAt()
+	if contextSumTriggerAt <= 0 {
+		log.WithInt64("chatID", chatID).
+			Warn("triggerCompactionAt is not configured, skipping compaction check")
+		return nil
+	}
 	if totalTokens > contextSumTriggerAt {
 		// Compact context
 		log.SugaredLogger.Infof("Trigger context compaction at %d", contextSumTriggerAt)

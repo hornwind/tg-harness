@@ -19,6 +19,10 @@ import (
 	"github.com/tmc/langchaingo/llms"
 )
 
+var (
+	compactionPercentage = 82
+)
+
 // filterToolCallMessages removes tool role messages and messages with tool calls
 // from the slice. Used before summarization to avoid sending incomplete tool call
 // sequences to the LLM.

@@ -27,17 +27,14 @@ import (
 var _ tools.AccumulationClearer = (*MessageHandler)(nil)
 
 var (
-	log                          = logging.GetLogger()
-	handlerStorage               *MessageHandler
-	once                         sync.Once
-	randSrc                      = rand.New(rand.NewSource(time.Now().UnixNano()))
-	compactedContextKey          = "compacted_context"
-	pinnedMemoryKey              = "pinned_memory"
-	contextLengthKey             = "context_length"
-	compactionPercentage         = 82
-	autoCompactPercentage        = 75
-	autoCompactTriggerPercentage = 55
-	persistedSkills              = []string{
+	log                 = logging.GetLogger()
+	handlerStorage      *MessageHandler
+	once                sync.Once
+	randSrc             = rand.New(rand.NewSource(time.Now().UnixNano()))
+	compactedContextKey = "compacted_context"
+	pinnedMemoryKey     = "pinned_memory"
+	contextLengthKey    = "context_length"
+	persistedSkills     = []string{
 		"improved-thinking",
 	}
 )

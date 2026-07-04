@@ -30,7 +30,7 @@ func WithLogger(l *logging.Logger) Option {
 // defaultOptions returns the default configuration
 func defaultOptions() Options {
 	return Options{
-		MaxIterations: 25,
+		MaxIterations: 256,
 	}
 }
 
