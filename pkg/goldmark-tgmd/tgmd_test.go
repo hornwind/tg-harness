@@ -115,7 +115,10 @@ func TestCodeBlockNotEscaped(t *testing.T) {
 		"Code content should be preserved in output")
 }
 
-// TestYAMLSeparator tests that YAML separators (---) are preserved.
+// TestYAMLSeparator tests that '---' (parsed as a thematic break by goldmark,
+// since the ThematicBreakParser is registered at priority 50) is preserved as a
+// Telegram-safe escaped separator. In MarkdownV2 '-' is reserved, so the '---'
+// must be emitted escaped as '\-\-\-' (renders as a literal "---" divider).
 func TestYAMLSeparator(t *testing.T) {
 	input := "some text\n---\nmore text"
 
@@ -126,6 +129,34 @@ func TestYAMLSeparator(t *testing.T) {
 
 	output := buf.String()
 	assert.Contains(t, output, "some text", "Text before separator should be preserved")
-	assert.Contains(t, output, "---", "YAML separator should be preserved")
+	assert.NotContains(t, output, "---", "bare '---' must not reach Telegram MarkdownV2 (unescaped '-')")
+	assert.Contains(t, output, "\\-\\-\\-", "thematic break '---' must be escaped to '\\-\\-\\-' for MarkdownV2")
 	assert.Contains(t, output, "more text", "Text after separator should be preserved")
+}
+
+// TestThematicBreak_EscapedForMarkdownV2 reproduces the Telegram error
+// "Character '-' is reserved and must be escaped with the preceding '\'" (400)
+// that occurred at internal/tgrouter/router.go:890. tgmd's thematicBreak
+// renderer previously wrote a literal "---" (unescaped), which Telegram
+// MarkdownV2 rejects. Every '-' must be escaped as '\-'.
+func TestThematicBreak_EscapedForMarkdownV2(t *testing.T) {
+	variants := map[string]string{
+		"hyphen rule":  "intro\n\n---\n\noutro",
+		"star rule":    "intro\n\n***\n\noutro",
+		"underscore":   "intro\n\n___\n\noutro",
+		"no blank line": "some text\n---\nmore text",
+	}
+	for name, input := range variants {
+		t.Run(name, func(t *testing.T) {
+			var buf bytes.Buffer
+			require.NoError(t, TGMD().Convert([]byte(input), &buf))
+			out := buf.String()
+			t.Logf("output=%q", out)
+
+			assert.NotContains(t, out, "---",
+				"bare '---' must not be emitted; '-' is reserved in MarkdownV2")
+			assert.Contains(t, out, "\\-\\-\\-",
+				"thematic break must be escaped to '\\-\\-\\-'")
+		})
+	}
 }
