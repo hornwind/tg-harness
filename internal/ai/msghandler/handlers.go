@@ -155,6 +155,8 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 		return nil, fmt.Errorf("failed to get default backend")
 	}
 	msgs := ChatMessagesToMessageContents(conversationContext)
+	validateToolCallHistory(msgs)
+	msgs = sanitizeToolCallHistory(msgs)
 	log.WithInt("conversationContext length", len(msgs)).Debug()
 	historyptr := &msgs
 
