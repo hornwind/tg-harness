@@ -195,6 +195,7 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 		llms.WithTopP(params.TopP),
 		llms.WithReturnThinking(true),
 		llms.WithThinkingMode(llms.ThinkingModeHigh),
+		llms.WithInterleaveThinking(true),
 	)
 	if err != nil {
 		log.Errorf("Error generating content: %v", err)
@@ -328,6 +329,7 @@ func (mh *MessageHandler) toolCallHandler(ctx context.Context, chatID int64, bac
 		llms.WithTopP(params.TopP),
 		llms.WithReturnThinking(true),
 		llms.WithThinkingMode(llms.ThinkingModeHigh),
+		llms.WithInterleaveThinking(true),
 	)
 	if err != nil {
 		log.WithError(err).Error("Error generating final content")
