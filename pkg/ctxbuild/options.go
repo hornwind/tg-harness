@@ -11,7 +11,7 @@ type Options struct {
 	AutoCompactionPercentage   int
 	PinnedCompactionPercentage int
 	Logger                     *logging.Logger
-	SkillsContent              map[string]string
+	PersistedSkillsContent     map[string]string
 	SystemPromptPath           string
 	SystemPrompt               string
 	CharacterName              string
@@ -22,7 +22,6 @@ type Options struct {
 	SkillsDirPath              string
 	AvailableAgents            string
 	WikiIndexPrompt            string
-	PersistedSkills            []string
 	ExampleDialogue            []models.Message
 }
 
@@ -30,15 +29,11 @@ type Options struct {
 type Option func(*Options)
 
 // defaultOptions returns the baseline Options with the module defaults applied.
-// PersistedSkills is intentionally nil: callers that need the old
-// []string{"improved-thinking"} default must set it explicitly via
-// WithPersistedSkills (spec decision note, line 411 / edge case line 647).
 func defaultOptions() Options {
 	return Options{
 		AutoCompactionPercentage:   75,
 		PinnedCompactionPercentage: 82,
 		ArchiveDir:                 "./archive",
-		PersistedSkills:            nil,
 	}
 }
 
@@ -121,20 +116,15 @@ func WithArchiveDir(dir string) Option {
 	}
 }
 
-// WithPersistedSkills sets the list of skills to inject on fresh context after compaction.
-func WithPersistedSkills(skills []string) Option {
-	return func(o *Options) {
-		if skills != nil {
-			o.PersistedSkills = skills
-		}
-	}
-}
-
-// WithSkillsContent sets the map of skill name to content for injection.
-func WithSkillsContent(content map[string]string) Option {
+// WithPersistedSkillsContent sets the caller-resolved skill name-to-body map
+// that Build injects. Build emits one <loaded_skill> system message per entry
+// in alphabetical order by skill name; entries whose body is empty are
+// skipped. The caller owns the full set, including any skills that must
+// appear on a fresh or just-compacted context.
+func WithPersistedSkillsContent(content map[string]string) Option {
 	return func(o *Options) {
 		if content != nil {
-			o.SkillsContent = content
+			o.PersistedSkillsContent = content
 		}
 	}
 }

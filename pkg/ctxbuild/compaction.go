@@ -2,9 +2,7 @@ package ctxbuild
 
 import (
 	"context"
-	"fmt"
 	"strconv"
-	"strings"
 
 	"github.com/hornwind/tg-harness/internal/models"
 )
@@ -75,32 +73,6 @@ func (m *manager) CommitCompaction(ctx context.Context, chatID int64, summary st
 	}
 	if plan != nil {
 		newContext = append(newContext, plan.Tail...)
-	}
-
-	// Step 3: Re-inject persisted skills (deduped against tail content).
-	for _, skillName := range m.opts.PersistedSkills {
-		marker := fmt.Sprintf("<loaded_skill name=\"%s\">", skillName)
-		alreadyPresent := false
-		for _, msg := range newContext {
-			if msg != nil && strings.Contains(msg.Text, marker) {
-				alreadyPresent = true
-				break
-			}
-		}
-		if alreadyPresent {
-			continue
-		}
-		content, ok := m.opts.SkillsContent[skillName]
-		if !ok {
-			m.logger.WithString("skillName", skillName).
-				WithInt64("chatID", chatID).
-				Warn("skill content not found in SkillsContent, skipping injection")
-			continue
-		}
-		newContext = append(newContext, &models.Message{
-			Role: "system",
-			Text: fmt.Sprintf("<loaded_skill name=\"%s\">\n%s\n</loaded_skill>", skillName, content),
-		})
 	}
 
 	// Step 4: StoreAndSwitchContext (replaces live history).

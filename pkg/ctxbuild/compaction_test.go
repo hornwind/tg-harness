@@ -340,104 +340,6 @@ func TestCommitCompaction_SkillsReminderPrepend(t *testing.T) {
 	}
 }
 
-// --- Cycle 9: CommitCompaction persisted-skills re-injection with dedup ---
-
-func TestCommitCompaction_PersistedSkillsDedup(t *testing.T) {
-	marker := "<loaded_skill name=\"improved-thinking\">"
-
-	// Build a plan manually so the tail carries an existing skill marker.
-	tailWithMarker := []*models.Message{
-		{Role: "user", Text: fmt.Sprintf("msg with %s inline", marker)},
-		{Role: "assistant", Text: "ok"},
-	}
-	planWithMarker := &CompactionPlan{
-		ChatID:     1011,
-		Head:       []*models.Message{{Role: "user", Text: "head"}},
-		Tail:       tailWithMarker,
-		Percentage: 50,
-	}
-
-	t.Run("marker_present_skipped", func(t *testing.T) {
-		repo := NewMockRepository()
-		bktRaw, _ := repo.GetCtxBucket("1011")
-		bkt := bktRaw.(*MockContextBucket)
-		storeNHistory(t, bkt, 4)
-		m := newCompactionManager(repo,
-			WithPersistedSkills([]string{"improved-thinking"}),
-			WithSkillsContent(map[string]string{"improved-thinking": "CONTENT"}),
-		)
-		if err := m.CommitCompaction(t.Context(), 1011, "s", planWithMarker); err != nil {
-			t.Fatalf("CommitCompaction: %v", err)
-		}
-		stored, _ := bkt.GetCurrentContext("")
-		count := 0
-		for _, msg := range stored {
-			if strings.Contains(msg.Text, marker) && strings.Contains(msg.Text, "</loaded_skill>") {
-				count++
-			}
-		}
-		if count != 0 {
-			t.Errorf("expected marker-bearing skill injection to be skipped, found %d full injected skill messages", count)
-		}
-	})
-
-	t.Run("missing_content_skipped", func(t *testing.T) {
-		repo2 := NewMockRepository()
-		bkt2Raw, _ := repo2.GetCtxBucket("1012")
-		bkt2 := bkt2Raw.(*MockContextBucket)
-		storeNHistory(t, bkt2, 4)
-		logger, obs := newTestLogger()
-		m := &manager{
-			repo:   repo2,
-			opts:   defaultOptions(),
-			logger: logger,
-		}
-		m.opts.PersistedSkills = []string{"no-such-skill"}
-
-		plan := &CompactionPlan{
-			ChatID: 1012,
-			Head:   []*models.Message{{Role: "user", Text: "h"}},
-			Tail:   []*models.Message{{Role: "user", Text: "t"}},
-		}
-		if err := m.CommitCompaction(t.Context(), 1012, "s", plan); err != nil {
-			t.Fatalf("CommitCompaction: %v", err)
-		}
-		if !hasLogMessage(obs.All(), "skill content not found") {
-			t.Errorf("expected Warn about missing skill content; logs: %v", obs.All())
-		}
-	})
-
-	t.Run("happy_path_injected", func(t *testing.T) {
-		repo3 := NewMockRepository()
-		bkt3Raw, _ := repo3.GetCtxBucket("1013")
-		bkt3 := bkt3Raw.(*MockContextBucket)
-		storeNHistory(t, bkt3, 4)
-
-		m := newCompactionManager(repo3,
-			WithPersistedSkills([]string{"improved-thinking"}),
-			WithSkillsContent(map[string]string{"improved-thinking": "THINK HARDER"}),
-		)
-		plan := &CompactionPlan{
-			ChatID: 1013,
-			Head:   []*models.Message{{Role: "user", Text: "h"}},
-			Tail:   []*models.Message{{Role: "user", Text: "t"}},
-		}
-		if err := m.CommitCompaction(t.Context(), 1013, "s", plan); err != nil {
-			t.Fatalf("CommitCompaction: %v", err)
-		}
-		stored, _ := bkt3.GetCurrentContext("")
-		foundInjection := false
-		for _, msg := range stored {
-			if strings.Contains(msg.Text, marker) && strings.Contains(msg.Text, "THINK HARDER") {
-				foundInjection = true
-			}
-		}
-		if !foundInjection {
-			t.Errorf("expected persisted skill to be injected into stored context")
-		}
-	})
-}
-
 // --- Cycle 10: CommitCompaction resets context_length and clears loaded_skills ---
 
 func TestCommitCompaction_ResetsContextLengthAndClearsSkills(t *testing.T) {
@@ -610,7 +512,7 @@ func TestCommitCompaction_NoDoubleCompaction(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			ctx := context.Background()
-			result, err := m.Build(ctx, 1018, nil)
+			result, err := m.Build(ctx, 1018)
 			if err != nil {
 				t.Errorf("Build error: %v", err)
 				return

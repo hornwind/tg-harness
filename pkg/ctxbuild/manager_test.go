@@ -129,12 +129,12 @@ func TestBuild_Success_Ordering(t *testing.T) {
 		WithCharacterName("bot"),
 		WithExampleDialogue(dialogue),
 		WithRulesDir(rulesDir),
-		WithSkillsContent(map[string]string{
+		WithPersistedSkillsContent(map[string]string{
 			"think": "Think before you act.",
 		}),
 	)
 
-	result, err := m.Build(t.Context(), 100, []string{"think"})
+	result, err := m.Build(t.Context(), 100)
 	if err != nil {
 		t.Fatalf("Build error: %v", err)
 	}
@@ -164,66 +164,11 @@ func TestBuild_Success_Ordering(t *testing.T) {
 		t.Fatalf("missing expected content: sp=%d alpha=%d beta=%d dlg=%d hist=%d skill=%d",
 			idxSP, idxAlpha, idxBeta, idxDialogue, idxHistory, idxSkill)
 	}
-	if !(idxSP < idxAlpha && idxAlpha < idxBeta && idxBeta < idxDialogue && idxDialogue < idxHistory && idxHistory < idxSkill) {
-		t.Errorf("ordering mismatch:\n  sp=%d\n  alpha=%d\n  beta=%d\n  dialogue=%d\n  history=%d\n  skill=%d",
-			idxSP, idxAlpha, idxBeta, idxDialogue, idxHistory, idxSkill)
-	}
-}
-
-// --- Cycle 4: Build empty history -- PersistedSkills appended, SHA stored ---
-
-func TestBuild_EmptyHistory_PersistedSkillsAppended_SHAStored(t *testing.T) {
-	repo := NewMockRepository()
-	m := New(repo,
-		WithSystemPrompt("SP"),
-		WithCharacterName("bot"),
-		WithPersistedSkills([]string{"thinking"}),
-		WithSkillsContent(map[string]string{
-			"thinking":     "Always think step by step.",
-			"caller-skill": "Caller skill content.",
-		}),
-	)
-
-	addSkills := []string{"caller-skill"}
-	addSkillsBefore := make([]string, len(addSkills))
-	copy(addSkillsBefore, addSkills)
-
-	result, err := m.Build(t.Context(), 200, addSkills)
-	if err != nil {
-		t.Fatalf("Build error: %v", err)
-	}
-	if result.Status != BuildStatusReady {
-		t.Fatalf("Status = %s, want %s", result.Status, BuildStatusReady)
-	}
-
-	// (a) persisted skill content appears in output
-	found := false
-	for _, mc := range result.Messages {
-		if strings.Contains(msgContentToText(mc), "Always think step by step.") {
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Error("persisted skill content not found in output messages")
-	}
-
-	// (b) SHA written to bucket
-	bktRaw200, _ := repo.GetCtxBucket("200")
-	bkt200 := bktRaw200.(*MockContextBucket)
-	shaBytes, err := bkt200.Get(KeyRulesSHA)
-	if err != nil || len(shaBytes) == 0 {
-		t.Errorf("KeyRulesSHA not stored: err=%v len=%d", err, len(shaBytes))
-	}
-
-	// (c) caller's addSkills slice NOT mutated
-	if len(addSkills) != len(addSkillsBefore) {
-		t.Errorf("caller addSkills mutated: len before=%d after=%d", len(addSkillsBefore), len(addSkills))
-	}
-	for i := range addSkills {
-		if addSkills[i] != addSkillsBefore[i] {
-			t.Errorf("caller addSkills element %d mutated: got %q want %q", i, addSkills[i], addSkillsBefore[i])
-		}
+	// Skill content now precedes rules, dialogue, and history (it is part of
+	// the assembled static context prefix, not a post-history append).
+	if !(idxSP < idxSkill && idxSkill < idxAlpha && idxAlpha < idxBeta && idxBeta < idxDialogue && idxDialogue < idxHistory) {
+		t.Errorf("ordering mismatch:\n  sp=%d\n  skill=%d\n  alpha=%d\n  beta=%d\n  dialogue=%d\n  history=%d",
+			idxSP, idxSkill, idxAlpha, idxBeta, idxDialogue, idxHistory)
 	}
 }
 
@@ -236,7 +181,7 @@ func TestBuild_FirstCall_NoStoredSHA(t *testing.T) {
 		WithCharacterName("bot"),
 	)
 
-	result, err := m.Build(t.Context(), 300, nil)
+	result, err := m.Build(t.Context(), 300)
 	if err != nil {
 		t.Fatalf("Build error: %v", err)
 	}
@@ -279,7 +224,7 @@ func TestBuild_RulesChanged_HistoryNonEmpty_PendingCompaction(t *testing.T) {
 		WithRulesDir(rulesDir),
 	)
 
-	result, err := m.Build(t.Context(), 400, nil)
+	result, err := m.Build(t.Context(), 400)
 	if err != nil {
 		t.Fatalf("Build error: %v", err)
 	}
@@ -316,7 +261,7 @@ func TestBuild_RulesChanged_EmptyHistory_SHAUpdated_Ready(t *testing.T) {
 		WithRulesDir(rulesDir),
 	)
 
-	result, err := m.Build(t.Context(), 500, nil)
+	result, err := m.Build(t.Context(), 500)
 	if err != nil {
 		t.Fatalf("Build error: %v", err)
 	}
@@ -344,7 +289,7 @@ func TestBuild_SystemPromptFromFile(t *testing.T) {
 	repo := NewMockRepository()
 	m := New(repo, WithSystemPromptPath(promptFile))
 
-	result, err := m.Build(t.Context(), 600, nil)
+	result, err := m.Build(t.Context(), 600)
 	if err != nil {
 		t.Fatalf("Build error: %v", err)
 	}
@@ -366,7 +311,7 @@ func TestBuild_EmptySystemPrompt_Error(t *testing.T) {
 	repo := NewMockRepository()
 	m := New(repo) // No system prompt or path.
 
-	_, err := m.Build(t.Context(), 700, nil)
+	_, err := m.Build(t.Context(), 700)
 	if err == nil {
 		t.Fatal("expected error for empty system prompt, got nil")
 	}
@@ -381,7 +326,7 @@ func TestBuild_BucketError(t *testing.T) {
 
 	m := New(repo, WithSystemPrompt("SP"))
 
-	_, err := m.Build(t.Context(), 800, nil)
+	_, err := m.Build(t.Context(), 800)
 	if err == nil {
 		t.Fatal("expected error for bucket failure, got nil")
 	}
@@ -397,7 +342,7 @@ func TestBuild_GetCurrentContextError(t *testing.T) {
 
 	m := New(repo, WithSystemPrompt("SP"))
 
-	_, err := m.Build(t.Context(), 900, nil)
+	_, err := m.Build(t.Context(), 900)
 	if err == nil {
 		t.Fatal("expected error for GetCurrentContext failure, got nil")
 	}
@@ -422,7 +367,7 @@ func TestBuild_CallerIgnoresPending_ReSignals(t *testing.T) {
 		WithRulesDir(rulesDir),
 	)
 
-	r1, err := m.Build(t.Context(), 1000, nil)
+	r1, err := m.Build(t.Context(), 1000)
 	if err != nil {
 		t.Fatalf("Build 1 error: %v", err)
 	}
@@ -430,7 +375,7 @@ func TestBuild_CallerIgnoresPending_ReSignals(t *testing.T) {
 		t.Fatalf("Build 1 Status = %s, want %s", r1.Status, BuildStatusPendingCompaction)
 	}
 
-	r2, err := m.Build(t.Context(), 1000, nil)
+	r2, err := m.Build(t.Context(), 1000)
 	if err != nil {
 		t.Fatalf("Build 2 error: %v", err)
 	}
@@ -560,7 +505,7 @@ func TestBuild_ConcurrentSameChat_MutualExclusion(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, _ = m.Build(t.Context(), 1200, nil)
+			_, _ = m.Build(t.Context(), 1200)
 		}()
 	}
 	wg.Wait()
@@ -585,11 +530,11 @@ func TestBuild_ConcurrentSameChat_MutualExclusion(t *testing.T) {
 	wg2.Add(2)
 	go func() {
 		defer wg2.Done()
-		_, _ = m2.Build(t.Context(), 1300, nil)
+		_, _ = m2.Build(t.Context(), 1300)
 	}()
 	go func() {
 		defer wg2.Done()
-		_, _ = m2.Build(t.Context(), 1301, nil)
+		_, _ = m2.Build(t.Context(), 1301)
 	}()
 	wg2.Wait()
 
@@ -687,5 +632,428 @@ func TestManagerClose_StopsSweeper(t *testing.T) {
 	after := runtime.NumGoroutine()
 	if after > before+1 {
 		t.Errorf("goroutine leak: before=%d after=%d", before, after)
+	}
+}
+
+// flattenMessages concatenates all message text parts into a single string
+// with a separator, so ordering can be checked via strings.Index on the blob.
+// This is robust to whether the conversion pipeline collapses consecutive
+// system messages or keeps them separate.
+func flattenMessages(msgs []llms.MessageContent) string {
+	var sb strings.Builder
+	for _, mc := range msgs {
+		fmt.Fprintf(&sb, "%s\n---\n", msgContentToText(mc))
+	}
+	return sb.String()
+}
+
+// TestBuild_Ordering_FR1 asserts the full assembly order when every optional
+// section is non-empty: system prompt, pinned memory, compacted context,
+// loaded skills (alphabetical by name), available agents, skills reminder,
+// rules (alphabetical by filename), example dialogue, history.
+func TestBuild_Ordering_FR1(t *testing.T) {
+	rulesDir := t.TempDir()
+	writeRule(t, rulesDir, "alpha.md", "Rule alpha content")
+	writeRule(t, rulesDir, "beta.md", "Rule beta content")
+
+	repo := NewMockRepository()
+	bktRaw, _ := repo.GetCtxBucket("100")
+	bkt := bktRaw.(*MockContextBucket)
+	if err := bkt.Set(KeyPinnedMemory, []byte("PINNED-BODY")); err != nil {
+		t.Fatalf("set pinned: %v", err)
+	}
+	if err := bkt.Set(KeyCompactedContext, []byte("COMPACTED-BODY")); err != nil {
+		t.Fatalf("set compacted: %v", err)
+	}
+	storeHistory(t, bkt, &models.Message{Role: "user", Text: "HISTORY-MARKER"})
+
+	dialogue := []models.Message{
+		{Role: "user", Text: "EXAMPLE-DIALOGUE-MARKER"},
+	}
+
+	m := New(repo,
+		WithSystemPrompt("BASE-SYSTEM-PROMPT"),
+		WithCharacterName("bot"),
+		WithExampleDialogue(dialogue),
+		WithRulesDir(rulesDir),
+		WithPersistedSkillsContent(map[string]string{
+			"zeta":  "SKILL-ZETA-BODY",
+			"alpha": "SKILL-ALPHA-BODY",
+		}),
+		WithAvailableAgents("AGENTS-LIST-MARKER"),
+		WithSkillsReminder("<system-reminder>SKILLS-REMINDER-MARKER</system-reminder>"),
+	)
+
+	result, err := m.Build(t.Context(), 100)
+	if err != nil {
+		t.Fatalf("Build error: %v", err)
+	}
+	if result.Status != BuildStatusReady {
+		t.Fatalf("Status = %s, want %s", result.Status, BuildStatusReady)
+	}
+
+	flat := flattenMessages(result.Messages)
+
+	order := []struct {
+		label  string
+		marker string
+	}{
+		{"system prompt", "BASE-SYSTEM-PROMPT"},
+		{"pinned memory", "PINNED-BODY"},
+		{"compacted context", "COMPACTED-BODY"},
+		{"skill alpha", "SKILL-ALPHA-BODY"},
+		{"skill zeta", "SKILL-ZETA-BODY"},
+		{"available agents", "AGENTS-LIST-MARKER"},
+		{"skills reminder", "SKILLS-REMINDER-MARKER"},
+		{"rule alpha", "Rule alpha content"},
+		{"rule beta", "Rule beta content"},
+		{"example dialogue", "EXAMPLE-DIALOGUE-MARKER"},
+		{"history", "HISTORY-MARKER"},
+	}
+
+	positions := make([]int, len(order))
+	for i, item := range order {
+		idx := strings.Index(flat, item.marker)
+		if idx < 0 {
+			t.Fatalf("missing %s (marker %q) in output:\n%s", item.label, item.marker, flat)
+		}
+		positions[i] = idx
+	}
+
+	for i := 1; i < len(positions); i++ {
+		if !(positions[i-1] < positions[i]) {
+			t.Fatalf("%s (%d) must precede %s (%d):\n%s",
+				order[i-1].label, positions[i-1], order[i].label, positions[i], flat)
+		}
+	}
+}
+
+// TestBuild_SkillsBeforeHistory locks in the headline behavior change: at
+// least one loaded_skill message must precede the first history message.
+// Skill content is part of the assembled static context prefix.
+func TestBuild_SkillsBeforeHistory(t *testing.T) {
+	repo := NewMockRepository()
+	bktRaw, _ := repo.GetCtxBucket("1700")
+	bkt := bktRaw.(*MockContextBucket)
+	storeHistory(t, bkt, &models.Message{Role: "user", Text: "HISTORY-MARKER"})
+
+	m := New(repo,
+		WithSystemPrompt("SP"),
+		WithPersistedSkillsContent(map[string]string{
+			"alpha": "SKILL-BODY",
+		}),
+	)
+
+	result, err := m.Build(t.Context(), 1700)
+	if err != nil {
+		t.Fatalf("Build error: %v", err)
+	}
+	if result.Status != BuildStatusReady {
+		t.Fatalf("Status = %s, want %s", result.Status, BuildStatusReady)
+	}
+
+	flat := flattenMessages(result.Messages)
+
+	idxSkill := strings.Index(flat, "SKILL-BODY")
+	idxHistory := strings.Index(flat, "HISTORY-MARKER")
+	if idxSkill < 0 {
+		t.Fatal("skill body not found in output")
+	}
+	if idxHistory < 0 {
+		t.Fatal("history marker not found in output")
+	}
+	if !(idxSkill < idxHistory) {
+		t.Errorf("skill must precede history: skill=%d history=%d", idxSkill, idxHistory)
+	}
+}
+
+// TestBuild_SkillAlphabetical asserts that out-of-order map keys are emitted
+// in alphabetical order by name. Go map iteration is non-deterministic, so
+// the test runs Build many times to amplify any non-deterministic sort bug.
+// A single-iteration test could pass by luck.
+func TestBuild_SkillAlphabetical(t *testing.T) {
+	repo := NewMockRepository()
+	m := New(repo,
+		WithSystemPrompt("SP"),
+		WithPersistedSkillsContent(map[string]string{
+			"zeta":  "SKILL-ZETA",
+			"alpha": "SKILL-ALPHA",
+			"mike":  "SKILL-MIKE",
+		}),
+	)
+
+	const iterations = 20
+	for i := range iterations {
+		result, err := m.Build(t.Context(), 1800)
+		if err != nil {
+			t.Fatalf("iter %d: Build error: %v", i, err)
+		}
+		if result.Status != BuildStatusReady {
+			t.Fatalf("iter %d: Status = %s, want %s", i, result.Status, BuildStatusReady)
+		}
+
+		flat := flattenMessages(result.Messages)
+
+		idxAlpha := strings.Index(flat, "SKILL-ALPHA")
+		idxMike := strings.Index(flat, "SKILL-MIKE")
+		idxZeta := strings.Index(flat, "SKILL-ZETA")
+		if idxAlpha < 0 || idxMike < 0 || idxZeta < 0 {
+			t.Fatalf("iter %d: missing skill marker(s): alpha=%d mike=%d zeta=%d",
+				i, idxAlpha, idxMike, idxZeta)
+		}
+		if !(idxAlpha < idxMike && idxMike < idxZeta) {
+			t.Fatalf("iter %d: skills not alphabetical: alpha=%d mike=%d zeta=%d",
+				i, idxAlpha, idxMike, idxZeta)
+		}
+	}
+}
+
+// TestBuild_EmptySectionSkipping locks in that when each optional section is
+// individually empty, no message and no stray wrapper tag is emitted for it.
+// Each subtest toggles exactly one section empty while leaving the others
+// populated, then asserts the empty section's wrapper tag (or marker text)
+// does not appear in the flattened output.
+func TestBuild_EmptySectionSkipping(t *testing.T) {
+	rulesDir := t.TempDir()
+	writeRule(t, rulesDir, "alpha.md", "Rule alpha content")
+
+	dialogue := []models.Message{{Role: "user", Text: "EXAMPLE-DIALOGUE"}}
+	skills := map[string]string{"alpha": "SKILL-BODY"}
+
+	seedAll := func(repo *MockRepository, chatID string) {
+		bktRaw, _ := repo.GetCtxBucket(chatID)
+		bkt := bktRaw.(*MockContextBucket)
+		storeHistory(t, bkt, &models.Message{Role: "user", Text: "HISTORY-MARKER"})
+		if err := bkt.Set(KeyPinnedMemory, []byte("PINNED-BODY")); err != nil {
+			t.Fatalf("set pinned: %v", err)
+		}
+		if err := bkt.Set(KeyCompactedContext, []byte("COMPACTED-BODY")); err != nil {
+			t.Fatalf("set compacted: %v", err)
+		}
+	}
+
+	buildReady := func(t *testing.T, m Manager, chatID int64) string {
+		t.Helper()
+		result, err := m.Build(t.Context(), chatID)
+		if err != nil {
+			t.Fatalf("Build error: %v", err)
+		}
+		if result.Status != BuildStatusReady {
+			t.Fatalf("Status = %s, want %s", result.Status, BuildStatusReady)
+		}
+		return flattenMessages(result.Messages)
+	}
+
+	t.Run("empty_pinned_memory", func(t *testing.T) {
+		repo := NewMockRepository()
+		bktRaw, _ := repo.GetCtxBucket("2000")
+		bkt := bktRaw.(*MockContextBucket)
+		storeHistory(t, bkt, &models.Message{Role: "user", Text: "HISTORY-MARKER"})
+		if err := bkt.Set(KeyCompactedContext, []byte("COMPACTED-BODY")); err != nil {
+			t.Fatalf("set compacted: %v", err)
+		}
+		m := New(repo,
+			WithSystemPrompt("SP"),
+			WithRulesDir(rulesDir),
+			WithExampleDialogue(dialogue),
+			WithPersistedSkillsContent(skills),
+			WithAvailableAgents("AGENTS-MARKER"),
+			WithSkillsReminder("<system-reminder>SKILLS-REMINDER</system-reminder>"),
+		)
+		flat := buildReady(t, m, 2000)
+		if strings.Contains(flat, "<pinned_memory>") {
+			t.Errorf("pinned_memory wrapper leaked when pinned body is empty:\n%s", flat)
+		}
+	})
+
+	t.Run("empty_compacted_context", func(t *testing.T) {
+		repo := NewMockRepository()
+		bktRaw, _ := repo.GetCtxBucket("2100")
+		bkt := bktRaw.(*MockContextBucket)
+		storeHistory(t, bkt, &models.Message{Role: "user", Text: "HISTORY-MARKER"})
+		if err := bkt.Set(KeyPinnedMemory, []byte("PINNED-BODY")); err != nil {
+			t.Fatalf("set pinned: %v", err)
+		}
+		m := New(repo,
+			WithSystemPrompt("SP"),
+			WithRulesDir(rulesDir),
+			WithExampleDialogue(dialogue),
+			WithPersistedSkillsContent(skills),
+			WithAvailableAgents("AGENTS-MARKER"),
+			WithSkillsReminder("<system-reminder>SKILLS-REMINDER</system-reminder>"),
+		)
+		flat := buildReady(t, m, 2100)
+		if strings.Contains(flat, "<context_summary>") {
+			t.Errorf("context_summary wrapper leaked when compacted body is empty:\n%s", flat)
+		}
+	})
+
+	t.Run("empty_skills_map", func(t *testing.T) {
+		repo := NewMockRepository()
+		seedAll(repo, "2200")
+		m := New(repo,
+			WithSystemPrompt("SP"),
+			WithRulesDir(rulesDir),
+			WithExampleDialogue(dialogue),
+			WithPersistedSkillsContent(map[string]string{}),
+			WithAvailableAgents("AGENTS-MARKER"),
+			WithSkillsReminder("<system-reminder>SKILLS-REMINDER</system-reminder>"),
+		)
+		flat := buildReady(t, m, 2200)
+		if strings.Contains(flat, "<loaded_skill") {
+			t.Errorf("loaded_skill wrapper leaked when skills map is empty:\n%s", flat)
+		}
+	})
+
+	t.Run("nil_skills_map", func(t *testing.T) {
+		repo := NewMockRepository()
+		seedAll(repo, "2300")
+		m := New(repo,
+			WithSystemPrompt("SP"),
+			WithRulesDir(rulesDir),
+			WithExampleDialogue(dialogue),
+			WithAvailableAgents("AGENTS-MARKER"),
+			WithSkillsReminder("<system-reminder>SKILLS-REMINDER</system-reminder>"),
+		)
+		flat := buildReady(t, m, 2300)
+		if strings.Contains(flat, "<loaded_skill") {
+			t.Errorf("loaded_skill wrapper leaked when skills map is nil:\n%s", flat)
+		}
+	})
+
+	t.Run("empty_available_agents", func(t *testing.T) {
+		repo := NewMockRepository()
+		seedAll(repo, "2400")
+		m := New(repo,
+			WithSystemPrompt("SP"),
+			WithRulesDir(rulesDir),
+			WithExampleDialogue(dialogue),
+			WithPersistedSkillsContent(skills),
+			WithSkillsReminder("<system-reminder>SKILLS-REMINDER</system-reminder>"),
+		)
+		flat := buildReady(t, m, 2400)
+		if strings.Contains(flat, "<available_agents>") {
+			t.Errorf("available_agents wrapper leaked when agents string is empty:\n%s", flat)
+		}
+	})
+
+	t.Run("empty_skills_reminder", func(t *testing.T) {
+		repo := NewMockRepository()
+		seedAll(repo, "2500")
+		m := New(repo,
+			WithSystemPrompt("SP"),
+			WithRulesDir(rulesDir),
+			WithExampleDialogue(dialogue),
+			WithPersistedSkillsContent(skills),
+			WithAvailableAgents("AGENTS-MARKER"),
+		)
+		flat := buildReady(t, m, 2500)
+		if strings.Contains(flat, "SKILLS-REMINDER") {
+			t.Errorf("skills reminder marker leaked when reminder is empty:\n%s", flat)
+		}
+	})
+
+	t.Run("empty_rules_dir", func(t *testing.T) {
+		emptyDir := t.TempDir()
+		repo := NewMockRepository()
+		seedAll(repo, "2600")
+		m := New(repo,
+			WithSystemPrompt("SP"),
+			WithRulesDir(emptyDir),
+			WithExampleDialogue(dialogue),
+			WithPersistedSkillsContent(skills),
+			WithAvailableAgents("AGENTS-MARKER"),
+			WithSkillsReminder("<system-reminder>SKILLS-REMINDER</system-reminder>"),
+		)
+		flat := buildReady(t, m, 2600)
+		if strings.Contains(flat, "<rule ") {
+			t.Errorf("rule wrapper leaked when rules dir is empty:\n%s", flat)
+		}
+	})
+
+	t.Run("empty_example_dialogue", func(t *testing.T) {
+		repo := NewMockRepository()
+		seedAll(repo, "2700")
+		m := New(repo,
+			WithSystemPrompt("SP"),
+			WithRulesDir(rulesDir),
+			WithExampleDialogue([]models.Message{}),
+			WithPersistedSkillsContent(skills),
+			WithAvailableAgents("AGENTS-MARKER"),
+			WithSkillsReminder("<system-reminder>SKILLS-REMINDER</system-reminder>"),
+		)
+		flat := buildReady(t, m, 2700)
+		if strings.Contains(flat, "EXAMPLE-DIALOGUE") {
+			t.Errorf("example dialogue marker leaked when dialogue is empty:\n%s", flat)
+		}
+	})
+
+	t.Run("empty_history", func(t *testing.T) {
+		repo := NewMockRepository()
+		bktRaw, _ := repo.GetCtxBucket("2800")
+		bkt := bktRaw.(*MockContextBucket)
+		if err := bkt.Set(KeyPinnedMemory, []byte("PINNED-BODY")); err != nil {
+			t.Fatalf("set pinned: %v", err)
+		}
+		if err := bkt.Set(KeyCompactedContext, []byte("COMPACTED-BODY")); err != nil {
+			t.Fatalf("set compacted: %v", err)
+		}
+		m := New(repo,
+			WithSystemPrompt("SP"),
+			WithRulesDir(rulesDir),
+			WithExampleDialogue(dialogue),
+			WithPersistedSkillsContent(skills),
+			WithAvailableAgents("AGENTS-MARKER"),
+			WithSkillsReminder("<system-reminder>SKILLS-REMINDER</system-reminder>"),
+		)
+		flat := buildReady(t, m, 2800)
+		if strings.Contains(flat, "HISTORY-MARKER") {
+			t.Errorf("history marker leaked when history is empty:\n%s", flat)
+		}
+	})
+}
+
+// TestBuild_PersistedSkillsContent_EmptyBodySkipped asserts that a skill entry
+// whose body is empty string is skipped -- no empty wrapper tag is emitted.
+func TestBuild_PersistedSkillsContent_EmptyBodySkipped(t *testing.T) {
+	repo := NewMockRepository()
+	m := New(repo,
+		WithSystemPrompt("SP"),
+		WithPersistedSkillsContent(map[string]string{
+			"keep": "BODY",
+			"skip": "",
+		}),
+	)
+
+	result, err := m.Build(t.Context(), 2900)
+	if err != nil {
+		t.Fatalf("Build error: %v", err)
+	}
+	if result.Status != BuildStatusReady {
+		t.Fatalf("Status = %s, want %s", result.Status, BuildStatusReady)
+	}
+
+	flat := flattenMessages(result.Messages)
+
+	if !strings.Contains(flat, "BODY") {
+		t.Errorf("expected kept skill body in output:\n%s", flat)
+	}
+	if count := strings.Count(flat, "<loaded_skill"); count != 1 {
+		t.Errorf("expected exactly one loaded_skill message, got %d:\n%s", count, flat)
+	}
+}
+
+// TestBuild_NoAddSkillsParameter is a compile-time regression check: Build
+// must accept exactly two arguments. The test fails to compile if a third
+// parameter is re-added. It also verifies a ready result on a fresh chat.
+func TestBuild_NoAddSkillsParameter(t *testing.T) {
+	repo := NewMockRepository()
+	m := New(repo, WithSystemPrompt("SP"))
+	result, err := m.Build(t.Context(), 3000)
+	if err != nil {
+		t.Fatalf("Build error: %v", err)
+	}
+	if result.Status != BuildStatusReady {
+		t.Fatalf("Status = %s, want %s", result.Status, BuildStatusReady)
 	}
 }
