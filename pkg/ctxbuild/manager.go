@@ -3,7 +3,9 @@ package ctxbuild
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -110,7 +112,7 @@ func (m *manager) releaseLock(chatID int64, entry *chatLockEntry) {
 
 // Build assembles the full LLM turn context under the per-chat lock and returns
 // either a ready message list or a pending-compaction signal if rules changed.
-func (m *manager) Build(ctx context.Context, chatID int64, addSkills []string) (*BuildResult, error) {
+func (m *manager) Build(ctx context.Context, chatID int64) (*BuildResult, error) {
 	// Step 1: acquire per-chat lock (D3).
 	entry := m.acquireLock(chatID)
 	defer m.releaseLock(chatID, entry)
@@ -180,56 +182,77 @@ func (m *manager) Build(ctx context.Context, chatID int64, addSkills []string) (
 	// Step 6: assemble messages in exact order.
 	var allMessages []*models.Message
 
-	// 6.1 System prompt (rendered with compacted context + pinned memory).
+	// Pinned memory and compacted context are read once; miss-errors are
+	// treated as empty content by the guards on the wraps below.
 	compactedContext, _ := ctxBkt.Get(KeyCompactedContext)
 	pinnedMemory, _ := ctxBkt.Get(KeyPinnedMemory)
-	rendered, err := prepareSystemPromptMsg(
-		systemPrompt,
-		string(compactedContext),
-		string(pinnedMemory),
-		m.opts.AvailableAgents,
-	)
-	if err != nil {
-		return nil, err
-	}
+
+	// 6.1 Base system prompt (bare text, no wrapper).
 	allMessages = append(allMessages, &models.Message{
 		Role: "system",
-		Text: rendered,
+		Text: systemPrompt,
 	})
 
-	// 6.2 Rules.
+	// 6.2 Pinned memory (skip when empty; never emit lone wrapper tags).
+	if len(pinnedMemory) > 0 {
+		allMessages = append(allMessages, &models.Message{
+			Role: "system",
+			Text: fmt.Sprintf("<pinned_memory>\n%s\n</pinned_memory>", string(pinnedMemory)),
+		})
+	}
+
+	// 6.3 Compacted context (skip when empty).
+	if len(compactedContext) > 0 {
+		allMessages = append(allMessages, &models.Message{
+			Role: "system",
+			Text: fmt.Sprintf("<context_summary>\n%s\n</context_summary>", string(compactedContext)),
+		})
+	}
+
+	// 6.4 Loaded skills: alphabetical by name, skip empty bodies, read-only
+	// iteration over the caller's map.
+	for _, name := range slices.Sorted(maps.Keys(m.opts.PersistedSkillsContent)) {
+		body := m.opts.PersistedSkillsContent[name]
+		if body == "" {
+			continue
+		}
+		allMessages = append(allMessages, &models.Message{
+			Role: "system",
+			Text: fmt.Sprintf("<loaded_skill name=%q>\n%s\n</loaded_skill>", name, body),
+		})
+	}
+
+	// 6.5 Available agents (skip when empty).
+	if m.opts.AvailableAgents != "" {
+		allMessages = append(allMessages, &models.Message{
+			Role: "system",
+			Text: fmt.Sprintf("<available_agents>\n%s\n</available_agents>", m.opts.AvailableAgents),
+		})
+	}
+
+	// 6.6 Skills reminder (verbatim, skip when empty; caller already wraps it).
+	if m.opts.SkillsReminder != "" {
+		allMessages = append(allMessages, &models.Message{
+			Role: "system",
+			Text: m.opts.SkillsReminder,
+		})
+	}
+
+	// 6.7 Rules: one <rule> system message per entry, already sorted.
 	allMessages = append(allMessages, rulesToMessages(rulesIdx)...)
 
-	// 6.3 Example dialogue.
+	// 6.8 Example dialogue: verbatim, original roles preserved.
 	for i := range m.opts.ExampleDialogue {
 		msg := m.opts.ExampleDialogue[i]
 		allMessages = append(allMessages, &msg)
 	}
 
-	// 6.4 Live DB history.
+	// 6.9 Live DB history (oldest-first).
 	history, err := ctxBkt.GetCurrentContext("")
 	if err != nil {
 		return nil, storeError("context build", chatID, "GetCurrentContext (history read)", err.Error())
 	}
 	allMessages = append(allMessages, history...)
-
-	// 6.5 Skill injections.
-	// Build an internal copy of addSkills; NEVER mutate the caller's slice.
-	skills := make([]string, len(addSkills))
-	copy(skills, addSkills)
-	if len(history) == 0 && len(m.opts.PersistedSkills) > 0 {
-		skills = append(skills, m.opts.PersistedSkills...)
-	}
-	for _, name := range skills {
-		content, ok := m.opts.SkillsContent[name]
-		if !ok {
-			continue
-		}
-		allMessages = append(allMessages, &models.Message{
-			Role: "system",
-			Text: fmt.Sprintf("<loaded_skill name=%q>\n%s\n</loaded_skill>", name, content),
-		})
-	}
 
 	// Step 7: convert to llms.MessageContent.
 	chatMsgs := ModelToChatMessageBatch(allMessages, m.opts.CharacterName)

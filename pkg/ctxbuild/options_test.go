@@ -20,9 +20,6 @@ func TestDefaultOptions(t *testing.T) {
 	if o.ArchiveDir != "./archive" {
 		t.Errorf("ArchiveDir: got %q, want %q", o.ArchiveDir, "./archive")
 	}
-	if o.PersistedSkills != nil {
-		t.Errorf("PersistedSkills: got %v, want nil", o.PersistedSkills)
-	}
 }
 
 // Cycle 2: apply() invokes every closure passed to it, in order.
@@ -160,29 +157,16 @@ func TestNilGuardedSetters(t *testing.T) {
 		}
 	})
 
-	t.Run("WithPersistedSkills", func(t *testing.T) {
-		real := []string{"improved-thinking"}
-		o := defaultOptions()
-		WithPersistedSkills(real)(&o)
-		if !reflect.DeepEqual(o.PersistedSkills, real) {
-			t.Errorf("after set: got %v, want %v", o.PersistedSkills, real)
-		}
-		WithPersistedSkills(nil)(&o)
-		if !reflect.DeepEqual(o.PersistedSkills, real) {
-			t.Errorf("after nil overwrite: got %v, want %v (nil must be ignored)", o.PersistedSkills, real)
-		}
-	})
-
-	t.Run("WithSkillsContent", func(t *testing.T) {
+	t.Run("WithPersistedSkillsContent", func(t *testing.T) {
 		real := map[string]string{"skill1": "body"}
 		o := defaultOptions()
-		WithSkillsContent(real)(&o)
-		if !reflect.DeepEqual(o.SkillsContent, real) {
-			t.Errorf("after set: got %v, want %v", o.SkillsContent, real)
+		WithPersistedSkillsContent(real)(&o)
+		if !reflect.DeepEqual(o.PersistedSkillsContent, real) {
+			t.Errorf("after set: got %v, want %v", o.PersistedSkillsContent, real)
 		}
-		WithSkillsContent(nil)(&o)
-		if !reflect.DeepEqual(o.SkillsContent, real) {
-			t.Errorf("after nil overwrite: got %v, want %v (nil must be ignored)", o.SkillsContent, real)
+		WithPersistedSkillsContent(nil)(&o)
+		if !reflect.DeepEqual(o.PersistedSkillsContent, real) {
+			t.Errorf("after nil overwrite: got %v, want %v (nil must be ignored)", o.PersistedSkillsContent, real)
 		}
 	})
 }
@@ -285,15 +269,6 @@ func TestDefensiveGuardContract(t *testing.T) {
 			zero:  func(o *Options) { WithAutoCompactionPercentage(0)(o) },
 			check: func(o *Options) bool { return o.AutoCompactionPercentage == 50 },
 			desc:  "AutoCompactionPercentage == 50",
-		},
-		{
-			name:  "nil guard: WithPersistedSkills",
-			first: func(o *Options) { WithPersistedSkills([]string{"a"})(o) },
-			zero:  func(o *Options) { WithPersistedSkills(nil)(o) },
-			check: func(o *Options) bool {
-				return reflect.DeepEqual(o.PersistedSkills, []string{"a"})
-			},
-			desc: "PersistedSkills still [\"a\"]",
 		},
 		{
 			name:  "string guard: WithArchiveDir",

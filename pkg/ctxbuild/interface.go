@@ -14,7 +14,7 @@ import (
 // subagent builders). The package imports the langchaingo llms package for
 // types only (MessageContent) and performs no LLM call.
 type Manager interface {
-	Build(ctx context.Context, chatID int64, addSkills []string) (*BuildResult, error)
+	Build(ctx context.Context, chatID int64) (*BuildResult, error)
 	PrepareCompaction(ctx context.Context, chatID int64, percentage int) (*CompactionPlan, error)
 	CommitCompaction(ctx context.Context, chatID int64, summary string, plan *CompactionPlan) error
 	CompactContextWithPinnedMemory(ctx context.Context, chatID int64, memory string) (*CompactionPlan, error)
