@@ -304,6 +304,69 @@ func TestCommitCompaction_StoreAndSwitchContext(t *testing.T) {
 	}
 }
 
+// --- Cycle 7b: CommitCompaction trims leading orphan tool messages ---
+
+func TestCommitCompaction_TrimsLeadingToolMessages(t *testing.T) {
+	repo := NewMockRepository()
+	bktRaw, _ := repo.GetCtxBucket("1021")
+	bkt := bktRaw.(*MockContextBucket)
+
+	m := newCompactionManager(repo)
+	// A caller that bypasses splitForCompaction could supply a Tail starting
+	// with an orphan tool-role message; the commit boundary must trim it.
+	plan := &CompactionPlan{
+		ChatID: 1021,
+		Tail: []*models.Message{
+			{Role: "tool", Text: "orphan tool response"},
+			{Role: "user", Text: "hello"},
+			{Role: "assistant", Text: "hi"},
+		},
+	}
+
+	if err := m.CommitCompaction(t.Context(), 1021, "summary", plan); err != nil {
+		t.Fatalf("CommitCompaction: %v", err)
+	}
+
+	stored, err := bkt.GetCurrentContext("")
+	if err != nil {
+		t.Fatalf("GetCurrentContext: %v", err)
+	}
+	if len(stored) != 2 {
+		t.Fatalf("stored length = %d, want 2 (leading tool message trimmed)", len(stored))
+	}
+	if stored[0].Role == "tool" {
+		t.Errorf("stored[0].Role = %q, must not start with a tool message", stored[0].Role)
+	}
+	if stored[0].Text != "hello" {
+		t.Errorf("stored[0].Text = %q, want %q", stored[0].Text, "hello")
+	}
+
+	t.Run("all_tool_messages_trimmed_to_empty", func(t *testing.T) {
+		repo := NewMockRepository()
+		bktRaw, _ := repo.GetCtxBucket("1022")
+		bkt := bktRaw.(*MockContextBucket)
+		m := newCompactionManager(repo)
+		plan := &CompactionPlan{
+			ChatID: 1022,
+			Tail: []*models.Message{
+				{Role: "tool", Text: "orphan1"},
+				{Role: "tool", Text: "orphan2"},
+			},
+		}
+
+		if err := m.CommitCompaction(t.Context(), 1022, "summary", plan); err != nil {
+			t.Fatalf("CommitCompaction: %v", err)
+		}
+		stored, err := bkt.GetCurrentContext("")
+		if err != nil {
+			t.Fatalf("GetCurrentContext: %v", err)
+		}
+		if len(stored) != 0 {
+			t.Errorf("stored length = %d, want 0 (all leading tool messages trimmed)", len(stored))
+		}
+	})
+}
+
 // --- Cycle 8: CommitCompaction skills-reminder prepend ---
 
 func TestCommitCompaction_SkillsReminderPrepend(t *testing.T) {
