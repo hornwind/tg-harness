@@ -258,6 +258,9 @@ func (m *manager) Build(ctx context.Context, chatID int64) (*BuildResult, error)
 	chatMsgs := ModelToChatMessageBatch(allMessages, m.opts.CharacterName)
 	contents := ChatMessagesToMessageContents(chatMsgs)
 
+	validateToolCallHistory(contents)
+	contents = sanitizeToolCallHistory(contents)
+
 	// Step 8: return ready.
 	return &BuildResult{
 		Status:   BuildStatusReady,
