@@ -134,7 +134,7 @@ func (mh *MessageHandler) ctxBuild(ctx context.Context, chatID int64, injectEphe
 
 	ctxManager := ctxbuild.New(
 		mh.storage,
-		ctxbuild.WithArchiveDir(fmt.Sprintf("./archive/context_%d", chatID)),
+		ctxbuild.WithArchiveDir("./archive"),
 		ctxbuild.WithSystemPromptPath(config.GetConfig().MainSystemPromptFilePath),
 		ctxbuild.WithCharacterName(config.GetConfig().CharacterName),
 		ctxbuild.WithRulesDir("./rules"), // hardcode. TODO: move to config

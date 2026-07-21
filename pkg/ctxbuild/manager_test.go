@@ -1057,3 +1057,77 @@ func TestBuild_NoAddSkillsParameter(t *testing.T) {
 		t.Fatalf("Status = %s, want %s", result.Status, BuildStatusReady)
 	}
 }
+
+// TestBuild_DedupesStaleSkillsReminderFromHistory locks in the self-healing
+// behavior: if the persisted history still holds a stale skills-reminder
+// entry (written by the legacy compaction), Build must drop it so the final
+// message list contains exactly one copy of the reminder -- the fresh one
+// Build itself emits at step 6.6.
+//
+// Dedup is content-based (Text equality plus Role=="system" for safety), not
+// Username-based: Username="system_reminder" is shared with the wiki-index
+// message which has different text and must be preserved.
+func TestBuild_DedupesStaleSkillsReminderFromHistory(t *testing.T) {
+	const reminder = "REMEMBER YOUR SKILLS"
+
+	repo := NewMockRepository()
+	bktRaw, _ := repo.GetCtxBucket("3100")
+	bkt := bktRaw.(*MockContextBucket)
+
+	// Persisted chat history contains a stale skills-reminder entry written
+	// by the legacy compaction (Role=system, Username=system_reminder), plus
+	// a regular user message and a wiki-index message that shares the
+	// system_reminder Username but has different text.
+	storeHistory(t, bkt,
+		&models.Message{
+			Role:     "system",
+			Username: "system_reminder",
+			Text:     reminder,
+		},
+		&models.Message{Role: "user", Text: "HISTORY-MARKER"},
+		&models.Message{
+			Role:     "system",
+			Username: "system_reminder",
+			Text:     "## Wiki Index:\nbody",
+		},
+	)
+
+	m := New(repo,
+		WithSystemPrompt("SP"),
+		WithSkillsReminder(reminder),
+	)
+
+	result, err := m.Build(t.Context(), 3100)
+	if err != nil {
+		t.Fatalf("Build error: %v", err)
+	}
+	if result.Status != BuildStatusReady {
+		t.Fatalf("Status = %s, want %s", result.Status, BuildStatusReady)
+	}
+
+	// Count messages whose text includes the reminder: must be exactly one
+	// (the fresh copy Build emits). The stale persisted copy must be dropped.
+	count := 0
+	for _, mc := range result.Messages {
+		if strings.Contains(msgContentToText(mc), reminder) {
+			count++
+		}
+	}
+	if count != 1 {
+		var flat strings.Builder
+		for _, mc := range result.Messages {
+			fmt.Fprintf(&flat, "---\n%s\n", msgContentToText(mc))
+		}
+		t.Fatalf("expected exactly 1 message containing the skills reminder "+
+			"(Build's fresh copy); got %d. Dedup must drop the stale persisted "+
+			"copy. Full output:\n%s", count, flat.String())
+	}
+
+	// The wiki-index message (shares Username=system_reminder but has
+	// different text) must survive dedup.
+	flat := flattenMessages(result.Messages)
+	if !strings.Contains(flat, "## Wiki Index:") {
+		t.Errorf("wiki-index message must be preserved by content-based dedup; "+
+			"got output:\n%s", flat)
+	}
+}

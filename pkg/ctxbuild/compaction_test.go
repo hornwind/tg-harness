@@ -367,15 +367,22 @@ func TestCommitCompaction_TrimsLeadingToolMessages(t *testing.T) {
 	})
 }
 
-// --- Cycle 8: CommitCompaction skills-reminder prepend ---
+// --- Cycle 8: CommitCompaction must NOT persist the skills reminder ---
 
-func TestCommitCompaction_SkillsReminderPrepend(t *testing.T) {
+// TestCommitCompaction_DoesNotPersistSkillsReminder locks in FR-7: the
+// skills reminder is injected per-turn by Build (step 6.6) and is obsolete
+// to persist. CommitCompaction must not prepend a skills-reminder message
+// into the stored history, regardless of whether Options.SkillsReminder is
+// set. After commit, no stored message may carry the reminder text.
+func TestCommitCompaction_DoesNotPersistSkillsReminder(t *testing.T) {
+	const reminder = "REMEMBER YOUR SKILLS"
+
 	repo := NewMockRepository()
 	bktRaw, _ := repo.GetCtxBucket("1010")
 	bkt := bktRaw.(*MockContextBucket)
 	storeNHistory(t, bkt, 10)
 
-	m := newCompactionManager(repo, WithSkillsReminder("REMEMBER YOUR SKILLS"))
+	m := newCompactionManager(repo, WithSkillsReminder(reminder))
 	plan, err := m.PrepareCompaction(t.Context(), 1010, 70)
 	if err != nil {
 		t.Fatalf("PrepareCompaction: %v", err)
@@ -390,16 +397,19 @@ func TestCommitCompaction_SkillsReminderPrepend(t *testing.T) {
 		t.Fatalf("GetCurrentContext: %v", err)
 	}
 	if len(stored) == 0 {
-		t.Fatal("no messages stored")
+		t.Fatal("expected non-empty stored history after compaction, got 0")
 	}
-	if stored[0].Role != "system" {
-		t.Errorf("first message Role = %q, want %q", stored[0].Role, "system")
-	}
-	if stored[0].Username != "system_reminder" {
-		t.Errorf("first message Username = %q, want %q", stored[0].Username, "system_reminder")
-	}
-	if stored[0].Text != "REMEMBER YOUR SKILLS" {
-		t.Errorf("first message Text = %q, want %q", stored[0].Text, "REMEMBER YOUR SKILLS")
+	for i, msg := range stored {
+		if msg != nil && msg.Text == reminder {
+			t.Errorf("stored[%d]: skills reminder must not be persisted, "+
+				"but found message with Text=%q (Role=%q, Username=%q)",
+				i, msg.Text, msg.Role, msg.Username)
+		}
+		if msg != nil && msg.Username == "system_reminder" && msg.Text == reminder {
+			t.Errorf("stored[%d]: legacy system_reminder skills entry must not "+
+				"be written; got Role=%q, Username=%q, Text=%q",
+				i, msg.Role, msg.Username, msg.Text)
+		}
 	}
 }
 

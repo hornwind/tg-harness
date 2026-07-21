@@ -284,17 +284,17 @@ func sanitizeToolCallArgs(tc *llms.ToolCall) {
 // non-suppressing case.
 func messageToText(msg models.Message, characterName string) string {
 	var b strings.Builder
-	if msg.RelatedMsg != "" {
+	if strings.TrimSpace(msg.RelatedMsg) != "" {
 		b.WriteString(fmt.Sprintf("<related_message>\n%s\n</related_message>\n", msg.RelatedMsg))
 		b.WriteString("\n---\n")
 	}
-	if msg.Instructions != "" {
+	if strings.TrimSpace(msg.Instructions) != "" {
 		b.WriteString(fmt.Sprintf("<instructions>%s</instructions>\n", msg.Instructions))
 	}
-	if msg.Timestamp != "" {
+	if strings.TrimSpace(msg.Timestamp) != "" {
 		b.WriteString(fmt.Sprintf("<timestamp>%s</timestamp>\n", msg.Timestamp))
 	}
-	if msg.Username != "" && msg.Username != characterName {
+	if strings.TrimSpace(msg.Username) != "" && msg.Username != characterName {
 		b.WriteString(fmt.Sprintf("<username>%s</username>\n", msg.Username))
 	}
 	if msg.Text != "" {
