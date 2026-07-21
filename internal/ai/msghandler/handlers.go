@@ -34,9 +34,6 @@ var (
 	compactedContextKey = "compacted_context"
 	pinnedMemoryKey     = "pinned_memory"
 	contextLengthKey    = "context_length"
-	persistedSkills     = []string{
-		"improved-thinking",
-	}
 )
 
 type MessageHandler struct {
@@ -45,6 +42,7 @@ type MessageHandler struct {
 	toolExecutor *tools.ToolExecutor
 	// state manager for request-scoped disposable tools
 	stateManager requeststate.RequestStateManager
+	// TODO: add ctxbuild manager
 }
 
 func NewMessageHandler(storage models.Repository) *MessageHandler {
@@ -129,23 +127,35 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 	notifier := notifier.GetNotifier()
 	notifier.Notify(chatID)
 
+	// replacement start
 	// Skill injection
 	injectAdditionalSkills := make([]string, 0)
 	if carriage.MsgType == models.MsgTypeSummary {
 		injectAdditionalSkills = append(injectAdditionalSkills, "summary-answering-rules")
 	}
 
-	conversationContext, err := mh.buildContext(ctx, chatID, injectAdditionalSkills)
-	if err != nil {
-		return nil, err
-	}
+	msgs, err := mh.ctxBuild(ctx, chatID, injectAdditionalSkills)
+
+	// conversationContext, err := mh.buildContext(ctx, chatID, injectAdditionalSkills)
+	// if err != nil {
+	// 	return nil, err
+	// }
 
 	// Don't forget to add the last message!
 	enrichedMsg := carriage.Msg
 	enrichedMsg.Instructions = carriage.Msg.Instructions + "\n" + config.GetConfig().ReplyAnswerPrompt
 	lastMsg := bboltstor.ModelToLangchain(enrichedMsg)
-	conversationContext = append(conversationContext, lastMsg)
+	// conversationContext = append(conversationContext, lastMsg)
+	cm := make([]llms.ChatMessage, 0, 1)
+	cm = append(cm, lastMsg)
+	userMsg := ChatMessagesToMessageContents(cm)
+	msgs = append(msgs, userMsg...)
 
+	// msgs := ChatMessagesToMessageContents(conversationContext)
+	// validateToolCallHistory(msgs)
+	// msgs = sanitizeToolCallHistory(msgs)
+
+	// replacement end
 	backend, err := core.GetBackendRegistry().GetBackend("default")
 	if err != nil {
 		return nil, err
@@ -154,9 +164,7 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 	if llm == nil {
 		return nil, fmt.Errorf("failed to get default backend")
 	}
-	msgs := ChatMessagesToMessageContents(conversationContext)
-	validateToolCallHistory(msgs)
-	msgs = sanitizeToolCallHistory(msgs)
+
 	log.WithInt("conversationContext length", len(msgs)).Debug()
 	historyptr := &msgs
 
