@@ -58,22 +58,22 @@ func (m *manager) CommitCompaction(ctx context.Context, chatID int64, summary st
 		return storeError("commit compaction", chatID, "Set compacted_context", err.Error())
 	}
 
-	// Step 2: Build newContext from plan.Tail; prepend skills reminder if set.
+	// Step 2: Build newContext from plan.Tail.
 	var tailLen int
 	if plan != nil {
 		tailLen = len(plan.Tail)
 	}
 	newContext := make([]*models.Message, 0, tailLen+2)
-	if m.opts.SkillsReminder != "" {
-		newContext = append(newContext, &models.Message{
-			Role:     "system",
-			Username: "system_reminder",
-			Text:     m.opts.SkillsReminder,
-		})
-	}
+
 	if plan != nil {
 		newContext = append(newContext, plan.Tail...)
 	}
+
+	// Step 3: Trim leading orphan tool messages. A tool-role message at the
+	// start has no preceding tool_call, which LLM APIs reject. splitForCompaction
+	// already trims, but the caller may supply a plan built another way, so
+	// re-trim at the storage boundary.
+	newContext = trimLeadingToolResponses(newContext)
 
 	// Step 4: StoreAndSwitchContext (replaces live history).
 	if err := ctxBkt.StoreAndSwitchContext("", newContext); err != nil {

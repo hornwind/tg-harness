@@ -82,3 +82,6 @@ package-lock.json
 package.json
 
 *.db
+
+# notes
+code-review-notes.md
