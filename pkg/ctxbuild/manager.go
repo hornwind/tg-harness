@@ -247,12 +247,26 @@ func (m *manager) Build(ctx context.Context, chatID int64) (*BuildResult, error)
 		allMessages = append(allMessages, &msg)
 	}
 
-	// 6.9 Live DB history (oldest-first).
+	// 6.9 Live DB history (oldest-first). Drop any stale persisted
+	// skills-reminder entry: Build emits a fresh copy at step 6.6, so a
+	// persisted copy with identical text would be duplicated. Content-based
+	// filter (Text equality plus Role=="system" for safety) -- not Username,
+	// because Username="system_reminder" is shared with the wiki-index
+	// message which has different text and must be preserved.
 	history, err := ctxBkt.GetCurrentContext("")
 	if err != nil {
 		return nil, storeError("context build", chatID, "GetCurrentContext (history read)", err.Error())
 	}
-	allMessages = append(allMessages, history...)
+	for _, msg := range history {
+		if m.opts.SkillsReminder != "" &&
+			msg != nil &&
+			msg.Role == "system" &&
+			msg.Text == m.opts.SkillsReminder {
+			m.logger.WithInt64("chatID", chatID).Info("dropping stale persisted skills-reminder")
+			continue
+		}
+		allMessages = append(allMessages, msg)
+	}
 
 	// Step 7: convert to llms.MessageContent.
 	chatMsgs := ModelToChatMessageBatch(allMessages, m.opts.CharacterName)
