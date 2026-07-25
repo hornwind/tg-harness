@@ -286,6 +286,10 @@ type Config struct {
 
 	// ChatWiki configuration
 	ChatWiki ChatWikiConfig `yaml:"chat_wiki" mapstructure:"chat_wiki"`
+
+	// EnableMerkleCompaction gates the static-context merkle detection in
+	// ctxbuild.Build. Default false: Build skips merkle detection entirely.
+	EnableMerkleCompaction bool `yaml:"enableMerkleCompaction"`
 }
 
 var (

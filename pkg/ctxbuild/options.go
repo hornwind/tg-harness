@@ -22,7 +22,13 @@ type Options struct {
 	SkillsDirPath              string
 	AvailableAgents            string
 	WikiIndexPrompt            string
-	ExampleDialogue            []models.Message
+	ExampleDialogue []models.Message
+
+	// EnableMerkleCompaction gates the static-context merkle detection in
+	// Build. When false (default), Build skips detection entirely: no
+	// envelope reads/writes and no PendingCompaction from static-context
+	// changes.
+	EnableMerkleCompaction bool
 }
 
 // Option is a functional setter that mutates Options in place.
@@ -180,5 +186,14 @@ func WithLogger(l *logging.Logger) Option {
 		if l != nil {
 			o.Logger = l
 		}
+	}
+}
+
+// WithEnableMerkleCompaction toggles the merkle static-context detection
+// gate in Build. When false (default), Build skips merkle detection
+// entirely.
+func WithEnableMerkleCompaction(enabled bool) Option {
+	return func(o *Options) {
+		o.EnableMerkleCompaction = enabled
 	}
 }

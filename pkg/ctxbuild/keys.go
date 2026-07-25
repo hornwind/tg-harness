@@ -13,8 +13,10 @@ const (
 	KeyPinnedMemory       = "pinned_memory"
 	KeyContextLength      = "context_length"
 	KeyLoadedSkills       = "loaded_skills"
-	KeyRulesSHA           = "rules_sha"
 	KeyAccumulationPrefix = "accumulation"
+	// KeyMerkleTree stores the JSON-encoded merkle envelope used for
+	// static-context change detection.
+	KeyMerkleTree = "merkle_tree"
 )
 
 // encodeContextLength encodes a token count as an 8-byte big-endian uint64.

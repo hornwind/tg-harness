@@ -2,6 +2,7 @@ package ctxbuild
 
 import (
 	"context"
+	"encoding/hex"
 	"fmt"
 	"maps"
 	"os"
@@ -111,7 +112,9 @@ func (m *manager) releaseLock(chatID int64, entry *chatLockEntry) {
 // --- Build ---
 
 // Build assembles the full LLM turn context under the per-chat lock and returns
-// either a ready message list or a pending-compaction signal if rules changed.
+// either a ready message list or a pending-compaction signal if the static
+// context (system prompt, agents, skills reminder, or rules) changed since the
+// last Build.
 func (m *manager) Build(ctx context.Context, chatID int64) (*BuildResult, error) {
 	// Step 1: acquire per-chat lock (D3).
 	entry := m.acquireLock(chatID)
@@ -142,42 +145,69 @@ func (m *manager) Build(ctx context.Context, chatID int64) (*BuildResult, error)
 		return nil, bucketError("context build", chatID, err)
 	}
 
-	// Step 4: compute current rules index + SHA.
+	// Step 4: load current rules index (sorted; the gate uses rulesIdx.Rules).
 	rulesIdx, err := loadRulesIndex(m.opts.RulesDir, m.logger)
 	if err != nil {
 		return nil, err
 	}
-	storedSHA, _ := ctxBkt.Get(KeyRulesSHA)
 
-	// Step 5: SHA gate.
-	currentSHA := rulesIdx.SHA
-	if len(storedSHA) > 0 && string(storedSHA) != currentSHA {
+	// Step 5: merkle static-context change detection (gated). The detection
+	// block only runs when EnableMerkleCompaction is true. The history read
+	// here is local to the gate (only historyNonEmpty is consumed); step 6.9
+	// performs its own independent read for message assembly.
+	if m.opts.EnableMerkleCompaction {
 		history, err := ctxBkt.GetCurrentContext("")
 		if err != nil {
-			return nil, storeError("context build", chatID, "GetCurrentContext (SHA gate)", err.Error())
+			return nil, fmt.Errorf("failed to read current context for merkle detection: %w", err)
 		}
-		if len(history) == 0 {
-			// Empty history: update SHA silently, proceed to assembly.
-			if err := ctxBkt.Set(KeyRulesSHA, []byte(currentSHA)); err != nil {
-				return nil, storeError("context build", chatID, "KeyRulesSHA write", err.Error())
-			}
-		} else {
+		historyNonEmpty := len(history) > 0
+
+		changed, culprit, newEnvelope, currentRoot, storedRoot, err := detectContextChange(
+			ctxBkt,
+			systemPrompt,
+			m.opts.AvailableAgents,
+			m.opts.SkillsReminder,
+			rulesIdx.Rules,
+			historyNonEmpty,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("merkle change detection failed: %w", err)
+		}
+
+		if changed {
 			plan := m.splitForCompaction(chatID, ctxBkt, m.opts.AutoCompactionPercentage)
+			plan.MerkleEnvelope = newEnvelope
+
 			m.logger.WithInt64("chatID", chatID).
-				WithString("oldSHA", shortSHA(string(storedSHA))).
-				WithString("newSHA", shortSHA(currentSHA)).
-				Info("rules SHA changed, triggering compaction")
+				WithString("trigger", culprit).
+				WithString("oldRoot", shortHex(storedRoot)).
+				WithString("newRoot", shortHex(currentRoot)).
+				Info("static context changed, triggering compaction")
+
 			return &BuildResult{
 				Status:            BuildStatusPendingCompaction,
 				PendingCompaction: plan,
 			}, nil
 		}
-	} else if len(storedSHA) == 0 {
-		// First call: store the SHA.
-		if err := ctxBkt.Set(KeyRulesSHA, []byte(currentSHA)); err != nil {
-			return nil, storeError("context build", chatID, "KeyRulesSHA initial write", err.Error())
+
+		// Seed case: write baseline envelope when no stored envelope exists or
+		// history is empty. Runs under the per-chat lock (entry.mu acquired at
+		// step 1), so concurrent Builds for the same chat cannot double-write.
+		// storedRoot is nil exactly in the seed cases (no stored envelope OR
+		// empty history); detectContextChange always returns a non-nil
+		// newEnvelope on success, so a len-only guard would write on every Build.
+		if storedRoot == nil && len(newEnvelope) > 0 {
+			m.logger.WithInt64("chatID", chatID).Debug("seeding merkle baseline envelope")
+			if err := ctxBkt.Set(KeyMerkleTree, newEnvelope); err != nil {
+				m.logger.WithError(err).WithInt64("chatID", chatID).
+					Warn("failed to seed merkle baseline envelope")
+			}
 		}
 	}
+	// When the flag is off, static-context changes never trigger compaction:
+	// the legacy rules-SHA gate was removed, so nothing else detects them.
+	// This is an emergency brake / gradual-rollout mechanism, not a restore
+	// of legacy behavior.
 
 	// Step 6: assemble messages in exact order.
 	var allMessages []*models.Message
@@ -337,10 +367,11 @@ func trimLeadingToolResponses(messages []*models.Message) []*models.Message {
 	return []*models.Message{}
 }
 
-// shortSHA returns the first 8 characters of a SHA digest for logging.
-func shortSHA(sha string) string {
-	if len(sha) > 8 {
-		return sha[:8]
+// shortHex returns the first ~8 hex characters of b for concise log output.
+func shortHex(b []byte) string {
+	h := hex.EncodeToString(b)
+	if len(h) > 8 {
+		return h[:8]
 	}
-	return sha
+	return h
 }

@@ -11,7 +11,6 @@ import (
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/hornwind/tg-harness/pkg/config"
-	"github.com/hornwind/tg-harness/pkg/ctxbuild"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tmc/langchaingo/llms"
@@ -265,11 +264,4 @@ func TestContextCompaction_EmptyHeadPostState(t *testing.T) {
 	require.Len(t, liveMsgs, 1)
 	assert.Equal(t, "user", liveMsgs[0].Role)
 	assert.Equal(t, "hello", liveMsgs[0].Text)
-
-	// Rules SHA is written last: hex-encoded SHA-256 of the (here empty)
-	// rule set. Assert presence and the fixed hex length, not the value.
-	rulesSHABytes, err := ctxBkt.Get(ctxbuild.KeyRulesSHA)
-	require.NoError(t, err)
-	assert.NotEmpty(t, rulesSHABytes)
-	assert.Len(t, rulesSHABytes, 64)
 }

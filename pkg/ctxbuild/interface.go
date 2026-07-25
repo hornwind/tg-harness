@@ -70,6 +70,12 @@ type CompactionPlan struct {
 	Head       []*models.Message // to summarize (may include a prior compacted_context synthetic)
 	Tail       []*models.Message // to keep verbatim, after trimLeadingToolResponses
 	Percentage int
+	// MerkleEnvelope carries the JSON-encoded merkle envelope from Build to
+	// CommitCompaction. Only Build (fully-optioned manager) sets this field.
+	// When nil (the zero value), CommitCompaction skips the envelope write,
+	// which is correct for token/tool compaction paths that use the
+	// under-optioned newCtxManager and must not touch the stored envelope.
+	MerkleEnvelope []byte
 }
 
 // Rule is a single loaded rule file: its filename stem (no .md) and contents.
@@ -78,9 +84,9 @@ type Rule struct {
 	Content string
 }
 
-// RulesIndex is the sorted, SHA-256-hashed set of currently loaded rules,
-// used to detect changes across Build calls.
+// RulesIndex is the sorted set of currently loaded rules. Change detection
+// across Build calls is handled by the merkle tree gate in manager.go, which
+// hashes the rules pre-image as one of its leaves.
 type RulesIndex struct {
 	Rules []Rule // sorted by Name ascending
-	SHA   string // hex sha256
 }

@@ -1,8 +1,6 @@
 package ctxbuild
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,15 +12,8 @@ import (
 	"github.com/hornwind/tg-harness/internal/models"
 )
 
-// emptyRulesSHA is the SHA-256 of zero input bytes (the constant baseline
-// returned by computeRulesSHA(nil) and by every empty-index path).
-func emptyRulesSHA() string {
-	h := sha256.New()
-	return hex.EncodeToString(h.Sum(nil))
-}
-
 // TestLoadRulesIndex_EmptyDirString: Cycle 1 -- dir == "" returns empty index,
-// constant SHA, no error.
+// no error.
 func TestLoadRulesIndex_EmptyDirString(t *testing.T) {
 	idx, err := loadRulesIndex("", nil)
 	if err != nil {
@@ -34,14 +25,10 @@ func TestLoadRulesIndex_EmptyDirString(t *testing.T) {
 	if len(idx.Rules) != 0 {
 		t.Fatalf("expected 0 rules, got %d", len(idx.Rules))
 	}
-	want := emptyRulesSHA()
-	if idx.SHA != want {
-		t.Fatalf("expected constant SHA %q, got %q", want, idx.SHA)
-	}
 }
 
 // TestLoadRulesIndex_MissingDir: Cycle 2 -- nonexistent dir warns and returns
-// empty index with constant SHA, no error.
+// empty index, no error.
 func TestLoadRulesIndex_MissingDir(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "does-not-exist")
 	idx, err := loadRulesIndex(dir, nil)
@@ -53,10 +40,6 @@ func TestLoadRulesIndex_MissingDir(t *testing.T) {
 	}
 	if len(idx.Rules) != 0 {
 		t.Fatalf("expected 0 rules, got %d", len(idx.Rules))
-	}
-	want := emptyRulesSHA()
-	if idx.SHA != want {
-		t.Fatalf("expected constant SHA %q, got %q", want, idx.SHA)
 	}
 }
 
@@ -76,10 +59,6 @@ func TestLoadRulesIndex_NoMarkdownFiles(t *testing.T) {
 	}
 	if len(idx.Rules) != 0 {
 		t.Fatalf("expected 0 rules, got %d", len(idx.Rules))
-	}
-	want := emptyRulesSHA()
-	if idx.SHA != want {
-		t.Fatalf("expected constant SHA %q, got %q", want, idx.SHA)
 	}
 }
 
@@ -102,12 +81,6 @@ func TestLoadRulesIndex_SingleRule(t *testing.T) {
 	}
 	if idx.Rules[0].Content != "body-A" {
 		t.Errorf("expected content %q, got %q", "body-A", idx.Rules[0].Content)
-	}
-	if idx.SHA == "" {
-		t.Error("expected non-empty SHA")
-	}
-	if idx.SHA == emptyRulesSHA() {
-		t.Error("expected SHA to differ from constant empty SHA")
 	}
 }
 
@@ -157,127 +130,6 @@ func TestLoadRulesIndex_NonRecursive(t *testing.T) {
 	}
 	if idx.Rules[0].Name != "top" {
 		t.Errorf("expected single rule named %q, got %q", "top", idx.Rules[0].Name)
-	}
-}
-
-// TestComputeRulesSHA_Stable: Regression Lock 7 -- SHA is deterministic across
-// calls with the same input.
-func TestComputeRulesSHA_Stable(t *testing.T) {
-	rules := []Rule{
-		{Name: "a", Content: "AA"},
-		{Name: "b", Content: "BB"},
-	}
-	sha1 := computeRulesSHA(rules)
-	sha2 := computeRulesSHA(rules)
-	if sha1 != sha2 {
-		t.Fatalf("expected stable SHA, got %q then %q", sha1, sha2)
-	}
-
-	// Loading the same directory twice should produce the same SHA.
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "a.md"), []byte("AA"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "b.md"), []byte("BB"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	idx1, err := loadRulesIndex(dir, nil)
-	if err != nil {
-		t.Fatalf("first load: %v", err)
-	}
-	idx2, err := loadRulesIndex(dir, nil)
-	if err != nil {
-		t.Fatalf("second load: %v", err)
-	}
-	if idx1.SHA != idx2.SHA {
-		t.Fatalf("expected same SHA on repeated loads, got %q then %q", idx1.SHA, idx2.SHA)
-	}
-}
-
-// TestComputeRulesSHA_ChangesOnMutation: Regression Lock 8 -- SHA differs on
-// content edit, file add, and file remove.
-func TestComputeRulesSHA_ChangesOnMutation(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "r1.md"), []byte("one"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "r2.md"), []byte("two"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	baseline, err := loadRulesIndex(dir, nil)
-	if err != nil {
-		t.Fatalf("baseline load: %v", err)
-	}
-
-	// (a) edit one file's body.
-	if err := os.WriteFile(filepath.Join(dir, "r1.md"), []byte("ONE-EDITED"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	afterEdit, err := loadRulesIndex(dir, nil)
-	if err != nil {
-		t.Fatalf("after edit: %v", err)
-	}
-	if afterEdit.SHA == baseline.SHA {
-		t.Error("expected SHA to change after editing a file body")
-	}
-
-	// Reset r1 and add a new .md file.
-	if err := os.WriteFile(filepath.Join(dir, "r1.md"), []byte("one"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "r3.md"), []byte("three"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	afterAdd, err := loadRulesIndex(dir, nil)
-	if err != nil {
-		t.Fatalf("after add: %v", err)
-	}
-	if afterAdd.SHA == baseline.SHA {
-		t.Error("expected SHA to change after adding a file")
-	}
-
-	// Remove r3 and one of the original files.
-	if err := os.Remove(filepath.Join(dir, "r3.md")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(filepath.Join(dir, "r2.md")); err != nil {
-		t.Fatal(err)
-	}
-	afterRemove, err := loadRulesIndex(dir, nil)
-	if err != nil {
-		t.Fatalf("after remove: %v", err)
-	}
-	if afterRemove.SHA == baseline.SHA {
-		t.Error("expected SHA to change after removing files")
-	}
-}
-
-// TestComputeRulesSHA_PreImageFormat: Cycle 9 -- pins the exact pre-image
-// separator format "<name>\n---\n<content>\n===\n" per spec lines 447-448.
-func TestComputeRulesSHA_PreImageFormat(t *testing.T) {
-	// Single rule: pre-image is "alpha\n---\nbody-A\n===\n".
-	h := sha256.New()
-	h.Write([]byte("alpha\n---\nbody-A\n===\n"))
-	wantSingle := hex.EncodeToString(h.Sum(nil))
-
-	gotSingle := computeRulesSHA([]Rule{{Name: "alpha", Content: "body-A"}})
-	if gotSingle != wantSingle {
-		t.Fatalf("single-rule pre-image mismatch:\n  want %q (sha of \"alpha\\n---\\nbody-A\\n===\\n\")\n  got  %q", wantSingle, gotSingle)
-	}
-
-	// Two-rule case: concatenation order is alpha then beta.
-	h2 := sha256.New()
-	h2.Write([]byte("alpha\n---\nbody-A\n===\n"))
-	h2.Write([]byte("beta\n---\nbody-B\n===\n"))
-	wantTwo := hex.EncodeToString(h2.Sum(nil))
-
-	gotTwo := computeRulesSHA([]Rule{
-		{Name: "alpha", Content: "body-A"},
-		{Name: "beta", Content: "body-B"},
-	})
-	if gotTwo != wantTwo {
-		t.Fatalf("two-rule pre-image mismatch:\n  want %q\n  got  %q", wantTwo, gotTwo)
 	}
 }
 

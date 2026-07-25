@@ -1,6 +1,7 @@
 package ctxbuild
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -492,67 +493,141 @@ func TestCommitCompaction_ArchiveNonFatal(t *testing.T) {
 	}
 }
 
-// --- Cycle 12: CommitCompaction writes rules_sha LAST -- partial-failure test ---
+// --- Cycle 12: CommitCompaction merkle envelope persistence ---
 
-func TestCommitCompaction_RulesSHAWrittenLast(t *testing.T) {
-	t.Run("store_failure_skips_sha", func(t *testing.T) {
-		repo := NewMockRepository()
-		bktRaw, _ := repo.GetCtxBucket("1016")
-		bkt := bktRaw.(*MockContextBucket)
-		storeNHistory(t, bkt, 6)
+// merkleFailBucket wraps MockContextBucket and fails Set only for KeyMerkleTree,
+// so earlier Set calls (KeyCompactedContext) still succeed. Used to verify the
+// envelope write is non-fatal.
+type merkleFailBucket struct {
+	*MockContextBucket
+}
 
-		m := newCompactionManager(repo)
-		plan, err := m.PrepareCompaction(t.Context(), 1016, 50)
-		if err != nil {
-			t.Fatalf("PrepareCompaction: %v", err)
-		}
+func (b *merkleFailBucket) Set(key string, value []byte) error {
+	if key == KeyMerkleTree {
+		return fmt.Errorf("injected merkle write failure")
+	}
+	return b.MockContextBucket.Set(key, value)
+}
 
-		// Flip StoreAndSwitchContext to fail AFTER PrepareCompaction ran.
-		bkt.SetErrorOnClear(true)
+// fixedCtxRepo returns a single pre-built bucket from every GetCtxBucket call.
+// It embeds MockRepository so the other Repository methods are inherited.
+type fixedCtxRepo struct {
+	*MockRepository
+	bucket models.ContextBucket
+}
 
-		err = m.CommitCompaction(t.Context(), 1016, "summary", plan)
-		if err == nil {
-			t.Fatal("expected storeError from StoreAndSwitchContext, got nil")
-		}
-		if !strings.Contains(err.Error(), "StoreAndSwitchContext") {
-			t.Errorf("error does not name StoreAndSwitchContext: %v", err)
-		}
+func (r *fixedCtxRepo) GetCtxBucket(string) (models.ContextBucket, error) {
+	return r.bucket, nil
+}
 
-		// SHA must NOT have been written because the failure aborted before Step 8.
-		sha, getErr := bkt.Get(KeyRulesSHA)
-		if getErr == nil && len(sha) > 0 {
-			t.Errorf("KeyRulesSHA was written despite store failure (must be LAST)")
-		}
-	})
+func TestCommitCompaction_WritesMerkleEnvelope(t *testing.T) {
+	repo := NewMockRepository()
+	bktRaw, _ := repo.GetCtxBucket("1030")
+	bkt := bktRaw.(*MockContextBucket)
+	storeNHistory(t, bkt, 6)
 
-	t.Run("happy_path_sha_written", func(t *testing.T) {
-		rulesDir := t.TempDir()
-		writeRule(t, rulesDir, "r1.md", "rule content")
+	m := newCompactionManager(repo)
+	plan, err := m.PrepareCompaction(t.Context(), 1030, 50)
+	if err != nil {
+		t.Fatalf("PrepareCompaction: %v", err)
+	}
 
-		repo := NewMockRepository()
-		bktRaw, _ := repo.GetCtxBucket("1017")
-		bkt := bktRaw.(*MockContextBucket)
-		storeNHistory(t, bkt, 6)
+	root, leaves, err := computeContextMerkle("SP", "", "", nil)
+	if err != nil {
+		t.Fatalf("computeContextMerkle: %v", err)
+	}
+	envelope, err := encodeMerkleEnvelope(root, leaves)
+	if err != nil {
+		t.Fatalf("encodeMerkleEnvelope: %v", err)
+	}
+	plan.MerkleEnvelope = envelope
 
-		m := newCompactionManager(repo, WithRulesDir(rulesDir))
-		plan, err := m.PrepareCompaction(t.Context(), 1017, 50)
-		if err != nil {
-			t.Fatalf("PrepareCompaction: %v", err)
-		}
+	if err := m.CommitCompaction(t.Context(), 1030, "summary", plan); err != nil {
+		t.Fatalf("CommitCompaction: %v", err)
+	}
 
-		if err := m.CommitCompaction(t.Context(), 1017, "summary", plan); err != nil {
-			t.Fatalf("CommitCompaction: %v", err)
-		}
+	got, err := bkt.Get(KeyMerkleTree)
+	if err != nil {
+		t.Fatalf("KeyMerkleTree not stored: %v", err)
+	}
+	if !bytes.Equal(got, envelope) {
+		t.Errorf("KeyMerkleTree = %q, want %q", string(got), string(envelope))
+	}
+}
 
-		sha, err := bkt.Get(KeyRulesSHA)
-		if err != nil {
-			t.Fatalf("KeyRulesSHA not written on happy path: %v", err)
-		}
-		wantSHA := computeRulesSHA([]Rule{{Name: "r1", Content: "rule content"}})
-		if string(sha) != wantSHA {
-			t.Errorf("KeyRulesSHA = %q, want %q", string(sha), wantSHA)
-		}
-	})
+func TestCommitCompaction_NilEnvelope_PreservesStored(t *testing.T) {
+	repo := NewMockRepository()
+	bktRaw, _ := repo.GetCtxBucket("1031")
+	bkt := bktRaw.(*MockContextBucket)
+	storeNHistory(t, bkt, 6)
+
+	existing := []byte("existing-envelope-bytes")
+	if err := bkt.Set(KeyMerkleTree, existing); err != nil {
+		t.Fatalf("seed KeyMerkleTree: %v", err)
+	}
+
+	m := newCompactionManager(repo)
+	plan, err := m.PrepareCompaction(t.Context(), 1031, 50)
+	if err != nil {
+		t.Fatalf("PrepareCompaction: %v", err)
+	}
+	// plan.MerkleEnvelope stays nil: PrepareCompaction never sets it.
+
+	if err := m.CommitCompaction(t.Context(), 1031, "summary", plan); err != nil {
+		t.Fatalf("CommitCompaction: %v", err)
+	}
+
+	got, err := bkt.Get(KeyMerkleTree)
+	if err != nil {
+		t.Fatalf("KeyMerkleTree missing after commit: %v", err)
+	}
+	if !bytes.Equal(got, existing) {
+		t.Errorf("KeyMerkleTree = %q, want %q (nil envelope must preserve stored value)",
+			string(got), string(existing))
+	}
+}
+
+func TestCommitCompaction_EnvelopeWriteFailure_NonFatal(t *testing.T) {
+	inner := NewMockContextBucket()
+	storeNHistory(t, inner, 6)
+	repo := &fixedCtxRepo{
+		MockRepository: NewMockRepository(),
+		bucket:         &merkleFailBucket{MockContextBucket: inner},
+	}
+
+	logger, obs := newTestLogger()
+	m := &manager{
+		repo:   repo,
+		opts:   defaultOptions(),
+		logger: logger,
+	}
+
+	root, leaves, err := computeContextMerkle("SP", "", "", nil)
+	if err != nil {
+		t.Fatalf("computeContextMerkle: %v", err)
+	}
+	envelope, err := encodeMerkleEnvelope(root, leaves)
+	if err != nil {
+		t.Fatalf("encodeMerkleEnvelope: %v", err)
+	}
+	plan := &CompactionPlan{
+		ChatID:         1032,
+		MerkleEnvelope: envelope,
+	}
+
+	if err := m.CommitCompaction(t.Context(), 1032, "summary", plan); err != nil {
+		t.Fatalf("CommitCompaction must not fail on merkle write error: %v", err)
+	}
+
+	if !hasLogMessage(obs.All(), "failed to write merkle envelope") {
+		t.Errorf("expected Warn for merkle write failure; logs: %v", obs.All())
+	}
+
+	// The compacted context must still have been stored despite the merkle failure.
+	got, getErr := inner.Get(KeyCompactedContext)
+	if getErr != nil || string(got) != "summary" {
+		t.Errorf("KeyCompactedContext = %q (err %v), want %q", string(got), getErr, "summary")
+	}
 }
 
 // --- Regression Lock 12b: No double compaction (relies on the per-chat lock) ---
@@ -569,13 +644,22 @@ func TestCommitCompaction_NoDoubleCompaction(t *testing.T) {
 	inner := bkt.(*instrumentedBucket).MockContextBucket
 	inner.StoreAndSwitchContext("",
 		[]*models.Message{{Role: "user", Text: "history"}})
-	// Pre-seed a stale SHA so Build's SHA gate detects a mismatch and returns
-	// PendingCompaction on the first call.
-	if err := inner.Set(KeyRulesSHA, []byte("stale-sha-stale-sha-stale-sha-stale-sh")); err != nil {
-		t.Fatalf("seed stale SHA: %v", err)
+	// Pre-seed a stale merkle envelope so Build's merkle gate detects a root
+	// mismatch and returns PendingCompaction on the first call. Built from
+	// deliberately different static-context components than the manager uses.
+	staleRoot, staleLeaves, err := computeContextMerkle("STALE_SYSTEM_PROMPT", "", "", nil)
+	if err != nil {
+		t.Fatalf("compute stale merkle root: %v", err)
+	}
+	staleEnvelope, err := encodeMerkleEnvelope(staleRoot, staleLeaves)
+	if err != nil {
+		t.Fatalf("encode stale merkle envelope: %v", err)
+	}
+	if err := inner.Set(KeyMerkleTree, staleEnvelope); err != nil {
+		t.Fatalf("seed stale merkle envelope: %v", err)
 	}
 
-	m := newCompactionManager(repo, WithRulesDir(rulesDir))
+	m := newCompactionManager(repo, WithRulesDir(rulesDir), WithEnableMerkleCompaction(true))
 
 	const N = 5
 	var wg sync.WaitGroup
