@@ -141,11 +141,37 @@ func (mh *MessageHandler) ctxBuild(ctx context.Context, chatID int64, injectEphe
 		ctxbuild.WithAvailableAgents(availableAgents),
 		ctxbuild.WithSkillsReminder(skillReminderMsg),
 		ctxbuild.WithPersistedSkillsContent(persistedSkills),
+		ctxbuild.WithEnableMerkleCompaction(config.GetConfig().EnableMerkleCompaction),
 	)
 
 	buldResult, err := ctxManager.Build(ctx, chatID)
 	if err != nil {
 		return nil, err
+	}
+
+	// Honor the discriminated-union contract documented in pkg/ctxbuild/doc.go.
+	// When Build detects a static-context change, it returns PendingCompaction
+	// with a CompactionPlan. The caller must summarize the plan's Head via LLM,
+	// commit the compaction, then re-Build to obtain the compacted history.
+	if buldResult.Status == ctxbuild.BuildStatusPendingCompaction {
+		if err := mh.summarizeAndCommit(ctx, ctxManager, chatID, buldResult.PendingCompaction); err != nil {
+			return nil, fmt.Errorf(
+				"failed to summarize and commit static-context compaction: %w. The chat history was not modified; the next request will retry change detection.",
+				err,
+			)
+		}
+		buldResult, err = ctxManager.Build(ctx, chatID)
+		if err != nil {
+			return nil, err
+		}
+		// Guard: if the rebuild STILL returns PendingCompaction, something went
+		// wrong (e.g., CommitCompaction failed silently). Return an error rather
+		// than returning nil messages.
+		if buldResult.Status == ctxbuild.BuildStatusPendingCompaction {
+			return nil, fmt.Errorf(
+				"static-context compaction did not converge: Build returned PendingCompaction again after summarizeAndCommit. The compaction commit succeeded (history was compacted) but the merkle envelope was not persisted, so change detection re-fired. The next request will retry envelope persistence.",
+			)
+		}
 	}
 
 	history := buldResult.Messages

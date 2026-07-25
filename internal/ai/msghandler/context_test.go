@@ -1,15 +1,24 @@
 package msghandler
 
 import (
+	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/hornwind/tg-harness/internal/ai/core"
+	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/config"
+	"github.com/hornwind/tg-harness/pkg/ctxbuild"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tmc/langchaingo/llms/openai"
 )
 
 // TestPrepareSystemPromptMsg_WithAgents tests that the system prompt includes
@@ -362,4 +371,365 @@ func TestAppendWikiIndexToContext(t *testing.T) {
 		// Should not panic
 		appendWikiIndexToContext(repo, chatID)
 	})
+}
+
+// setupCtxBuildTest creates a temp system prompt file, sets config, and returns
+// a cleanup function. Shared by ctxBuild tests.
+func setupCtxBuildTest(t *testing.T) (*config.Config, func()) {
+	t.Helper()
+	tempDir := t.TempDir()
+	sysPromptFile := filepath.Join(tempDir, "system_prompt.txt")
+	require.NoError(t, os.WriteFile(sysPromptFile, []byte("test system prompt"), 0644))
+
+	origCfg := config.GetConfig()
+	testCfg := &config.Config{
+		MainSystemPromptFilePath: sysPromptFile,
+		CharacterName:            "TestBot",
+		ContextCompactionPrompt:  "Summarize the conversation",
+		EnableMerkleCompaction:   true,
+	}
+	config.SetConfig(testCfg)
+	return testCfg, func() { config.SetConfig(origCfg) }
+}
+
+// staleMerkleEnvelope returns a fixed merkle envelope whose root is guaranteed
+// to differ from any real static-context root, forcing detectContextChange to
+// report a change and Build to return PendingCompaction. The leaf and root
+// values are valid 64-char hex strings so decodeMerkleEnvelope accepts them,
+// but they do not correspond to any real SHA-256 output.
+func staleMerkleEnvelope() []byte {
+	return []byte(`{"v":1,"root":"0000000000000000000000000000000000000000000000000000000000000000","leaves":{"system_prompt":"0000000000000000000000000000000000000000000000000000000000000000","agent_reminder":"0000000000000000000000000000000000000000000000000000000000000000","skills_reminder":"0000000000000000000000000000000000000000000000000000000000000000","rules":"0000000000000000000000000000000000000000000000000000000000000000"}}`)
+}
+
+// TestCtxBuild_PendingCompaction_EmptyHead_CommitMechanics verifies that when
+// Build returns PendingCompaction with an empty Head (1 message at 75% split =
+// count 0), ctxBuild calls summarizeAndCommit (which skips the LLM call),
+// re-Builds, and returns non-nil messages. No LLM backend is needed because
+// the empty Head means summarizeMessages returns ("", nil) immediately.
+func TestCtxBuild_PendingCompaction_EmptyHead_CommitMechanics(t *testing.T) {
+	_, cfgCleanup := setupCtxBuildTest(t)
+	defer cfgCleanup()
+
+	chatID := int64(111222333)
+	bucketName := strconv.FormatInt(chatID, 10)
+	repo := NewMockRepository()
+	bucket, err := repo.GetCtxBucket(bucketName)
+	require.NoError(t, err)
+
+	// Seed exactly 1 history message. splitForCompaction computes
+	// count = 1*75/100 = 0, yielding an empty Head.
+	require.NoError(t, bucket.StoreMessages("", []models.Message{
+		{Role: "user", Username: "tester", Text: "hello"},
+	}))
+
+	// Seed a stale merkle envelope so the merkle gate returns PendingCompaction.
+	require.NoError(t, bucket.Set(ctxbuild.KeyMerkleTree, staleMerkleEnvelope()))
+
+	mh := &MessageHandler{storage: repo}
+	msgs, err := mh.ctxBuild(context.Background(), chatID, nil)
+
+	require.NoError(t, err)
+	assert.NotNil(t, msgs)
+	assert.NotEmpty(t, msgs)
+
+	// CommitCompaction ran: compacted_context was written (empty summary
+	// because Head was empty).
+	compacted, getErr := bucket.Get(ctxbuild.KeyCompactedContext)
+	require.NoError(t, getErr)
+	assert.Equal(t, "", string(compacted))
+
+	// The stale merkle envelope was overwritten by CommitCompaction with the
+	// freshly computed envelope.
+	envelope, getErr := bucket.Get(ctxbuild.KeyMerkleTree)
+	require.NoError(t, getErr)
+	assert.NotEqual(t, string(staleMerkleEnvelope()), string(envelope))
+}
+
+// TestCtxBuild_PendingCompaction_FullPath verifies the full compaction path
+// with a non-empty Head: summarizeAndCommit calls the LLM via the global
+// backend registry, commits the compaction, and ctxBuild re-Builds.
+func TestCtxBuild_PendingCompaction_FullPath(t *testing.T) {
+	_, cfgCleanup := setupCtxBuildTest(t)
+	defer cfgCleanup()
+
+	chatID := int64(222333444)
+	bucketName := strconv.FormatInt(chatID, 10)
+	repo := NewMockRepository()
+	bucket, err := repo.GetCtxBucket(bucketName)
+	require.NoError(t, err)
+
+	// Seed 2 history messages. splitForCompaction computes
+	// count = 2*75/100 = 1, yielding a non-empty Head of 1 message.
+	require.NoError(t, bucket.StoreMessages("", []models.Message{
+		{Role: "user", Username: "alice", Text: "first message"},
+		{Role: "assistant", Username: "bot", Text: "second message"},
+	}))
+
+	// Stale merkle envelope to trigger PendingCompaction.
+	require.NoError(t, bucket.Set(ctxbuild.KeyMerkleTree, staleMerkleEnvelope()))
+
+	// Register a fake summarization LLM backed by httptest.
+	var llmHitCount atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		llmHitCount.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprint(w, `{
+			"id": "chatcmpl-test",
+			"object": "chat.completion",
+			"created": 1700000000,
+			"model": "test-model",
+			"choices": [
+				{
+					"index": 0,
+					"message": {"role": "assistant", "content": "This is a summary."},
+					"finish_reason": "stop"
+				}
+			],
+			"usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+		}`)
+	}))
+	defer server.Close()
+
+	fakeLLM, err := openai.New(
+		openai.WithModel("test-model"),
+		openai.WithBaseURL(server.URL),
+		openai.WithToken("test-key"),
+	)
+	require.NoError(t, err)
+
+	backendName := "test-summarization-backend"
+	registry := core.GetBackendRegistry()
+	modelCfg := config.ModelConfig{
+		Name:    "test-model",
+		Model:   "test-model",
+		Url:     server.URL,
+		ApiKey:  "test-key",
+	}
+	require.NoError(t, registry.RegisterBackend(backendName, modelCfg, true, models.ModelPurposeSummarization, fakeLLM))
+	defer registry.RemoveBackend(backendName)
+
+	mh := &MessageHandler{storage: repo}
+	msgs, err := mh.ctxBuild(context.Background(), chatID, nil)
+
+	require.NoError(t, err)
+	assert.NotNil(t, msgs)
+	assert.NotEmpty(t, msgs)
+
+	// The fake LLM was hit during summarization.
+	assert.Greater(t, llmHitCount.Load(), int64(0), "fake LLM should have been called for summarization")
+
+	// CommitCompaction ran: compacted_context was written with the summary.
+	compacted, getErr := bucket.Get(ctxbuild.KeyCompactedContext)
+	require.NoError(t, getErr)
+	assert.Equal(t, "This is a summary.", string(compacted))
+}
+
+// TestCtxBuild_Ready_DoesNotCallSummarizeAndCommit verifies that when Build
+// returns Ready (no stale SHA, seed case), ctxBuild returns messages directly
+// without calling summarizeAndCommit.
+func TestCtxBuild_Ready_DoesNotCallSummarizeAndCommit(t *testing.T) {
+	_, cfgCleanup := setupCtxBuildTest(t)
+	defer cfgCleanup()
+
+	chatID := int64(333444555)
+	bucketName := strconv.FormatInt(chatID, 10)
+	repo := NewMockRepository()
+	bucket, err := repo.GetCtxBucket(bucketName)
+	require.NoError(t, err)
+
+	// Seed 1 history message but do NOT seed a stale SHA.
+	// Build's seed case (no stored SHA) writes the SHA and proceeds to assembly.
+	require.NoError(t, bucket.StoreMessages("", []models.Message{
+		{Role: "user", Username: "tester", Text: "hello"},
+	}))
+
+	mh := &MessageHandler{storage: repo}
+	msgs, err := mh.ctxBuild(context.Background(), chatID, nil)
+
+	require.NoError(t, err)
+	assert.NotNil(t, msgs)
+	assert.NotEmpty(t, msgs)
+
+	// summarizeAndCommit was NOT called: compacted_context must not exist.
+	_, getErr := bucket.Get(ctxbuild.KeyCompactedContext)
+	assert.Error(t, getErr, "compacted_context should not exist when summarizeAndCommit was not called")
+}
+
+// TestCtxBuild_SummarizeAndCommitError_Propagates verifies that when
+// summarizeAndCommit fails (CommitCompaction hits a Set error), ctxBuild
+// propagates the wrapped error instead of returning nil messages.
+func TestCtxBuild_SummarizeAndCommitError_Propagates(t *testing.T) {
+	_, cfgCleanup := setupCtxBuildTest(t)
+	defer cfgCleanup()
+
+	chatID := int64(444555666)
+	bucketName := strconv.FormatInt(chatID, 10)
+	repo := NewMockRepository()
+	bucket, err := repo.GetCtxBucket(bucketName)
+	require.NoError(t, err)
+
+	// Seed 1 history message + stale merkle envelope BEFORE enabling errorOnSet.
+	require.NoError(t, bucket.StoreMessages("", []models.Message{
+		{Role: "user", Username: "tester", Text: "hello"},
+	}))
+	require.NoError(t, bucket.Set(ctxbuild.KeyMerkleTree, staleMerkleEnvelope()))
+
+	// Enable Set errors AFTER seeding. The first Build does not call Set on
+	// the PendingCompaction path, so it succeeds. CommitCompaction's first Set
+	// (KeyCompactedContext) fails, causing summarizeAndCommit to return error.
+	mockBucket := bucket.(*MockContextBucket)
+	mockBucket.errorOnSet = true
+
+	mh := &MessageHandler{storage: repo}
+	msgs, err := mh.ctxBuild(context.Background(), chatID, nil)
+
+	// Error must be propagated.
+	require.Error(t, err)
+	assert.Nil(t, msgs)
+	assert.Contains(t, err.Error(), "static-context compaction")
+}
+
+// TestCtxBuild_StaticContextChange_FullPipeline verifies the complete
+// end-to-end flow through the real ctxBuild method: a stale merkle envelope
+// triggers Build to return PendingCompaction, ctxBuild calls summarizeAndCommit
+// with the fully-optioned manager (which summarizes Head via the mock LLM and
+// commits), CommitCompaction writes the fresh envelope, and re-Build returns
+// Ready with non-nil messages.
+//
+// Manager-identity proof is behavioral: ctxBuild returns an error if re-Build
+// returns PendingCompaction again (which would happen if an under-optioned
+// manager had computed the envelope root, producing a mismatch on re-Build).
+// So non-nil messages prove the fully-optioned manager was used.
+func TestCtxBuild_StaticContextChange_FullPipeline(t *testing.T) {
+	_, cfgCleanup := setupCtxBuildTest(t)
+	defer cfgCleanup()
+
+	chatID := int64(555666777)
+	bucketName := strconv.FormatInt(chatID, 10)
+	repo := NewMockRepository()
+	bucket, err := repo.GetCtxBucket(bucketName)
+	require.NoError(t, err)
+
+	// Seed 2 history messages so splitForCompaction yields a non-empty Head
+	// (count = 2*75/100 = 1).
+	require.NoError(t, bucket.StoreMessages("", []models.Message{
+		{Role: "user", Username: "alice", Text: "first message"},
+		{Role: "assistant", Username: "bot", Text: "second message"},
+	}))
+
+	// Stale merkle envelope forces Build's merkle gate to detect a root
+	// mismatch and return PendingCompaction.
+	staleEnvelope := staleMerkleEnvelope()
+	require.NoError(t, bucket.Set(ctxbuild.KeyMerkleTree, staleEnvelope))
+
+	// Register a fake summarization LLM backed by httptest.
+	var llmHitCount atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		llmHitCount.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprint(w, `{
+			"id": "chatcmpl-e2e",
+			"object": "chat.completion",
+			"created": 1700000000,
+			"model": "test-model",
+			"choices": [
+				{
+					"index": 0,
+					"message": {"role": "assistant", "content": "E2E summary."},
+					"finish_reason": "stop"
+				}
+			],
+			"usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+		}`)
+	}))
+	defer server.Close()
+
+	fakeLLM, err := openai.New(
+		openai.WithModel("test-model"),
+		openai.WithBaseURL(server.URL),
+		openai.WithToken("test-key"),
+	)
+	require.NoError(t, err)
+
+	backendName := "e2e-full-pipeline-backend"
+	registry := core.GetBackendRegistry()
+	modelCfg := config.ModelConfig{
+		Name:   "test-model",
+		Model:  "test-model",
+		Url:    server.URL,
+		ApiKey: "test-key",
+	}
+	require.NoError(t, registry.RegisterBackend(backendName, modelCfg, true, models.ModelPurposeSummarization, fakeLLM))
+	defer registry.RemoveBackend(backendName)
+
+	mh := &MessageHandler{storage: repo}
+	msgs, err := mh.ctxBuild(context.Background(), chatID, nil)
+
+	// Non-nil messages prove PendingCompaction -> commit -> re-Build -> Ready
+	// completed. ctxBuild returns an error if re-Build is still
+	// PendingCompaction, so reaching this point with no error proves the
+	// fully-optioned manager was used for the commit.
+	require.NoError(t, err)
+	require.NotNil(t, msgs)
+	assert.NotEmpty(t, msgs)
+
+	// The fake summarization LLM was hit during Head summarization.
+	assert.Greater(t, llmHitCount.Load(), int64(0),
+		"fake LLM should have been called for summarization")
+
+	// The stale envelope was overwritten by CommitCompaction with the freshly
+	// computed envelope from the fully-optioned manager.
+	freshEnvelope, getErr := bucket.Get(ctxbuild.KeyMerkleTree)
+	require.NoError(t, getErr)
+	assert.NotEqual(t, string(staleEnvelope), string(freshEnvelope),
+		"KeyMerkleTree must change from stale seed to fresh value after compaction")
+
+	// The compacted_context was written with the summary from the LLM.
+	compacted, getErr := bucket.Get(ctxbuild.KeyCompactedContext)
+	require.NoError(t, getErr)
+	assert.Equal(t, "E2E summary.", string(compacted))
+}
+
+// TestCtxBuild_StatusReady_NoCompaction verifies that when Build returns Ready
+// (no static-context change -- seed case with no stored envelope), ctxBuild
+// returns messages directly without invoking summarizeAndCommit. No
+// compacted_context key is written, proving no compaction occurred. The seed
+// Build writes the baseline merkle envelope, but that is NOT a compaction
+// write (compacted_context is the compaction marker and it is absent).
+func TestCtxBuild_StatusReady_NoCompaction(t *testing.T) {
+	_, cfgCleanup := setupCtxBuildTest(t)
+	defer cfgCleanup()
+
+	chatID := int64(666777888)
+	bucketName := strconv.FormatInt(chatID, 10)
+	repo := NewMockRepository()
+	bucket, err := repo.GetCtxBucket(bucketName)
+	require.NoError(t, err)
+
+	// Seed 1 history message. Do NOT seed a merkle envelope: Build's seed
+	// case writes the baseline envelope and returns Ready without compaction.
+	require.NoError(t, bucket.StoreMessages("", []models.Message{
+		{Role: "user", Username: "tester", Text: "hello"},
+	}))
+
+	mh := &MessageHandler{storage: repo}
+	msgs, err := mh.ctxBuild(context.Background(), chatID, nil)
+
+	require.NoError(t, err)
+	require.NotNil(t, msgs)
+	assert.NotEmpty(t, msgs)
+
+	// summarizeAndCommit was NOT called: compacted_context must not exist
+	// (it is only written by CommitCompaction).
+	_, getErr := bucket.Get(ctxbuild.KeyCompactedContext)
+	assert.Error(t, getErr,
+		"compacted_context must not exist when summarizeAndCommit was not called")
+
+	// The seed Build wrote the baseline merkle envelope (this is NOT a
+	// compaction write -- it is the initial seed path in Build).
+	seedEnvelope, getErr := bucket.Get(ctxbuild.KeyMerkleTree)
+	require.NoError(t, getErr, "seed Build should have written the baseline merkle envelope")
+	assert.NotEmpty(t, seedEnvelope, "baseline merkle envelope must be non-empty")
 }

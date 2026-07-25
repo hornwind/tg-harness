@@ -47,6 +47,6 @@
 // All per-chat data lives in a BoltDB bucket named with the raw Telegram ID
 // (no prefix; see .claude/rules/boltdb-bucket-naming.md). The keys within that
 // bucket are the [KeyCompactedContext], [KeyPinnedMemory], [KeyContextLength],
-// [KeyLoadedSkills], [KeyRulesSHA] constants, plus the [KeyAccumulationPrefix]
+// [KeyLoadedSkills] constants, plus the [KeyAccumulationPrefix]
 // namespace for transient accumulated messages.
 package ctxbuild

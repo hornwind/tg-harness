@@ -13,6 +13,7 @@ import (
 
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/tmc/langchaingo/llms"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 // --- Cycle 1: New returns non-nil Manager; Close is idempotent ---
@@ -104,6 +105,36 @@ func msgContentToText(mc llms.MessageContent) string {
 	return sb.String()
 }
 
+// seedMerkleEnvelope computes a valid envelope for the given static context
+// components and stores it under KeyMerkleTree, simulating a prior Build's
+// seed write.
+func seedMerkleEnvelope(t *testing.T, bkt *MockContextBucket, systemPrompt, agentReminder, skillsReminder string, rules []Rule) {
+	t.Helper()
+	root, leaves, err := computeContextMerkle(systemPrompt, agentReminder, skillsReminder, rules)
+	if err != nil {
+		t.Fatalf("computeContextMerkle: %v", err)
+	}
+	envelope, err := encodeMerkleEnvelope(root, leaves)
+	if err != nil {
+		t.Fatalf("encodeMerkleEnvelope: %v", err)
+	}
+	if err := bkt.Set(KeyMerkleTree, envelope); err != nil {
+		t.Fatalf("Set KeyMerkleTree: %v", err)
+	}
+}
+
+// logTriggerField extracts the first "trigger" field value from observed logs.
+func logTriggerField(obs *observer.ObservedLogs) (string, bool) {
+	for _, entry := range obs.All() {
+		for _, field := range entry.Context {
+			if field.Key == "trigger" {
+				return field.String, true
+			}
+		}
+	}
+	return "", false
+}
+
 // --- Cycle 3: Build success -- message ordering ---
 
 func TestBuild_Success_Ordering(t *testing.T) {
@@ -172,13 +203,14 @@ func TestBuild_Success_Ordering(t *testing.T) {
 	}
 }
 
-// --- Cycle 5: Build first call (no stored SHA) -- writes SHA, returns Ready ---
+// --- Merkle gate: seed case (no stored envelope, empty history) ---
 
-func TestBuild_FirstCall_NoStoredSHA(t *testing.T) {
+func TestBuild_SeedCase_WritesBaseline(t *testing.T) {
 	repo := NewMockRepository()
 	m := New(repo,
 		WithSystemPrompt("SP"),
 		WithCharacterName("bot"),
+		WithEnableMerkleCompaction(true),
 	)
 
 	result, err := m.Build(t.Context(), 300)
@@ -191,23 +223,29 @@ func TestBuild_FirstCall_NoStoredSHA(t *testing.T) {
 
 	bktRaw300, _ := repo.GetCtxBucket("300")
 	bkt300 := bktRaw300.(*MockContextBucket)
-	shaBytes, err := bkt300.Get(KeyRulesSHA)
+	envelopeBytes, err := bkt300.Get(KeyMerkleTree)
 	if err != nil {
-		t.Errorf("KeyRulesSHA not found: %v", err)
+		t.Fatalf("KeyMerkleTree not found after seed Build: %v", err)
 	}
-	if len(shaBytes) == 0 {
-		t.Error("KeyRulesSHA is empty after first call")
+	if len(envelopeBytes) == 0 {
+		t.Fatal("KeyMerkleTree is empty after seed Build")
 	}
 
-	wantSHA := computeRulesSHA(nil)
-	if string(shaBytes) != wantSHA {
-		t.Errorf("stored SHA = %q, want %q", string(shaBytes), wantSHA)
+	v, root, _, decodeErr := decodeMerkleEnvelope(envelopeBytes)
+	if decodeErr != nil {
+		t.Fatalf("stored envelope does not decode: %v", decodeErr)
+	}
+	if v != 1 {
+		t.Errorf("envelope version = %d, want 1", v)
+	}
+	if len(root) == 0 {
+		t.Error("envelope root is empty")
 	}
 }
 
-// --- Cycle 6: Build rules-changed + non-empty history -> PendingCompaction ---
+// --- Merkle gate: changed static context with non-empty history ---
 
-func TestBuild_RulesChanged_HistoryNonEmpty_PendingCompaction(t *testing.T) {
+func TestBuild_Changed_ReturnsPendingCompaction(t *testing.T) {
 	rulesDir := t.TempDir()
 	writeRule(t, rulesDir, "r1.md", "Initial rule")
 
@@ -215,13 +253,14 @@ func TestBuild_RulesChanged_HistoryNonEmpty_PendingCompaction(t *testing.T) {
 	bktRaw400, _ := repo.GetCtxBucket("400")
 	bkt400 := bktRaw400.(*MockContextBucket)
 	storeHistory(t, bkt400, &models.Message{Role: "user", Text: "some history"})
-	if err := bkt400.Set(KeyRulesSHA, []byte("stale-sha-value-000000000000000000000000000")); err != nil {
-		t.Fatalf("Set stale SHA: %v", err)
-	}
+
+	// Seed a baseline with a different system prompt so detection finds a change.
+	seedMerkleEnvelope(t, bkt400, "OLD-SYSTEM-PROMPT", "", "", nil)
 
 	m := New(repo,
 		WithSystemPrompt("SP"),
 		WithRulesDir(rulesDir),
+		WithEnableMerkleCompaction(true),
 	)
 
 	result, err := m.Build(t.Context(), 400)
@@ -241,24 +280,25 @@ func TestBuild_RulesChanged_HistoryNonEmpty_PendingCompaction(t *testing.T) {
 	if plan.Percentage != 75 {
 		t.Errorf("plan.Percentage = %d, want 75", plan.Percentage)
 	}
+	if len(plan.MerkleEnvelope) == 0 {
+		t.Error("plan.MerkleEnvelope is empty/nil -- must carry the new envelope")
+	}
 }
 
-// --- Cycle 7: Build rules-changed + empty history -> SHA updated, Ready ---
+// --- Merkle gate: empty history seeds baseline, no compaction ---
 
-func TestBuild_RulesChanged_EmptyHistory_SHAUpdated_Ready(t *testing.T) {
+func TestBuild_EmptyHistory_SeedsNoCompaction(t *testing.T) {
 	rulesDir := t.TempDir()
 	writeRule(t, rulesDir, "r1.md", "Changed rule content")
 
 	repo := NewMockRepository()
 	bktRaw500, _ := repo.GetCtxBucket("500")
 	bkt500 := bktRaw500.(*MockContextBucket)
-	if err := bkt500.Set(KeyRulesSHA, []byte("very-stale-sha-0000000000000000000000000000")); err != nil {
-		t.Fatalf("Set stale SHA: %v", err)
-	}
 
 	m := New(repo,
 		WithSystemPrompt("SP"),
 		WithRulesDir(rulesDir),
+		WithEnableMerkleCompaction(true),
 	)
 
 	result, err := m.Build(t.Context(), 500)
@@ -266,13 +306,15 @@ func TestBuild_RulesChanged_EmptyHistory_SHAUpdated_Ready(t *testing.T) {
 		t.Fatalf("Build error: %v", err)
 	}
 	if result.Status != BuildStatusReady {
-		t.Fatalf("Status = %s, want %s", result.Status, BuildStatusReady)
+		t.Fatalf("Status = %s, want %s (empty history seeds, no compaction)", result.Status, BuildStatusReady)
 	}
 
-	shaBytes, _ := bkt500.Get(KeyRulesSHA)
-	rulesIdx, _ := loadRulesIndex(rulesDir, nil)
-	if string(shaBytes) != rulesIdx.SHA {
-		t.Errorf("SHA not updated: stored %q, want %q", string(shaBytes), rulesIdx.SHA)
+	envelopeBytes, err := bkt500.Get(KeyMerkleTree)
+	if err != nil {
+		t.Fatalf("KeyMerkleTree not written after seed: %v", err)
+	}
+	if len(envelopeBytes) == 0 {
+		t.Error("KeyMerkleTree is empty after seed Build")
 	}
 }
 
@@ -348,7 +390,7 @@ func TestBuild_GetCurrentContextError(t *testing.T) {
 	}
 }
 
-// --- Cycle 10: caller-ignores-pending re-signals on next Build ---
+// --- Merkle gate: caller-ignores-pending re-signals on next Build ---
 
 func TestBuild_CallerIgnoresPending_ReSignals(t *testing.T) {
 	rulesDir := t.TempDir()
@@ -358,13 +400,14 @@ func TestBuild_CallerIgnoresPending_ReSignals(t *testing.T) {
 	bktRaw1000, _ := repo.GetCtxBucket("1000")
 	bkt1000 := bktRaw1000.(*MockContextBucket)
 	storeHistory(t, bkt1000, &models.Message{Role: "user", Text: "history msg"})
-	if err := bkt1000.Set(KeyRulesSHA, []byte("stale-sha-stale-sha-stale-sha-stale-sha-stale")); err != nil {
-		t.Fatalf("Set stale SHA: %v", err)
-	}
+
+	// Seed a stale envelope with a different system prompt.
+	seedMerkleEnvelope(t, bkt1000, "OLD-SP", "", "", nil)
 
 	m := New(repo,
 		WithSystemPrompt("SP"),
 		WithRulesDir(rulesDir),
+		WithEnableMerkleCompaction(true),
 	)
 
 	r1, err := m.Build(t.Context(), 1000)
@@ -1129,5 +1172,288 @@ func TestBuild_DedupesStaleSkillsReminderFromHistory(t *testing.T) {
 	if !strings.Contains(flat, "## Wiki Index:") {
 		t.Errorf("wiki-index message must be preserved by content-based dedup; "+
 			"got output:\n%s", flat)
+	}
+}
+
+// --- Merkle gate: additional integration tests ---
+
+// TestBuild_SeedCase_NonEmptyHistory_NoStoredEnvelope verifies that a non-empty
+// history with NO stored envelope triggers a seed (Ready), not compaction.
+func TestBuild_SeedCase_NonEmptyHistory_NoStoredEnvelope(t *testing.T) {
+	repo := NewMockRepository()
+	bktRaw, _ := repo.GetCtxBucket("3200")
+	bkt := bktRaw.(*MockContextBucket)
+	storeHistory(t, bkt, &models.Message{Role: "user", Text: "history"})
+
+	m := New(repo, WithSystemPrompt("SP"), WithEnableMerkleCompaction(true))
+	result, err := m.Build(t.Context(), 3200)
+	if err != nil {
+		t.Fatalf("Build error: %v", err)
+	}
+	if result.Status != BuildStatusReady {
+		t.Fatalf("Status = %s, want %s (seed, not compaction)", result.Status, BuildStatusReady)
+	}
+
+	envelopeBytes, err := bkt.Get(KeyMerkleTree)
+	if err != nil {
+		t.Fatalf("KeyMerkleTree not written: %v", err)
+	}
+	if len(envelopeBytes) == 0 {
+		t.Error("KeyMerkleTree is empty after seed")
+	}
+}
+
+// TestBuild_Unchanged_ReturnsReady verifies that when the stored envelope
+// matches the current static context, Build returns Ready without compaction.
+func TestBuild_Unchanged_ReturnsReady(t *testing.T) {
+	repo := NewMockRepository()
+	bktRaw, _ := repo.GetCtxBucket("3300")
+	bkt := bktRaw.(*MockContextBucket)
+	storeHistory(t, bkt, &models.Message{Role: "user", Text: "history"})
+
+	m := New(repo,
+		WithSystemPrompt("SP"),
+		WithAvailableAgents("agents-list"),
+		WithSkillsReminder("skills-reminder"),
+		WithEnableMerkleCompaction(true),
+	)
+
+	// Seed an envelope matching the current options exactly.
+	rulesIdx, _ := loadRulesIndex("", nil)
+	seedMerkleEnvelope(t, bkt, "SP", "agents-list", "skills-reminder", rulesIdx.Rules)
+
+	result, err := m.Build(t.Context(), 3300)
+	if err != nil {
+		t.Fatalf("Build error: %v", err)
+	}
+	if result.Status != BuildStatusReady {
+		t.Fatalf("Status = %s, want %s", result.Status, BuildStatusReady)
+	}
+}
+
+// TestBuild_Changed_LogsTrigger verifies that when the system prompt changes,
+// the trigger log field is set to "system_prompt".
+func TestBuild_Changed_LogsTrigger(t *testing.T) {
+	repo := NewMockRepository()
+	bktRaw, _ := repo.GetCtxBucket("3400")
+	bkt := bktRaw.(*MockContextBucket)
+	storeHistory(t, bkt, &models.Message{Role: "user", Text: "history"})
+
+	// Seed an envelope with a different system prompt.
+	seedMerkleEnvelope(t, bkt, "OLD-SP", "", "", nil)
+
+	logger, obs := newTestLogger()
+	m := New(repo,
+		WithSystemPrompt("NEW-SP"),
+		WithLogger(logger),
+		WithEnableMerkleCompaction(true),
+	)
+
+	result, err := m.Build(t.Context(), 3400)
+	if err != nil {
+		t.Fatalf("Build error: %v", err)
+	}
+	if result.Status != BuildStatusPendingCompaction {
+		t.Fatalf("Status = %s, want %s", result.Status, BuildStatusPendingCompaction)
+	}
+
+	trigger, ok := logTriggerField(obs)
+	if !ok {
+		t.Fatal("trigger field not found in logs")
+	}
+	if trigger != "system_prompt" {
+		t.Errorf("trigger = %q, want %q", trigger, "system_prompt")
+	}
+}
+
+// TestBuild_Changed_RulesCulprit verifies that when only rules change, the
+// culprit is attributed to "rules".
+func TestBuild_Changed_RulesCulprit(t *testing.T) {
+	rulesDir := t.TempDir()
+	writeRule(t, rulesDir, "r1.md", "v2 rule content")
+
+	repo := NewMockRepository()
+	bktRaw, _ := repo.GetCtxBucket("3500")
+	bkt := bktRaw.(*MockContextBucket)
+	storeHistory(t, bkt, &models.Message{Role: "user", Text: "history"})
+
+	// Seed an envelope with matching system prompt but no rules.
+	seedMerkleEnvelope(t, bkt, "SP", "", "", nil)
+
+	logger, obs := newTestLogger()
+	m := New(repo,
+		WithSystemPrompt("SP"),
+		WithRulesDir(rulesDir),
+		WithLogger(logger),
+		WithEnableMerkleCompaction(true),
+	)
+
+	result, err := m.Build(t.Context(), 3500)
+	if err != nil {
+		t.Fatalf("Build error: %v", err)
+	}
+	if result.Status != BuildStatusPendingCompaction {
+		t.Fatalf("Status = %s, want %s", result.Status, BuildStatusPendingCompaction)
+	}
+
+	trigger, ok := logTriggerField(obs)
+	if !ok {
+		t.Fatal("trigger field not found in logs")
+	}
+	if trigger != "rules" {
+		t.Errorf("trigger = %q, want %q", trigger, "rules")
+	}
+}
+
+// TestBuild_MissingSystemPromptFile_Error verifies that Build returns an error
+// mentioning "system prompt" BEFORE the merkle detection runs.
+func TestBuild_MissingSystemPromptFile_Error(t *testing.T) {
+	repo := NewMockRepository()
+	m := New(repo, WithSystemPromptPath("/nonexistent/path/prompt.txt"))
+
+	_, err := m.Build(t.Context(), 3600)
+	if err == nil {
+		t.Fatal("expected error for missing system prompt file, got nil")
+	}
+	if !strings.Contains(err.Error(), "system prompt") {
+		t.Errorf("error should mention system prompt, got: %v", err)
+	}
+}
+
+// TestBuild_RulesDirNotAccessible_EmptyRulesLeaf verifies that an inaccessible
+// rules directory produces empty rules (not an error) and a warn log.
+func TestBuild_RulesDirNotAccessible_EmptyRulesLeaf(t *testing.T) {
+	repo := NewMockRepository()
+	logger, obs := newTestLogger()
+	m := New(repo,
+		WithSystemPrompt("SP"),
+		WithRulesDir("/nonexistent/rules/dir"),
+		WithLogger(logger),
+	)
+
+	result, err := m.Build(t.Context(), 3700)
+	if err != nil {
+		t.Fatalf("Build error: %v", err)
+	}
+	if result.Status != BuildStatusReady {
+		t.Fatalf("Status = %s, want %s", result.Status, BuildStatusReady)
+	}
+
+	if !hasLogMessage(obs.All(), "rules directory not accessible") {
+		t.Error("expected warn log about inaccessible rules directory")
+	}
+}
+
+// TestBuild_CorruptedStoredEnvelope_Fatal verifies that invalid JSON under
+// KeyMerkleTree causes a fatal error propagated from detectContextChange.
+func TestBuild_CorruptedStoredEnvelope_Fatal(t *testing.T) {
+	repo := NewMockRepository()
+	bktRaw, _ := repo.GetCtxBucket("3800")
+	bkt := bktRaw.(*MockContextBucket)
+	storeHistory(t, bkt, &models.Message{Role: "user", Text: "history"})
+
+	if err := bkt.Set(KeyMerkleTree, []byte("not-valid-json{")); err != nil {
+		t.Fatalf("Set corrupt envelope: %v", err)
+	}
+
+	m := New(repo, WithSystemPrompt("SP"), WithEnableMerkleCompaction(true))
+
+	_, err := m.Build(t.Context(), 3800)
+	if err == nil {
+		t.Fatal("expected error for corrupted envelope, got nil")
+	}
+	if !strings.Contains(err.Error(), "merkle") {
+		t.Errorf("error should mention merkle, got: %v", err)
+	}
+}
+
+// TestBuild_LegacyRulesSHAGate_Removed verifies that the merkle gate writes
+// KeyMerkleTree on the seed Build.
+func TestBuild_LegacyRulesSHAGate_Removed(t *testing.T) {
+	repo := NewMockRepository()
+	bktRaw, _ := repo.GetCtxBucket("3900")
+	bkt := bktRaw.(*MockContextBucket)
+
+	m := New(repo, WithSystemPrompt("SP"), WithEnableMerkleCompaction(true))
+	result, err := m.Build(t.Context(), 3900)
+	if err != nil {
+		t.Fatalf("Build error: %v", err)
+	}
+	if result.Status != BuildStatusReady {
+		t.Fatalf("Status = %s, want %s", result.Status, BuildStatusReady)
+	}
+
+	// KeyMerkleTree must be written (seed case).
+	if _, err := bkt.Get(KeyMerkleTree); err != nil {
+		t.Errorf("KeyMerkleTree not written after seed Build: %v", err)
+	}
+}
+
+// TestBuild_FlagOff_SkipsDetection verifies that when EnableMerkleCompaction is
+// false (the default), Build skips detectContextChange entirely even when a
+// stale KeyMerkleTree envelope is seeded and history is non-empty. No
+// PendingCompaction is returned and no KeyMerkleTree write occurs.
+func TestBuild_FlagOff_SkipsDetection(t *testing.T) {
+	repo := NewMockRepository()
+	bktRaw, _ := repo.GetCtxBucket("4100")
+	bkt := bktRaw.(*MockContextBucket)
+	storeHistory(t, bkt, &models.Message{Role: "user", Text: "history"})
+
+	// Seed a stale envelope with a different system prompt. With the flag on
+	// this would trigger compaction; with the flag off it must be ignored.
+	seedMerkleEnvelope(t, bkt, "OLD-SYSTEM-PROMPT", "", "", nil)
+	envelopeBefore, _ := bkt.Get(KeyMerkleTree)
+
+	// Flag is OFF (no WithEnableMerkleCompaction: default is false).
+	m := New(repo, WithSystemPrompt("NEW-SP"))
+
+	result, err := m.Build(t.Context(), 4100)
+	if err != nil {
+		t.Fatalf("Build error: %v", err)
+	}
+	if result.Status != BuildStatusReady {
+		t.Fatalf("Status = %s, want %s (flag off skips detection)", result.Status, BuildStatusReady)
+	}
+	if result.PendingCompaction != nil {
+		t.Error("PendingCompaction must be nil when flag is off")
+	}
+
+	// KeyMerkleTree must be unchanged (no seed write, no detection read/write).
+	envelopeAfter, _ := bkt.Get(KeyMerkleTree)
+	if string(envelopeBefore) != string(envelopeAfter) {
+		t.Errorf("KeyMerkleTree was modified during Build with flag off: before=%x after=%x", envelopeBefore, envelopeAfter)
+	}
+}
+
+// TestBuild_FlagOff_CorruptedEnvelope_Ignored verifies that when the flag is
+// off, invalid JSON under KeyMerkleTree is never decoded: Build returns Ready
+// (no fatal error) and no KeyMerkleTree write occurs. This contrasts with the
+// flag-on path where a corrupted envelope is a fatal error.
+func TestBuild_FlagOff_CorruptedEnvelope_Ignored(t *testing.T) {
+	repo := NewMockRepository()
+	bktRaw, _ := repo.GetCtxBucket("4200")
+	bkt := bktRaw.(*MockContextBucket)
+	storeHistory(t, bkt, &models.Message{Role: "user", Text: "history"})
+
+	corrupted := []byte("not-valid-json{")
+	if err := bkt.Set(KeyMerkleTree, corrupted); err != nil {
+		t.Fatalf("Set corrupt envelope: %v", err)
+	}
+
+	// Flag is OFF (no WithEnableMerkleCompaction: default is false).
+	m := New(repo, WithSystemPrompt("SP"))
+
+	result, err := m.Build(t.Context(), 4200)
+	if err != nil {
+		t.Fatalf("Build error: %v (corrupted envelope must be ignored when flag is off)", err)
+	}
+	if result.Status != BuildStatusReady {
+		t.Fatalf("Status = %s, want %s", result.Status, BuildStatusReady)
+	}
+
+	// KeyMerkleTree must be unchanged (no write, no decode attempt).
+	after, _ := bkt.Get(KeyMerkleTree)
+	if string(after) != string(corrupted) {
+		t.Errorf("KeyMerkleTree was modified during Build with flag off: got %q want %q", string(after), string(corrupted))
 	}
 }

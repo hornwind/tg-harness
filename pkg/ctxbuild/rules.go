@@ -1,8 +1,6 @@
 package ctxbuild
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,36 +11,22 @@ import (
 	"github.com/hornwind/tg-harness/pkg/logging"
 )
 
-// computeRulesSHA computes a deterministic SHA-256 hex digest over the ordered
-// concatenation of rules. Each rule contributes the logical pre-image
-// "<name>\n---\n<content>\n===\n" (load-bearing separators from spec line 447).
-// An empty (or nil) slice yields the hash of zero bytes -- the constant
-// baseline for "no rules configured".
-func computeRulesSHA(rules []Rule) string {
-	h := sha256.New()
-	for _, r := range rules {
-		fmt.Fprintf(h, "%s\n---\n%s\n===\n", r.Name, r.Content)
-	}
-	return hex.EncodeToString(h.Sum(nil))
-}
-
-// emptyRulesIndex returns a non-nil index with no rules and the constant empty
-// SHA. Shared by the empty-string-dir, missing-dir, and no-markdown-files
-// code paths so they cannot drift.
+// emptyRulesIndex returns a non-nil index with no rules. Shared by the
+// empty-string-dir, missing-dir, and no-markdown-files code paths so they
+// cannot drift.
 func emptyRulesIndex() *RulesIndex {
 	return &RulesIndex{
 		Rules: []Rule{},
-		SHA:   computeRulesSHA(nil),
 	}
 }
 
 // loadRulesIndex loads rule files from dir (top-level *.md only), sorts them
-// lexically by filename, and computes the deterministic SHA-256 digest.
+// lexically by filename, and returns the sorted index.
 //
-// Empty/missing dir returns an empty index with a constant SHA (no error).
+// Empty/missing dir returns an empty index (no error).
 // An unreadable file is a hard actionable error (fail closed) -- it is never
-// silently skipped, because recomputing the SHA over only the readable subset
-// would silently serve context under an untracked rule set.
+// silently skipped, because serving context under a partial rule set would
+// silently change the injected rules without the merkle gate noticing.
 func loadRulesIndex(dir string, logger *logging.Logger) (*RulesIndex, error) {
 	if dir == "" {
 		return emptyRulesIndex(), nil
@@ -89,7 +73,6 @@ func loadRulesIndex(dir string, logger *logging.Logger) (*RulesIndex, error) {
 
 	return &RulesIndex{
 		Rules: rules,
-		SHA:   computeRulesSHA(rules),
 	}, nil
 }
 

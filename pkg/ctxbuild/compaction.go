@@ -38,8 +38,13 @@ func (m *manager) PrepareCompaction(ctx context.Context, chatID int64, percentag
 // The summary replaces the stored compacted_context; the tail replaces the
 // live history; the head is archived (non-fatal on archive error). Side
 // effects follow D6 exactly: skills/agents reloads and the wiki pipeline
-// trigger are delegated to the caller. The new rules SHA is written LAST so
-// that a partial failure forces a retry on the next Build.
+// trigger are delegated to the caller. When plan.MerkleEnvelope is non-nil
+// (set by Build on a static-context change), it is written to KeyMerkleTree
+// AFTER StoreAndSwitchContext swaps the live history. Writing it before the
+// switch would commit the new baseline while the live history is still the
+// un-compacted old data, suppressing the retry; a switch failure must leave
+// the stale envelope so the next Build re-detects and retries. The write is
+// non-fatal: a write failure also means the next Build re-detects and retries.
 func (m *manager) CommitCompaction(ctx context.Context, chatID int64, summary string, plan *CompactionPlan) error {
 	// Acquire per-chat lock (D3).
 	entry := m.acquireLock(chatID)
@@ -80,6 +85,23 @@ func (m *manager) CommitCompaction(ctx context.Context, chatID int64, summary st
 		return storeError("commit compaction", chatID, "StoreAndSwitchContext", err.Error())
 	}
 
+	// Persist the merkle envelope carried by the plan. Build sets this only
+	// when it detected a static-context change. This write runs AFTER
+	// StoreAndSwitchContext so a history-switch failure leaves the stale
+	// envelope in place; the next Build then re-detects and retries. Writing
+	// it earlier would commit the new baseline before the history is actually
+	// swapped, suppressing the retry and (because Build prepends
+	// compacted_context) serving duplicated content. Token/tool compaction
+	// paths leave plan.MerkleEnvelope nil, so the stored envelope is
+	// preserved untouched. Non-fatal: a write failure means the next Build
+	// re-detects and retries.
+	if plan != nil && plan.MerkleEnvelope != nil {
+		if err := ctxBkt.Set(KeyMerkleTree, plan.MerkleEnvelope); err != nil {
+			m.logger.WithError(err).WithInt64("chatID", chatID).
+				Warn("failed to write merkle envelope")
+		}
+	}
+
 	// Step 5: Archive head (non-fatal; errors logged inside the helper).
 	if plan != nil {
 		m.archiveContextMessages(chatID, plan.Head)
@@ -95,19 +117,6 @@ func (m *manager) CommitCompaction(ctx context.Context, chatID int64, summary st
 	if err := ctxBkt.Set(KeyLoadedSkills, nil); err != nil {
 		m.logger.WithError(err).WithInt64("chatID", chatID).
 			Warn("failed to clear loaded_skills during compaction")
-	}
-
-	// Step 8: Record current rules SHA LAST so a partial failure above forces
-	// a retry on the next Build (which will re-detect the stale SHA).
-	rulesIdx, err := loadRulesIndex(m.opts.RulesDir, m.logger)
-	if err != nil {
-		m.logger.WithError(err).WithInt64("chatID", chatID).
-			Warn("failed to compute rules SHA during commit; next Build will retry")
-	} else {
-		if err := ctxBkt.Set(KeyRulesSHA, []byte(rulesIdx.SHA)); err != nil {
-			m.logger.WithError(err).WithInt64("chatID", chatID).
-				Warn("failed to store rules SHA; next Build will detect stale SHA and retry compaction")
-		}
 	}
 
 	return nil
