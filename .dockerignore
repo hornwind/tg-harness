@@ -1,0 +1,5 @@
+# The Dockerfile.arm64 image contains only the toolchain and COPYs no source
+# (source is bind-mounted at run time). Ignore everything except the Dockerfile
+# so the build context stays tiny. This does NOT affect `docker run` bind mounts.
+*
+!Dockerfile.arm64

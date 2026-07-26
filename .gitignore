@@ -85,5 +85,7 @@ package.json
 
 *.db
 
+/.docker
+
 # notes
 code-review-notes.md
