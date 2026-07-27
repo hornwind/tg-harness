@@ -20,26 +20,22 @@ package agenttool
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/hornwind/tg-harness/internal/ai/agents"
 	"github.com/hornwind/tg-harness/internal/ai/core"
+	"github.com/hornwind/tg-harness/internal/ai/ctxwiring"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/ai/skills"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/agentpool"
+	"github.com/hornwind/tg-harness/pkg/ctxbuild"
 	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
-	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/logging"
-	"github.com/hornwind/tg-harness/pkg/utils"
 	"github.com/tmc/langchaingo/llms"
-	"github.com/tmc/langchaingo/prompts"
 )
 
 // langchainToolCore defines the core methods for a LangChain tool.
@@ -214,7 +210,7 @@ func (t *agentTool) Call(ctx context.Context, input string) (string, error) {
 		// Try to load specified agent
 		agent, err := agents.GetLoader().GetAgent(subagentType)
 		if err != nil {
-			// FR-6: Log warning, fall back to default
+			// Log warning, fall back to default
 			log.WithString("subagent_type", subagentType).
 				WithError(err).
 				Warn("agent not found, using default prompt")
@@ -250,16 +246,19 @@ func (t *agentTool) Call(ctx context.Context, input string) (string, error) {
 		lightweight.WithLogger(agentLogger),
 	)
 
-	// 7. Build history - use forked context or standard agent history
+	// 7. Build history - use forked context or standard agent history.
+	// One Manager per Call, merkle change detection off: the fork Build is
+	// read-only and always ready.
 	var history []llms.MessageContent
+	repo := t.executor.GetRepository()
+	ctxManager := ctxwiring.NewManager(repo, false)
 	if forkContext {
-		resolvedPrompt := resolveForkedSystemPrompt(agentContent)
-		history = t.buildForkedContext(ctx, resolvedPrompt, prompt)
+		history = t.buildForkContext(ctx, ctxManager, agentContent, skillsToLoad, prompt)
 		log.WithString("subagent_type", subagentType).
 			WithBool("fork_context", forkContext).
 			Info("using forked context for subagent")
 	} else {
-		history = buildAgentHistory(systemPromptToUse, skillsToLoad, prompt)
+		history = buildIsolatedContext(ctxManager, systemPromptToUse, skillsToLoad, prompt)
 	}
 
 	// 8. Build LLM options with filtered tools
@@ -313,373 +312,117 @@ func (t *agentTool) Call(ctx context.Context, input string) (string, error) {
 	return response, nil
 }
 
-// buildAgentHistory constructs the message history for a subagent.
+// buildForkContext builds a subagent context whose prefix is byte-identical
+// to the main conversation context for this chat (provider prompt-cache
+// reuse). The prefix comes entirely from ctxbuild.Build on a Manager with
+// merkle change detection disabled (read-only, always ready). Everything
+// subagent-specific is appended after the prefix and never inserted into it.
 //
-// History order (per spec Decision 3):
-// 1. System message: [agent content OR default prompt] + available_skills block (FR-15)
-// 2. System messages: each specified skill's content (FR-7)
-// 3. Human message: user prompt
-//
-// FR-15: <available_skills> block is ALWAYS included if one or more skill files exist.
-// This applies to all cases: specific agent, default prompt, or fallback.
-func buildAgentHistory(systemPrompt string, skillsToLoad []string, userPrompt string) []llms.MessageContent {
-	var history []llms.MessageContent
-	log := logging.GetLogger().WithString("component", "buildAgentHistory")
+// Fallback: when the repository is unavailable, when no chat ID is present
+// in the request state, or when Build fails, returns the isolated-mode
+// construction. Call does not fail because of context-building problems; a
+// subagent run on minimal context is always preferable to a failed tool call.
+func (t *agentTool) buildForkContext(ctx context.Context, mgr ctxbuild.Manager, agentContent string, skillsToLoad []string, prompt string) []llms.MessageContent {
+	log := logging.GetLogger().WithString("component", "agenttool-fork")
 
-	// 1. Get available skills metadata (FR-15: ALWAYS include if skills exist)
-	availableSkills := skills.GetLoader().GetMeta()
-	availableSkillsStr := skills.FormatSkillsMetadata(availableSkills)
-
-	// Build system content: prompt + available_skills (concatenated)
-	var systemContent strings.Builder
-	systemContent.WriteString(systemPrompt)
-
-	if availableSkillsStr != "" {
-		// FR-15: ALWAYS include available_skills block if skills exist
-		systemContent.WriteString(fmt.Sprintf("\n\nSkills are located at %s/<skill-name>/SKILL.md. To use a skill, call the load_skill tool with the skill_name parameter. Each skill directory may contain additional files beyond SKILL.md.\n<available_skills>\n", skills.GetLoader().SkillsDir))
-		systemContent.WriteString(availableSkillsStr)
-		systemContent.WriteString("</available_skills>")
+	// Every fork fallback reuses the isolated construction: a subagent run on
+	// minimal context is always preferable to a failed tool call, and the
+	// isolated constructor carries the same folded-skill + reminder layout the
+	// main isolated path uses.
+	if t.executor.GetRepository() == nil {
+		log.Warn("repository not available; subagent runs on isolated minimal context")
+		log.Info("subagent run starting on fallback context (isolated minimal)")
+		return buildIsolatedContext(mgr, fallbackSystemPrompt(agentContent), skillsToLoad, prompt)
 	}
 
-	history = append(history, llms.MessageContent{
-		Role:  llms.ChatMessageTypeSystem,
-		Parts: []llms.ContentPart{llms.TextContent{Text: systemContent.String()}},
-	})
+	chatID, ok := requeststate.GetChatIDFromContext(ctx)
+	if !ok {
+		log.Warn("no chat ID in request state; subagent runs on isolated minimal context")
+		log.Info("subagent run starting on fallback context (isolated minimal)")
+		return buildIsolatedContext(mgr, fallbackSystemPrompt(agentContent), skillsToLoad, prompt)
+	}
 
-	// 2. Add each skill's content as a separate system message (FR-7)
+	result, err := mgr.Build(ctx, chatID)
+	if err != nil || result.Status != ctxbuild.BuildStatusReady {
+		log.WithError(err).
+			WithInt64("chatID", chatID).
+			Warn("failed to build forked context from chat history (bucket missing or unreadable); subagent proceeds on isolated minimal context without conversation history")
+		log.Info("subagent run starting on fallback context (isolated minimal)")
+		return buildIsolatedContext(mgr, fallbackSystemPrompt(agentContent), skillsToLoad, prompt)
+	}
+
+	return appendSubagentSuffix(result.Messages, agentContent, skillsToLoad, prompt)
+}
+
+// appendSubagentSuffix appends the subagent-specific messages after the
+// shared prefix, in exact order: agent system message (only when an agent
+// was resolved), one loaded-skill system message per frontmatter skill
+// (skipped with a warning on load failure), and the task prompt as the final
+// human message, verbatim.
+func appendSubagentSuffix(prefix []llms.MessageContent, agentContent string, skillsToLoad []string, prompt string) []llms.MessageContent {
+	log := logging.GetLogger().WithString("component", "agenttool-fork")
+
+	if agentContent != "" {
+		prefix = append(prefix, llms.MessageContent{
+			Role:  llms.ChatMessageTypeSystem,
+			Parts: []llms.ContentPart{llms.TextContent{Text: agentContent}},
+		})
+	}
+
 	for _, skillName := range skillsToLoad {
 		skill, err := skills.GetLoader().GetSkill(skillName)
 		if err != nil {
-			// FR-8: Log warning, skip this skill
 			log.WithString("skill", skillName).
 				WithError(err).
 				Warn("skill not found for agent, skipping")
 			continue
 		}
-
-		history = append(history, llms.MessageContent{
-			Role:  llms.ChatMessageTypeSystem,
-			Parts: []llms.ContentPart{llms.TextContent{Text: skill.Content}},
+		prefix = append(prefix, llms.MessageContent{
+			Role: llms.ChatMessageTypeSystem,
+			Parts: []llms.ContentPart{llms.TextContent{
+				Text: fmt.Sprintf("<loaded_skill name=\"%s\">\n%s\n</loaded_skill>", skillName, skill.Content),
+			}},
 		})
 	}
 
-	// 3. Add human message with user prompt
-	history = append(history, llms.MessageContent{
+	return append(prefix, llms.MessageContent{
 		Role:  llms.ChatMessageTypeHuman,
-		Parts: []llms.ContentPart{llms.TextContent{Text: userPrompt}},
+		Parts: []llms.ContentPart{llms.TextContent{Text: prompt}},
 	})
-
-	return history
 }
 
-const (
-	agenttoolCompactedContextKey = "compacted_context"
-	agenttoolPinnedMemoryKey     = "pinned_memory"
-)
+// buildIsolatedContext builds a standalone subagent context with no repository
+// access beyond Manager construction. The system prompt carries the agent (or
+// default) prompt with each successfully loaded frontmatter skill body folded
+// in, wrapped in the loaded-skill envelope. The skills reminder (skills
+// location and available-skills listing) is emitted by BuildMinimal as a
+// separate second system message from the Manager's wired reminder option, so
+// that text exists in exactly one place.
+func buildIsolatedContext(mgr ctxbuild.Manager, systemPrompt string, skillsToLoad []string, prompt string) []llms.MessageContent {
+	log := logging.GetLogger().WithString("component", "agenttool-isolated")
 
-// agenttoolPrepareSystemPromptMsg creates a system prompt message.
-// Reimplements msghandler.PrepareSystemPromptMsg to avoid import cycle.
-func agenttoolPrepareSystemPromptMsg(systemPrompt, context, memory, availableSkills, availableAgents, skillsPath string) (*models.Message, error) {
-	if systemPrompt == "" {
-		return nil, fmt.Errorf("system prompt is empty")
-	}
-
-	tpl := `
-{{ .SystemPrompt }}
-
-{{- if .Context }}
-<context_summary>
-{{ .Context }}
-</context_summary>
-{{ end }}
-
-{{- if .PinnedMemory }}
-<pinned_memory>
-{{ .PinnedMemory }}
-</pinned_memory>
-{{ end }}
-
-{{- if .AvailableSkills }}
-Skills are located at {{ .SkillsPath }}/<skill-name>/SKILL.md. To use a skill, call the load_skill tool with the skill_name parameter. Each skill directory may contain additional files beyond SKILL.md.
-<available_skills>
-{{ .AvailableSkills }}
-</available_skills>
-{{ end }}
-
-{{- if .AvailableAgents }}
-<available_agents>
-{{ .AvailableAgents }}
-</available_agents>
-{{ end }}
-`
-	values := map[string]any{
-		"SystemPrompt":    systemPrompt,
-		"Context":         context,
-		"PinnedMemory":    memory,
-		"AvailableSkills": availableSkills,
-		"AvailableAgents": availableAgents,
-		"SkillsPath":      skillsPath,
-	}
-	promptMsg, err := prompts.RenderTemplate(tpl, prompts.TemplateFormatGoTemplate, values)
-	if err != nil {
-		return nil, err
-	}
-	tpl = promptMsg
-
-	return &models.Message{
-		ID:   0,
-		Role: "system",
-		Text: tpl,
-	}, nil
-}
-
-// agenttoolMessageToText converts a Message to its text representation.
-// This is a simplified version of utils.MessageToStringWithMeta that does not
-// reference config.CharacterName (which would create an import cycle).
-func agenttoolMessageToText(msg models.Message) string {
-	var builder strings.Builder
-	if msg.RelatedMsg != "" {
-		builder.WriteString(fmt.Sprintf("<related_message>\n%s\n</related_message>\n", msg.RelatedMsg))
-		builder.WriteString("\n---\n")
-	}
-	if msg.Instructions != "" {
-		builder.WriteString(fmt.Sprintf("<instructions>%s</instructions>\n", msg.Instructions))
-	}
-	if msg.Timestamp != "" {
-		builder.WriteString(fmt.Sprintf("<timestamp>%s</timestamp>\n", msg.Timestamp))
-	}
-	if msg.Username != "" {
-		builder.WriteString(fmt.Sprintf("<username>%s</username>\n", msg.Username))
-	}
-	if msg.Text != "" {
-		builder.WriteString(msg.Text)
-	}
-	return builder.String()
-}
-
-// agenttoolModelToLangchain converts an internal Message to LangChainGo format.
-// Reimplements bboltstor.ModelToLangchain to avoid import cycle.
-func agenttoolModelToLangchain(msg *models.Message) llms.ChatMessage {
-	if msg.Text == "" {
-		logging.GetLogger().WithString("component", "agenttool-fork").
-			WithString("role", msg.Role).
-			Warn("converting message with empty content")
-	}
-
-	switch msg.Role {
-	case "user":
-		return llms.GenericChatMessage{
-			Content: agenttoolMessageToText(*msg),
-			Role:    msg.Role,
-			Name:    msg.Username,
-		}
-	case "assistant":
-		return llms.AIChatMessage{
-			Content: agenttoolMessageToText(*msg),
-		}
-	case "system":
-		return llms.SystemChatMessage{
-			Content: agenttoolMessageToText(*msg),
-		}
-	case "tool":
-		return llms.ToolChatMessage{
-			Content: agenttoolMessageToText(*msg),
-		}
-	case "function":
-		return llms.FunctionChatMessage{
-			Content: agenttoolMessageToText(*msg),
-		}
-	default:
-		return llms.GenericChatMessage{
-			Content: agenttoolMessageToText(*msg),
-			Role:    msg.Role,
-			Name:    msg.Username,
-		}
-	}
-}
-
-// agenttoolModelToLangchainBatch converts multiple internal messages to LangChainGo format.
-// Reimplements bboltstor.ModelToLangchainBatch to avoid import cycle.
-func agenttoolModelToLangchainBatch(messages []*models.Message) []llms.ChatMessage {
-	if messages == nil {
-		return nil
-	}
-
-	langchainMessages := make([]llms.ChatMessage, 0, len(messages))
-	for _, msg := range messages {
-		langchainMsg := agenttoolModelToLangchain(msg)
-		if langchainMsg != nil {
-			langchainMessages = append(langchainMessages, langchainMsg)
-		}
-	}
-	return langchainMessages
-}
-
-// agenttoolChatMessagesToMessageContents converts []llms.ChatMessage to []llms.MessageContent.
-// Reimplements msghandler.ChatMessagesToMessageContents to avoid import cycle.
-func agenttoolChatMessagesToMessageContents(messages []llms.ChatMessage) []llms.MessageContent {
-	if messages == nil {
-		return nil
-	}
-
-	messageContents := make([]llms.MessageContent, 0, len(messages))
-	for _, msg := range messages {
-		if msg == nil {
+	var sb strings.Builder
+	sb.WriteString(systemPrompt)
+	for _, skillName := range skillsToLoad {
+		skill, err := skills.GetLoader().GetSkill(skillName)
+		if err != nil {
+			log.WithString("skill", skillName).
+				WithError(err).
+				Warn("skill not found for agent, skipping")
 			continue
 		}
-
-		msgType := msg.GetType()
-		content := msg.GetContent()
-
-		if msgType == llms.ChatMessageTypeFunction || msgType == llms.ChatMessageTypeTool {
-			messageContent := llms.MessageContent{
-				Role: msgType,
-				Parts: []llms.ContentPart{
-					llms.ToolCallResponse{
-						ToolCallID: agenttoolRandHex(8),
-						Content:    content,
-					},
-				},
-			}
-			messageContents = append(messageContents, messageContent)
-			continue
-		}
-
-		messageContent := llms.MessageContent{
-			Role:  msgType,
-			Parts: []llms.ContentPart{llms.TextPart(content)},
-		}
-		messageContents = append(messageContents, messageContent)
+		sb.WriteString(fmt.Sprintf("\n\n<loaded_skill name=\"%s\">\n%s\n</loaded_skill>", skillName, skill.Content))
 	}
-	return messageContents
+
+	return mgr.BuildMinimal(sb.String(), prompt)
 }
 
-// agenttoolRandHex returns a random hexadecimal string of length n.
-// Reimplements msghandler.RandStringBytesMaskImprSrc to avoid import cycle.
-func agenttoolRandHex(n int) string {
-	b := make([]byte, (n+1)/2)
-	if _, err := rand.Read(b); err != nil {
-		panic(err)
-	}
-	return hex.EncodeToString(b)[:n]
-}
-
-// buildMinimalContext constructs a minimal context with just system prompt and human message.
-// Used as fallback when full context cannot be loaded.
-func buildMinimalContext(systemPrompt string, prompt string) []llms.MessageContent {
-	return []llms.MessageContent{
-		{
-			Role:  llms.ChatMessageTypeSystem,
-			Parts: []llms.ContentPart{llms.TextContent{Text: systemPrompt}},
-		},
-		{
-			Role:  llms.ChatMessageTypeHuman,
-			Parts: []llms.ContentPart{llms.TextContent{Text: prompt}},
-		},
-	}
-}
-
-// resolveForkedSystemPrompt determines the system prompt for a forked context agent.
-// Priority: agentContent (if non-empty) > MainSystemPromptFilePath > hardcoded default.
-func resolveForkedSystemPrompt(agentContent string) string {
-	log := logging.GetLogger().WithString("component", "agenttool-fork")
-
+// fallbackSystemPrompt picks the system prompt used when fork context building
+// falls back to the isolated construction: the resolved agent content when an
+// agent was loaded, otherwise the default subagent prompt.
+func fallbackSystemPrompt(agentContent string) string {
 	if agentContent != "" {
 		return agentContent
 	}
-
-	promptPath := config.GetConfig().MainSystemPromptFilePath
-	if promptPath != "" {
-		content, err := utils.ReadFile(promptPath)
-		if err != nil {
-			log.WithString("path", promptPath).WithError(err).
-				Warn("failed to read MainSystemPromptFilePath, using default")
-		} else if content != "" {
-			return content
-		}
-	}
-
-	return "You are a helpful assistant."
-}
-
-// buildForkedContext constructs full conversation context for a forked agent.
-// It loads compacted context, pinned memory, skills/agents metadata, and message history
-// from the chat's BoltDB bucket, then appends the user prompt.
-// Falls back to buildMinimalContext if any critical step fails.
-func (t *agentTool) buildForkedContext(ctx context.Context, systemPromptContent string, prompt string) []llms.MessageContent {
-	log := logging.GetLogger().WithString("component", "agenttool-fork")
-
-	chatID, ok := requeststate.GetChatIDFromContext(ctx)
-	if !ok {
-		log.Warn("chatID not found in context, using minimal history")
-		return buildMinimalContext(systemPromptContent, prompt)
-	}
-
-	repo := t.executor.GetRepository()
-	if repo == nil {
-		log.Warn("repository not available, using minimal history")
-		return buildMinimalContext(systemPromptContent, prompt)
-	}
-
-	bucketName := strconv.FormatInt(chatID, 10)
-	ctxBkt, err := repo.GetCtxBucket(bucketName)
-	if err != nil || ctxBkt == nil {
-		log.WithInt64("chat_id", chatID).WithError(err).
-			Warn("failed to get context bucket, using minimal history")
-		return buildMinimalContext(systemPromptContent, prompt)
-	}
-
-	var compactedBytes []byte
-	if cb, err := ctxBkt.Get(agenttoolCompactedContextKey); err != nil {
-		log.WithInt64("chat_id", chatID).WithError(err).
-			Warn("failed to read compacted context")
-	} else {
-		compactedBytes = cb
-	}
-
-	var pinnedBytes []byte
-	if pb, err := ctxBkt.Get(agenttoolPinnedMemoryKey); err != nil {
-		log.WithInt64("chat_id", chatID).WithError(err).
-			Warn("failed to read pinned memory")
-	} else {
-		pinnedBytes = pb
-	}
-
-	skillMeta := skills.GetLoader().GetMeta()
-	availableSkills := skills.FormatSkillsMetadata(skillMeta)
-
-	agentMeta := agents.GetLoader().GetMeta()
-	availableAgents := agents.FormatAgentsMetadata(agentMeta)
-
-	msgSlice := make([]*models.Message, 0, 100)
-	sysMsg, err := agenttoolPrepareSystemPromptMsg(
-		systemPromptContent,
-		string(compactedBytes),
-		string(pinnedBytes),
-		availableSkills,
-		availableAgents,
-		skills.GetLoader().SkillsDir,
-	)
-	if err != nil {
-		log.WithError(err).Warn("PrepareSystemPromptMsg failed, using bare system prompt")
-		sysMsg = &models.Message{
-			Role: "system",
-			Text: systemPromptContent,
-		}
-	}
-	msgSlice = append(msgSlice, sysMsg)
-
-	if history, err := ctxBkt.GetCurrentContext(""); err != nil {
-		log.WithInt64("chat_id", chatID).WithError(err).
-			Warn("failed to read message history")
-	} else if len(history) > 0 {
-		msgSlice = append(msgSlice, history...)
-	}
-
-	chatMsgs := agenttoolModelToLangchainBatch(msgSlice)
-	contents := agenttoolChatMessagesToMessageContents(chatMsgs)
-
-	contents = append(contents, llms.TextParts(llms.ChatMessageTypeHuman, prompt))
-
-	return contents
+	return defaultSystemPrompt
 }
