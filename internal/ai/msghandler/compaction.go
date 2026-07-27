@@ -56,7 +56,7 @@ func trimLeadingToolResponses(messages []*models.Message) []*models.Message {
 // newCtxManager constructs a minimal ctxbuild.Manager for the compaction path.
 // Only the options the compaction surface actually needs are passed: the
 // character name (kept for consistency with ctxBuild; it is inert on the
-// compaction path because only Build/BuildForked read it) and the archive
+// compaction path because only Build reads it) and the archive
 // base directory. ctxbuild appends the per-chat context_<chatID> segment
 // internally, so the common base is all that is needed here.
 func (mh *MessageHandler) newCtxManager() ctxbuild.Manager {
@@ -273,7 +273,7 @@ func (mh *MessageHandler) contextCompaction(ctx context.Context, chatID int64, p
 		log.WithInt64("chatID", chatID).Debug("cleared loaded_skills during context compaction")
 	}
 
-	// Reload agents during compaction (FR-9)
+	// Reload agents during compaction
 	if err := agents.GetLoader().Scan(); err != nil {
 		log.WithError(err).Warn("failed to reload agents during context compaction")
 		// Non-fatal: continue with compaction

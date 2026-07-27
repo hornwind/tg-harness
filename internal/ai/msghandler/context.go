@@ -11,6 +11,7 @@ import (
 
 	"github.com/hornwind/tg-harness/internal/ai/agents"
 	"github.com/hornwind/tg-harness/internal/ai/core"
+	"github.com/hornwind/tg-harness/internal/ai/ctxwiring"
 	"github.com/hornwind/tg-harness/internal/ai/skills"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
@@ -104,45 +105,7 @@ func (mh *MessageHandler) calculateScaledParameters(ctx context.Context, chatID 
 
 func (mh *MessageHandler) ctxBuild(ctx context.Context, chatID int64, injectEphemeralSkills []string) ([]llms.MessageContent, error) {
 
-	// Get available agents metadata (FR-10)
-	agentMeta := agents.GetLoader().GetMeta()
-	availableAgents := agents.FormatAgentsMetadata(agentMeta)
-
-	// Get and build skills list
-	skillMeta := skills.GetLoader().GetMeta()
-	skillsList := skills.FormatSkillsMetadata(skillMeta)
-	skillReminderMsg, err := skills.RenderSkillsReminder(skills.GetLoader().SkillsDir, skillsList)
-	if err != nil {
-		log.WithError(err).Warn("failed to render skills system_reminder, skipping")
-	}
-
-	persistedSkills := make(map[string]string, 1)
-
-	loader := skills.GetLoader()
-	if len(persistedSkills) > 0 {
-		for _, skillName := range persistedSkills {
-			skill, err := loader.GetSkill(skillName)
-			if err != nil {
-				log.WithError(err).
-					WithString("skillName", skillName).
-					Warn("failed to load additional skill for context injection, skipping")
-				continue
-			}
-			persistedSkills[skillName] = skill.Content
-		}
-	}
-
-	ctxManager := ctxbuild.New(
-		mh.storage,
-		ctxbuild.WithArchiveDir("./archive"),
-		ctxbuild.WithSystemPromptPath(config.GetConfig().MainSystemPromptFilePath),
-		ctxbuild.WithCharacterName(config.GetConfig().CharacterName),
-		ctxbuild.WithRulesDir("./rules"), // hardcode. TODO: move to config
-		ctxbuild.WithAvailableAgents(availableAgents),
-		ctxbuild.WithSkillsReminder(skillReminderMsg),
-		ctxbuild.WithPersistedSkillsContent(persistedSkills),
-		ctxbuild.WithEnableMerkleCompaction(config.GetConfig().EnableMerkleCompaction),
-	)
+	ctxManager := ctxwiring.NewManager(mh.storage, config.GetConfig().EnableMerkleCompaction)
 
 	buldResult, err := ctxManager.Build(ctx, chatID)
 	if err != nil {
@@ -177,6 +140,7 @@ func (mh *MessageHandler) ctxBuild(ctx context.Context, chatID int64, injectEphe
 	history := buldResult.Messages
 
 	if len(injectEphemeralSkills) > 0 {
+		loader := skills.GetLoader()
 		for _, skillName := range injectEphemeralSkills {
 			skill, err := loader.GetSkill(skillName)
 			if err != nil {
@@ -229,7 +193,7 @@ func (mh *MessageHandler) buildContext(ctx context.Context, chatID int64, addSki
 		// Don't fail pipeline
 	}
 
-	// Get available agents metadata (FR-10)
+	// Get available agents metadata
 	agentMeta := agents.GetLoader().GetMeta()
 	availableAgents := agents.FormatAgentsMetadata(agentMeta)
 

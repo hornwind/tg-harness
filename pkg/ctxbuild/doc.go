@@ -2,8 +2,8 @@
 // separated from API handlers. It assembles the LLM message history for each
 // turn from the persistent store, manages compaction (splitting the work with
 // the caller, who produces the summary via its own LLM), and exposes small
-// utilities for accumulation cleanup, wiki-index injection, and subagent
-// context building.
+// utilities for accumulation cleanup, wiki-index injection, and minimal
+// subagent context construction.
 //
 // # Dependency boundary
 //

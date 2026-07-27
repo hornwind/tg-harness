@@ -11,7 +11,7 @@ import (
 // API handlers. It assembles the message history sent to the LLM, manages
 // compaction (splitting the work with the caller, who produces the summary),
 // and exposes a few small utilities (accumulation cleanup, wiki-index append,
-// subagent builders). The package imports the langchaingo llms package for
+// a minimal-context constructor). The package imports the langchaingo llms package for
 // types only (MessageContent) and performs no LLM call.
 type Manager interface {
 	Build(ctx context.Context, chatID int64) (*BuildResult, error)
@@ -21,15 +21,7 @@ type Manager interface {
 	CleanupAccumulation(ctx context.Context, chatID int64) error
 	AppendWikiIndexToContext(chatID int64)
 	BuildMinimal(systemPrompt, userPrompt string) []llms.MessageContent
-	BuildForked(ctx context.Context, chatID int64, systemPrompt, userPrompt string) ([]llms.MessageContent, error)
 	Close() error
-}
-
-// SubagentBuilder is the narrower interface used by subagent construction
-// (BuildMinimal for fresh context, BuildForked for a chat-derived fork).
-type SubagentBuilder interface {
-	BuildMinimal(systemPrompt, userPrompt string) []llms.MessageContent
-	BuildForked(ctx context.Context, chatID int64, systemPrompt, userPrompt string) ([]llms.MessageContent, error)
 }
 
 // BuildStatus is the discriminated-union tag for BuildResult.

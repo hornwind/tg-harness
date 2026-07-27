@@ -12,17 +12,20 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/hornwind/tg-harness/internal/ai/agents"
 	"github.com/hornwind/tg-harness/internal/ai/core"
+	"github.com/hornwind/tg-harness/internal/ai/skills"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/ctxbuild"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tmc/langchaingo/llms"
 	"github.com/tmc/langchaingo/llms/openai"
 )
 
 // TestPrepareSystemPromptMsg_WithAgents tests that the system prompt includes
-// the available_agents block when agents metadata is provided (FR-10).
+// the available_agents block when agents metadata is provided.
 func TestPrepareSystemPromptMsg_WithAgents(t *testing.T) {
 	testCases := []struct {
 		name             string
@@ -732,4 +735,133 @@ func TestCtxBuild_StatusReady_NoCompaction(t *testing.T) {
 	seedEnvelope, getErr := bucket.Get(ctxbuild.KeyMerkleTree)
 	require.NoError(t, getErr, "seed Build should have written the baseline merkle envelope")
 	assert.NotEmpty(t, seedEnvelope, "baseline merkle envelope must be non-empty")
+}
+
+// messageText concatenates the text parts of a MessageContent.
+func messageText(mc llms.MessageContent) string {
+	var sb strings.Builder
+	for _, part := range mc.Parts {
+		if tp, ok := part.(llms.TextContent); ok {
+			sb.WriteString(tp.Text)
+		}
+	}
+	return sb.String()
+}
+
+// TestCtxBuild_UsesCtxwiringParity verifies that ctxBuild, now wired through
+// ctxwiring.NewManager, produces output identical to the pre-refactor inline
+// wiring EXCEPT for the one deliberate behavior change: the persisted
+// <loaded_skill name="improved-thinking"> message now actually appears (the
+// old inline wiring shadowed the persisted-skills list with an empty map, so
+// it never did). The pre-refactor option set is reconstructed inline here.
+func TestCtxBuild_UsesCtxwiringParity(t *testing.T) {
+	_, cfgCleanup := setupCtxBuildTest(t)
+	defer cfgCleanup()
+
+	// Seed the skills singleton with the persisted skill.
+	skillsDir := t.TempDir()
+	skillDir := filepath.Join(skillsDir, "improved-thinking")
+	require.NoError(t, os.MkdirAll(skillDir, 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(skillDir, "SKILL.md"),
+		[]byte("---\nname: improved-thinking\ndescription: persisted test skill\n---\n\nPERSISTED-CONTENT-MARKER\n"), 0644))
+	skillsLoader := skills.GetLoader()
+	prevSkillsDir := skillsLoader.SkillsDir
+	skillsLoader.SkillsDir = skillsDir
+	require.NoError(t, skillsLoader.Scan())
+	defer func() {
+		skillsLoader.SkillsDir = prevSkillsDir
+		_ = skillsLoader.Scan()
+	}()
+
+	chatID := int64(777888999)
+	bucketName := strconv.FormatInt(chatID, 10)
+	repo := NewMockRepository()
+	bucket, err := repo.GetCtxBucket(bucketName)
+	require.NoError(t, err)
+	require.NoError(t, bucket.Set(ctxbuild.KeyPinnedMemory, []byte("PINNED-MARKER")))
+	require.NoError(t, bucket.Set(ctxbuild.KeyCompactedContext, []byte("COMPACTED-MARKER")))
+	require.NoError(t, bucket.StoreMessages("", []models.Message{
+		{Role: "user", Username: "tester", Text: "HISTORY-MARKER"},
+	}))
+
+	// Reconstruct the pre-refactor inline option set: identical to what
+	// ctxBuild wired before, with the persisted-skills map empty (the
+	// shadowing bug made the loading loop dead code).
+	agentMeta := agents.GetLoader().GetMeta()
+	availableAgents := agents.FormatAgentsMetadata(agentMeta)
+	skillMeta := skills.GetLoader().GetMeta()
+	skillsList := skills.FormatSkillsMetadata(skillMeta)
+	skillReminderMsg, err := skills.RenderSkillsReminder(skills.GetLoader().SkillsDir, skillsList)
+	require.NoError(t, err)
+
+	oldManager := ctxbuild.New(
+		repo,
+		ctxbuild.WithArchiveDir("./archive"),
+		ctxbuild.WithSystemPromptPath(config.GetConfig().MainSystemPromptFilePath),
+		ctxbuild.WithCharacterName(config.GetConfig().CharacterName),
+		ctxbuild.WithRulesDir("./rules"),
+		ctxbuild.WithAvailableAgents(availableAgents),
+		ctxbuild.WithSkillsReminder(skillReminderMsg),
+		ctxbuild.WithPersistedSkillsContent(map[string]string{}),
+		ctxbuild.WithEnableMerkleCompaction(config.GetConfig().EnableMerkleCompaction),
+	)
+
+	// Build with the old wiring first: persisted skills are not a merkle
+	// leaf, so the baseline envelope this seeds matches the ctxwiring static
+	// context and ctxBuild below takes the Ready path.
+	oldRes, err := oldManager.Build(context.Background(), chatID)
+	require.NoError(t, err)
+	require.Equal(t, ctxbuild.BuildStatusReady, oldRes.Status)
+
+	mh := &MessageHandler{storage: repo}
+	newMsgs, err := mh.ctxBuild(context.Background(), chatID, nil)
+	require.NoError(t, err)
+	require.NotEmpty(t, newMsgs)
+
+	// Strip the one tolerated difference and require exact identity with the
+	// pre-refactor output.
+	const loadedSkillPrefix = "<loaded_skill name=\"improved-thinking\">"
+	loadedSkillCount := 0
+	stripped := make([]llms.MessageContent, 0, len(newMsgs))
+	for _, mc := range newMsgs {
+		if strings.HasPrefix(messageText(mc), loadedSkillPrefix) {
+			loadedSkillCount++
+			continue
+		}
+		stripped = append(stripped, mc)
+	}
+	assert.Equal(t, 1, loadedSkillCount,
+		"ctxBuild must emit exactly one persisted loaded_skill message")
+	require.Equal(t, len(oldRes.Messages), len(stripped),
+		"message count must match pre-refactor output after stripping loaded_skill")
+	for i := range stripped {
+		assert.Equal(t, oldRes.Messages[i].Role, stripped[i].Role, "message %d role", i)
+		assert.Equal(t, messageText(oldRes.Messages[i]), messageText(stripped[i]), "message %d text", i)
+	}
+
+	// Assembly order: system prompt -> pinned memory -> context summary ->
+	// persisted loaded skills -> skills reminder -> live history (agents
+	// metadata is empty and the rules dir is absent in this test setup, so
+	// those sections are skipped).
+	var flat strings.Builder
+	for _, mc := range newMsgs {
+		flat.WriteString(messageText(mc))
+		flat.WriteString("\n---\n")
+	}
+	flatStr := flat.String()
+	orderedMarkers := []string{
+		"test system prompt",
+		"PINNED-MARKER",
+		"COMPACTED-MARKER",
+		"PERSISTED-CONTENT-MARKER",
+		"<system-reminder>",
+		"HISTORY-MARKER",
+	}
+	prevIdx := -1
+	for _, marker := range orderedMarkers {
+		idx := strings.Index(flatStr, marker)
+		require.GreaterOrEqual(t, idx, 0, "marker %q missing from output:\n%s", marker, flatStr)
+		assert.Greater(t, idx, prevIdx, "marker %q out of order", marker)
+		prevIdx = idx
+	}
 }

@@ -1,0 +1,401 @@
+package ctxwiring
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/hornwind/tg-harness/internal/ai/agents"
+	"github.com/hornwind/tg-harness/internal/ai/skills"
+	"github.com/hornwind/tg-harness/internal/models"
+	"github.com/hornwind/tg-harness/pkg/config"
+	"github.com/hornwind/tg-harness/pkg/ctxbuild"
+	"github.com/tmc/langchaingo/llms"
+)
+
+// --- in-memory repository mock (mirrors the semantics of the established
+// mocks in pkg/ctxbuild/mocks_test.go and msghandler/handlers_test.go) ---
+
+type testContextBucket struct {
+	mu       sync.RWMutex
+	messages map[string][]*models.Message
+	data     map[string][]byte
+}
+
+func newTestContextBucket() *testContextBucket {
+	return &testContextBucket{
+		messages: make(map[string][]*models.Message),
+		data:     make(map[string][]byte),
+	}
+}
+
+func (b *testContextBucket) CreateNestedBucket(bucketName string) error {
+	return nil
+}
+
+func (b *testContextBucket) StoreMessages(prefix string, messages []models.Message) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for i := range messages {
+		msgCopy := messages[i]
+		b.messages[prefix] = append(b.messages[prefix], &msgCopy)
+	}
+	return nil
+}
+
+func (b *testContextBucket) GetCurrentContext(prefix string) ([]*models.Message, error) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if msgs, exists := b.messages[prefix]; exists {
+		result := make([]*models.Message, len(msgs))
+		copy(result, msgs)
+		return result, nil
+	}
+	return []*models.Message{}, nil
+}
+
+func (b *testContextBucket) StoreAndSwitchContext(prefix string, ctxMsgs []*models.Message) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.messages[prefix] = make([]*models.Message, len(ctxMsgs))
+	copy(b.messages[prefix], ctxMsgs)
+	return nil
+}
+
+func (b *testContextBucket) GetLastMessage(prefix string) (*models.Message, error) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if msgs, exists := b.messages[prefix]; exists && len(msgs) > 0 {
+		return msgs[len(msgs)-1], nil
+	}
+	return nil, fmt.Errorf("no messages found for prefix %q", prefix)
+}
+
+func (b *testContextBucket) ShrinkTo(prefix string, keepLastN int) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if msgs, exists := b.messages[prefix]; exists && len(msgs) > keepLastN {
+		b.messages[prefix] = msgs[len(msgs)-keepLastN:]
+	}
+	return nil
+}
+
+func (b *testContextBucket) Set(key string, value []byte) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.data[key] = value
+	return nil
+}
+
+func (b *testContextBucket) Get(key string) ([]byte, error) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if value, exists := b.data[key]; exists {
+		return value, nil
+	}
+	return nil, fmt.Errorf("key not found: %s", key)
+}
+
+type testRepository struct {
+	mu      sync.RWMutex
+	buckets map[string]*testContextBucket
+}
+
+func newTestRepository() *testRepository {
+	return &testRepository{buckets: make(map[string]*testContextBucket)}
+}
+
+func (r *testRepository) CreateBucket(bucketName string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.buckets[bucketName] = newTestContextBucket()
+	return nil
+}
+
+func (r *testRepository) DeleteBucket(bucketName string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.buckets, bucketName)
+	return nil
+}
+
+func (r *testRepository) InitContextBucket(ctxBucketName string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, exists := r.buckets[ctxBucketName]; !exists {
+		r.buckets[ctxBucketName] = newTestContextBucket()
+	}
+	return nil
+}
+
+func (r *testRepository) GetCtxBucket(ctxBucketName string) (models.ContextBucket, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if bucket, exists := r.buckets[ctxBucketName]; exists {
+		return bucket, nil
+	}
+	r.buckets[ctxBucketName] = newTestContextBucket()
+	return r.buckets[ctxBucketName], nil
+}
+
+func (r *testRepository) GetRunBucket(ctxBucketName string) (models.RunBucket, error) {
+	return nil, fmt.Errorf("test repository does not implement run buckets")
+}
+
+func (r *testRepository) GetBuckets() ([]string, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	buckets := make([]string, 0, len(r.buckets))
+	for name := range r.buckets {
+		buckets = append(buckets, name)
+	}
+	return buckets, nil
+}
+
+func (r *testRepository) GetTgBuckets() ([]string, error) {
+	return r.GetBuckets()
+}
+
+func (r *testRepository) Close() {}
+
+var (
+	_ models.Repository    = (*testRepository)(nil)
+	_ models.ContextBucket = (*testContextBucket)(nil)
+)
+
+// --- shared test helpers ---
+
+// setupTestConfig installs a minimal global config with a real system prompt
+// file on disk, restoring the previous config on cleanup.
+func setupTestConfig(t *testing.T) {
+	t.Helper()
+	promptFile := filepath.Join(t.TempDir(), "prompt.txt")
+	if err := os.WriteFile(promptFile, []byte("TEST-SYSTEM-PROMPT"), 0644); err != nil {
+		t.Fatalf("write prompt file: %v", err)
+	}
+	prev := config.GetConfig()
+	config.SetConfig(&config.Config{
+		MainSystemPromptFilePath: promptFile,
+		CharacterName:            "test-bot",
+	})
+	t.Cleanup(func() { config.SetConfig(prev) })
+}
+
+// seedSkills points the skills singleton loader at a temp dir holding one
+// skill per map entry (name -> body marker) and rescans. The loader's
+// previous directory is restored on cleanup.
+func seedSkills(t *testing.T, skillBodies map[string]string) {
+	t.Helper()
+	dir := t.TempDir()
+	for name, body := range skillBodies {
+		skillDir := filepath.Join(dir, name)
+		if err := os.MkdirAll(skillDir, 0755); err != nil {
+			t.Fatalf("mkdir skill %s: %v", name, err)
+		}
+		content := fmt.Sprintf("---\nname: %s\ndescription: test skill %s\n---\n\n%s\n", name, name, body)
+		if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(content), 0644); err != nil {
+			t.Fatalf("write skill %s: %v", name, err)
+		}
+	}
+	loader := skills.GetLoader()
+	prevDir := loader.SkillsDir
+	loader.SkillsDir = dir
+	if err := loader.Scan(); err != nil {
+		t.Fatalf("skill scan: %v", err)
+	}
+	t.Cleanup(func() {
+		loader.SkillsDir = prevDir
+		if err := loader.Scan(); err != nil {
+			t.Errorf("restore skill scan: %v", err)
+		}
+	})
+}
+
+// seedHistory replaces the stored conversation history for chatID.
+func seedHistory(t *testing.T, repo *testRepository, chatID string, msgs ...*models.Message) {
+	t.Helper()
+	bktRaw, err := repo.GetCtxBucket(chatID)
+	if err != nil {
+		t.Fatalf("GetCtxBucket: %v", err)
+	}
+	if err := bktRaw.StoreAndSwitchContext("", msgs); err != nil {
+		t.Fatalf("StoreAndSwitchContext: %v", err)
+	}
+}
+
+// msgText concatenates the text parts of a MessageContent.
+func msgText(mc llms.MessageContent) string {
+	var sb strings.Builder
+	for _, part := range mc.Parts {
+		if tp, ok := part.(llms.TextContent); ok {
+			sb.WriteString(tp.Text)
+		}
+	}
+	return sb.String()
+}
+
+// --- tests ---
+
+func TestNewManager_PersistedSkillsListContainsImprovedThinking(t *testing.T) {
+	found := false
+	for _, name := range persistedSkills {
+		if name == "improved-thinking" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("persistedSkills = %v, want it to contain %q", persistedSkills, "improved-thinking")
+	}
+}
+
+func TestNewManager_PersistedSkillContentAppears(t *testing.T) {
+	setupTestConfig(t)
+	seedSkills(t, map[string]string{"improved-thinking": "PERSISTED-CONTENT-MARKER"})
+
+	repo := newTestRepository()
+	seedHistory(t, repo, "42", &models.Message{Role: "user", Text: "hello"})
+
+	mgr := NewManager(repo, false)
+	res, err := mgr.Build(t.Context(), 42)
+	if err != nil {
+		t.Fatalf("Build error: %v", err)
+	}
+	if res.Status != ctxbuild.BuildStatusReady {
+		t.Fatalf("Status = %s, want %s", res.Status, ctxbuild.BuildStatusReady)
+	}
+
+	var flat strings.Builder
+	for _, mc := range res.Messages {
+		fmt.Fprintf(&flat, "%s\n---\n", msgText(mc))
+	}
+	if !strings.Contains(flat.String(), "<loaded_skill name=\"improved-thinking\">") {
+		t.Errorf("built context missing loaded_skill wrapper:\n%s", flat.String())
+	}
+	if !strings.Contains(flat.String(), "PERSISTED-CONTENT-MARKER") {
+		t.Errorf("built context missing persisted skill content:\n%s", flat.String())
+	}
+}
+
+func TestNewManager_PersistedSkillLoadFailureSkips(t *testing.T) {
+	setupTestConfig(t)
+	// Empty skills dir: GetSkill("improved-thinking") fails with not-found,
+	// exercising the skip-with-warning path.
+	seedSkills(t, map[string]string{})
+
+	repo := newTestRepository()
+	seedHistory(t, repo, "43", &models.Message{Role: "user", Text: "hello"})
+
+	mgr := NewManager(repo, false)
+	res, err := mgr.Build(t.Context(), 43)
+	if err != nil {
+		t.Fatalf("Build error: %v", err)
+	}
+	if res.Status != ctxbuild.BuildStatusReady {
+		t.Fatalf("Status = %s, want %s", res.Status, ctxbuild.BuildStatusReady)
+	}
+
+	for _, mc := range res.Messages {
+		if strings.Contains(msgText(mc), "<loaded_skill name=\"improved-thinking\">") {
+			t.Errorf("loaded_skill message present despite skill load failure:\n%s", msgText(mc))
+		}
+	}
+}
+
+func TestNewManager_ParityWithMsghandlerWiring(t *testing.T) {
+	setupTestConfig(t)
+	seedSkills(t, map[string]string{"improved-thinking": "PERSISTED-CONTENT-MARKER"})
+
+	repo := newTestRepository()
+	seedHistory(t, repo, "44", &models.Message{Role: "user", Text: "PARITY-HISTORY-MARKER"})
+
+	// Snapshot of the previous inline wiring from msghandler's context.go:
+	// identical option set, persisted-skills map always empty (the shadowing
+	// bug made the loading loop dead code), merkle flag off so Build performs
+	// no bucket writes and both managers read identical state.
+	agentMeta := agents.GetLoader().GetMeta()
+	availableAgents := agents.FormatAgentsMetadata(agentMeta)
+	skillMeta := skills.GetLoader().GetMeta()
+	skillsList := skills.FormatSkillsMetadata(skillMeta)
+	skillReminderMsg, err := skills.RenderSkillsReminder(skills.GetLoader().SkillsDir, skillsList)
+	if err != nil {
+		t.Fatalf("RenderSkillsReminder: %v", err)
+	}
+
+	oldManager := ctxbuild.New(
+		repo,
+		ctxbuild.WithArchiveDir("./archive"),
+		ctxbuild.WithSystemPromptPath(config.GetConfig().MainSystemPromptFilePath),
+		ctxbuild.WithCharacterName(config.GetConfig().CharacterName),
+		ctxbuild.WithRulesDir("./rules"),
+		ctxbuild.WithAvailableAgents(availableAgents),
+		ctxbuild.WithSkillsReminder(skillReminderMsg),
+		ctxbuild.WithPersistedSkillsContent(map[string]string{}),
+		ctxbuild.WithEnableMerkleCompaction(false),
+	)
+	newManager := NewManager(repo, false)
+
+	oldRes, err := oldManager.Build(t.Context(), 44)
+	if err != nil {
+		t.Fatalf("old wiring Build error: %v", err)
+	}
+	newRes, err := newManager.Build(t.Context(), 44)
+	if err != nil {
+		t.Fatalf("ctxwiring Build error: %v", err)
+	}
+	if oldRes.Status != ctxbuild.BuildStatusReady || newRes.Status != ctxbuild.BuildStatusReady {
+		t.Fatalf("statuses = %s / %s, want both %s", oldRes.Status, newRes.Status, ctxbuild.BuildStatusReady)
+	}
+
+	// The only tolerated difference is the persisted loaded-skill message,
+	// which the fixed wiring now emits. Strip it and require exact identity.
+	const loadedSkillPrefix = "<loaded_skill name=\"improved-thinking\">"
+	loadedSkillCount := 0
+	stripped := make([]llms.MessageContent, 0, len(newRes.Messages))
+	for _, mc := range newRes.Messages {
+		if strings.HasPrefix(msgText(mc), loadedSkillPrefix) {
+			loadedSkillCount++
+			continue
+		}
+		stripped = append(stripped, mc)
+	}
+	if loadedSkillCount != 1 {
+		t.Fatalf("ctxwiring output contains %d loaded_skill messages, want exactly 1", loadedSkillCount)
+	}
+
+	if len(stripped) != len(oldRes.Messages) {
+		t.Fatalf("message count mismatch after stripping loaded_skill: old=%d new=%d",
+			len(oldRes.Messages), len(stripped))
+	}
+	for i := range stripped {
+		if stripped[i].Role != oldRes.Messages[i].Role {
+			t.Errorf("message %d role mismatch: old=%s new=%s", i, oldRes.Messages[i].Role, stripped[i].Role)
+		}
+		if msgText(stripped[i]) != msgText(oldRes.Messages[i]) {
+			t.Errorf("message %d text mismatch:\nold: %q\nnew: %q", i, msgText(oldRes.Messages[i]), msgText(stripped[i]))
+		}
+	}
+}
+
+func TestNewManager_MerkleFlagPropagation(t *testing.T) {
+	setupTestConfig(t)
+	seedSkills(t, map[string]string{})
+
+	repo := newTestRepository()
+	seedHistory(t, repo, "45", &models.Message{Role: "user", Text: "history"})
+
+	mgr := NewManager(repo, false)
+	res, err := mgr.Build(t.Context(), 45)
+	if err != nil {
+		t.Fatalf("Build error: %v", err)
+	}
+	if res.Status != ctxbuild.BuildStatusReady {
+		t.Fatalf("Status = %s, want %s (merkle disabled must never pend compaction)",
+			res.Status, ctxbuild.BuildStatusReady)
+	}
+	if res.PendingCompaction != nil {
+		t.Error("PendingCompaction must be nil when merkle is disabled")
+	}
+}
