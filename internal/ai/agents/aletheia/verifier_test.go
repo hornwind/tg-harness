@@ -243,6 +243,188 @@ func TestFallbackJSONMode_ValidJSON_FailsValidation(t *testing.T) {
 	assert.NotEmpty(t, expectedFallback.Feedback)
 }
 
+// TestExtractVerifierJSON verifies that extractVerifierJSON pulls a valid JSON
+// object out of verifier responses that wrap it in prose or markdown fences.
+func TestExtractVerifierJSON(t *testing.T) {
+	// Production regression: the verifier LLM prepended prose to the fenced
+	// JSON. Bare json.Unmarshal rejected the whole response, every attempt
+	// produced a synthetic RouteRevise, and Solve() force-approved after
+	// MaxIterations - verification was silently bypassed.
+	t.Run("production regression: prose before fenced JSON", func(t *testing.T) {
+		content := "Based on my thorough independent verification against the CBC article, PubMed, and multiple web sources, I can now provide my routing decision.\n\n```json\n{\"route\":\"approve\",\"score\":0.9,\"feedback\":\"ok\",\"reasoning\":\"verified against sources\"}\n```"
+
+		// Documents the bug: plain unmarshal fails on prose-prefixed responses.
+		var raw VerifierOutput
+		require.Error(t, json.Unmarshal([]byte(content), &raw), "raw unmarshal must fail on prose-prefixed response")
+
+		candidate, method, ok := extractVerifierJSON(content)
+		require.True(t, ok, "helper must extract JSON from prose-prefixed response")
+		assert.Equal(t, "fenced", method)
+
+		var output VerifierOutput
+		require.NoError(t, json.Unmarshal([]byte(candidate), &output), "extracted JSON must unmarshal")
+		assert.Equal(t, RouteApprove, output.Route)
+		assert.Equal(t, 0.9, output.Score)
+	})
+
+	tests := []struct {
+		name       string
+		content    string
+		wantOK     bool
+		wantMethod string
+	}{
+		{
+			name:       "fence without language tag",
+			content:    "Here is my decision:\n```\n{\"route\":\"approve\",\"score\":0.9,\"feedback\":\"ok\",\"reasoning\":\"all checks passed\"}\n```",
+			wantOK:     true,
+			wantMethod: "fenced",
+		},
+		{
+			name:       "prose with bare JSON and no fence",
+			content:    "My decision is {\"route\":\"revise\",\"score\":0.4,\"feedback\":\"needs work\",\"reasoning\":\"gaps found in analysis\"} as stated.",
+			wantOK:     true,
+			wantMethod: "brace_span",
+		},
+		{
+			name:       "clean JSON only, no prose",
+			content:    "{\"route\":\"approve\",\"score\":0.95,\"feedback\":\"ok\",\"reasoning\":\"fully verified output\"}",
+			wantOK:     true,
+			wantMethod: "brace_span",
+		},
+		{
+			name:       "multiple fences: last fence wins",
+			content:    "Some analysis:\n```text\nscratch notes\n```\nFinal answer:\n```json\n{\"route\":\"approve\",\"score\":0.8,\"feedback\":\"ok\",\"reasoning\":\"checked against twice\"}\n```",
+			wantOK:     true,
+			wantMethod: "fenced",
+		},
+		{
+			name:       "trailing prose after closing fence",
+			content:    "```json\n{\"route\":\"approve\",\"score\":0.7,\"feedback\":\"ok\",\"reasoning\":\"looks fine overall\"}\n```\nHope this helps!",
+			wantOK:     true,
+			wantMethod: "fenced",
+		},
+		{
+			name:       "braces in prose before fenced JSON",
+			content:    "checked cases {a, b}, then:\n```json\n{\"route\":\"revise\",\"score\":0.3,\"feedback\":\"fix it\",\"reasoning\":\"case b still fails\"}\n```",
+			wantOK:     true,
+			wantMethod: "fenced",
+		},
+		{
+			name:    "completely invalid response",
+			content: "I cannot verify this solution.",
+			wantOK:  false,
+		},
+		{
+			name:       "non-JSON fence with valid bare JSON elsewhere",
+			content:    "Example:\n```python\nprint(\"hello\")\n```\nResult: {\"route\":\"restart\",\"score\":0.1,\"feedback\":\"start over\",\"reasoning\":\"wrong approach taken\"}",
+			wantOK:     true,
+			wantMethod: "brace_span",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			candidate, method, ok := extractVerifierJSON(tt.content)
+			assert.Equal(t, tt.wantOK, ok, "extraction ok mismatch")
+			if !tt.wantOK {
+				return
+			}
+			require.NotEmpty(t, candidate, "candidate must be populated when ok is true")
+			assert.Equal(t, tt.wantMethod, method, "extraction method mismatch")
+
+			var output VerifierOutput
+			require.NoError(t, json.Unmarshal([]byte(candidate), &output), "extracted candidate must unmarshal into VerifierOutput")
+			assert.NotEmpty(t, output.Route, "extracted output must have a route")
+		})
+	}
+}
+
+// TestRecoverScoreApproval verifies that recoverScoreApproval rescues an
+// approve decision from a malformed verifier response (e.g. truncated JSON)
+// when the score it carries is at or above the approval threshold.
+func TestRecoverScoreApproval(t *testing.T) {
+	tests := []struct {
+		name      string
+		content   string
+		threshold float64
+		wantOK    bool
+		wantScore float64
+	}{
+		{
+			name:      "truncated JSON mid-object",
+			content:   `{"route": "approve", "score": 0.90, "feedb`,
+			threshold: 0.8,
+			wantOK:    true,
+			wantScore: 0.90,
+		},
+		{
+			name:      "prose with truncated fenced JSON",
+			content:   "Based on my verification, the solution is sound.\n\n```json\n{\n    \"route\": \"approve\",\n    \"score\": 0.90,\n",
+			threshold: 0.8,
+			wantOK:    true,
+			wantScore: 0.90,
+		},
+		{
+			name:      "score below threshold",
+			content:   `{"route": "approve", "score": 0.5`,
+			threshold: 0.8,
+			wantOK:    false,
+		},
+		{
+			name:      "score equal to threshold is approved",
+			content:   `{"route": "approve", "score": 0.8`,
+			threshold: 0.8,
+			wantOK:    true,
+			wantScore: 0.8,
+		},
+		{
+			name:      "no score substring",
+			content:   "I cannot verify this solution.",
+			threshold: 0.8,
+			wantOK:    false,
+		},
+		{
+			name:      "score out of range",
+			content:   `{"route": "approve", "score": 1.5`,
+			threshold: 0.8,
+			wantOK:    false,
+		},
+		{
+			name:      "compact JSON without space after colon",
+			content:   `{"route":"approve","score":0.85`,
+			threshold: 0.8,
+			wantOK:    true,
+			wantScore: 0.85,
+		},
+		{
+			name:      "non-numeric score",
+			content:   `{"route": "approve", "score": "high"`,
+			threshold: 0.8,
+			wantOK:    false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out, ok := recoverScoreApproval(tt.content, tt.threshold)
+			assert.Equal(t, tt.wantOK, ok, "recovery ok mismatch")
+			if !tt.wantOK {
+				assert.Nil(t, out, "output must be nil when recovery fails")
+				return
+			}
+
+			require.NotNil(t, out, "output must be populated when ok is true")
+			assert.Equal(t, RouteApprove, out.Route, "recovered route must be approve")
+			assert.Equal(t, tt.wantScore, out.Score, "recovered score mismatch")
+			assert.NotEmpty(t, out.Feedback, "Feedback must be populated")
+			assert.Contains(t, out.Issues, "json_malformed_score_recovered", "Issues must flag the recovery")
+
+			// The constructed output must pass the same validator the normal path uses.
+			assert.NoError(t, ValidateVerifierOutput(*out), "recovered output must pass validation")
+		})
+	}
+}
+
 // TestVerify_ContextCancellation tests that context cancellation is handled
 func TestVerify_ContextCancellation(t *testing.T) {
 	// Create a cancelled context

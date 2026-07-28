@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	maxDescriptionLength = 500
+	maxDescriptionLength = 4096
 )
 
 var (

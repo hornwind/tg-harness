@@ -24,6 +24,8 @@ fi
 
 mkdir -p "${OUT_DIR}" "${CACHE_DIR}"
 
+docker run --privileged --rm tonistiigi/binfmt --install arm64
+
 echo "==> building toolchain image (arm64)"
 docker build --platform linux/arm64 -t "${IMAGE}" -f Dockerfile.arm64 "${REPO_ROOT}"
 
