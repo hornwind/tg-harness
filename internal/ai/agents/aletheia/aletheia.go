@@ -283,22 +283,22 @@ func sendToQueuePool(chatID int64, content string, attempts int, approved bool) 
 		MsgType: models.MsgTypeReply,
 	}
 	// Create carriage to user
-	carriageToUser := &models.Carriage{
-		ChatID:  chatID,
-		Msg:     message,
-		MsgType: models.MsgTypeIntervalResponse,
-	}
+	// carriageToUser := &models.Carriage{
+	// 	ChatID:  chatID,
+	// 	Msg:     message,
+	// 	MsgType: models.MsgTypeIntervalResponse,
+	// }
 
 	// Get queue pool and chat queue
 	queuePool := queuepool.GetQueuePool()
 	chatQueue := queuePool.GetChatQueue(chatID)
 
-	// Offer to queue
-	if err := chatQueue.Outputs.Offer(carriageToUser); err != nil {
-		logger := logging.GetLogger().WithInt64("chat_id", chatID)
-		logger.WithError(err).Error("failed to send solution to queue pool")
-		return fmt.Errorf("output queue delivery failed: %w", err)
-	}
+	// Offer to queue. Don't del
+	// if err := chatQueue.Outputs.Offer(carriageToUser); err != nil {
+	// 	logger := logging.GetLogger().WithInt64("chat_id", chatID)
+	// 	logger.WithError(err).Error("failed to send solution to queue pool")
+	// 	return fmt.Errorf("output queue delivery failed: %w", err)
+	// }
 	if err := chatQueue.Inputs.Offer(carriageToBot); err != nil {
 		return fmt.Errorf("input queue delivery failed: %w", err)
 	}
