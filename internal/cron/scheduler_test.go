@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -150,11 +151,11 @@ func (m *mockRepository) getRuns() map[string]*Run {
 // mockConfig implements SchedulerConfig for testing
 type mockConfig struct {
 	location *time.Location
-	jobs     []JobConfig
+	jobs     []config.JobConfig
 }
 
 // newMockConfig creates a new mock config with the given jobs
-func newMockConfig(jobs []JobConfig) *mockConfig {
+func newMockConfig(jobs []config.JobConfig) *mockConfig {
 	return &mockConfig{
 		location: time.UTC,
 		jobs:     jobs,
@@ -167,7 +168,7 @@ func (m *mockConfig) GetLocation() (*time.Location, error) {
 }
 
 // GetJobs returns the configured jobs
-func (m *mockConfig) GetJobs() []JobConfig {
+func (m *mockConfig) GetJobs() []config.JobConfig {
 	return m.jobs
 }
 
@@ -185,7 +186,7 @@ func TestNewScheduler_ValidConfig(t *testing.T) {
 	// Arrange
 	repo := newMockRepository()
 	triggerCh := make(chan struct{}, 1)
-	jobs := []JobConfig{
+	jobs := []config.JobConfig{
 		{Name: "test-job", Schedule: "0 * * * *", ChatID: 123, Prompt: "test", Enabled: true},
 	}
 	cfg := newMockConfig(jobs)
@@ -217,7 +218,7 @@ func TestNewScheduler_NilConfig(t *testing.T) {
 // TestNewScheduler_NilRepo tests that nil repository returns an error
 func TestNewScheduler_NilRepo(t *testing.T) {
 	// Arrange
-	cfg := newMockConfig([]JobConfig{})
+	cfg := newMockConfig([]config.JobConfig{})
 	triggerCh := make(chan struct{}, 1)
 
 	// Act
@@ -232,7 +233,7 @@ func TestNewScheduler_NilRepo(t *testing.T) {
 // TestNewScheduler_NilTriggerCh tests that nil trigger channel returns an error
 func TestNewScheduler_NilTriggerCh(t *testing.T) {
 	// Arrange
-	cfg := newMockConfig([]JobConfig{})
+	cfg := newMockConfig([]config.JobConfig{})
 	repo := newMockRepository()
 
 	// Act
@@ -251,7 +252,7 @@ func TestNewScheduler_InvalidTimezone(t *testing.T) {
 	triggerCh := make(chan struct{}, 1)
 	cfg := &mockConfig{
 		location: nil,
-		jobs:     []JobConfig{},
+		jobs:     []config.JobConfig{},
 	}
 	// Force GetLocation to return an error by setting a flag
 	cfgWithBadLocation := &mockConfigWithBadLocation{mockConfig: cfg}
@@ -279,7 +280,7 @@ func TestNewScheduler_InvalidCronExpression(t *testing.T) {
 	// Arrange
 	repo := newMockRepository()
 	triggerCh := make(chan struct{}, 1)
-	jobs := []JobConfig{
+	jobs := []config.JobConfig{
 		{Name: "bad-job", Schedule: "invalid-cron", ChatID: 123, Prompt: "test", Enabled: true},
 	}
 	cfg := newMockConfig(jobs)
@@ -300,7 +301,7 @@ func TestNewScheduler_MultipleJobs(t *testing.T) {
 	// Arrange
 	repo := newMockRepository()
 	triggerCh := make(chan struct{}, 1)
-	jobs := []JobConfig{
+	jobs := []config.JobConfig{
 		{Name: "job1", Schedule: "0 * * * *", ChatID: 123, Prompt: "test1", Enabled: true},
 		{Name: "job2", Schedule: "30 * * * *", ChatID: 456, Prompt: "test2", Enabled: true},
 	}
@@ -320,7 +321,7 @@ func TestGetRegistrationErrors(t *testing.T) {
 	// Arrange
 	repo := newMockRepository()
 	triggerCh := make(chan struct{}, 1)
-	jobs := []JobConfig{
+	jobs := []config.JobConfig{
 		{Name: "bad-job", Schedule: "invalid", ChatID: 123, Prompt: "test", Enabled: true},
 	}
 	cfg := newMockConfig(jobs)
@@ -343,7 +344,7 @@ func TestStartStop_Lifecycle(t *testing.T) {
 	// Arrange
 	repo := newMockRepository()
 	triggerCh := make(chan struct{}, 1)
-	jobs := []JobConfig{
+	jobs := []config.JobConfig{
 		{Name: "test-job", Schedule: "0 * * * *", ChatID: 123, Prompt: "test", Enabled: true},
 	}
 	cfg := newMockConfig(jobs)
@@ -363,7 +364,7 @@ func TestTriggerCallback_CreatesRun(t *testing.T) {
 	// Arrange
 	repo := newMockRepository()
 	triggerCh := make(chan struct{}, 1)
-	job := JobConfig{
+	job := config.JobConfig{
 		Name:          "test-job",
 		Schedule:      "* * * * *", // Every minute
 		ChatID:        123456,
@@ -371,7 +372,7 @@ func TestTriggerCallback_CreatesRun(t *testing.T) {
 		Enabled:       true,
 		RunAsSubagent: true,
 	}
-	cfg := newMockConfig([]JobConfig{job})
+	cfg := newMockConfig([]config.JobConfig{job})
 	scheduler, err := NewScheduler(cfg, repo, triggerCh)
 	require.NoError(t, err)
 
@@ -399,14 +400,14 @@ func TestTriggerCallback_NotifiesChannel(t *testing.T) {
 	// Arrange
 	repo := newMockRepository()
 	triggerCh := make(chan struct{}, 1)
-	job := JobConfig{
+	job := config.JobConfig{
 		Name:     "test-job",
 		Schedule: "* * * * *",
 		ChatID:   123,
 		Prompt:   "test",
 		Enabled:  true,
 	}
-	cfg := newMockConfig([]JobConfig{job})
+	cfg := newMockConfig([]config.JobConfig{job})
 	scheduler, err := NewScheduler(cfg, repo, triggerCh)
 	require.NoError(t, err)
 
@@ -429,14 +430,14 @@ func TestTriggerCallback_FullChannelNoBlock(t *testing.T) {
 	repo := newMockRepository()
 	triggerCh := make(chan struct{}, 1) // Buffer of 1
 	triggerCh <- struct{}{}            // Fill the channel
-	job := JobConfig{
+	job := config.JobConfig{
 		Name:     "test-job",
 		Schedule: "* * * * *",
 		ChatID:   123,
 		Prompt:   "test",
 		Enabled:  true,
 	}
-	cfg := newMockConfig([]JobConfig{job})
+	cfg := newMockConfig([]config.JobConfig{job})
 	scheduler, err := NewScheduler(cfg, repo, triggerCh)
 	require.NoError(t, err)
 
@@ -466,14 +467,14 @@ func TestTriggerCallback_DBError(t *testing.T) {
 	repo := newMockRepository()
 	repo.setCreateRunError(errors.New("database error"))
 	triggerCh := make(chan struct{}, 1)
-	job := JobConfig{
+	job := config.JobConfig{
 		Name:     "test-job",
 		Schedule: "* * * * *",
 		ChatID:   123,
 		Prompt:   "test",
 		Enabled:  true,
 	}
-	cfg := newMockConfig([]JobConfig{job})
+	cfg := newMockConfig([]config.JobConfig{job})
 	scheduler, err := NewScheduler(cfg, repo, triggerCh)
 	require.NoError(t, err)
 

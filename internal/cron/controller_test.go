@@ -12,7 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hornwind/tg-harness/internal/ai/ctxwiring"
+	"github.com/hornwind/tg-harness/internal/ai/skills"
 	"github.com/hornwind/tg-harness/internal/models"
+	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tmc/langchaingo/llms"
@@ -24,15 +27,17 @@ import (
 
 // mockControllerRepo implements models.Repository for controller testing
 type mockControllerRepo struct {
-	mu      sync.RWMutex
-	buckets map[string]*mockControllerRunBucket
-	ctxBkt  models.ContextBucket
-	ctxErr  error
+	mu         sync.RWMutex
+	buckets    map[string]*mockControllerRunBucket
+	ctxBuckets map[string]*testContextBucket
+	ctxBkt     models.ContextBucket
+	ctxErr     error
 }
 
 func newMockControllerRepo() *mockControllerRepo {
 	return &mockControllerRepo{
-		buckets: make(map[string]*mockControllerRunBucket),
+		buckets:    make(map[string]*mockControllerRunBucket),
+		ctxBuckets: make(map[string]*testContextBucket),
 	}
 }
 
@@ -62,11 +67,20 @@ func (m *mockControllerRepo) InitContextBucket(string) error                   {
 func (m *mockControllerRepo) GetTgBuckets() ([]string, error)                  { return nil, nil }
 func (m *mockControllerRepo) Close()                                           {}
 
-func (m *mockControllerRepo) GetCtxBucket(string) (models.ContextBucket, error) {
+func (m *mockControllerRepo) GetCtxBucket(bucketName string) (models.ContextBucket, error) {
 	if m.ctxErr != nil {
 		return nil, m.ctxErr
 	}
-	return m.ctxBkt, nil
+	if m.ctxBkt != nil {
+		return m.ctxBkt, nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if bucket, exists := m.ctxBuckets[bucketName]; exists {
+		return bucket, nil
+	}
+	m.ctxBuckets[bucketName] = newTestContextBucket()
+	return m.ctxBuckets[bucketName], nil
 }
 
 func (m *mockControllerRepo) setCtxBucket(bkt models.ContextBucket) {
@@ -322,6 +336,10 @@ func (m *mockAgentResolver) GetAgentContent(name string) (string, error) {
 	return "", fmt.Errorf("agent not found: %s", name)
 }
 
+func (m *mockAgentResolver) GetAgentSkills(name string) ([]string, error) {
+	return nil, nil
+}
+
 func (m *mockAgentResolver) FormatAgentsMetadata() string {
 	return ""
 }
@@ -366,6 +384,90 @@ func (m *mockContextBucket) Get(key string) ([]byte, error) {
 func (m *mockContextBucket) setData(key string, value []byte) {
 	m.data[key] = value
 }
+
+// testContextBucket is an in-memory ContextBucket whose StoreMessages and
+// StoreAndSwitchContext actually retain messages, matching the semantics the
+// ctxbuild Manager relies on. The mockContextBucket above has no-op store
+// methods and cannot back a real Build.
+type testContextBucket struct {
+	mu       sync.RWMutex
+	messages map[string][]*models.Message
+	data     map[string][]byte
+}
+
+func newTestContextBucket() *testContextBucket {
+	return &testContextBucket{
+		messages: make(map[string][]*models.Message),
+		data:     make(map[string][]byte),
+	}
+}
+
+func (b *testContextBucket) CreateNestedBucket(bucketName string) error { return nil }
+
+func (b *testContextBucket) StoreMessages(prefix string, messages []models.Message) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for i := range messages {
+		msgCopy := messages[i]
+		b.messages[prefix] = append(b.messages[prefix], &msgCopy)
+	}
+	return nil
+}
+
+func (b *testContextBucket) GetCurrentContext(prefix string) ([]*models.Message, error) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if msgs, exists := b.messages[prefix]; exists {
+		result := make([]*models.Message, len(msgs))
+		copy(result, msgs)
+		return result, nil
+	}
+	return []*models.Message{}, nil
+}
+
+func (b *testContextBucket) StoreAndSwitchContext(prefix string, ctxMsgs []*models.Message) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.messages[prefix] = make([]*models.Message, len(ctxMsgs))
+	copy(b.messages[prefix], ctxMsgs)
+	return nil
+}
+
+func (b *testContextBucket) GetLastMessage(prefix string) (*models.Message, error) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if msgs, exists := b.messages[prefix]; exists && len(msgs) > 0 {
+		return msgs[len(msgs)-1], nil
+	}
+	return nil, fmt.Errorf("no messages found for prefix %q", prefix)
+}
+
+func (b *testContextBucket) ShrinkTo(prefix string, keepLastN int) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if msgs, exists := b.messages[prefix]; exists && len(msgs) > keepLastN {
+		b.messages[prefix] = msgs[len(msgs)-keepLastN:]
+	}
+	return nil
+}
+
+func (b *testContextBucket) Set(key string, value []byte) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.data[key] = value
+	return nil
+}
+
+func (b *testContextBucket) Get(key string) ([]byte, error) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if value, exists := b.data[key]; exists {
+		return value, nil
+	}
+	return nil, fmt.Errorf("key not found: %s", key)
+}
+
+var _ models.ContextBucket = (*testContextBucket)(nil)
 
 // ============================================================================
 // Unit Tests
@@ -678,6 +780,9 @@ func TestController_ReconcileProcessesPendingRuns(t *testing.T) {
 // TestController_SubagentFlow tests subagent execution flow
 func TestController_SubagentFlow(t *testing.T) {
 	// Arrange
+	setupTestConfig(t)
+	seedSkills(t, map[string]string{})
+
 	cfg := DefaultControllerConfig()
 	cfg.ControllerInterval = 10 * time.Second
 
@@ -1134,6 +1239,7 @@ func TestController_SubmittedRunsAreArchivable(t *testing.T) {
 // configurableAgentResolver is a test mock that allows per-agent content and error configuration.
 type configurableAgentResolver struct {
 	content map[string]string
+	skills  map[string][]string
 	err     map[string]error
 	meta    string
 }
@@ -1141,8 +1247,16 @@ type configurableAgentResolver struct {
 func newConfigurableAgentResolver() *configurableAgentResolver {
 	return &configurableAgentResolver{
 		content: make(map[string]string),
+		skills:  make(map[string][]string),
 		err:     make(map[string]error),
 	}
+}
+
+func (r *configurableAgentResolver) GetAgentSkills(name string) ([]string, error) {
+	if skills, ok := r.skills[name]; ok {
+		return skills, nil
+	}
+	return nil, nil
 }
 
 func (r *configurableAgentResolver) GetAgentContent(name string) (string, error) {
@@ -1156,99 +1270,6 @@ func (r *configurableAgentResolver) GetAgentContent(name string) (string, error)
 }
 
 func (r *configurableAgentResolver) FormatAgentsMetadata() string { return r.meta }
-
-// TestResolveSystemPrompt tests the three-tier fallback chain for system prompt resolution.
-func TestResolveSystemPrompt(t *testing.T) {
-	tests := []struct {
-		name          string
-		agent         string
-		forkContext   bool
-		resolver      AgentResolver
-		promptFile    string // path to temp file with content, empty means no file
-		wantContains  string // substring that must appear in result
-		wantExact     string // if set, exact match expected
-	}{
-		{
-			name:        "agent exists",
-			agent:       "my-agent",
-			forkContext: false,
-			resolver: func() AgentResolver {
-				r := newConfigurableAgentResolver()
-				r.content["my-agent"] = "agent content here"
-				return r
-			}(),
-			wantExact: "agent content here",
-		},
-		{
-			name:        "agent not found, fallback to character prompt",
-			agent:       "missing-agent",
-			forkContext: true,
-			resolver:    newConfigurableAgentResolver(),
-			promptFile:  "character prompt from file",
-			wantExact:   "character prompt from file",
-		},
-		{
-			name:        "no agent no fork context uses default directly",
-			agent:       "",
-			forkContext: false,
-			resolver:    newConfigurableAgentResolver(),
-			wantExact:   defaultSystemPrompt,
-		},
-		{
-			name:        "all fallbacks fail",
-			agent:       "missing-agent",
-			forkContext: true,
-			resolver:    newConfigurableAgentResolver(),
-			promptFile:  "",
-			wantExact:   defaultSystemPrompt,
-		},
-		{
-			name:        "no agent fork context true uses character prompt",
-			agent:       "",
-			forkContext: true,
-			resolver:    newConfigurableAgentResolver(),
-			promptFile:  "forked character prompt",
-			wantExact:   "forked character prompt",
-		},
-		{
-			name:        "agent missing with no fork context attempts character prompt",
-			agent:       "missing-agent",
-			forkContext: false,
-			resolver:    newConfigurableAgentResolver(),
-			promptFile:  "fallback without fork",
-			wantExact:   "fallback without fork",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			// Set up temp file if needed
-			var filePath string
-			if tt.promptFile != "" {
-				f, err := os.CreateTemp(t.TempDir(), "prompt-*.txt")
-				require.NoError(t, err)
-				_, err = f.WriteString(tt.promptFile)
-				require.NoError(t, err)
-				require.NoError(t, f.Close())
-				filePath = f.Name()
-			}
-
-			run := &models.Run{
-				Agent:       tt.agent,
-				ForkContext: tt.forkContext,
-			}
-
-			result := resolveSystemPrompt(run, tt.resolver, filePath)
-
-			if tt.wantExact != "" {
-				assert.Equal(t, tt.wantExact, result)
-			}
-			if tt.wantContains != "" {
-				assert.Contains(t, result, tt.wantContains)
-			}
-		})
-	}
-}
 
 // newTestController creates a Controller with all mock dependencies for testing.
 func newTestController(t *testing.T, repo *mockControllerRepo, sender *mockResponseSender) *Controller {
@@ -1270,103 +1291,264 @@ func newTestController(t *testing.T, repo *mockControllerRepo, sender *mockRespo
 	return ctrl
 }
 
-// TestBuildForkedContext tests the buildForkedContext method.
-func TestBuildForkedContext(t *testing.T) {
-	t.Run("with message history", func(t *testing.T) {
-		repo := newMockControllerRepo()
-		sender := newMockResponseSender()
-		ctxBkt := newMockContextBucket()
-		ctxBkt.setData(cronCompactedContextKey, []byte("compacted context data"))
-		ctxBkt.setData(cronPinnedMemoryKey, []byte("pinned memory data"))
-		ctxBkt.messages = []*models.Message{
-			{Role: "user", Text: "hello"},
-			{Role: "assistant", Text: "hi there"},
+// --- Fork-context fixture helpers (mirrors internal/ai/ctxwiring/ctxwiring_test.go) ---
+
+// setupTestConfig installs a minimal global config with a real system prompt
+// file on disk, restoring the previous config on cleanup.
+func setupTestConfig(t *testing.T) {
+	t.Helper()
+	promptFile := filepath.Join(t.TempDir(), "prompt.txt")
+	if err := os.WriteFile(promptFile, []byte("TEST-SYSTEM-PROMPT"), 0644); err != nil {
+		t.Fatalf("write prompt file: %v", err)
+	}
+	prev := config.GetConfig()
+	config.SetConfig(&config.Config{
+		MainSystemPromptFilePath: promptFile,
+		CharacterName:            "test-bot",
+	})
+	t.Cleanup(func() { config.SetConfig(prev) })
+}
+
+// seedSkills points the skills singleton loader at a temp dir holding one
+// skill per map entry (name -> body marker) and rescans. The loader's
+// previous directory is restored on cleanup.
+func seedSkills(t *testing.T, skillBodies map[string]string) {
+	t.Helper()
+	dir := t.TempDir()
+	for name, body := range skillBodies {
+		skillDir := filepath.Join(dir, name)
+		if err := os.MkdirAll(skillDir, 0755); err != nil {
+			t.Fatalf("mkdir skill %s: %v", name, err)
 		}
-		repo.setCtxBucket(ctxBkt)
-
-		ctrl := newTestController(t, repo, sender)
-		history := ctrl.buildForkedContext(123, "system prompt", "user prompt")
-
-		// Expect: system + 2 history + 1 human = 4 messages minimum
-		assert.GreaterOrEqual(t, len(history), 4)
-
-		// First message should be system type
-		assert.Equal(t, llms.ChatMessageTypeSystem, history[0].Role)
-
-		// System message should contain both the system prompt and compacted context
-		sysText := history[0].Parts[0].(llms.TextContent).Text
-		assert.Contains(t, sysText, "system prompt")
-		assert.Contains(t, sysText, "compacted context data")
-		assert.Contains(t, sysText, "pinned memory data")
-
-		// Last message should be the human prompt
-		assert.Equal(t, llms.ChatMessageTypeHuman, history[len(history)-1].Role)
-		lastText := history[len(history)-1].Parts[0].(llms.TextContent).Text
-		assert.Equal(t, "user prompt", lastText)
+		content := fmt.Sprintf("---\nname: %s\ndescription: test skill %s\n---\n\n%s\n", name, name, body)
+		if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(content), 0644); err != nil {
+			t.Fatalf("write skill %s: %v", name, err)
+		}
+	}
+	loader := skills.GetLoader()
+	prevDir := loader.SkillsDir
+	loader.SkillsDir = dir
+	if err := loader.Scan(); err != nil {
+		t.Fatalf("skill scan: %v", err)
+	}
+	t.Cleanup(func() {
+		loader.SkillsDir = prevDir
+		if err := loader.Scan(); err != nil {
+			t.Errorf("restore skill scan: %v", err)
+		}
 	})
+}
 
-	t.Run("empty context", func(t *testing.T) {
+// seedHistory replaces the stored conversation history for chatID.
+func seedHistory(t *testing.T, repo *mockControllerRepo, chatID string, msgs ...*models.Message) {
+	t.Helper()
+	bktRaw, err := repo.GetCtxBucket(chatID)
+	if err != nil {
+		t.Fatalf("GetCtxBucket: %v", err)
+	}
+	if err := bktRaw.StoreAndSwitchContext("", msgs); err != nil {
+		t.Fatalf("StoreAndSwitchContext: %v", err)
+	}
+}
+
+// msgText concatenates the text parts of a MessageContent.
+func msgText(mc llms.MessageContent) string {
+	var sb strings.Builder
+	for _, part := range mc.Parts {
+		if tp, ok := part.(llms.TextContent); ok {
+			sb.WriteString(tp.Text)
+		}
+	}
+	return sb.String()
+}
+
+// TestBuildForkedContext tests the buildForkedContext method against the
+// ctxbuild-backed fork path.
+func TestBuildForkedContext(t *testing.T) {
+	setupTestConfig(t)
+
+	t.Run("no agent named: prefix plus final human prompt", func(t *testing.T) {
+		seedSkills(t, map[string]string{})
 		repo := newMockControllerRepo()
-		sender := newMockResponseSender()
-		ctxBkt := newMockContextBucket()
-		// No data set -- compacted context and pinned memory are empty
-		repo.setCtxBucket(ctxBkt)
+		seedHistory(t, repo, "123", &models.Message{Role: "user", Text: "history-marker"})
 
-		ctrl := newTestController(t, repo, sender)
-		history := ctrl.buildForkedContext(456, "system prompt", "user prompt")
+		ctrl := &Controller{
+			repo:          repo,
+			agentResolver: newConfigurableAgentResolver(),
+		}
+		run := &models.Run{ID: "r1", ChatID: 123, Prompt: "do the thing", ForkContext: true}
 
-		// Expect: system + human = 2 (no history messages)
-		assert.Len(t, history, 2)
-		assert.Equal(t, llms.ChatMessageTypeSystem, history[0].Role)
-		assert.Equal(t, llms.ChatMessageTypeHuman, history[1].Role)
+		msgs, err := ctrl.buildForkedContext(t.Context(), run)
+		require.NoError(t, err)
+		require.NotEmpty(t, msgs)
+
+		var flat strings.Builder
+		for _, m := range msgs {
+			fmt.Fprintf(&flat, "%s\n", msgText(m))
+		}
+
+		assert.Contains(t, flat.String(), "TEST-SYSTEM-PROMPT")
+		assert.NotContains(t, flat.String(), "<loaded_skill", "no skill envelopes with empty skills dir")
+
+		last := msgs[len(msgs)-1]
+		assert.Equal(t, llms.ChatMessageTypeHuman, last.Role)
+		assert.Equal(t, "do the thing", msgText(last))
 	})
 
-	t.Run("context bucket unavailable", func(t *testing.T) {
+	t.Run("agent with skills: agent message then skill envelopes then human prompt", func(t *testing.T) {
+		seedSkills(t, map[string]string{"s1": "SKILL-1-BODY", "s2": "SKILL-2-BODY"})
 		repo := newMockControllerRepo()
-		sender := newMockResponseSender()
-		repo.setCtxBucketError(errors.New("bucket not found"))
+		seedHistory(t, repo, "456", &models.Message{Role: "user", Text: "history"})
 
-		ctrl := newTestController(t, repo, sender)
-		history := ctrl.buildForkedContext(789, "system prompt", "user prompt")
+		resolver := newConfigurableAgentResolver()
+		resolver.content["my-agent"] = "AGENT-CONTENT"
+		resolver.skills["my-agent"] = []string{"s1", "s2"}
+		ctrl := &Controller{
+			repo:          repo,
+			agentResolver: resolver,
+		}
+		run := &models.Run{ID: "r2", ChatID: 456, Agent: "my-agent", Prompt: "run it", ForkContext: true}
 
-		// Falls back to minimal context: system + human = 2
-		assert.Len(t, history, 2)
-		assert.Equal(t, llms.ChatMessageTypeSystem, history[0].Role)
-		assert.Equal(t, llms.ChatMessageTypeHuman, history[1].Role)
+		msgs, err := ctrl.buildForkedContext(t.Context(), run)
+		require.NoError(t, err)
+
+		var agentIdx, s1Idx, s2Idx, humanIdx int = -1, -1, -1, -1
+		for i, m := range msgs {
+			txt := msgText(m)
+			if txt == "AGENT-CONTENT" {
+				agentIdx = i
+			}
+			if strings.Contains(txt, `<loaded_skill name="s1">`) {
+				s1Idx = i
+			}
+			if strings.Contains(txt, `<loaded_skill name="s2">`) {
+				s2Idx = i
+			}
+			if m.Role == llms.ChatMessageTypeHuman && txt == "run it" {
+				humanIdx = i
+			}
+		}
+		require.NotEqual(t, -1, agentIdx, "agent message not found")
+		require.NotEqual(t, -1, s1Idx, "s1 skill envelope not found")
+		require.NotEqual(t, -1, s2Idx, "s2 skill envelope not found")
+		require.NotEqual(t, -1, humanIdx, "human prompt not found")
+
+		assert.Less(t, agentIdx, s1Idx, "agent must precede s1")
+		assert.Less(t, agentIdx, s2Idx, "agent must precede s2")
+		assert.Less(t, s1Idx, humanIdx, "s1 must precede human prompt")
+		assert.Less(t, s2Idx, humanIdx, "s2 must precede human prompt")
 	})
 
-	t.Run("context bucket nil without error", func(t *testing.T) {
+	t.Run("agent unresolvable: proceeds with prefix only", func(t *testing.T) {
+		seedSkills(t, map[string]string{})
 		repo := newMockControllerRepo()
-		sender := newMockResponseSender()
-		// Default mock returns nil ContextBucket with nil error
+		seedHistory(t, repo, "789", &models.Message{Role: "user", Text: "history"})
 
-		ctrl := newTestController(t, repo, sender)
-		history := ctrl.buildForkedContext(999, "system prompt", "user prompt")
+		ctrl := &Controller{
+			repo:          repo,
+			agentResolver: newConfigurableAgentResolver(),
+		}
+		run := &models.Run{ID: "r3", ChatID: 789, Agent: "ghost", Prompt: "test", ForkContext: true}
 
-		// Falls back to minimal context: system + human = 2
-		assert.Len(t, history, 2)
-		assert.Equal(t, llms.ChatMessageTypeSystem, history[0].Role)
-		assert.Equal(t, llms.ChatMessageTypeHuman, history[1].Role)
+		msgs, err := ctrl.buildForkedContext(t.Context(), run)
+		require.NoError(t, err)
+
+		for _, m := range msgs {
+			assert.NotEqual(t, "AGENT-CONTENT", msgText(m), "no agent content should be present")
+		}
+
+		last := msgs[len(msgs)-1]
+		assert.Equal(t, llms.ChatMessageTypeHuman, last.Role)
+		assert.Equal(t, "test", msgText(last))
 	})
 
-	t.Run("fork context with agent content as system prompt", func(t *testing.T) {
+	t.Run("one skill fails to load: loaded skill present, missing skill absent", func(t *testing.T) {
+		seedSkills(t, map[string]string{"s1": "SKILL-1-BODY"})
 		repo := newMockControllerRepo()
-		sender := newMockResponseSender()
-		ctxBkt := newMockContextBucket()
-		ctxBkt.setData(cronCompactedContextKey, []byte("compacted context"))
-		repo.setCtxBucket(ctxBkt)
+		seedHistory(t, repo, "321", &models.Message{Role: "user", Text: "history"})
 
-		ctrl := newTestController(t, repo, sender)
-		agentContent := "You are a specialized research assistant."
-		history := ctrl.buildForkedContext(321, agentContent, "analyze this")
+		resolver := newConfigurableAgentResolver()
+		resolver.content["my-agent"] = "AGENT-CONTENT"
+		resolver.skills["my-agent"] = []string{"s1", "missing-skill"}
+		ctrl := &Controller{
+			repo:          repo,
+			agentResolver: resolver,
+		}
+		run := &models.Run{ID: "r4", ChatID: 321, Agent: "my-agent", Prompt: "go", ForkContext: true}
 
-		// System message should contain both agent content and compacted context
-		assert.GreaterOrEqual(t, len(history), 2)
-		assert.Equal(t, llms.ChatMessageTypeSystem, history[0].Role)
-		sysText := history[0].Parts[0].(llms.TextContent).Text
-		assert.Contains(t, sysText, agentContent)
-		assert.Contains(t, sysText, "compacted context")
+		msgs, err := ctrl.buildForkedContext(t.Context(), run)
+		require.NoError(t, err)
+
+		var flat strings.Builder
+		for _, m := range msgs {
+			fmt.Fprintf(&flat, "%s\n", msgText(m))
+		}
+		assert.Contains(t, flat.String(), `<loaded_skill name="s1">`)
+		assert.NotContains(t, flat.String(), `<loaded_skill name="missing-skill">`)
 	})
+
+	t.Run("build failure: returns error naming the chat ID", func(t *testing.T) {
+		seedSkills(t, map[string]string{})
+		repo := newMockControllerRepo()
+		repo.setCtxBucketError(errors.New("storage unavailable"))
+
+		ctrl := &Controller{
+			repo:          repo,
+			agentResolver: newConfigurableAgentResolver(),
+		}
+		run := &models.Run{ID: "r5", ChatID: 999, Prompt: "test", ForkContext: true}
+
+		_, err := ctrl.buildForkedContext(t.Context(), run)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "999")
+		assert.Contains(t, err.Error(), "r5")
+	})
+}
+
+// TestProcessSubagentFlow_ForkBuildFailure verifies that a Build error in the
+// fork path causes the run to fail and no AgentTask is submitted.
+func TestProcessSubagentFlow_ForkBuildFailure(t *testing.T) {
+	setupTestConfig(t)
+	seedSkills(t, map[string]string{})
+
+	repo := newMockControllerRepo()
+	repo.setCtxBucketError(errors.New("storage unavailable"))
+
+	runBucket, _ := repo.GetRunBucket("999")
+	bucket := runBucket.(*mockControllerRunBucket)
+	run := &models.Run{
+		ID:            "r5flow",
+		ChatID:        999,
+		Prompt:        "test",
+		ForkContext:   true,
+		RunAsSubagent: true,
+		Status:        models.StatusRunning,
+	}
+	bucket.addRun(run)
+
+	agentExecutor := newMockAgentExecutor()
+	backend := &mockLLMBackend{llm: &mockLLM{}}
+	ctrl, err := NewController(
+		DefaultControllerConfig(),
+		repo,
+		make(chan struct{}, 1),
+		&mockBackendRegistry{backend: backend},
+		&mockToolExecutor{},
+		newMockResponseSender(),
+		newMockPromptSubmitter(),
+		agentExecutor,
+		newConfigurableAgentResolver(),
+	)
+	require.NoError(t, err)
+	ctrl.ctx, ctrl.cancel = context.WithCancel(t.Context())
+	defer ctrl.cancel()
+
+	ctrl.processSubagentFlow(run, runBucket)
+
+	updatedRun := bucket.getRun("r5flow")
+	assert.Equal(t, models.StatusFailed, updatedRun.Status)
+	assert.Contains(t, updatedRun.Error, "999")
+	assert.Empty(t, agentExecutor.getSubmittedTasks())
 }
 
 // TestSilentModeMsgType tests that sendResponseToChat uses correct MsgType based on silent flag.
@@ -1470,5 +1652,112 @@ func TestRunFieldPropagation(t *testing.T) {
 		assert.False(t, strings.Contains(s, `"agent"`), "agent should be omitted when empty")
 		assert.False(t, strings.Contains(s, `"fork_context"`), "fork_context should be omitted when false")
 		assert.False(t, strings.Contains(s, `"silent"`), "silent should be omitted when false")
+	})
+}
+
+// TestBuildIsolatedContext tests the non-fork subagent context build via
+// resolveIsolatedSystemPrompt + ctxwiring BuildMinimal.
+func TestBuildIsolatedContext(t *testing.T) {
+	t.Run("no agent, reminder renders: exactly three messages [system, reminder, human]", func(t *testing.T) {
+		setupTestConfig(t)
+		seedSkills(t, map[string]string{"s1": "SKILL-1-BODY"})
+
+		repo := newMockControllerRepo()
+		cfg := config.GetConfig()
+		ctrl := &Controller{
+			repo:          repo,
+			agentResolver: newConfigurableAgentResolver(),
+			config:        ControllerConfig{MainSystemPromptFilePath: cfg.MainSystemPromptFilePath},
+		}
+		run := &models.Run{ID: "iso1", ChatID: 123, Prompt: "do the thing"}
+
+		systemPrompt := ctrl.resolveIsolatedSystemPrompt(run)
+		mgr := ctxwiring.NewManager(repo, false)
+		msgs := mgr.BuildMinimal(systemPrompt, run.Prompt)
+
+		require.Len(t, msgs, 3)
+		assert.Equal(t, llms.ChatMessageTypeSystem, msgs[0].Role)
+		assert.Equal(t, "TEST-SYSTEM-PROMPT", msgText(msgs[0]))
+		assert.Equal(t, llms.ChatMessageTypeSystem, msgs[1].Role)
+		assert.Equal(t, llms.ChatMessageTypeHuman, msgs[2].Role)
+		assert.Equal(t, "do the thing", msgText(msgs[2]))
+	})
+
+	// The 2-message case (empty reminder) is intentionally uncovered:
+	// RenderSkillsReminder always emits a non-empty system-reminder envelope
+	// (the template includes the skills path regardless of skill count), so
+	// only an internal render error would suppress the reminder. That error
+	// path lives inside ctxwiring and cannot be triggered from a fixture.
+
+	t.Run("agent resolvable with skill: system prompt contains agent content and skill envelope", func(t *testing.T) {
+		setupTestConfig(t)
+		seedSkills(t, map[string]string{"s1": "SKILL-1-BODY"})
+
+		repo := newMockControllerRepo()
+		resolver := newConfigurableAgentResolver()
+		resolver.content["my-agent"] = "AGENT-CONTENT"
+		resolver.skills["my-agent"] = []string{"s1"}
+		cfg := config.GetConfig()
+		ctrl := &Controller{
+			repo:          repo,
+			agentResolver: resolver,
+			config:        ControllerConfig{MainSystemPromptFilePath: cfg.MainSystemPromptFilePath},
+		}
+		run := &models.Run{ID: "iso3", ChatID: 456, Agent: "my-agent", Prompt: "run it"}
+
+		systemPrompt := ctrl.resolveIsolatedSystemPrompt(run)
+		mgr := ctxwiring.NewManager(repo, false)
+		msgs := mgr.BuildMinimal(systemPrompt, run.Prompt)
+
+		require.NotEmpty(t, msgs)
+		text := msgText(msgs[0])
+		assert.Contains(t, text, "AGENT-CONTENT")
+		assert.Contains(t, text, `<loaded_skill name="s1">`)
+		assert.Contains(t, text, "SKILL-1-BODY")
+	})
+
+	t.Run("agent unresolvable: falls through to prompt file content", func(t *testing.T) {
+		setupTestConfig(t)
+		seedSkills(t, map[string]string{})
+
+		repo := newMockControllerRepo()
+		cfg := config.GetConfig()
+		ctrl := &Controller{
+			repo:          repo,
+			agentResolver: newConfigurableAgentResolver(),
+			config:        ControllerConfig{MainSystemPromptFilePath: cfg.MainSystemPromptFilePath},
+		}
+		run := &models.Run{ID: "iso4", ChatID: 789, Agent: "ghost", Prompt: "test"}
+
+		systemPrompt := ctrl.resolveIsolatedSystemPrompt(run)
+
+		assert.Equal(t, "TEST-SYSTEM-PROMPT", systemPrompt)
+	})
+
+	t.Run("prompt file unreadable: uses last-resort default constant", func(t *testing.T) {
+		seedSkills(t, map[string]string{})
+
+		badPath := filepath.Join(t.TempDir(), "nonexistent.txt")
+		prev := config.GetConfig()
+		config.SetConfig(&config.Config{
+			MainSystemPromptFilePath: badPath,
+			CharacterName:            "test-bot",
+		})
+		t.Cleanup(func() { config.SetConfig(prev) })
+
+		repo := newMockControllerRepo()
+		ctrl := &Controller{
+			repo:          repo,
+			agentResolver: newConfigurableAgentResolver(),
+			config:        ControllerConfig{MainSystemPromptFilePath: badPath},
+		}
+		run := &models.Run{ID: "iso5", ChatID: 999, Prompt: "fallback"}
+
+		systemPrompt := ctrl.resolveIsolatedSystemPrompt(run)
+		mgr := ctxwiring.NewManager(repo, false)
+		msgs := mgr.BuildMinimal(systemPrompt, run.Prompt)
+
+		require.NotEmpty(t, msgs)
+		assert.Equal(t, defaultSystemPrompt, msgText(msgs[0]))
 	})
 }

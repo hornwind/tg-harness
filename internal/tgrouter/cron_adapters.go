@@ -240,6 +240,15 @@ func (a *cronAgentResolverAdapter) GetAgentContent(name string) (string, error) 
 	return agent.Content, nil
 }
 
+// GetAgentSkills returns the frontmatter skill names declared by the named agent.
+func (a *cronAgentResolverAdapter) GetAgentSkills(name string) ([]string, error) {
+	agent, err := a.loader.GetAgent(name)
+	if err != nil {
+		return nil, err
+	}
+	return agent.Skills, nil
+}
+
 func (a *cronAgentResolverAdapter) FormatAgentsMetadata() string {
 	meta := a.loader.GetMeta()
 	return agents.FormatAgentsMetadata(meta)

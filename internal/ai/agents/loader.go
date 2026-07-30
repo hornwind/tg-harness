@@ -196,6 +196,9 @@ func isValidAgentName(name string) bool {
 // CRITICAL (FR-3): Handles both YAML list and comma-separated string formats.
 // YAML does NOT automatically convert "skill1, skill2" into an array.
 func parseSkillsFieldFromNode(node *yaml.Node) []string {
+	if node.Kind == yaml.DocumentNode && len(node.Content) > 0 {
+		node = node.Content[0]
+	}
 	if node.Kind != yaml.MappingNode {
 		return nil
 	}
