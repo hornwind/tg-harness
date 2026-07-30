@@ -8,8 +8,9 @@ import (
 // human message, with an optional skills-reminder system message emitted
 // between them when Options.SkillsReminder is non-empty. The reminder is
 // emitted verbatim; the caller is responsible for any wrapping. It performs
-// no database access and holds no per-chat lock (D3: lock-free). Mirrors cron
-// buildMinimalContext (controller.go:773).
+// no database access and holds no per-chat lock. Cron's isolated (non-fork)
+// subagent path uses this method (via ctxwiring.NewManager) to assemble its
+// three-message context.
 func (m *manager) BuildMinimal(systemPrompt, userPrompt string) []llms.MessageContent {
 	out := make([]llms.MessageContent, 0, 3)
 	out = append(out, llms.MessageContent{
