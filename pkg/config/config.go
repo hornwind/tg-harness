@@ -276,6 +276,17 @@ type Config struct {
 
 	ImagesDir string `yaml:"imagesDir"`
 
+	// VisionFetchUserAgent is the User-Agent header the vision_analyze tool
+	// sends when downloading an image from an http(s) URL. Optional; a
+	// fallback default is applied at the tool-construction read site when
+	// empty.
+	VisionFetchUserAgent string `yaml:"visionFetchUserAgent"`
+
+	// VisionFetchTimeoutSeconds caps a single image-download attempt by the
+	// vision_analyze URL fetcher, in seconds. Optional; a fallback default is
+	// applied at the tool-construction read site when zero or negative.
+	VisionFetchTimeoutSeconds int `yaml:"visionFetchTimeoutSeconds"`
+
 	// MCP configuration
 	MCP MCPConfig `yaml:"mcp" mapstructure:"mcp"`
 
