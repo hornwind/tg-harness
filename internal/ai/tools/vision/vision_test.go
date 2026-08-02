@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/agentpool"
@@ -19,6 +20,14 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	llms "github.com/tmc/langchaingo/llms"
+)
+
+// Production-default fetch config used by tests that don't assert on the
+// specific values. Tests that need to verify constructor storage or propagation
+// pass their own values directly to NewVisionTool.
+const (
+	defaultTestUA      = "Mozilla/5.0 (compatible; VisionTool/1.0)"
+	defaultTestTimeout = 30 * time.Second
 )
 
 // generateGIF creates a synthetic GIF in-memory (for the unsupported-format test).
@@ -38,18 +47,18 @@ func generateGIF(t *testing.T, w, h int) []byte {
 // --- Name / Description / Schema -------------------------------------------
 
 func TestName(t *testing.T) {
-	tool := NewVisionTool()
+	tool := NewVisionTool(defaultTestUA, defaultTestTimeout)
 	assert.Equal(t, "vision_analyze", tool.Name())
 }
 
 func TestDescription_FRV1Verbatim(t *testing.T) {
-	tool := NewVisionTool()
+	tool := NewVisionTool(defaultTestUA, defaultTestTimeout)
 	desc := tool.Description()
 	// FR-1 verbatim anchor: must contain the approved phrasing. Asserting key
 	// substrings (not full equality) keeps the test robust to incidental
 	// whitespace while still guarding the contract.
 	for _, want := range []string{
-		"Analyze a local image with the vision model",
+		"Analyze an image with the vision model",
 		"`<list_of_images>`",
 		"./images",
 		"image_path",
@@ -60,7 +69,7 @@ func TestDescription_FRV1Verbatim(t *testing.T) {
 }
 
 func TestGetOpenAISchema_RequiredStringParams(t *testing.T) {
-	tool := NewVisionTool()
+	tool := NewVisionTool(defaultTestUA, defaultTestTimeout)
 	schema := tool.GetOpenAISchema()
 
 	assert.Equal(t, "function", schema.Type)
@@ -83,35 +92,35 @@ func TestGetOpenAISchema_RequiredStringParams(t *testing.T) {
 
 	required, ok := props["required"].([]string)
 	require.True(t, ok, "required must be []string")
-	assert.ElementsMatch(t, []string{"image_path", "question"}, required)
+	assert.ElementsMatch(t, []string{"question"}, required)
 }
 
 func TestHasRequestScopedState(t *testing.T) {
-	assert.False(t, NewVisionTool().HasRequestScopedState())
+	assert.False(t, NewVisionTool(defaultTestUA, defaultTestTimeout).HasRequestScopedState())
 }
 
 // --- ValidateParameters -----------------------------------------------------
 
 func TestValidateParameters_NilMap(t *testing.T) {
-	err := NewVisionTool().ValidateParameters(nil)
+	err := NewVisionTool(defaultTestUA, defaultTestTimeout).ValidateParameters(nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "image_path")
 }
 
 func TestValidateParameters_MissingImagePath(t *testing.T) {
-	err := NewVisionTool().ValidateParameters(map[string]interface{}{"question": "describe"})
+	err := NewVisionTool(defaultTestUA, defaultTestTimeout).ValidateParameters(map[string]any{"question": "describe"})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "image_path")
 }
 
 func TestValidateParameters_MissingQuestion(t *testing.T) {
-	err := NewVisionTool().ValidateParameters(map[string]interface{}{"image_path": "./images/x.jpg"})
+	err := NewVisionTool(defaultTestUA, defaultTestTimeout).ValidateParameters(map[string]any{"image_path": "./images/x.jpg"})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "question")
 }
 
 func TestValidateParameters_EmptyImagePath(t *testing.T) {
-	err := NewVisionTool().ValidateParameters(map[string]interface{}{
+	err := NewVisionTool(defaultTestUA, defaultTestTimeout).ValidateParameters(map[string]any{
 		"image_path": "   ",
 		"question":   "describe",
 	})
@@ -120,7 +129,7 @@ func TestValidateParameters_EmptyImagePath(t *testing.T) {
 }
 
 func TestValidateParameters_EmptyQuestion(t *testing.T) {
-	err := NewVisionTool().ValidateParameters(map[string]interface{}{
+	err := NewVisionTool(defaultTestUA, defaultTestTimeout).ValidateParameters(map[string]any{
 		"image_path": "./images/x.jpg",
 		"question":   "",
 	})
@@ -129,7 +138,7 @@ func TestValidateParameters_EmptyQuestion(t *testing.T) {
 }
 
 func TestValidateParameters_WrongType(t *testing.T) {
-	err := NewVisionTool().ValidateParameters(map[string]interface{}{
+	err := NewVisionTool(defaultTestUA, defaultTestTimeout).ValidateParameters(map[string]any{
 		"image_path": 123,
 		"question":   "describe",
 	})
@@ -138,7 +147,7 @@ func TestValidateParameters_WrongType(t *testing.T) {
 }
 
 func TestValidateParameters_Valid(t *testing.T) {
-	err := NewVisionTool().ValidateParameters(map[string]interface{}{
+	err := NewVisionTool(defaultTestUA, defaultTestTimeout).ValidateParameters(map[string]any{
 		"image_path": "./images/x.jpg",
 		"question":   "describe this image",
 	})
@@ -265,19 +274,19 @@ func TestValidateImage_JPEG_Accepted(t *testing.T) {
 // --- Call stub (steps 1-4) -------------------------------------------------
 
 func TestCall_InvalidJSON(t *testing.T) {
-	_, err := NewVisionTool().Call(context.Background(), "not json")
+	_, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(context.Background(), "not json")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "invalid parameters")
 }
 
 func TestCall_MissingParam(t *testing.T) {
-	_, err := NewVisionTool().Call(context.Background(), `{"question":"describe"}`)
+	_, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(context.Background(), `{"question":"describe"}`)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "image_path")
 }
 
 func TestCall_PathOutsideScope_Rejected(t *testing.T) {
-	_, err := NewVisionTool().Call(context.Background(),
+	_, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(context.Background(),
 		`{"image_path":"/etc/passwd","question":"describe this image"}`)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), imagesDir)
@@ -306,7 +315,7 @@ func TestCall_ValidScopedImage_NoVisionBackend_Error(t *testing.T) {
 	t.Cleanup(func() { resolveVisionBackend = origResolve })
 
 	input := fmt.Sprintf(`{"image_path":%q,"question":"describe this image"}`, inside)
-	out, err := NewVisionTool().Call(context.Background(), input)
+	out, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(context.Background(), input)
 
 	require.Error(t, err)
 	assert.Empty(t, out)
@@ -325,7 +334,7 @@ func TestCall_NonImageFile_Rejected(t *testing.T) {
 	require.NoError(t, os.WriteFile(inside, []byte("plain text, not an image"), 0o600))
 
 	input := `{"image_path":"` + inside + `","question":"describe this image"}`
-	_, err := NewVisionTool().Call(context.Background(), input)
+	_, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(context.Background(), input)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not a valid")
 }
@@ -339,7 +348,7 @@ func TestCall_MissingFile_Rejected(t *testing.T) {
 	// A path inside the dir that does not exist on disk.
 	missing := filepath.Join(tmp, "nope.jpg")
 	input := `{"image_path":"` + missing + `","question":"describe this image"}`
-	_, err := NewVisionTool().Call(context.Background(), input)
+	_, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(context.Background(), input)
 	require.Error(t, err)
 	// Actionable "file not found" naming the directory constraint.
 	assert.Contains(t, err.Error(), "not found")
@@ -419,7 +428,7 @@ func TestCall_ReturnsAnswerText(t *testing.T) {
 		})
 
 	input := fmt.Sprintf(`{"image_path":%q,"question":"describe this image"}`, inside)
-	out, err := NewVisionTool().Call(context.Background(), input)
+	out, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(context.Background(), input)
 	require.NoError(t, err)
 	assert.Equal(t, "a cat sitting on a mat", out)
 }
@@ -439,7 +448,7 @@ func TestCall_MessageShape(t *testing.T) {
 		})
 
 	input := fmt.Sprintf(`{"image_path":%q,"question":"what is this?"}`, inside)
-	_, err := NewVisionTool().Call(context.Background(), input)
+	_, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(context.Background(), input)
 	require.NoError(t, err)
 
 	require.Len(t, capturedHistory, 1, "history must be a single message")
@@ -482,7 +491,7 @@ func TestCall_LLMOpts_HasReturnThinking_NoTools(t *testing.T) {
 		})
 
 	input := fmt.Sprintf(`{"image_path":%q,"question":"describe this image"}`, inside)
-	_, err := NewVisionTool().Call(context.Background(), input)
+	_, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(context.Background(), input)
 	require.NoError(t, err)
 
 	// The vision call carries exactly two options (WithThinkingBudget +
@@ -507,7 +516,7 @@ func TestCall_NoVisionBackend_Error(t *testing.T) {
 		})
 
 	input := fmt.Sprintf(`{"image_path":%q,"question":"describe this image"}`, inside)
-	out, err := NewVisionTool().Call(context.Background(), input)
+	out, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(context.Background(), input)
 	require.Error(t, err)
 	assert.Empty(t, out)
 	assert.Contains(t, err.Error(), "no vision model")
@@ -527,7 +536,7 @@ func TestCall_NilLLM_Error(t *testing.T) {
 		})
 
 	input := fmt.Sprintf(`{"image_path":%q,"question":"describe this image"}`, inside)
-	out, err := NewVisionTool().Call(context.Background(), input)
+	out, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(context.Background(), input)
 	require.Error(t, err)
 	assert.Empty(t, out)
 	assert.Contains(t, err.Error(), "no LLM configured")
@@ -554,7 +563,7 @@ func TestCall_EmptyAnswer_Error(t *testing.T) {
 		})
 
 	input := fmt.Sprintf(`{"image_path":%q,"question":"describe this image"}`, inside)
-	out, err := NewVisionTool().Call(context.Background(), input)
+	out, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(context.Background(), input)
 	require.Error(t, err)
 	assert.Empty(t, out)
 	assert.Contains(t, err.Error(), "empty analysis")
@@ -569,7 +578,7 @@ func TestCall_SubmissionError_Actionable(t *testing.T) {
 		})
 
 	input := fmt.Sprintf(`{"image_path":%q,"question":"describe this image"}`, inside)
-	out, err := NewVisionTool().Call(context.Background(), input)
+	out, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(context.Background(), input)
 	require.Error(t, err)
 	assert.Empty(t, out)
 	// Actionable: names the operation, the cause, and what to do.
@@ -590,7 +599,7 @@ func TestCall_ResultError_Actionable(t *testing.T) {
 		})
 
 	input := fmt.Sprintf(`{"image_path":%q,"question":"describe this image"}`, inside)
-	out, err := NewVisionTool().Call(context.Background(), input)
+	out, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(context.Background(), input)
 	require.Error(t, err)
 	assert.Empty(t, out)
 	assert.Contains(t, err.Error(), "vision model returned an error")
@@ -608,7 +617,7 @@ func TestCall_NoChoices_Error(t *testing.T) {
 		})
 
 	input := fmt.Sprintf(`{"image_path":%q,"question":"describe this image"}`, inside)
-	_, err := NewVisionTool().Call(context.Background(), input)
+	_, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(context.Background(), input)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no response")
 }
@@ -631,7 +640,196 @@ func TestCall_SingleSubmission(t *testing.T) {
 		})
 
 	input := fmt.Sprintf(`{"image_path":%q,"question":"describe this image"}`, inside)
-	_, err := NewVisionTool().Call(context.Background(), input)
+	_, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(context.Background(), input)
 	require.NoError(t, err)
 	assert.Equal(t, 1, calls, "SubmitSync must be called exactly once")
+}
+
+// --- Exactly-one-of image source validation ---------------------------------
+
+func TestValidateParameters_ExactlyOneSource(t *testing.T) {
+	tool := NewVisionTool(defaultTestUA, defaultTestTimeout)
+	tests := []struct {
+		name    string
+		params  map[string]any
+		wantErr bool
+		errPart string
+	}{
+		{name: "path only", params: map[string]any{"image_path": "./images/tg_1.png", "question": "q"}},
+		{name: "url only", params: map[string]any{"image_url": "https://example.com/i.png", "question": "q"}},
+		{name: "both present", params: map[string]any{"image_path": "./images/tg_1.png", "image_url": "https://example.com/i.png", "question": "q"}, wantErr: true, errPart: "exactly one"},
+		{name: "neither present", params: map[string]any{"question": "q"}, wantErr: true, errPart: "exactly one"},
+		{name: "whitespace path counts absent", params: map[string]any{"image_path": "   ", "image_url": "https://example.com/i.png", "question": "q"}},
+		{name: "whitespace url counts absent", params: map[string]any{"image_path": "./images/tg_1.png", "image_url": "   ", "question": "q"}},
+		{name: "empty string url explicit counts absent", params: map[string]any{"image_path": "./images/tg_1.png", "image_url": "", "question": "q"}},
+		{name: "non-string url", params: map[string]any{"image_url": 42, "question": "q"}, wantErr: true, errPart: "must be a string"},
+		{name: "non-string path", params: map[string]any{"image_path": 42, "question": "q"}, wantErr: true, errPart: "must be a string"},
+		{name: "question still required when url only", params: map[string]any{"image_url": "https://example.com/i.png"}, wantErr: true, errPart: "question"},
+		{name: "both present and question missing fires source rule first", params: map[string]any{"image_path": "./images/x.jpg", "image_url": "https://example.com/i.png"}, wantErr: true, errPart: "exactly one"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tool.ValidateParameters(tt.params)
+			if tt.wantErr {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.errPart)
+			} else {
+				assert.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestGetOpenAISchema_ImageURL(t *testing.T) {
+	tool := NewVisionTool(defaultTestUA, defaultTestTimeout)
+	schema := tool.GetOpenAISchema()
+
+	props, ok := schema.Function.Parameters.(map[string]any)
+	require.True(t, ok, "Parameters must be a map")
+
+	properties, ok := props["properties"].(map[string]any)
+	require.True(t, ok)
+
+	urlProp, exists := properties["image_url"]
+	require.True(t, exists, "schema must declare 'image_url'")
+	urlMap, ok := urlProp.(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "string", urlMap["type"], "'image_url' must be type string")
+	assert.Contains(t, urlMap["description"], "http(s) URL", "'image_url' description must mention http(s) URL")
+	assert.Contains(t, urlMap["description"], "image_path", "'image_url' description must state the exactly-one-of rule")
+
+	required, ok := props["required"].([]string)
+	require.True(t, ok, "required must be []string")
+	assert.ElementsMatch(t, []string{"question"}, required, "only 'question' is required; the image source is exactly-one-of")
+}
+
+// --- URL-branch Call tests (image_url source) ------------------------------
+//
+// These tests exercise the URL branch of Call via three package-level seams:
+// fetchImageFromURL (the download), resolveVisionBackend (the LLM backend),
+// and submitVisionTask (the agent submission). No network calls, no real LLM,
+// no filesystem access. Each test swaps the seams it needs and restores them
+// on cleanup.
+
+func TestCall_URLBranch(t *testing.T) {
+	origFetch := fetchImageFromURL
+	t.Cleanup(func() { fetchImageFromURL = origFetch })
+
+	jpegBytes := generateJPEG(t, 50, 50) // in-memory helper, no disk I/O
+
+	t.Run("success rejoins pipeline", func(t *testing.T) {
+		fetchImageFromURL = func(rawURL, ua string, timeout time.Duration) ([]byte, string, error) {
+			assert.Equal(t, "https://example.com/i.jpg", rawURL)
+			assert.NotEmpty(t, ua, "user-agent passed to fetcher must be non-empty")
+			assert.Equal(t, 30*time.Second, timeout, "timeout passed to fetcher must match constructor arg")
+			return jpegBytes, "image/jpeg", nil
+		}
+
+		var capturedHistory []llms.MessageContent
+		withVisionSeeds(t, fakeVisionBackend{purpose: models.ModelPurposeVision}, nil,
+			func(ctx context.Context, agent *lightweight.Agent, history *[]llms.MessageContent, llmOpts []llms.CallOption) (*agentpool.AgentResult, error) {
+				capturedHistory = *history
+				return &agentpool.AgentResult{
+					Response: &llms.ContentResponse{
+						Choices: []*llms.ContentChoice{{Content: "a sunset over mountains"}},
+					},
+				}, nil
+			})
+
+		input := `{"image_url":"https://example.com/i.jpg","question":"describe this image"}`
+		out, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(context.Background(), input)
+		require.NoError(t, err)
+		assert.Equal(t, "a sunset over mountains", out)
+
+		// The data URL uses the decode-detected mime (image/jpeg from bimg),
+		// not the fetched Content-Type header. Both happen to be image/jpeg
+		// here, but the mime comes from validateImage, not the HTTP response.
+		require.Len(t, capturedHistory, 1, "history must be a single message")
+		parts := capturedHistory[0].Parts
+		require.Len(t, parts, 2, "Parts must hold text then image, in order")
+		img, ok := parts[1].(llms.ImageURLContent)
+		require.True(t, ok, "part[1] must be ImageURLContent")
+		assert.True(t, strings.HasPrefix(img.URL, "data:image/jpeg;base64,"),
+			"data URL must use decode-detected mime; got %q", img.URL)
+		b64 := strings.TrimPrefix(img.URL, "data:image/jpeg;base64,")
+		decoded, derr := base64.StdEncoding.DecodeString(b64)
+		require.NoError(t, derr)
+		assert.NotEmpty(t, decoded)
+	})
+
+	t.Run("fetch error propagates", func(t *testing.T) {
+		fetchImageFromURL = func(string, string, time.Duration) ([]byte, string, error) {
+			return nil, "", fmt.Errorf("download failed: server returned HTTP 503 for host")
+		}
+		withVisionSeeds(t, fakeVisionBackend{purpose: models.ModelPurposeVision}, nil,
+			func(context.Context, *lightweight.Agent, *[]llms.MessageContent, []llms.CallOption) (*agentpool.AgentResult, error) {
+				t.Fatal("submit must not be called when the fetch fails")
+				return nil, nil
+			})
+
+		input := `{"image_url":"https://example.com/i.jpg","question":"describe this image"}`
+		_, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(context.Background(), input)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "download failed: server returned HTTP 503 for host")
+	})
+
+	t.Run("decode failure enriched with content type", func(t *testing.T) {
+		fetchImageFromURL = func(string, string, time.Duration) ([]byte, string, error) {
+			return []byte("<html>not an image</html>"), "text/html", nil
+		}
+		withVisionSeeds(t, fakeVisionBackend{purpose: models.ModelPurposeVision}, nil,
+			func(context.Context, *lightweight.Agent, *[]llms.MessageContent, []llms.CallOption) (*agentpool.AgentResult, error) {
+				t.Fatal("submit must not be called when decode fails")
+				return nil, nil
+			})
+
+		input := `{"image_url":"https://example.com/i.jpg","question":"describe this image"}`
+		_, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(context.Background(), input)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "text/html")
+		assert.Contains(t, err.Error(), "could not be decoded")
+		// Small corrupt body: no truncation hint.
+		assert.NotContains(t, err.Error(), "size cap")
+	})
+
+	t.Run("decode failure near cap includes truncation hint", func(t *testing.T) {
+		// Shrink the cap so the test doesn't allocate a multi-megabyte fixture.
+		// maxDownloadBytes is a package var for exactly this purpose.
+		origCap := maxDownloadBytes
+		maxDownloadBytes = 1000
+		t.Cleanup(func() { maxDownloadBytes = origCap })
+
+		nearCapBody := make([]byte, 950) // >= maxDownloadBytes*9/10 = 900
+		fetchImageFromURL = func(string, string, time.Duration) ([]byte, string, error) {
+			return nearCapBody, "text/html", nil
+		}
+		withVisionSeeds(t, fakeVisionBackend{purpose: models.ModelPurposeVision}, nil,
+			func(context.Context, *lightweight.Agent, *[]llms.MessageContent, []llms.CallOption) (*agentpool.AgentResult, error) {
+				t.Fatal("submit must not be called when decode fails")
+				return nil, nil
+			})
+
+		input := `{"image_url":"https://example.com/i.jpg","question":"describe this image"}`
+		_, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(context.Background(), input)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "text/html")
+		assert.Contains(t, err.Error(), "size cap")
+	})
+}
+
+func TestCall_InvalidJSON_NewShape(t *testing.T) {
+	_, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(context.Background(), "not json")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "invalid parameters")
+	assert.Contains(t, err.Error(), "exactly one of")
+	assert.Contains(t, err.Error(), "image_path")
+	assert.Contains(t, err.Error(), "image_url")
+}
+
+// --- Constructor storage ---------------------------------------------------
+
+func TestNewVisionTool_StoresFetchConfig(t *testing.T) {
+	tool := NewVisionTool("TestAgent/1.0", 5*time.Second)
+	assert.Equal(t, "TestAgent/1.0", tool.fetchUserAgent)
+	assert.Equal(t, 5*time.Second, tool.fetchTimeout)
 }

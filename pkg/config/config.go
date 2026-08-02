@@ -40,6 +40,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-playground/validator/v10"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -64,6 +65,12 @@ type ModelConfig struct {
 	HealthCheck *HealthCheckConfig `yaml:"healthCheck,omitempty"`
 
 	Purpose models.ModelPurpose `yaml:"purpose"`
+
+	// Capabilities lists the input modalities the backend supports
+	// (e.g. text, image-understanding). Optional; when omitted or empty
+	// the backend is registered with [CapabilityText]. Values are
+	// validated against the models.Capability enum constants.
+	Capabilities []models.Capability `yaml:"capabilities,omitempty" validate:"omitempty,dive,capability"`
 
 	// Parameter scaling configuration (optional)
 	// Dynamically adjusts parameters based on context utilization
@@ -268,6 +275,17 @@ type Config struct {
 	ImageGenerationEndpoint string `yaml:"imageGenerationEndpoint"`
 
 	ImagesDir string `yaml:"imagesDir"`
+
+	// VisionFetchUserAgent is the User-Agent header the vision_analyze tool
+	// sends when downloading an image from an http(s) URL. Optional; a
+	// fallback default is applied at the tool-construction read site when
+	// empty.
+	VisionFetchUserAgent string `yaml:"visionFetchUserAgent"`
+
+	// VisionFetchTimeoutSeconds caps a single image-download attempt by the
+	// vision_analyze URL fetcher, in seconds. Optional; a fallback default is
+	// applied at the tool-construction read site when zero or negative.
+	VisionFetchTimeoutSeconds int `yaml:"visionFetchTimeoutSeconds"`
 
 	// MCP configuration
 	MCP MCPConfig `yaml:"mcp" mapstructure:"mcp"`
@@ -683,6 +701,83 @@ func loadFromViper(v *viper.Viper, cfg *Config) error {
 	return nil
 }
 
+// modelValidator is the singleton validator for per-model config validation.
+// It is a separate instance from the cron validator, which carries
+// cron-specific rules.
+var (
+	modelValidator     *validator.Validate
+	modelValidatorOnce sync.Once
+)
+
+// getModelValidator returns the singleton validator used for per-model
+// config validation. It hosts the custom "capability" rule derived from
+// the models.Capability constants.
+func getModelValidator() *validator.Validate {
+	modelValidatorOnce.Do(func() {
+		modelValidator = validator.New(validator.WithRequiredStructEnabled())
+		modelValidator.RegisterValidation("capability", validateCapability)
+	})
+	return modelValidator
+}
+
+// knownCapabilitiesSet is the accepted set of Capability values, built from
+// the models.Capability constants so the constants remain the single source
+// of truth. Adding or removing a constant automatically extends or tightens
+// validation with no other edit.
+var (
+	knownCapabilitiesOnce sync.Once
+	knownCapabilitiesSet  map[models.Capability]struct{}
+)
+
+func knownCapabilities() map[models.Capability]struct{} {
+	knownCapabilitiesOnce.Do(func() {
+		knownCapabilitiesSet = map[models.Capability]struct{}{
+			models.CapabilityText:               {},
+			models.CapabilityImageUnderstanding:  {},
+			models.CapabilityVideoUnderstanding:  {},
+			models.CapabilityAudioUnderstanding:  {},
+		}
+	})
+	return knownCapabilitiesSet
+}
+
+// validateCapability is the custom validator/v10 rule registered under the
+// tag name "capability". It accepts exactly the values of the
+// models.Capability constants and rejects everything else (typos, wrong
+// case, whitespace variants, non-string scalars coerced by viper).
+func validateCapability(fl validator.FieldLevel) bool {
+	val := models.Capability(fl.Field().String())
+	_, ok := knownCapabilities()[val]
+	return ok
+}
+
+// formatModelValidationError turns a validator/v10 failure on a ModelConfig
+// into a plain-language error naming the model (or its position in the
+// models list) and the offending capability value, so the message is
+// actionable without knowledge of the validator library.
+func formatModelValidationError(m *ModelConfig, index int, err error) error {
+	name := m.Name
+	if name == "" {
+		name = fmt.Sprintf("model at position %d", index)
+	}
+	if verrs, ok := err.(validator.ValidationErrors); ok {
+		for _, fe := range verrs {
+			if fe.Tag() == "capability" {
+				return fmt.Errorf(
+					"model %q has invalid capability %q; valid values are %s, %s, %s, %s",
+					name,
+					fe.Value(),
+					models.CapabilityText,
+					models.CapabilityImageUnderstanding,
+					models.CapabilityVideoUnderstanding,
+					models.CapabilityAudioUnderstanding,
+				)
+			}
+		}
+	}
+	return fmt.Errorf("model %q failed validation: %w", name, err)
+}
+
 // validate checks if the configuration is valid
 func (c *Config) validate() error {
 	if c.TgToken == "" {
@@ -729,6 +824,14 @@ func (c *Config) validate() error {
 		}
 		if interval < time.Minute {
 			return fmt.Errorf("chat_wiki.auto_compile_interval must be at least 1 minute, got: %s", c.ChatWiki.AutoCompileInterval)
+		}
+	}
+
+	// Validate capabilities on each configured model. Unknown values fail
+	// fast at startup; the registry trusts this input (no re-validation).
+	for i := range c.Models {
+		if err := getModelValidator().Struct(&c.Models[i]); err != nil {
+			return formatModelValidationError(&c.Models[i], i, err)
 		}
 	}
 
