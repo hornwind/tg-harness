@@ -2638,3 +2638,8 @@ topP: 0.9`
 	require.NoError(t, err)
 	assert.NotContains(t, string(output), "scaling")
 }
+
+func TestConfig_EnableMerkleCompaction_Default(t *testing.T) {
+	var cfg Config
+	assert.False(t, cfg.EnableMerkleCompaction, "EnableMerkleCompaction must default to false")
+}

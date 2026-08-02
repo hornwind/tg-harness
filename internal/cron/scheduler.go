@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/logging"
 	cron "github.com/netresearch/go-cron"
 )
@@ -33,38 +34,12 @@ func GetTriggerChan() chan<- struct{} {
 	return globalTriggerCh
 }
 
-// JobConfig defines the configuration for a single scheduled cron job.
-// This is a local copy to avoid import cycles with pkg/config.
-type JobConfig struct {
-	// Enabled determines whether this job is active.
-	Enabled bool
-	// RunAsSubagent indicates whether to run the task as a subagent.
-	RunAsSubagent bool
-	// Agent specifies the agent name to use as system prompt for this run.
-	Agent string
-	// ForkContext indicates whether this run should include full conversation context.
-	ForkContext bool
-	// Silent suppresses visible output when true.
-	Silent bool
-	// ChatID is the Telegram chat ID where the prompt will be sent.
-	ChatID int64
-	// Timeout is the maximum duration for job execution.
-	Timeout time.Duration
-	// Name is a unique identifier for the cron job.
-	Name string
-	// Schedule is the cron expression defining when the job runs.
-	Schedule string
-	// Prompt is the text prompt to send to the AI for processing.
-	Prompt string
-}
-
-// SchedulerConfig defines the configuration interface required by the Scheduler.
-// This interface abstracts the config package to avoid import cycles.
+// SchedulerConfig is satisfied by *config.CronTasksConfig.
 type SchedulerConfig interface {
 	// GetLocation returns the timezone location for cron schedule evaluation.
 	GetLocation() (*time.Location, error)
 	// GetJobs returns the list of cron job configurations.
-	GetJobs() []JobConfig
+	GetJobs() []config.JobConfig
 }
 
 // RunRepository defines the interface for persisting Run records.
@@ -140,7 +115,7 @@ func NewScheduler(cfg SchedulerConfig, repo RunRepository, triggerCh chan struct
 // registerJobs iterates through job configurations and registers each one.
 // Failed registrations are logged and tracked in registrationErrors.
 // The scheduler continues to register remaining jobs even if some fail.
-func (s *Scheduler) registerJobs(jobs []JobConfig) {
+func (s *Scheduler) registerJobs(jobs []config.JobConfig) {
 	for _, job := range jobs {
 		// Skip disabled jobs
 		if !job.Enabled {
@@ -176,7 +151,7 @@ func (s *Scheduler) registerJobs(jobs []JobConfig) {
 // createTriggerCallback returns a function that creates a pending Run
 // when the cron job fires. The callback is non-blocking and handles
 // errors gracefully by logging them.
-func (s *Scheduler) createTriggerCallback(job JobConfig) func() {
+func (s *Scheduler) createTriggerCallback(job config.JobConfig) func() {
 	return func() {
 		jobLog := log.WithString("job", job.Name)
 

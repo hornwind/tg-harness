@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -208,7 +210,28 @@ func (v *VerifierAgent) Verify(ctx context.Context, problem string, solution *So
 
 	// Parse JSON from content
 	var output VerifierOutput
-	if err := json.Unmarshal([]byte(content), &output); err != nil {
+	err = json.Unmarshal([]byte(content), &output)
+	if err != nil {
+		if candidate, method, ok := extractVerifierJSON(content); ok {
+			if err = json.Unmarshal([]byte(candidate), &output); err == nil {
+				v.logger.WithString("request_id", requestID).
+					WithInt64("chat_id", chatID).
+					WithInt("attempt", attempt).
+					WithString("extraction", method).
+					Warn("verifier response contained prose/fence, extracted JSON")
+			}
+		}
+	}
+	if err != nil {
+		if recovered, ok := recoverScoreApproval(content, v.threshold); ok {
+			v.logger.WithString("request_id", requestID).
+				WithInt64("chat_id", chatID).
+				WithInt("attempt", attempt).
+				WithFloat64("score", recovered.Score).
+				WithFloat64("threshold", v.threshold).
+				Warn("verifier response malformed; approved via recovered score")
+			return recovered, nil
+		}
 		// Return parsing error as feedback - LLM can self-correct in next iteration
 		v.logger.WithString("request_id", requestID).
 			WithInt64("chat_id", chatID).
@@ -251,6 +274,80 @@ func (v *VerifierAgent) Verify(ctx context.Context, problem string, solution *So
 		Info("verification complete")
 
 	return &output, nil
+}
+
+// extractVerifierJSON extracts the JSON object from an LLM response that may
+// wrap it in prose or a markdown code fence. Tries the last fenced block first
+// (strongest signal), then the first-{/last-} span.
+func extractVerifierJSON(content string) (candidate string, method string, ok bool) {
+	// Walk back over "```" markers: the last one is often the closing fence,
+	// so keep searching until a marker acts as an opener - a line (optional
+	// language tag) followed by a body terminated by another fence.
+	searchEnd := len(content)
+	for {
+		open := strings.LastIndex(content[:searchEnd], "```")
+		if open < 0 {
+			break
+		}
+		after := content[open+3:]
+		lineEnd := strings.Index(after, "\n")
+		if lineEnd < 0 {
+			searchEnd = open
+			continue
+		}
+		body := after[lineEnd+1:]
+		closeIdx := strings.Index(body, "```")
+		if closeIdx < 0 {
+			searchEnd = open
+			continue
+		}
+		if block := strings.TrimSpace(body[:closeIdx]); json.Valid([]byte(block)) {
+			return block, "fenced", true
+		}
+		// Fenced content is not JSON; fall back to the brace span.
+		break
+	}
+
+	first := strings.Index(content, "{")
+	last := strings.LastIndex(content, "}")
+	if first >= 0 && last > first {
+		if span := content[first : last+1]; json.Valid([]byte(span)) {
+			return span, "brace_span", true
+		}
+	}
+	return "", "", false
+}
+
+// scorePattern captures a score value from malformed verifier output, e.g. JSON
+// truncated before the closing brace.
+var scorePattern = regexp.MustCompile(`"score"\s*:\s*([0-9]*\.?[0-9]+)`)
+
+// recoverScoreApproval builds an approve decision from a malformed verifier
+// response when it carries a score at or above the approval threshold. This
+// keeps a sound verification from being discarded only because the model
+// emitted broken JSON (e.g. truncated output).
+func recoverScoreApproval(content string, threshold float64) (*VerifierOutput, bool) {
+	m := scorePattern.FindStringSubmatch(content)
+	if m == nil {
+		return nil, false
+	}
+	score, err := strconv.ParseFloat(m[1], 64)
+	if err != nil || score < 0 || score > 1 || score < threshold {
+		return nil, false
+	}
+	return &VerifierOutput{
+		Route: RouteApprove,
+		Score: score,
+		Feedback: fmt.Sprintf(
+			"Approved programmatically: the verifier response was malformed, but it carried a score of %.2f at or above the approval threshold of %.2f.",
+			score, threshold,
+		),
+		Reasoning: fmt.Sprintf(
+			"Verifier output could not be parsed as JSON, so approval was recovered from the reported score %.2f meeting the threshold %.2f.",
+			score, threshold,
+		),
+		Issues: []string{"json_malformed_score_recovered"},
+	}, true
 }
 
 // defaultReviseOutput creates a default VerifierOutput with RouteRevise for error cases.

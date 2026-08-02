@@ -880,3 +880,44 @@ func TestCronExpressionValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestGetJobs_FieldMapping(t *testing.T) {
+	cfg := CronTasksConfig{
+		Jobs: []CronJobConfig{
+			{
+				Name:          "job-a",
+				Schedule:      "0 9 * * *",
+				ChatID:        123456789,
+				Prompt:        "do the thing",
+				Timeout:       "10m",
+				Enabled:       true,
+				RunAsSubagent: true,
+				Agent:         "some-agent",
+				ForkContext:   true,
+				Silent:        true,
+			},
+			{
+				Name:    "job-b",
+				Enabled: false,
+				// Timeout empty -> default 5m via GetTimeoutOrDefault
+			},
+		},
+	}
+
+	jobs := cfg.GetJobs()
+	require.Len(t, jobs, 2)
+
+	assert.Equal(t, "job-a", jobs[0].Name)
+	assert.Equal(t, "0 9 * * *", jobs[0].Schedule)
+	assert.Equal(t, int64(123456789), jobs[0].ChatID)
+	assert.Equal(t, "do the thing", jobs[0].Prompt)
+	assert.Equal(t, 10*time.Minute, jobs[0].Timeout)
+	assert.True(t, jobs[0].Enabled)
+	assert.True(t, jobs[0].RunAsSubagent)
+	assert.Equal(t, "some-agent", jobs[0].Agent)
+	assert.True(t, jobs[0].ForkContext)
+	assert.True(t, jobs[0].Silent)
+
+	assert.Equal(t, 5*time.Minute, jobs[1].Timeout) // default
+	assert.False(t, jobs[1].Enabled)
+}

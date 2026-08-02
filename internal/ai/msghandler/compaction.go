@@ -16,6 +16,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/wiki/pipeline"
 	"github.com/hornwind/tg-harness/pkg/config"
+	"github.com/hornwind/tg-harness/pkg/ctxbuild"
 	"github.com/tmc/langchaingo/llms"
 )
 
@@ -52,6 +53,68 @@ func trimLeadingToolResponses(messages []*models.Message) []*models.Message {
 	return []*models.Message{}
 }
 
+// newCtxManager constructs a minimal ctxbuild.Manager for the compaction path.
+// Only the options the compaction surface actually needs are passed: the
+// character name (kept for consistency with ctxBuild; it is inert on the
+// compaction path because only Build reads it) and the archive
+// base directory. ctxbuild appends the per-chat context_<chatID> segment
+// internally, so the common base is all that is needed here.
+func (mh *MessageHandler) newCtxManager() ctxbuild.Manager {
+	return ctxbuild.New(
+		mh.storage,
+		ctxbuild.WithCharacterName(config.GetConfig().CharacterName),
+		ctxbuild.WithArchiveDir("./archive"),
+	)
+}
+
+// summarizeAndCommit runs the shared post-split tail of a compaction:
+// summarize Head via the LLM, commit the compaction via ctxbuild, then fire
+// the caller-side side effects that ctxbuild cannot perform itself (skills
+// and agents reloads and the wiki pipeline trigger). All side-effect
+// failures are non-fatal (Warn-and-continue).
+func (mh *MessageHandler) summarizeAndCommit(
+	ctx context.Context,
+	mgr ctxbuild.Manager,
+	chatID int64,
+	plan *ctxbuild.CompactionPlan,
+) error {
+	var summary string
+	if len(plan.Head) > 0 {
+		var err error
+		summary, err = mh.summarizeMessages(ctx, chatID, config.GetConfig().ContextCompactionPrompt, plan.Head)
+		if err != nil {
+			return fmt.Errorf("failed to summarize context before compaction: %w. The summarization step did not complete; compaction was aborted and the chat history was not modified. Retry the tool call, and if it persists inform the user the summarization backend may be unavailable.", err)
+		}
+	}
+	if err := mgr.CommitCompaction(ctx, chatID, summary, plan); err != nil {
+		return fmt.Errorf("context compaction failed at the storage layer: %w. The chat history was not modified. Retry the tool call.", err)
+	}
+	if err := skills.GetLoader().Scan(); err != nil {
+		log.WithError(err).Warn("failed to reload skills after context compaction (non-fatal)")
+	}
+	if err := agents.GetLoader().Scan(); err != nil {
+		log.WithError(err).Warn("failed to reload agents after context compaction (non-fatal)")
+	}
+	if cfg := config.GetConfig(); cfg != nil && cfg.ChatWiki.Enabled && cfg.ChatWiki.AutoCompile {
+		go pipeline.Get().TriggerWikiPipeline(chatID)
+	}
+	return nil
+}
+
+func (mh *MessageHandler) contextCompaction(ctx context.Context, chatID int64, percentage int) error {
+	if percentage <= 0 {
+		return fmt.Errorf("percentage cannot be zero or negative")
+	}
+	mgr := mh.newCtxManager()
+	plan, err := mgr.PrepareCompaction(ctx, chatID, percentage)
+	if err != nil {
+		return fmt.Errorf("context compaction failed at the storage layer: %w. The chat history was not modified. Retry the tool call.", err)
+	}
+	return mh.summarizeAndCommit(ctx, mgr, chatID, plan)
+}
+
+// LEGACY implementation - kept commented for manual removal after the ctxbuild migration is verified.
+/*
 func (mh *MessageHandler) contextCompaction(ctx context.Context, chatID int64, percentage int) error {
 	if percentage <= 0 {
 		return fmt.Errorf("percentage cannot be zero or negative")
@@ -210,7 +273,7 @@ func (mh *MessageHandler) contextCompaction(ctx context.Context, chatID int64, p
 		log.WithInt64("chatID", chatID).Debug("cleared loaded_skills during context compaction")
 	}
 
-	// Reload agents during compaction (FR-9)
+	// Reload agents during compaction
 	if err := agents.GetLoader().Scan(); err != nil {
 		log.WithError(err).Warn("failed to reload agents during context compaction")
 		// Non-fatal: continue with compaction
@@ -224,6 +287,7 @@ func (mh *MessageHandler) contextCompaction(ctx context.Context, chatID int64, p
 
 	return nil
 }
+*/
 
 func (mh *MessageHandler) archiveContextMessages(chatID int64, messages []*models.Message) {
 	if len(messages) == 0 {
@@ -298,6 +362,44 @@ func (mh *MessageHandler) CompactContextWithPinnedMemory(
 	chatID int64,
 	memory string,
 ) error {
+	ctxBkt, err := mh.storage.GetCtxBucket(strconv.FormatInt(chatID, 10))
+	if err != nil {
+		return fmt.Errorf("failed to open chat storage bucket for pinned-memory compaction: %w. The chat history was not modified. Retry the tool call; if it persists, the database may be unavailable.", err)
+	}
+	contextFromDB, err := ctxBkt.GetCurrentContext("")
+	if err != nil {
+		return fmt.Errorf("failed to read current chat history before pinned-memory compaction: %w. The chat history was not modified. Retry the tool call.", err)
+	}
+	// Preserve the legacy tool contract: empty history short-circuits before
+	// pinned memory is set or compaction runs. Pinned memory MUST NOT be
+	// written on empty history.
+	if len(contextFromDB) == 0 {
+		log.WithInt64("chatID", chatID).
+			Debug("Context from DB is empty, nothing to compact")
+		return nil
+	}
+	mgr := mh.newCtxManager()
+	plan, err := mgr.CompactContextWithPinnedMemory(ctx, chatID, memory)
+	if err != nil {
+		return fmt.Errorf("failed to prepare pinned-memory compaction at the storage layer: %w. The chat history was not modified. Retry the tool call.", err)
+	}
+	if err := mh.summarizeAndCommit(ctx, mgr, chatID, plan); err != nil {
+		return fmt.Errorf("pinned-memory compaction failed: %w", err)
+	}
+	log.WithInt64("chatID", chatID).
+		WithString("memory", memory).
+		Info("context compacted with pinned memory")
+
+	return nil
+}
+
+// LEGACY implementation - kept commented for manual removal after the ctxbuild migration is verified.
+/*
+func (mh *MessageHandler) CompactContextWithPinnedMemory(
+	ctx context.Context,
+	chatID int64,
+	memory string,
+) error {
 	bucketName := strconv.FormatInt(chatID, 10)
 
 	// Get context from database
@@ -334,6 +436,7 @@ func (mh *MessageHandler) CompactContextWithPinnedMemory(
 
 	return nil
 }
+*/
 
 // summarizeMessagesWithInstructions summarizes messages with custom instructions.
 //

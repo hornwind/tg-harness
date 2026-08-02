@@ -93,6 +93,13 @@ func MessageContentToModel(mc llms.MessageContent, username string) *models.Mess
 		case llms.TextContent:
 			textParts = append(textParts, p.Text)
 		case llms.ToolCall:
+			if p.FunctionCall != nil && p.FunctionCall.Arguments != "" && !json.Valid([]byte(p.FunctionCall.Arguments)) {
+				log.Warnf("Model produced invalid tool-call arguments, neutralizing to empty JSON - toolName: %s, argumentsLength: %d",
+					p.FunctionCall.Name, len(p.FunctionCall.Arguments))
+				fc := *p.FunctionCall
+				fc.Arguments = "{}"
+				p.FunctionCall = &fc
+			}
 			nonTextParts = append(nonTextParts, p)
 		case llms.ToolCallResponse:
 			nonTextParts = append(nonTextParts, p)
