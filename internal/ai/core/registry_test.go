@@ -10,6 +10,7 @@ import (
 	"github.com/hornwind/tg-harness/pkg/config"
 	parameterscaling "github.com/hornwind/tg-harness/pkg/parameter-scaling"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // TestBackendHealthFieldsInitialization verifies that health check fields
@@ -625,7 +626,7 @@ func TestGetScaledParameters_ZeroUtilization(t *testing.T) {
 			PresencePenalty:  config.ScalingRange{StartVal: 0.0, EndVal: 1.0, Default: 0.1},
 		},
 		temperatureScaler:      &parameterscaling.LinearScaler{},
-		topPScaler:            &parameterscaling.LinearScaler{},
+		topPScaler:             &parameterscaling.LinearScaler{},
 		frequencyPenaltyScaler: &parameterscaling.PowerScaler{Degree: 3.0},
 		presencePenaltyScaler:  &parameterscaling.PowerScaler{Degree: 2.0},
 	}
@@ -665,7 +666,7 @@ func TestGetScaledParameters_FullUtilization(t *testing.T) {
 			PresencePenalty:  config.ScalingRange{StartVal: 0.0, EndVal: 1.0, Default: 0.1},
 		},
 		temperatureScaler:      &parameterscaling.LinearScaler{},
-		topPScaler:            &parameterscaling.LinearScaler{},
+		topPScaler:             &parameterscaling.LinearScaler{},
 		frequencyPenaltyScaler: &parameterscaling.PowerScaler{Degree: 3.0},
 		presencePenaltyScaler:  &parameterscaling.PowerScaler{Degree: 2.0},
 	}
@@ -689,7 +690,7 @@ func TestGetScaledParameters_HalfUtilization(t *testing.T) {
 			PresencePenalty:  config.ScalingRange{StartVal: 0.0, EndVal: 1.0, Default: 0.1},
 		},
 		temperatureScaler:      &parameterscaling.LinearScaler{},
-		topPScaler:            &parameterscaling.LinearScaler{},
+		topPScaler:             &parameterscaling.LinearScaler{},
 		frequencyPenaltyScaler: &parameterscaling.PowerScaler{Degree: 3.0},
 		presencePenaltyScaler:  &parameterscaling.PowerScaler{Degree: 2.0},
 	}
@@ -709,7 +710,7 @@ func TestGetScaledParameters_QuarterUtilization(t *testing.T) {
 			PresencePenalty:  config.ScalingRange{StartVal: 0.0, EndVal: 1.0, Default: 0.1},
 		},
 		temperatureScaler:      &parameterscaling.LinearScaler{},
-		topPScaler:            &parameterscaling.LinearScaler{},
+		topPScaler:             &parameterscaling.LinearScaler{},
 		frequencyPenaltyScaler: &parameterscaling.PowerScaler{Degree: 3.0},
 		presencePenaltyScaler:  &parameterscaling.PowerScaler{Degree: 2.0},
 	}
@@ -731,7 +732,7 @@ func TestGetScaledParameters_ExceedsOneUtilization(t *testing.T) {
 			PresencePenalty:  config.ScalingRange{StartVal: 0.0, EndVal: 1.0, Default: 0.1},
 		},
 		temperatureScaler:      &parameterscaling.LinearScaler{},
-		topPScaler:            &parameterscaling.LinearScaler{},
+		topPScaler:             &parameterscaling.LinearScaler{},
 		frequencyPenaltyScaler: &parameterscaling.PowerScaler{Degree: 3.0},
 		presencePenaltyScaler:  &parameterscaling.PowerScaler{Degree: 2.0},
 	}
@@ -740,4 +741,151 @@ func TestGetScaledParameters_ExceedsOneUtilization(t *testing.T) {
 
 	// Should be clamped to 1.0 by the scaler
 	assert.InDelta(t, 0.5, params.Temperature, 0.001)
+}
+
+// newTestRegistry returns a fresh BackendRegistry isolated from the package
+// global singleton so capability tests cannot leak state into other tests.
+func newTestRegistry() *BackendRegistry {
+	return &BackendRegistry{backends: make(map[string]*Backend)}
+}
+
+// TestRegisterBackend_Capabilities_Explicit_OrderPreserved verifies that
+// explicitly listed capabilities are stored verbatim with insertion order
+// preserved.
+func TestRegisterBackend_Capabilities_Explicit_OrderPreserved(t *testing.T) {
+	r := newTestRegistry()
+	cfg := config.ModelConfig{
+		Name: "m1",
+		Capabilities: []models.Capability{
+			models.CapabilityImageUnderstanding,
+			models.CapabilityText,
+			models.CapabilityAudioUnderstanding,
+		},
+	}
+	require.NoError(t, r.RegisterBackend("m1", cfg, true, models.ModelPurposeDefault, nil))
+
+	b, err := r.GetBackend("m1")
+	require.NoError(t, err)
+	want := []models.Capability{
+		models.CapabilityImageUnderstanding,
+		models.CapabilityText,
+		models.CapabilityAudioUnderstanding,
+	}
+	assert.Equal(t, want, b.GetCapabilities())
+}
+
+// TestRegisterBackend_Capabilities_Empty_DefaultsToText verifies that an
+// omitted or empty capabilities list is normalized to [CapabilityText].
+func TestRegisterBackend_Capabilities_Empty_DefaultsToText(t *testing.T) {
+	r := newTestRegistry()
+	cfg := config.ModelConfig{Name: "m1"}
+	require.NoError(t, r.RegisterBackend("m1", cfg, true, models.ModelPurposeDefault, nil))
+
+	b, err := r.GetBackend("m1")
+	require.NoError(t, err)
+	assert.Equal(t, []models.Capability{models.CapabilityText}, b.GetCapabilities())
+}
+
+// TestRegisterBackend_Capabilities_TextWithOthers_NoReorder verifies that
+// an explicit text entry listed alongside other capabilities is stored
+// as-is, without reordering or duplication.
+func TestRegisterBackend_Capabilities_TextWithOthers_NoReorder(t *testing.T) {
+	r := newTestRegistry()
+	cfg := config.ModelConfig{
+		Name: "m1",
+		Capabilities: []models.Capability{
+			models.CapabilityText,
+			models.CapabilityVideoUnderstanding,
+		},
+	}
+	require.NoError(t, r.RegisterBackend("m1", cfg, true, models.ModelPurposeDefault, nil))
+
+	b, err := r.GetBackend("m1")
+	require.NoError(t, err)
+	assert.Equal(t,
+		[]models.Capability{models.CapabilityText, models.CapabilityVideoUnderstanding},
+		b.GetCapabilities(),
+	)
+}
+
+// TestRegisterBackend_Capabilities_Duplicates_DedupedFirstWins verifies
+// that duplicate entries are deduplicated at registration, insertion order
+// is preserved, and the first occurrence wins. Deduplication is not an error.
+func TestRegisterBackend_Capabilities_Duplicates_DedupedFirstWins(t *testing.T) {
+	r := newTestRegistry()
+	cfg := config.ModelConfig{
+		Name: "m1",
+		Capabilities: []models.Capability{
+			models.CapabilityImageUnderstanding,
+			models.CapabilityText,
+			models.CapabilityImageUnderstanding,
+			models.CapabilityText,
+			models.CapabilityAudioUnderstanding,
+		},
+	}
+	require.NoError(t, r.RegisterBackend("m1", cfg, true, models.ModelPurposeDefault, nil))
+
+	b, err := r.GetBackend("m1")
+	require.NoError(t, err)
+	assert.Equal(t,
+		[]models.Capability{
+			models.CapabilityImageUnderstanding,
+			models.CapabilityText,
+			models.CapabilityAudioUnderstanding,
+		},
+		b.GetCapabilities(),
+	)
+}
+
+// TestRegisterBackend_DefaultInheritsFirstModelCapabilities verifies that a
+// backend registered under the name "default" from a given ModelConfig
+// exposes that model's normalized capabilities. FillRegistry performs this
+// same registration for cfg.Models[0]; this test calls it directly.
+func TestRegisterBackend_DefaultInheritsFirstModelCapabilities(t *testing.T) {
+	r := newTestRegistry()
+	first := config.ModelConfig{
+		Name: "first",
+		Capabilities: []models.Capability{
+			models.CapabilityText,
+			models.CapabilityImageUnderstanding,
+		},
+	}
+	require.NoError(t, r.RegisterBackend("first", first, true, models.ModelPurposeDefault, nil))
+	require.NoError(t, r.RegisterBackend("default", first, true, models.ModelPurposeDefault, nil))
+
+	b, err := r.GetBackend("default")
+	require.NoError(t, err)
+	assert.Equal(t,
+		[]models.Capability{models.CapabilityText, models.CapabilityImageUnderstanding},
+		b.GetCapabilities(),
+	)
+}
+
+// TestGetCapabilities_ReturnsDefensiveCopy verifies that the slice returned
+// by GetCapabilities is independent of the backend's internal storage:
+// mutating the returned slice must not affect subsequent reads.
+func TestGetCapabilities_ReturnsDefensiveCopy(t *testing.T) {
+	r := newTestRegistry()
+	cfg := config.ModelConfig{
+		Name: "m1",
+		Capabilities: []models.Capability{
+			models.CapabilityText,
+			models.CapabilityImageUnderstanding,
+		},
+	}
+	require.NoError(t, r.RegisterBackend("m1", cfg, true, models.ModelPurposeDefault, nil))
+
+	b, err := r.GetBackend("m1")
+	require.NoError(t, err)
+
+	first := b.GetCapabilities()
+	first[0] = models.CapabilityVideoUnderstanding
+	first = append(first[:0], models.CapabilityAudioUnderstanding)
+
+	again := b.GetCapabilities()
+	assert.Equal(t,
+		[]models.Capability{models.CapabilityText, models.CapabilityImageUnderstanding},
+		again,
+		"mutating a returned slice must not affect the backend's stored capabilities",
+	)
 }

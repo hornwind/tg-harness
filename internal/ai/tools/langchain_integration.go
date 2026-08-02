@@ -68,10 +68,13 @@
 package tools
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/hornwind/tg-harness/internal/ai/agents/aletheia"
 	"github.com/hornwind/tg-harness/internal/ai/skills"
@@ -591,6 +594,19 @@ func (te *ToolExecutor) ProcessToolCall(ctx context.Context, toolCall llms.ToolC
 	return result, nil
 }
 
+// resolveVisionFetchConfig returns the vision URL-fetch user agent and download
+// timeout, applying hardcoded fallbacks for empty or invalid config. A blank or
+// whitespace-only user agent falls back to a bot-identifying string; a zero or
+// negative timeout falls back to 30 seconds.
+func resolveVisionFetchConfig(cfg *config.Config) (string, time.Duration) {
+	userAgent := cmp.Or(strings.TrimSpace(cfg.VisionFetchUserAgent), "Mozilla/5.0 (compatible; VisionTool/1.0)")
+	seconds := cfg.VisionFetchTimeoutSeconds
+	if seconds <= 0 {
+		seconds = 30
+	}
+	return userAgent, time.Duration(seconds) * time.Second
+}
+
 // initializeTools creates and registers the core tools
 func (te *ToolExecutor) initializeTools() error {
 	// Image generation configuration
@@ -602,6 +618,11 @@ func (te *ToolExecutor) initializeTools() error {
 	if imagesDir == "" {
 		imagesDir = "/tmp/generated_images"
 	}
+
+	// Vision URL-fetch configuration: read the two flat config fields with
+	// hardcoded fallbacks (matching the imagegeneration precedent above), then
+	// pass them to the vision tool constructor.
+	visionFetchUserAgent, visionFetchTimeout := resolveVisionFetchConfig(te.config)
 
 	// Create entity management tools
 	entityTools := []LangChainTool{
@@ -617,7 +638,7 @@ func (te *ToolExecutor) initializeTools() error {
 		// vision_analyze: resolves its backend via GetBackendByPurpose(models.ModelPurposeVision).
 		// A backend with purpose "vision" must be present in config (see internal/ai/core/fillregistry.go)
 		// for the tool to function; otherwise Call returns an actionable "no vision model configured" error.
-		vision.NewVisionTool(),
+		vision.NewVisionTool(visionFetchUserAgent, visionFetchTimeout),
 	}
 
 	// Register all tools in LangChainToolRegistry

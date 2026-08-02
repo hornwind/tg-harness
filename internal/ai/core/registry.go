@@ -56,6 +56,7 @@ type Backend struct {
 	presencePenaltyScaler  parameterscaling.ParameterScaler // Scaler for presence penalty
 
 	purpose         models.ModelPurpose
+	capabilities    []models.Capability
 	healthCheckURL  string
 	apiKey          string // API key for authentication in health checks
 	lastHealthCheck time.Time
@@ -97,6 +98,16 @@ func (b *Backend) GetPresencePenalty() float32 {
 
 func (b *Backend) GetPurpose() models.ModelPurpose {
 	return b.purpose
+}
+
+// GetCapabilities returns the backend's capabilities as a defensive copy.
+// The slice is always non-empty for any backend created via RegisterBackend
+// (it contains at least CapabilityText). Callers may mutate the returned
+// slice without affecting the backend.
+func (b *Backend) GetCapabilities() []models.Capability {
+	out := make([]models.Capability, len(b.capabilities))
+	copy(out, b.capabilities)
+	return out
 }
 func (b *Backend) GetContextLength() int {
 	return b.contextLength
@@ -258,6 +269,26 @@ func GetBackendRegistry() *BackendRegistry {
 	return globalRegistry
 }
 
+// normalizeCapabilities deduplicates a capability list preserving order (first
+// occurrence wins) and applies the text default: an empty input becomes
+// [CapabilityText]. The registry trusts that values were validated at config
+// load and does not re-check them here.
+func normalizeCapabilities(in []models.Capability) []models.Capability {
+	seen := make(map[models.Capability]struct{})
+	out := make([]models.Capability, 0, len(in))
+	for _, c := range in {
+		if _, dup := seen[c]; dup {
+			continue
+		}
+		seen[c] = struct{}{}
+		out = append(out, c)
+	}
+	if len(out) == 0 {
+		out = []models.Capability{models.CapabilityText}
+	}
+	return out
+}
+
 // RegisterBackend registers a new backend with the system
 func (r *BackendRegistry) RegisterBackend(name string, model config.ModelConfig, available bool, purpose models.ModelPurpose, backend *openai.LLM) error {
 	if name == "" {
@@ -306,6 +337,7 @@ func (r *BackendRegistry) RegisterBackend(name string, model config.ModelConfig,
 		contextLength:       model.ContextLength,
 		triggerCompactionAt: model.TriggerCompactionAt,
 		purpose:             purpose,
+		capabilities:        normalizeCapabilities(model.Capabilities),
 		llmBackend:          backend,
 		healthCheckEnabled:  false,       // Default to disabled for backward compatibility
 		lastHealthCheck:     time.Time{}, // Zero value
