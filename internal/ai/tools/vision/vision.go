@@ -30,7 +30,7 @@ var imagesDir = "./images"
 // interface (internal/ai/tools/langchain_integration.go:189). Defined locally
 // rather than imported to avoid an import cycle: the parent tools package will
 // import vision once TASK-005 registers the tool. TASK-005's
-// `entityTools := []LangChainTool{...vision.NewVisionTool()}` is the
+// `entityTools := []LangChainTool{...vision.NewVisionTool(ua, timeout)}` is the
 // authoritative build-time check; this local assertion gives earlier feedback.
 type langChainTool interface {
 	Name() string
@@ -44,13 +44,27 @@ type langChainTool interface {
 // Compile-time interface verification.
 var _ langChainTool = (*visionTool)(nil)
 
-// visionTool implements the vision_analyze tool. It is stateless; all per-call
-// data flows through the Call arguments.
-type visionTool struct{}
+// visionTool implements the vision_analyze tool. It is stateless per call;
+// the fetch fields below are immutable configuration set at construction, not
+// per-call data.
+type visionTool struct {
+	// fetchUserAgent is the User-Agent header sent when downloading an image
+	// from a URL.
+	fetchUserAgent string
+	// fetchTimeout caps a single URL-download attempt. It is distinct from
+	// defaultVisionTimeout, which caps the vision-LLM call.
+	fetchTimeout time.Duration
+}
 
-// NewVisionTool creates a new vision_analyze tool instance.
-func NewVisionTool() *visionTool {
-	return &visionTool{}
+// NewVisionTool creates a new vision_analyze tool instance. fetchUserAgent is
+// the User-Agent header sent when downloading an image from a URL;
+// fetchTimeout caps a single download attempt and is distinct from the
+// vision-LLM call timeout.
+func NewVisionTool(fetchUserAgent string, fetchTimeout time.Duration) *visionTool {
+	return &visionTool{
+		fetchUserAgent: fetchUserAgent,
+		fetchTimeout:   fetchTimeout,
+	}
 }
 
 // Name returns the tool name (FR-1).
@@ -58,15 +72,15 @@ func (t *visionTool) Name() string {
 	return "vision_analyze"
 }
 
-// Description returns the tool description for AI understanding (FR-1 verbatim).
+// Description returns the tool description for AI understanding.
 // A raw string literal cannot be used because the text contains backticks;
-// this is one continuous double-quoted string literal (no "+" concatenation,
+// this is one continuous double-quoted string literal (no concatenation,
 // per .claude/rules/no-string-concatenation.md).
 func (t *visionTool) Description() string {
-	return "Analyze a local image with the vision model and return a text description/analysis. Call this whenever the user references, shares, or asks about an image whose path appears in a `<list_of_images>` block (for example `./images/tg_...`). Pass the exact path from the block as `image_path`, and pass the user's question; if the user sent the image with no question, pass 'describe this image'. Only files under `./images` can be read."
+	return "Analyze an image with the vision model and return a text description/analysis. Provide exactly one image source: `image_path` for a local image whose path appears in a `<list_of_images>` block (for example `./images/tg_...`), or `image_url` for an http(s) image URL. Pass the user's question; if the user sent the image with no question, pass 'describe this image'. Only files under `./images` can be read via `image_path`."
 }
 
-// GetOpenAISchema returns the OpenAI function-calling schema (FR-1).
+// GetOpenAISchema returns the OpenAI function-calling schema.
 func (t *visionTool) GetOpenAISchema() llms.Tool {
 	return llms.Tool{
 		Type: "function",
@@ -78,14 +92,18 @@ func (t *visionTool) GetOpenAISchema() llms.Tool {
 				"properties": map[string]interface{}{
 					"image_path": map[string]interface{}{
 						"type":        "string",
-						"description": "A local file path under ./images (e.g. ./images/tg_...). The path from the <list_of_images> block.",
+						"description": "A local file path under ./images (e.g. ./images/tg_...). The path from the <list_of_images> block. Provide exactly one of image_path or image_url.",
+					},
+					"image_url": map[string]interface{}{
+						"type":        "string",
+						"description": "An http(s) URL of the image to analyze (e.g. https://example.com/photo.jpg). Provide exactly one of image_path or image_url.",
 					},
 					"question": map[string]interface{}{
 						"type":        "string",
 						"description": "The analysis question or task. If the user sent no question, pass 'describe this image'.",
 					},
 				},
-				"required": []string{"image_path", "question"},
+				"required": []string{"question"},
 			},
 		},
 	}
@@ -103,29 +121,34 @@ func (t *visionTool) HasRequestScopedState() bool {
 // for two string fields.
 type visionInput struct {
 	ImagePath string `json:"image_path"`
+	ImageURL  string `json:"image_url"`
 	Question  string `json:"question"`
 }
 
-// ValidateParameters validates the tool parameters (FR-1; SEC-3 input validation).
-// It follows the manual-check pattern used by sibling tools
-// (internal/ai/tools/memorygraph/entity_tools.go): nil map check, required-field
-// presence, type assertion, non-empty check. Every error is actionable.
+// ValidateParameters validates the tool parameters. It follows the manual-check
+// pattern used by sibling tools: nil map check, source-presence rule, type
+// assertions, non-empty checks. Every error is actionable and self-contained.
+// The exactly-one-of image source rule is enforced here rather than at the
+// schema level because JSON Schema cannot express it unconditionally.
 func (t *visionTool) ValidateParameters(params map[string]interface{}) error {
 	if params == nil {
-		return fmt.Errorf("vision_analyze parameters cannot be nil: provide 'image_path' and 'question'")
+		return fmt.Errorf("vision_analyze parameters cannot be nil: provide 'question' and exactly one of 'image_path' or 'image_url'")
 	}
 
-	// image_path: required, must be a non-empty string.
-	imagePath, exists := params["image_path"]
-	if !exists {
-		return fmt.Errorf("vision_analyze requires an 'image_path' parameter (a path under %q, e.g. ./images/tg_...)", imagesDir)
+	// Exactly one image source: image_path (local) or image_url (http(s)).
+	// Empty or whitespace-only values count as absent.
+	imagePathStr, err := optionalString(params, "image_path")
+	if err != nil {
+		return err
 	}
-	imagePathStr, ok := imagePath.(string)
-	if !ok {
-		return fmt.Errorf("vision_analyze 'image_path' must be a string, got %T", imagePath)
+	imageURLStr, err := optionalString(params, "image_url")
+	if err != nil {
+		return err
 	}
-	if strings.TrimSpace(imagePathStr) == "" {
-		return fmt.Errorf("vision_analyze 'image_path' cannot be empty: provide a path under %q", imagesDir)
+	hasPath := strings.TrimSpace(imagePathStr) != ""
+	hasURL := strings.TrimSpace(imageURLStr) != ""
+	if hasPath == hasURL {
+		return fmt.Errorf("vision_analyze requires exactly one image source: provide either 'image_path' (a path under %q) or 'image_url' (an http(s) URL), not both and not neither", imagesDir)
 	}
 
 	// question: required, must be a non-empty string.
@@ -142,6 +165,20 @@ func (t *visionTool) ValidateParameters(params map[string]interface{}) error {
 	}
 
 	return nil
+}
+
+// optionalString extracts a string parameter that may be absent; a present
+// non-string value is a type error.
+func optionalString(params map[string]any, key string) (string, error) {
+	v, exists := params[key]
+	if !exists {
+		return "", nil
+	}
+	s, ok := v.(string)
+	if !ok {
+		return "", fmt.Errorf("vision_analyze %q must be a string, got %T", key, v)
+	}
+	return s, nil
 }
 
 // scopeImagePath resolves imagePath and the images directory to absolute paths,
@@ -267,7 +304,7 @@ func (t *visionTool) Call(ctx context.Context, input string) (string, error) {
 	var in visionInput
 	if err := json.Unmarshal([]byte(input), &in); err != nil {
 		return "", fmt.Errorf(
-			"vision_analyze received invalid parameters (expected JSON with string 'image_path' and string 'question'): %s",
+			"vision_analyze received invalid parameters (expected JSON with string 'question' and exactly one of string 'image_path' or string 'image_url'): %s",
 			err.Error(),
 		)
 	}
@@ -275,33 +312,68 @@ func (t *visionTool) Call(ctx context.Context, input string) (string, error) {
 		return "", err
 	}
 
-	// Step 2: scope the path (SEC-1 security boundary).
-	resolvedPath, err := scopeImagePath(in.ImagePath)
-	if err != nil {
-		return "", err
-	}
-	log.WithString("resolvedPath", resolvedPath).Debug("image path scoped to allowed directory")
+	// Steps 2-3: obtain image bytes from the supplied source. The URL branch
+	// downloads into memory and never touches the filesystem; the local branch
+	// scopes the path under the images directory and reads the file.
+	var imgBytes []byte
+	var fetchedContentType string
+	if strings.TrimSpace(in.ImageURL) != "" {
+		imageURL := strings.TrimSpace(in.ImageURL)
+		var ferr error
+		imgBytes, fetchedContentType, ferr = fetchImageFromURL(imageURL, t.fetchUserAgent, t.fetchTimeout)
+		if ferr != nil {
+			return "", ferr
+		}
+		log.WithString("host", fetchURLHost(imageURL)).WithInt("bytes", len(imgBytes)).Debug("image fetched from URL")
+	} else {
+		// Scope the path (SEC-1 security boundary).
+		resolvedPath, err := scopeImagePath(in.ImagePath)
+		if err != nil {
+			return "", err
+		}
+		log.WithString("resolvedPath", resolvedPath).Debug("image path scoped to allowed directory")
 
-	// Step 3: read the file bytes using the RESOLVED path (closes the TOCTOU
-	// window as tightly as possible: the scope check and read use the same
-	// symlink-evaluated path).
-	imgBytes, err := os.ReadFile(resolvedPath)
-	if err != nil {
-		if os.IsNotExist(err) {
+		// Read the file bytes using the RESOLVED path (closes the TOCTOU window
+		// as tightly as possible: the scope check and read use the same
+		// symlink-evaluated path).
+		imgBytes, err = os.ReadFile(resolvedPath)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return "", fmt.Errorf(
+					"the image file %q was not found (resolved to %q). Check the path (it must be under %q) and try again.",
+					in.ImagePath, resolvedPath, imagesDir,
+				)
+			}
 			return "", fmt.Errorf(
-				"the image file %q was not found (resolved to %q). Check the path (it must be under %q) and try again.",
-				in.ImagePath, resolvedPath, imagesDir,
+				"failed to read the image file %q: %s. Check file permissions and try again.",
+				in.ImagePath, err.Error(),
 			)
 		}
-		return "", fmt.Errorf(
-			"failed to read the image file %q: %s. Check file permissions and try again.",
-			in.ImagePath, err.Error(),
-		)
 	}
 
-	// Step 4: validate the image (bimg decode + supported format).
+	// Step 4: validate the image (bimg decode + supported format). Decode is
+	// authoritative; the observed Content-Type enriches only the URL-branch
+	// failure message, never the data URL.
 	mime, err := validateImage(imgBytes)
 	if err != nil {
+		if fetchedContentType != "" {
+			// URL source: the decode failure is authoritative, but the observed
+			// Content-Type tells the model "server returned text/html" vs "corrupt
+			// image". The truncation hint is conditional on the body being close
+			// to the download cap: the fetcher already rejects bodies at/above
+			// the cap, so a successful fetch is strictly below it - the hint only
+			// fires for a near-cap body, where silent truncation is a live
+			// possibility.
+			nearCap := len(imgBytes) >= maxDownloadBytes*9/10
+			truncHint := ""
+			if nearCap {
+				truncHint = " The download was close to the size cap, so the bytes may be truncated."
+			}
+			return "", fmt.Errorf(
+				"the image downloaded from the URL could not be decoded (server Content-Type: %q).%s Otherwise the URL likely does not serve a supported image (JPEG, PNG, WebP). %s",
+				fetchedContentType, truncHint, err.Error(),
+			)
+		}
 		return "", err
 	}
 	log.WithString("mime", mime).WithInt("bytes", len(imgBytes)).Debug("image validated")
@@ -362,7 +434,7 @@ func (t *visionTool) Call(ctx context.Context, input string) (string, error) {
 	// Create the lightweight agent. The vision subagent carries no tools, so a nil
 	// executor is safe: the tool-loop early return (pkg/lightweight-agent/tool_loop.go,
 	// len(ToolCalls)==0 -> return) fires before executeToolCalls, which also guards
-	// executor==nil (pkg/lightweight-agent/history.go). NewVisionTool() needs no executor arg.
+	// executor==nil (pkg/lightweight-agent/history.go). NewVisionTool takes no executor arg.
 	agentLogger := logging.GetLogger().WithString("component", "vision-subagent")
 	agent := lightweight.New(llm, nil,
 		lightweight.WithMaxIterations(1),
@@ -489,6 +561,7 @@ var submitVisionTask = func(ctx context.Context, agent *lightweight.Agent, histo
 func paramsMap(in visionInput) map[string]interface{} {
 	return map[string]interface{}{
 		"image_path": in.ImagePath,
+		"image_url":  in.ImageURL,
 		"question":   in.Question,
 	}
 }
