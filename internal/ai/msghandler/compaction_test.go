@@ -1,13 +1,25 @@
 package msghandler
 
 import (
+	"encoding/binary"
 	"encoding/json"
+	"path/filepath"
+	"strconv"
 	"testing"
 
+	"github.com/hornwind/tg-harness/internal/ai/tools/contextcompaction"
 	"github.com/hornwind/tg-harness/internal/models"
+	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
+	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/tmc/langchaingo/llms"
 )
+
+// Compile-time check: the rewritten CompactContextWithPinnedMemory must
+// still satisfy the ContextCompactor interface consumed by the
+// context_compaction tool.
+var _ contextcompaction.ContextCompactor = (*MessageHandler)(nil)
 
 func TestFilterToolCallMessages(t *testing.T) {
 	partsJSON, _ := json.Marshal([]llms.ContentPart{
@@ -159,4 +171,97 @@ func TestTrimLeadingToolResponses(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The percentage guard runs before any storage access, so a zero-value
+// MessageHandler is sufficient to exercise it.
+func TestContextCompaction_PercentageGuard(t *testing.T) {
+	tests := []struct {
+		name       string
+		percentage int
+	}{
+		{name: "zero", percentage: 0},
+		{name: "negative", percentage: -1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mh := &MessageHandler{}
+			err := mh.contextCompaction(t.Context(), 1, tt.percentage)
+			assert.EqualError(t, err, "percentage cannot be zero or negative")
+		})
+	}
+}
+
+// On empty history the rewritten method must short-circuit before any
+// write fires: pinned memory is not set and compaction does not run.
+func TestCompactContextWithPinnedMemory_EmptyHistoryShortCircuit(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "test.db")
+	repo, err := bboltstor.OpenOrCreateRepository(dbPath, "contexts")
+	require.NoError(t, err)
+	defer repo.Close()
+
+	mh := &MessageHandler{storage: repo}
+	chatID := int64(123456)
+
+	err = mh.CompactContextWithPinnedMemory(t.Context(), chatID, "remember this")
+	require.NoError(t, err)
+
+	bucketName := strconv.FormatInt(chatID, 10)
+	ctxBkt, err := repo.GetCtxBucket(bucketName)
+	require.NoError(t, err)
+	pinned, err := ctxBkt.Get(pinnedMemoryKey)
+	require.NoError(t, err)
+	assert.Empty(t, pinned)
+}
+
+// Seeds a history short enough that PrepareCompaction yields an empty
+// Head (len(history)*percentage/100 == 0), so summarizeMessages is never
+// reached and no real LLM is invoked. Asserts the deterministic post-state
+// written by ctxbuild.CommitCompaction against a real temp bbolt repo.
+func TestContextCompaction_EmptyHeadPostState(t *testing.T) {
+	origCfg := config.GetConfig()
+	defer config.SetConfig(origCfg)
+	config.SetConfig(&config.Config{
+		CharacterName: "TestBot",
+		AgentsDir:     t.TempDir(),
+	})
+
+	dbPath := filepath.Join(t.TempDir(), "test.db")
+	repo, err := bboltstor.OpenOrCreateRepository(dbPath, "contexts")
+	require.NoError(t, err)
+	defer repo.Close()
+
+	chatID := int64(789012)
+	bucketName := strconv.FormatInt(chatID, 10)
+	ctxBkt, err := repo.GetCtxBucket(bucketName)
+	require.NoError(t, err)
+
+	require.NoError(t, ctxBkt.StoreMessages("", []models.Message{
+		{Role: "user", Text: "hello", Username: "tester"},
+	}))
+
+	mh := &MessageHandler{storage: repo}
+	err = mh.contextCompaction(t.Context(), chatID, 75)
+	require.NoError(t, err)
+
+	lengthBytes, err := ctxBkt.Get(contextLengthKey)
+	require.NoError(t, err)
+	require.Len(t, lengthBytes, 8)
+	assert.Equal(t, uint64(512), binary.BigEndian.Uint64(lengthBytes))
+
+	skillsBytes, err := ctxBkt.Get("loaded_skills")
+	require.NoError(t, err)
+	assert.Empty(t, skillsBytes)
+
+	compactedBytes, err := ctxBkt.Get(compactedContextKey)
+	require.NoError(t, err)
+	assert.Empty(t, compactedBytes)
+
+	// Live history must equal plan.Tail: the single seeded user message,
+	// preserved through StoreAndSwitchContext's JSON round-trip.
+	liveMsgs, err := ctxBkt.GetCurrentContext("")
+	require.NoError(t, err)
+	require.Len(t, liveMsgs, 1)
+	assert.Equal(t, "user", liveMsgs[0].Role)
+	assert.Equal(t, "hello", liveMsgs[0].Text)
 }

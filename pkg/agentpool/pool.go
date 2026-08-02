@@ -75,7 +75,7 @@ type AgentPool struct {
 // Default configuration:
 //   - MaxWorkers: 10
 //   - QueueSize: 100
-//   - TaskTimeout: 5 minutes
+//   - TaskTimeout: 30 minutes
 //   - MaxRetries: 3
 //   - RetryBackoff: 1 second
 //

@@ -26,7 +26,13 @@ type GeneratorAgent struct {
 // It instructs the agent to use available tools when helpful for solution generation.
 const generatorSystemPrompt = `You are a solution generator agent with access to tools.
 Given a problem, generate a comprehensive solution using available tools when helpful.
-Provide your solution in a clear, structured format.`
+Provide your solution in a clear, structured format.
+
+If your answer exceeds 2000 characters, do not return it inline.
+Instead, write the full answer into a markdown file (with a .md extension) using a file-writing tool,
+then return only the absolute file path together with an explicit instruction to read the complete answer from that file.
+The inline reply must be short: state that the full solution is in the file and give its absolute path, for example:
+"The complete solution is in <ABSOLUTE_PATH>. Read the file to get the answer."`
 
 // NewGeneratorAgent creates a new GeneratorAgent with the specified backend.
 // The backendName must correspond to a registered backend in the BackendRegistry.

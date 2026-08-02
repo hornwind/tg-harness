@@ -1,0 +1,45 @@
+# Native arm64 build environment for tg-harness.
+#
+# Why arm64-native instead of cross-compiling: the binary links against libvips
+# and the glib stack via CGO (github.com/h2non/bimg). In an arm64 container
+# libvips-dev is the native architecture, so there is no multiarch/python
+# conflict (which is what breaks libvips-dev:arm64 on an amd64 host).
+#
+# The image only contains the toolchain. Source and the local langchaingo fork
+# are bind-mounted at run time by docker-build-arm64.sh, because go.mod's
+# replace directive points at a path outside the repo
+# (../langchaingo) that cannot be COPY'd in.
+#
+# Platform is set via `docker build/run --platform linux/arm64` in the wrapper,
+# not hardcoded here, so BuildKit selects it from the invocation.
+#
+# Prerequisite on an amd64 host: register QEMU binfmt for arm64 once:
+#   docker run --privileged --rm tonistiigi/binfmt --install arm64
+
+FROM ubuntu:24.04
+
+ARG GO_VERSION=1.26.1
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential \
+        pkg-config \
+        ca-certificates \
+        wget \
+        libvips-dev \
+        libglib2.0-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN wget -q "https://go.dev/dl/go${GO_VERSION}.linux-arm64.tar.gz" -O /tmp/go.tgz \
+    && tar -C /usr/local -xzf /tmp/go.tgz \
+    && rm /tmp/go.tgz \
+    && ls -l /usr/local/go
+
+ENV PATH=/usr/local/go/bin:${PATH} \
+    GOPATH=/go \
+    GOCACHE=/tmp/gocache \
+    CGO_ENABLED=1
+
+WORKDIR /work
+
+CMD ["go", "build", "-o", "/out/tgbot", "-ldflags", "-s -w", "./cmd/main.go"]

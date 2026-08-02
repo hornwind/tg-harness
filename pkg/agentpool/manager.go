@@ -52,7 +52,11 @@ func Initialize(cfg ManagerConfig) {
 }
 
 // GetManager returns the singleton Manager instance.
-// Initializes with defaults on first call if Initialize() wasn't called.
+//
+// On first call it builds the pool from configuration when config has been
+// loaded (the normal runtime case), and otherwise falls back to defaults.
+// Initialize() may be called before the first GetManager() to supply custom
+// options explicitly; whichever runs first wins (sync.Once).
 //
 // Example:
 //
@@ -60,11 +64,7 @@ func Initialize(cfg ManagerConfig) {
 //	pool.Submit(task)
 func GetManager() *Manager {
 	managerOnce.Do(func() {
-		defaultManager = &Manager{
-			pool:   New(), // defaults from options.go
-			config: ManagerConfig{},
-		}
-		logging.GetLogger().Info("global agent pool singleton created with defaults")
+		defaultManager = newManager()
 	})
 	return defaultManager
 }
@@ -111,35 +111,54 @@ func (m *Manager) ShutdownWithTimeout(timeout time.Duration) bool {
 	return completed
 }
 
-func init() {
-	// Auto-initialize from config if already loaded.
-	// If config is not initialized yet, GetManager() will use defaults
-	// on first call. This allows flexible import order.
+// newManager builds the singleton Manager, preferring config-derived options
+// when configuration has been loaded and otherwise falling back to defaults.
+//
+// It must run inside managerOnce.Do. It deliberately does not call Initialize()
+// (which also locks managerOnce) to avoid a re-entrant deadlock.
+//
+// Config is loaded during cobra OnInitialize (internal/cmd/cmd.go), which runs
+// after package init, so GetManager() picks up config on its first call from
+// any runtime handler (all current callers run post-startup).
+func newManager() *Manager {
+	var (
+		opts   []Option
+		source string
+	)
 	if config.IsInitialized() {
-		initializeFromConfig()
+		opts = configToOptions(config.GetConfig().GetAgentPoolConfig())
+		source = "config"
+	} else {
+		source = "defaults"
 	}
+	pool := New(opts...)
+	// Log the resolved per-task timeout so a misconfigured deadline (the class
+	// of bug where config is silently ignored) is immediately visible.
+	logging.GetLogger().
+		WithString("source", source).
+		WithString("taskTimeout", pool.options.TaskTimeout.String()).
+		Info("global agent pool singleton created")
+	return &Manager{pool: pool, config: ManagerConfig{Options: opts}}
 }
 
-// initializeFromConfig creates the manager from config values.
-func initializeFromConfig() {
-	cfg := config.GetConfig().GetAgentPoolConfig()
-
+// configToOptions translates agent pool config into functional options.
+// Pure (no singleton state) so it can be unit-tested directly. Returns nil for
+// a nil config so New() applies defaultOptions().
+func configToOptions(cfg *config.AgentPoolConfig) []Option {
+	if cfg == nil {
+		return nil
+	}
 	taskTimeout, err := cfg.GetTaskTimeout()
 	if err != nil {
 		logging.GetLogger().WithError(err).WithString("default", "30m").
 			Warn("failed to parse agentPool.taskTimeout, using default")
 		taskTimeout = 30 * time.Minute
 	}
-
-	managerCfg := ManagerConfig{
-		Options: []Option{
-			WithMaxWorkers(cfg.MaxWorkers),
-			WithQueueSize(cfg.QueueSize),
-			WithNonBlocking(cfg.NonBlocking),
-			WithTaskTimeout(taskTimeout),
-			WithLogger(logging.GetLogger()),
-		},
+	return []Option{
+		WithMaxWorkers(cfg.MaxWorkers),
+		WithQueueSize(cfg.QueueSize),
+		WithNonBlocking(cfg.NonBlocking),
+		WithTaskTimeout(taskTimeout),
+		WithLogger(logging.GetLogger()),
 	}
-
-	Initialize(managerCfg)
 }

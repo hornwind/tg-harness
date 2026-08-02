@@ -132,13 +132,13 @@ func extractReasoningContent(resp *llms.ContentResponse) string {
 }
 
 // returns the length of the message in words
-func messageWords(msg string) int {
+func MessageWords(msg string) int {
 	return len(strings.Fields(msg))
 }
 
 // updateMessageHistory updates the message history with the assistant's
 // response and requested tool calls.
-func updateMessageHistory(messageHistory []llms.MessageContent, resp *llms.ContentResponse) []llms.MessageContent {
+func UpdateMessageHistory(messageHistory []llms.MessageContent, resp *llms.ContentResponse) []llms.MessageContent {
 	respchoice := resp.Choices[0]
 	parts := make([]string, 0, 1)
 	if respchoice.Content != "" {

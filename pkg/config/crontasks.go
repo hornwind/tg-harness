@@ -3,8 +3,6 @@ package config
 import (
 	"fmt"
 	"time"
-
-	"github.com/hornwind/tg-harness/internal/cron"
 )
 
 // CronTasksConfig holds configuration for the cron-task scheduling system.
@@ -85,6 +83,30 @@ type CronJobConfig struct {
 	Silent bool `yaml:"silent" mapstructure:"silent"`
 }
 
+// JobConfig defines the configuration for a single scheduled cron job.
+type JobConfig struct {
+	// Enabled determines whether this job is active.
+	Enabled bool
+	// RunAsSubagent indicates whether to run the task as a subagent.
+	RunAsSubagent bool
+	// Agent specifies the agent name to use as system prompt for this run.
+	Agent string
+	// ForkContext indicates whether this run should include full conversation context.
+	ForkContext bool
+	// Silent suppresses visible output when true.
+	Silent bool
+	// ChatID is the Telegram chat ID where the prompt will be sent.
+	ChatID int64
+	// Timeout is the maximum duration for job execution.
+	Timeout time.Duration
+	// Name is a unique identifier for the cron job.
+	Name string
+	// Schedule is the cron expression defining when the job runs.
+	Schedule string
+	// Prompt is the text prompt to send to the AI for processing.
+	Prompt string
+}
+
 // DefaultCronTasksConfig returns the default cron-tasks configuration.
 func DefaultCronTasksConfig() CronTasksConfig {
 	return CronTasksConfig{
@@ -130,12 +152,12 @@ func (c *CronTasksConfig) GetLocation() (*time.Location, error) {
 	return time.LoadLocation(c.Timezone)
 }
 
-// GetJobs returns the list of cron job configurations converted to cron.JobConfig format.
-// This implements the cron.SchedulerConfig interface.
-func (c *CronTasksConfig) GetJobs() []cron.JobConfig {
-	jobs := make([]cron.JobConfig, len(c.Jobs))
+// GetJobs returns the list of cron job configurations in the config-local JobConfig format.
+// Satisfies cron.SchedulerConfig structurally.
+func (c *CronTasksConfig) GetJobs() []JobConfig {
+	jobs := make([]JobConfig, len(c.Jobs))
 	for i, job := range c.Jobs {
-		jobs[i] = cron.JobConfig{
+		jobs[i] = JobConfig{
 			Enabled:       job.Enabled,
 			RunAsSubagent: job.RunAsSubagent,
 			Agent:         job.Agent,

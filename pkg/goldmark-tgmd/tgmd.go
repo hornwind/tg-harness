@@ -233,7 +233,7 @@ func (r *Renderer) thematicBreak(w util.BufWriter, _ []byte, _ ast.Node, enterin
 ) {
 	if entering {
 		writeNewLine(w)
-		writeRowBytes(w, []byte("---"))
+		writeRowBytes(w, []byte{SlashChar.Byte(), MinusChar.Byte(), SlashChar.Byte(), MinusChar.Byte(), SlashChar.Byte(), MinusChar.Byte()})
 		writeNewLine(w)
 	}
 	return ast.WalkContinue, nil

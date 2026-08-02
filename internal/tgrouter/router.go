@@ -470,8 +470,8 @@ func (o *routerOptions) aiStoreHandler(ctx context.Context, c tele.Context) erro
 	if c.Message().ReplyTo != nil {
 		logger.Debugln("Check replyTo sender:", c.Message().ReplyTo.Sender.Username, "bot username:", o.Bot.Me.Username)
 		if c.Message().ReplyTo.Sender.Username == o.Bot.Me.Username {
-			logger.Debug("Skip bot message")
-			return nil
+			logger.Debug("Bot self answer")
+			// return nil
 		}
 	}
 	logger.Debug("triggered aiStoreHandler")

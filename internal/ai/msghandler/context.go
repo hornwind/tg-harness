@@ -11,10 +11,12 @@ import (
 
 	"github.com/hornwind/tg-harness/internal/ai/agents"
 	"github.com/hornwind/tg-harness/internal/ai/core"
+	"github.com/hornwind/tg-harness/internal/ai/ctxwiring"
 	"github.com/hornwind/tg-harness/internal/ai/skills"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/hornwind/tg-harness/pkg/config"
+	"github.com/hornwind/tg-harness/pkg/ctxbuild"
 	parameterscaling "github.com/hornwind/tg-harness/pkg/parameter-scaling"
 	"github.com/hornwind/tg-harness/pkg/utils"
 	"github.com/tmc/langchaingo/llms"
@@ -24,6 +26,9 @@ import (
 var (
 	autoCompactPercentage = 75
 	// autoCompactTriggerPercentage = 75
+	persistedSkills = []string{
+		"improved-thinking",
+	}
 )
 
 func (mh *MessageHandler) HandleInternalThinking(ctx context.Context, chatID int64, carriage *models.Carriage) error {
@@ -98,6 +103,65 @@ func (mh *MessageHandler) calculateScaledParameters(ctx context.Context, chatID 
 	return scaledParams, nil
 }
 
+func (mh *MessageHandler) ctxBuild(ctx context.Context, chatID int64, injectEphemeralSkills []string) ([]llms.MessageContent, error) {
+
+	ctxManager := ctxwiring.NewManager(mh.storage, config.GetConfig().EnableMerkleCompaction)
+
+	buldResult, err := ctxManager.Build(ctx, chatID)
+	if err != nil {
+		return nil, err
+	}
+
+	// Honor the discriminated-union contract documented in pkg/ctxbuild/doc.go.
+	// When Build detects a static-context change, it returns PendingCompaction
+	// with a CompactionPlan. The caller must summarize the plan's Head via LLM,
+	// commit the compaction, then re-Build to obtain the compacted history.
+	if buldResult.Status == ctxbuild.BuildStatusPendingCompaction {
+		if err := mh.summarizeAndCommit(ctx, ctxManager, chatID, buldResult.PendingCompaction); err != nil {
+			return nil, fmt.Errorf(
+				"failed to summarize and commit static-context compaction: %w. The chat history was not modified; the next request will retry change detection.",
+				err,
+			)
+		}
+		buldResult, err = ctxManager.Build(ctx, chatID)
+		if err != nil {
+			return nil, err
+		}
+		// Guard: if the rebuild STILL returns PendingCompaction, something went
+		// wrong (e.g., CommitCompaction failed silently). Return an error rather
+		// than returning nil messages.
+		if buldResult.Status == ctxbuild.BuildStatusPendingCompaction {
+			return nil, fmt.Errorf(
+				"static-context compaction did not converge: Build returned PendingCompaction again after summarizeAndCommit. The compaction commit succeeded (history was compacted) but the merkle envelope was not persisted, so change detection re-fired. The next request will retry envelope persistence.",
+			)
+		}
+	}
+
+	history := buldResult.Messages
+
+	if len(injectEphemeralSkills) > 0 {
+		loader := skills.GetLoader()
+		for _, skillName := range injectEphemeralSkills {
+			skill, err := loader.GetSkill(skillName)
+			if err != nil {
+				log.WithError(err).
+					WithString("skillName", skillName).
+					Warn("failed to load additional skill for context injection, skipping")
+				continue
+			}
+
+			history = append(history, llms.MessageContent{
+				Role: llms.ChatMessageTypeSystem,
+				Parts: []llms.ContentPart{llms.TextContent{
+					Text: fmt.Sprintf("<loaded_skill name=\"%s\">\n%s\n</loaded_skill>", skillName, skill.Content),
+				}},
+			})
+		}
+	}
+
+	return history, nil
+}
+
 func (mh *MessageHandler) buildContext(ctx context.Context, chatID int64, addSkills []string) ([]llms.ChatMessage, error) {
 	ccm := make([]*models.Message, 0, 100)
 
@@ -129,7 +193,7 @@ func (mh *MessageHandler) buildContext(ctx context.Context, chatID int64, addSki
 		// Don't fail pipeline
 	}
 
-	// Get available agents metadata (FR-10)
+	// Get available agents metadata
 	agentMeta := agents.GetLoader().GetMeta()
 	availableAgents := agents.FormatAgentsMetadata(agentMeta)
 
