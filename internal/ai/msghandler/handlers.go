@@ -2,7 +2,6 @@ package msghandler
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"math/rand"
 	"strconv"
@@ -366,96 +365,7 @@ func (mh *MessageHandler) executeToolCalls(ctx context.Context, toolCalls []llms
 		return nil
 	}
 
-	log.WithInt("toolCallCount", len(toolCalls)).Debug("Executing tool calls")
-
-	for _, toolCall := range toolCalls {
-		log.WithString("toolName", toolCall.FunctionCall.Name).
-			WithString("toolCallID", toolCall.ID).
-			Debug("Executing tool call")
-
-		// Execute the tool - ProcessToolCall now returns different types
-		result, err := mh.toolExecutor.ProcessToolCall(ctx, toolCall)
-		if err != nil {
-			log.WithError(err).
-				WithString("toolName", toolCall.FunctionCall.Name).
-				Error("Tool execution failed")
-
-			// Add error response to history
-			errorResponse := llms.MessageContent{
-				Role: llms.ChatMessageTypeTool,
-				// ReasoningContent: (*history)[len(*history)-1].ReasoningContent,
-				Parts: []llms.ContentPart{
-					llms.ToolCallResponse{
-						ToolCallID: toolCall.ID,
-						Name:       toolCall.FunctionCall.Name,
-						Content:    err.Error(),
-					},
-				},
-			}
-			*history = append(*history, errorResponse)
-			continue
-		}
-
-		// Handle different result types from ProcessToolCall
-		// Result may be: string (already JSON), []byte (already JSON), or interface{} (needs marshaling)
-		var resultJSON []byte
-		switch v := result.(type) {
-		case string:
-			// String result - use directly as JSON
-			resultJSON = []byte(v)
-		case []byte:
-			// []byte result - use directly as JSON
-			resultJSON = v
-		case nil:
-			// Nil result - use empty JSON object
-			resultJSON = []byte("{}")
-		default:
-			// interface{} result - marshal to JSON
-			resultJSON, err = json.Marshal(result)
-			if err != nil {
-				log.WithError(err).
-					WithString("toolName", toolCall.FunctionCall.Name).
-					Error("Failed to marshal tool result")
-
-				// Add error response to history
-				errorResponse := llms.MessageContent{
-					Role: llms.ChatMessageTypeTool,
-					// ReasoningContent: (*history)[len(*history)-1].ReasoningContent,
-					Parts: []llms.ContentPart{
-						llms.ToolCallResponse{
-							ToolCallID: toolCall.ID,
-							Name:       toolCall.FunctionCall.Name,
-							Content:    fmt.Sprintf("Failed to marshal tool result: %s", err.Error()),
-						},
-					},
-				}
-				*history = append(*history, errorResponse)
-				continue
-			}
-		}
-
-		// Create ToolCallResponse message with JSON string content
-		toolResponse := llms.MessageContent{
-			Role: llms.ChatMessageTypeTool,
-			// ReasoningContent: (*history)[len(*history)-1].ReasoningContent,
-			Parts: []llms.ContentPart{
-				llms.ToolCallResponse{
-					ToolCallID: toolCall.ID,
-					Name:       toolCall.FunctionCall.Name,
-					Content:    string(resultJSON), // Tool result as JSON string
-				},
-			},
-		}
-
-		// Add tool response to history (CRITICAL - This was missing!)
-		*history = append(*history, toolResponse)
-
-		log.WithString("toolName", toolCall.FunctionCall.Name).
-			WithInt("resultLength", len(string(resultJSON))).
-			Debug("Tool executed successfully, result added to history")
-	}
-
-	return nil
+	return executeToolCallsWith(ctx, mh.toolExecutor, toolCalls, history)
 }
 
 // cleanupAccumulationAfterResponse performs cleanup of the accumulation bucket after successful response generation.
