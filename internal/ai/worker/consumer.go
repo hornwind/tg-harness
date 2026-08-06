@@ -31,10 +31,10 @@ var (
 	backoffMaxInterval = 5 * time.Minute
 	answerCooldown     = 30 * time.Second
 
-	maxWordAccumulation            int64         = 768
-	minWordAccumulation            int64         = 192
-	accumulationDebounce           time.Duration = 4 * time.Minute
-	accumulationThresholdDecrement int64         = 32
+	maxWordAccumulation            int64         = 896
+	minWordAccumulation            int64         = 512
+	accumulationDebounce           time.Duration = 3 * time.Minute
+	accumulationThresholdDecrement int64         = 8
 	accumulationFlushInterval      time.Duration = 3 * time.Hour
 
 	// silentOutputToken is the wire-protocol sentinel the LLM emits to request
