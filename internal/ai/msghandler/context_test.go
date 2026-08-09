@@ -15,9 +15,11 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/agents"
 	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/ai/skills"
+	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/ctxbuild"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tmc/langchaingo/llms"
@@ -864,4 +866,58 @@ func TestCtxBuild_UsesCtxwiringParity(t *testing.T) {
 		assert.Greater(t, idx, prevIdx, "marker %q out of order", marker)
 		prevIdx = idx
 	}
+}
+
+// --- category 4: context gauge tests ---
+
+// TestCheckContextLength_GaugeSet_ObservationIncremented verifies that
+// checkContextLength mirrors TotalTokens into the ContextLengthTokens gauge
+// and increments ContextObservationsTotal. The metrics are recorded inside an
+// IIFE-recover before the backend lookup, so the assertions hold regardless of
+// whether a chat backend is registered.
+func TestCheckContextLength_GaugeSet_ObservationIncremented(t *testing.T) {
+	chatID := int64(2220001)
+	chatIDStr := strconv.FormatInt(chatID, 10)
+
+	beforeGauge := testutil.ToFloat64(metrics.ContextLengthTokens.WithLabelValues(chatIDStr))
+	beforeObs := testutil.ToFloat64(metrics.ContextObservationsTotal.WithLabelValues(chatIDStr))
+
+	mh := &MessageHandler{storage: NewMockRepository()}
+	genInfo := map[string]any{"TotalTokens": int(5000)}
+	_ = mh.checkContextLength(t.Context(), chatID, genInfo)
+
+	afterGauge := testutil.ToFloat64(metrics.ContextLengthTokens.WithLabelValues(chatIDStr))
+	afterObs := testutil.ToFloat64(metrics.ContextObservationsTotal.WithLabelValues(chatIDStr))
+
+	assert.InDelta(t, 5000.0, afterGauge-beforeGauge, 1e-9,
+		"gauge must reflect the TotalTokens value from GenerationInfo")
+	assert.InDelta(t, 1.0, afterObs-beforeObs, 1e-9,
+		"observation counter must increment exactly once")
+}
+
+// TestCheckContextLength_EmptyGenerationInfo_NoPanic verifies that an empty
+// GenerationInfo (TotalTokens absent -> parsed as 0) still records the gauge
+// (Set to 0) and increments the observation counter, without panicking.
+func TestCheckContextLength_EmptyGenerationInfo_NoPanic(t *testing.T) {
+	chatID := int64(2220002)
+	chatIDStr := strconv.FormatInt(chatID, 10)
+
+	// Pre-set the gauge to a sentinel value so we can prove the Set(0)
+	// actually executed rather than observing a default zero.
+	metrics.ContextLengthTokens.WithLabelValues(chatIDStr).Set(9999.0)
+	beforeGauge := testutil.ToFloat64(metrics.ContextLengthTokens.WithLabelValues(chatIDStr))
+	beforeObs := testutil.ToFloat64(metrics.ContextObservationsTotal.WithLabelValues(chatIDStr))
+
+	mh := &MessageHandler{storage: NewMockRepository()}
+	require.NotPanics(t, func() {
+		_ = mh.checkContextLength(t.Context(), chatID, map[string]any{})
+	})
+
+	afterGauge := testutil.ToFloat64(metrics.ContextLengthTokens.WithLabelValues(chatIDStr))
+	afterObs := testutil.ToFloat64(metrics.ContextObservationsTotal.WithLabelValues(chatIDStr))
+
+	assert.InDelta(t, -9999.0, afterGauge-beforeGauge, 1e-9,
+		"gauge must be reset to 0 when TotalTokens is absent")
+	assert.InDelta(t, 1.0, afterObs-beforeObs, 1e-9,
+		"observation counter must still increment for empty GenerationInfo")
 }

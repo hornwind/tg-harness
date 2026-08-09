@@ -3,7 +3,9 @@ package tgrouter
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +17,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/notifier"
 	"github.com/hornwind/tg-harness/internal/ai/worker"
 	"github.com/hornwind/tg-harness/internal/cron"
+	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/hornwind/tg-harness/pkg/config"
@@ -238,6 +241,26 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 	}
 	worker.SetConsumerConfig(consumerConfig)
 
+	// Metrics endpoint is gated on config: when disabled, no listener starts
+	// and no goroutine is spawned. When enabled, the server runs in a single
+	// non-fatal goroutine -- a bind failure is logged but never cancels the
+	// errgroup, so telemetry outages never affect chat availability.
+	if cfg.Metrics.Enabled {
+		ms := metrics.NewMetricsServer(cfg.Metrics)
+		eg.Go(func() error {
+			return runMetricsServer(egCtx, ms)
+		})
+		logging.GetLogger().
+			WithString("component", "metrics").
+			WithString("addr", cfg.Metrics.Addr).
+			WithString("path", ms.Path()).
+			Info("metrics endpoint enabled")
+	} else {
+		logging.GetLogger().
+			WithString("component", "metrics").
+			Info("metrics endpoint disabled (metrics.enabled=false)")
+	}
+
 	// Start response monitoring from queue
 	eg.Go(func() error {
 		return o.queueIntegration.StartResponseMonitoring(egCtx, o.handleQueueResponse)
@@ -248,6 +271,50 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 	})
 
 	return eg.Wait()
+}
+
+// runMetricsServer runs the Prometheus scrape endpoint in a single goroutine
+// that is non-fatal to the errgroup. Any serve or bind error is logged and the
+// goroutine returns nil, so a telemetry failure never tears down the bot. On
+// errgroup cancellation the server is shut down with a fresh timeout context
+// (egCtx is already cancelled by then) so in-flight scrapes can finish.
+func runMetricsServer(egCtx context.Context, ms *metrics.MetricsServer) error {
+	// Buffered one-slot channel: ListenAndServe sends its error here. Cap 1
+	// guarantees the inner goroutine never blocks if egCtx fires first.
+	errCh := make(chan error, 1)
+
+	// The single goroutine running ListenAndServe (via Serve).
+	go func() {
+		errCh <- ms.Serve()
+	}()
+
+	select {
+	case <-egCtx.Done():
+		// Errgroup teardown (another eg.Go returned an error, or a test
+		// injected a cancellation). Use a fresh context: egCtx is already
+		// cancelled, and passing it would abort in-flight scrapes at once.
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := ms.Shutdown(shutdownCtx); err != nil {
+			logging.GetLogger().
+				WithString("component", "metrics").
+				WithError(err).
+				Warn("metrics server shutdown returned error")
+		}
+		<-errCh // Wait for Serve to return after Shutdown so the goroutine exits.
+		return nil
+	case err := <-errCh:
+		// Serve returned on its own (bind failure, etc.). ErrServerClosed is
+		// the expected graceful-shutdown value; anything else is logged and
+		// swallowed so the bot keeps running without a metrics endpoint.
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			logging.GetLogger().
+				WithString("component", "metrics").
+				WithError(err).
+				Error("metrics server failed; bot continues without metrics endpoint")
+		}
+		return nil
+	}
 }
 
 func (o *routerOptions) botKeeper(ctx context.Context, supervisor *worker.Supervisor) error {

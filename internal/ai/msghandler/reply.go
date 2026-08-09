@@ -380,17 +380,28 @@ func (mh *MessageHandler) summarizeMessages(ctx context.Context, chatID int64, p
 		log.Warn("No tool executor available for summarization, using empty tool list")
 	}
 
-	// Generate summary using GenerateContent with tools
-	resp0, err := llm.GenerateContent(
-		ctx,
-		msgs,
-		llms.WithTemperature(
-			float64(backend.GetTemperature())),
-		llms.WithTools(toolsList),
-		llms.WithThinkingBudget(65536),
-		llms.WithReturnThinking(true),
-		llms.WithThinkingMode(llms.ThinkingModeHigh),
-	)
+	// Generate summary using GenerateContent with tools.
+	// Summarization tokens are NOT recorded as chat-scoped tokens, so
+	// recordTokens is false; only latency is observed.
+	backendName := backend.GetName()
+	if backendName == "" {
+		backendName = "unknown"
+		log.WithString("component", "metrics").
+			WithString("backend", backendName).
+			Warn("backend name empty; falling back to unknown")
+	}
+	resp0, err := trackLLMCall(chatID, backendName, false, func() (*llms.ContentResponse, error) {
+		return llm.GenerateContent(
+			ctx,
+			msgs,
+			llms.WithTemperature(
+				float64(backend.GetTemperature())),
+			llms.WithTools(toolsList),
+			llms.WithThinkingBudget(65536),
+			llms.WithReturnThinking(true),
+			llms.WithThinkingMode(llms.ThinkingModeHigh),
+		)
+	})
 	if err != nil {
 		log.WithString("chatID", strconv.FormatInt(chatID, 10)).
 			WithError(err).
@@ -407,7 +418,7 @@ func (mh *MessageHandler) summarizeMessages(ctx context.Context, chatID int64, p
 		FrequencyPenalty: float64(backend.GetFrequencyPenalty()),
 		PresencePenalty:  float64(backend.GetPresencePenalty()),
 	}
-	resp, err := mh.toolCallHandler(ctx, chatID, backend, historyptr, &toolsList, resp0, summarizationParams)
+	resp, err := mh.toolCallHandler(ctx, chatID, backend, historyptr, &toolsList, resp0, summarizationParams, false)
 	if err != nil {
 		log.WithString("chatID", strconv.FormatInt(chatID, 10)).
 			WithError(err).
