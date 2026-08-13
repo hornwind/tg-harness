@@ -889,3 +889,22 @@ func TestGetCapabilities_ReturnsDefensiveCopy(t *testing.T) {
 		"mutating a returned slice must not affect the backend's stored capabilities",
 	)
 }
+
+// TestBackend_GetName_ReturnsRegistryKey verifies that the name passed to
+// RegisterBackend is stored on the Backend and recoverable via GetName(),
+// both through the direct GetBackend lookup and the GetBackendByPurpose
+// path (which is how callers behind the purpose-based routing retrieve a
+// backend without knowing its key).
+func TestBackend_GetName_ReturnsRegistryKey(t *testing.T) {
+	r := newTestRegistry()
+	cfg := config.ModelConfig{Name: "default"}
+	require.NoError(t, r.RegisterBackend("default", cfg, true, models.ModelPurposeDefault, nil))
+
+	b, err := r.GetBackend("default")
+	require.NoError(t, err)
+	assert.Equal(t, "default", b.GetName())
+
+	bp, err := r.GetBackendByPurpose(models.ModelPurposeDefault)
+	require.NoError(t, err)
+	assert.Equal(t, "default", bp.GetName())
+}

@@ -305,6 +305,10 @@ type Config struct {
 	// ChatWiki configuration
 	ChatWiki ChatWikiConfig `yaml:"chat_wiki" mapstructure:"chat_wiki"`
 
+	// Metrics endpoint configuration (Prometheus /metrics).
+	// Disabled by default; when enabled, requires network-layer protection.
+	Metrics MetricsConfig `yaml:"metrics" mapstructure:"metrics"`
+
 	// EnableMerkleCompaction gates the static-context merkle detection in
 	// ctxbuild.Build. Default false: Build skips merkle detection entirely.
 	EnableMerkleCompaction bool `yaml:"enableMerkleCompaction"`
@@ -357,6 +361,7 @@ var (
 		AgentPool: DefaultAgentPoolConfig(),
 		CronTasks: DefaultCronTasksConfig(),
 		ChatWiki:  DefaultChatWikiConfig(),
+		Metrics:   DefaultMetricsConfig(),
 	}
 
 	// Global config instance with thread-safe access
@@ -537,6 +542,11 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("chat_wiki.timeout", defaultConfig.ChatWiki.Timeout)
 	v.SetDefault("chat_wiki.max_files_per_run", defaultConfig.ChatWiki.MaxFilesPerRun)
 	v.SetDefault("chat_wiki.context_window", defaultConfig.ChatWiki.ContextWindow)
+
+	// Metrics defaults
+	v.SetDefault("metrics.enabled", defaultConfig.Metrics.Enabled)
+	v.SetDefault("metrics.addr", defaultConfig.Metrics.Addr)
+	v.SetDefault("metrics.path", defaultConfig.Metrics.Path)
 }
 
 func SetFlags(cmd *cobra.Command) {
@@ -698,6 +708,11 @@ func loadFromViper(v *viper.Viper, cfg *Config) error {
 		return fmt.Errorf("failed to unmarshal chat_wiki: %w", err)
 	}
 
+	// Metrics configuration
+	if err := v.UnmarshalKey("metrics", &cfg.Metrics); err != nil {
+		return fmt.Errorf("failed to unmarshal metrics: %w", err)
+	}
+
 	return nil
 }
 
@@ -733,9 +748,9 @@ func knownCapabilities() map[models.Capability]struct{} {
 	knownCapabilitiesOnce.Do(func() {
 		knownCapabilitiesSet = map[models.Capability]struct{}{
 			models.CapabilityText:               {},
-			models.CapabilityImageUnderstanding:  {},
-			models.CapabilityVideoUnderstanding:  {},
-			models.CapabilityAudioUnderstanding:  {},
+			models.CapabilityImageUnderstanding: {},
+			models.CapabilityVideoUnderstanding: {},
+			models.CapabilityAudioUnderstanding: {},
 		}
 	})
 	return knownCapabilitiesSet
@@ -787,6 +802,20 @@ func (c *Config) validate() error {
 	// Validate CronTasks configuration
 	if err := c.CronTasks.Validate(); err != nil {
 		return fmt.Errorf("cron_tasks configuration error: %w", err)
+	}
+
+	// Validate Metrics path when the endpoint is enabled. Defense in depth:
+	// the lifecycle starter repeats this check before opening the listener.
+	if c.Metrics.Enabled {
+		if c.Metrics.Path == "" {
+			return fmt.Errorf("metrics.path must not be empty when metrics is enabled")
+		}
+		if !strings.HasPrefix(c.Metrics.Path, "/") {
+			return fmt.Errorf("metrics.path must start with %q, got: %s", "/", c.Metrics.Path)
+		}
+		if strings.Contains(c.Metrics.Path, "..") {
+			return fmt.Errorf("metrics.path must not contain %q (path traversal): %s", "..", c.Metrics.Path)
+		}
 	}
 
 	// Validate ChatWiki configuration

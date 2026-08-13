@@ -19,6 +19,7 @@
 package agenttool
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -30,6 +31,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/ctxwiring"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/ai/skills"
+	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/agentpool"
 	"github.com/hornwind/tg-harness/pkg/ctxbuild"
@@ -287,6 +289,19 @@ func (t *agentTool) Call(ctx context.Context, input string) (string, error) {
 	defer cancel()
 
 	result, err := pool.SubmitSync(ctx, task)
+	// Observe subagent wall-clock on every return path from here: both the
+	// err early return below and the success tail fire this defer, so a
+	// future added early return cannot accidentally skip the observation.
+	agentNameLabel := cmp.Or(subagentType, "general_purpose")
+	backendName := backend.GetName()
+	if backendName == "" {
+		backendName = "unknown"
+		logging.GetLogger().
+			WithString("component", "metrics").
+			WithString("metric", "subagent_duration_seconds").
+			Warn("backend name is empty; using \"unknown\" for the metric label")
+	}
+	defer observeSubagentDuration(result, backendName, agentNameLabel)
 	if err != nil {
 		log.WithError(err).Error("pool submission failed")
 		return "", fmt.Errorf("subagent submission failed: %w", err)
@@ -310,6 +325,35 @@ func (t *agentTool) Call(ctx context.Context, input string) (string, error) {
 		Info("subagent completed successfully")
 
 	return response, nil
+}
+
+// observeSubagentDuration records the subagent run wall-clock on the
+// subagent_duration_seconds histogram. It is safe to call with a nil result
+// or zero duration (both skip the observation). A panic inside the
+// observation is recovered and logged so a metrics fault never breaks the
+// tool result; the recover lives in this function, so it cannot mask panics
+// from the caller.
+//
+// cron="false" is structural: the tool path is not the cron controller path.
+// job_name="none" is the sentinel for a path that has no job name.
+func observeSubagentDuration(result *agentpool.AgentResult, backendName, agentNameLabel string) {
+	defer func() {
+		if r := recover(); r != nil {
+			logging.GetLogger().
+				WithString("component", "metrics").
+				WithString("metric", "subagent_duration_seconds").
+				WithError(fmt.Errorf("%v", r)).
+				Warn("observation panicked; swallowed")
+		}
+	}()
+	// Skip nil result (submission error) and zero duration (would skew the
+	// histogram toward zero).
+	if result == nil || result.Duration <= 0 {
+		return
+	}
+	metrics.SubagentDurationSeconds.
+		WithLabelValues(backendName, agentNameLabel, "false", "none").
+		Observe(result.Duration.Seconds())
 }
 
 // buildForkContext builds a subagent context whose prefix is byte-identical

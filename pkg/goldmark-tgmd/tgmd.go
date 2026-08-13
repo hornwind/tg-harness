@@ -2,6 +2,7 @@ package tgmd
 
 import (
 	"bytes"
+
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	ext "github.com/yuin/goldmark/extension/ast"
@@ -174,6 +175,9 @@ func (r *Renderer) renderText(w util.BufWriter, source []byte, node ast.Node, en
 	n := node.(*ast.Text)
 	text := n.Segment.Value(source)
 	if n.HardLineBreak() {
+		text = append(text, "\n\n"...)
+	}
+	if n.SoftLineBreak() {
 		text = append(text, "\n"...)
 	}
 	render(w, text)

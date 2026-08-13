@@ -13,6 +13,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/ai/ctxwiring"
 	"github.com/hornwind/tg-harness/internal/ai/skills"
+	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/hornwind/tg-harness/pkg/config"
@@ -311,6 +312,24 @@ func (mh *MessageHandler) checkContextLength(ctx context.Context, chatID int64, 
 			Debug("Generation info")
 	}
 	totalTokens := mh.parseCurrentContextLength(generationInfo)
+
+	// Mirror the context length into the gauge and bump the observation
+	// counter so a flat gauge can be told apart from a dead process. Set
+	// runs even when totalTokens is 0 (parse failure) -- the counter still
+	// advances. Isolated in a closure so the recover covers only recording;
+	// backend lookup or compaction panics still propagate.
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				log.WithString("component", "metrics").
+					WithAny("panic", r).
+					Error("context gauge recording panicked; swallowed to protect chat reply")
+			}
+		}()
+		chatIDStr := strconv.FormatInt(chatID, 10)
+		metrics.ContextLengthTokens.WithLabelValues(chatIDStr).Set(float64(totalTokens))
+		metrics.ContextObservationsTotal.WithLabelValues(chatIDStr).Inc()
+	}()
 
 	conversationBackend, err := core.GetBackendRegistry().GetBackendByPurpose(models.ModelPurposeChat)
 	if err != nil {

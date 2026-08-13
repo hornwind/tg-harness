@@ -13,6 +13,7 @@ import (
 	"github.com/cenkalti/backoff/v5"
 	"github.com/hornwind/tg-harness/internal/ai/msghandler"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/queuepool"
 	"github.com/hornwind/tg-harness/pkg/logging"
@@ -31,10 +32,15 @@ var (
 	backoffMaxInterval = 5 * time.Minute
 	answerCooldown     = 30 * time.Second
 
-	maxWordAccumulation            int64         = 768
-	minWordAccumulation            int64         = 192
+	// maxWordAccumulation            int64         = 768
+	// minWordAccumulation            int64         = 192
+	// accumulationDebounce           time.Duration = 4 * time.Minute
+	// accumulationThresholdDecrement int64         = 32
+
+	maxWordAccumulation            int64         = 896
+	minWordAccumulation            int64         = 256
 	accumulationDebounce           time.Duration = 4 * time.Minute
-	accumulationThresholdDecrement int64         = 32
+	accumulationThresholdDecrement int64         = 16
 	accumulationFlushInterval      time.Duration = 3 * time.Hour
 
 	// silentOutputToken is the wire-protocol sentinel the LLM emits to request
@@ -193,6 +199,12 @@ func (mr *MessageRuler) msgRuler(ctx context.Context) error {
 		}
 		return err
 	}
+
+	// Count every dequeued message before any routing/branching so all message
+	// types are recorded exactly once per dequeue. Cardinality of msg_type is
+	// bounded by the fixed models.MsgType constant set.
+	chatIDStr := strconv.FormatInt(mr.chatID, 10)
+	metrics.MessagesTotal.WithLabelValues(chatIDStr, string(carriage.MsgType)).Inc()
 
 	// Generate unique request ID and store in context for this request lifecycle
 	requestID := requeststate.GenerateRequestID(mr.chatID)

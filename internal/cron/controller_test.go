@@ -14,8 +14,11 @@ import (
 
 	"github.com/hornwind/tg-harness/internal/ai/ctxwiring"
 	"github.com/hornwind/tg-harness/internal/ai/skills"
+	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/config"
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tmc/langchaingo/llms"
@@ -1760,4 +1763,85 @@ func TestBuildIsolatedContext(t *testing.T) {
 		require.NotEmpty(t, msgs)
 		assert.Equal(t, defaultSystemPrompt, msgText(msgs[0]))
 	})
+}
+
+// -------------------- Subagent duration observation tests --------------------
+
+// cronSubagentSampleCount reads the sample count of the
+// subagent_duration_seconds histogram at the given label tuple. The
+// before/after delta isolates the observation under test even though the
+// collector lives on the global registry shared by all tests.
+func cronSubagentSampleCount(t *testing.T, backend, agentName, cronLabel, jobName string) uint64 {
+	t.Helper()
+	pb := &dto.Metric{}
+	err := metrics.SubagentDurationSeconds.WithLabelValues(backend, agentName, cronLabel, jobName).(prometheus.Metric).Write(pb)
+	require.NoError(t, err)
+	return pb.GetHistogram().GetSampleCount()
+}
+
+func TestController_ObserveSubagentDuration_RecordsWithLabels(t *testing.T) {
+	ctrl := newTestController(t, newMockControllerRepo(), newMockResponseSender())
+	run := &models.Run{Agent: "my-agent", JobName: "daily-digest"}
+	result := &AgentResult{Duration: 30 * time.Second}
+
+	before := cronSubagentSampleCount(t, "default", "my-agent", "true", "daily-digest")
+	ctrl.observeSubagentDuration(run, result)
+	after := cronSubagentSampleCount(t, "default", "my-agent", "true", "daily-digest")
+
+	assert.Equal(t, uint64(1), after-before,
+		"one observation expected for the cron label set")
+}
+
+func TestController_ObserveSubagentDuration_DefaultSentinels(t *testing.T) {
+	ctrl := newTestController(t, newMockControllerRepo(), newMockResponseSender())
+	run := &models.Run{Agent: "", JobName: ""}
+	result := &AgentResult{Duration: 12 * time.Second}
+
+	before := cronSubagentSampleCount(t, "default", "general_purpose", "true", "none")
+	ctrl.observeSubagentDuration(run, result)
+	after := cronSubagentSampleCount(t, "default", "general_purpose", "true", "none")
+
+	assert.Equal(t, uint64(1), after-before,
+		"empty agent and job name must resolve to general_purpose and none")
+}
+
+func TestController_ObserveSubagentDuration_NilResultSkips(t *testing.T) {
+	ctrl := newTestController(t, newMockControllerRepo(), newMockResponseSender())
+	run := &models.Run{Agent: "nil-test", JobName: "none"}
+
+	before := cronSubagentSampleCount(t, "default", "nil-test", "true", "none")
+	ctrl.observeSubagentDuration(run, nil)
+	after := cronSubagentSampleCount(t, "default", "nil-test", "true", "none")
+
+	assert.Equal(t, uint64(0), after-before,
+		"nil result must not produce an observation")
+}
+
+func TestController_ObserveSubagentDuration_ZeroDurationSkips(t *testing.T) {
+	ctrl := newTestController(t, newMockControllerRepo(), newMockResponseSender())
+	run := &models.Run{Agent: "zero-dur", JobName: "none"}
+	result := &AgentResult{Duration: 0}
+
+	before := cronSubagentSampleCount(t, "default", "zero-dur", "true", "none")
+	ctrl.observeSubagentDuration(run, result)
+	after := cronSubagentSampleCount(t, "default", "zero-dur", "true", "none")
+
+	assert.Equal(t, uint64(0), after-before,
+		"zero duration must not produce an observation")
+}
+
+func TestController_ObserveSubagentDuration_FailurePathObservesOnce(t *testing.T) {
+	ctrl := newTestController(t, newMockControllerRepo(), newMockResponseSender())
+	run := &models.Run{Agent: "failed-run", JobName: "failed-job"}
+	result := &AgentResult{
+		Duration: 15 * time.Second,
+		Error:    errors.New("execution failed"),
+	}
+
+	before := cronSubagentSampleCount(t, "default", "failed-run", "true", "failed-job")
+	ctrl.observeSubagentDuration(run, result)
+	after := cronSubagentSampleCount(t, "default", "failed-run", "true", "failed-job")
+
+	assert.Equal(t, uint64(1), after-before,
+		"failed runs with positive duration must be observed exactly once")
 }

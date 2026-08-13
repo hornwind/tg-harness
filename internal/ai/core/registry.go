@@ -37,6 +37,7 @@ type HealthStatus struct {
 }
 
 type Backend struct {
+	name                string // registry key, set once at registration; read-only thereafter, safe to read without the mutex
 	available           bool
 	healthCheckEnabled  bool
 	temperature         float32
@@ -61,6 +62,11 @@ type Backend struct {
 	apiKey          string // API key for authentication in health checks
 	lastHealthCheck time.Time
 	mu              sync.RWMutex
+}
+
+// GetName returns the backend's registry key (e.g. "default").
+func (b *Backend) GetName() string {
+	return b.name
 }
 
 // SetBackendAvailability sets the availability status of a backend (thread-safe)
@@ -329,6 +335,7 @@ func (r *BackendRegistry) RegisterBackend(name string, model config.ModelConfig,
 	}
 
 	r.backends[name] = &Backend{
+		name:                name,
 		available:           available,
 		temperature:         model.Temperature,
 		topP:                model.TopP,
