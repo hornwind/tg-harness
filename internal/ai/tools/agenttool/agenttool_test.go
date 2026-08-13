@@ -14,10 +14,14 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/ctxwiring"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/ai/skills"
+	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/internal/models"
+	"github.com/hornwind/tg-harness/pkg/agentpool"
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/ctxbuild"
 	"github.com/hornwind/tg-harness/pkg/logging"
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tmc/langchaingo/llms"
@@ -958,4 +962,87 @@ func TestMockSchemaProvider_ProcessToolCall(t *testing.T) {
 
 	assert.Nil(t, result)
 	assert.ErrorIs(t, err, expectedErr)
+}
+
+// -------------------- Subagent duration observation tests --------------------
+
+// subagentSampleCount reads the sample count of the
+// subagent_duration_seconds histogram at the given label tuple. The
+// WithLabelValues call is idempotent: it creates the series on first
+// access and returns the existing one thereafter, so the before/after
+// delta correctly isolates the observation under test even though the
+// collector lives on the global registry.
+func subagentSampleCount(t *testing.T, backend, agentName, cronLabel, jobName string) uint64 {
+	t.Helper()
+	pb := &dto.Metric{}
+	err := metrics.SubagentDurationSeconds.WithLabelValues(backend, agentName, cronLabel, jobName).(prometheus.Metric).Write(pb)
+	require.NoError(t, err)
+	return pb.GetHistogram().GetSampleCount()
+}
+
+func TestObserveSubagentDuration_RecordsWithLabels(t *testing.T) {
+	const backend = "test-backend"
+	const agentName = "code-reviewer"
+	result := &agentpool.AgentResult{Duration: 5 * time.Second}
+
+	before := subagentSampleCount(t, backend, agentName, "false", "none")
+	observeSubagentDuration(result, backend, agentName)
+	after := subagentSampleCount(t, backend, agentName, "false", "none")
+
+	assert.Equal(t, uint64(1), after-before,
+		"one observation expected for the given label set")
+}
+
+func TestObserveSubagentDuration_DefaultAgentLabel(t *testing.T) {
+	const backend = "test-backend"
+	const agentName = "general_purpose"
+	result := &agentpool.AgentResult{Duration: 3 * time.Second}
+
+	before := subagentSampleCount(t, backend, agentName, "false", "none")
+	observeSubagentDuration(result, backend, agentName)
+	after := subagentSampleCount(t, backend, agentName, "false", "none")
+
+	assert.Equal(t, uint64(1), after-before,
+		"the general_purpose sentinel label must be observable")
+}
+
+func TestObserveSubagentDuration_NilResultSkips(t *testing.T) {
+	const backend = "test-backend"
+	const agentName = "nil-test"
+
+	before := subagentSampleCount(t, backend, agentName, "false", "none")
+	observeSubagentDuration(nil, backend, agentName)
+	after := subagentSampleCount(t, backend, agentName, "false", "none")
+
+	assert.Equal(t, uint64(0), after-before,
+		"nil result must not produce an observation")
+}
+
+func TestObserveSubagentDuration_ZeroDurationSkips(t *testing.T) {
+	const backend = "test-backend"
+	const agentName = "zero-dur"
+	result := &agentpool.AgentResult{Duration: 0}
+
+	before := subagentSampleCount(t, backend, agentName, "false", "none")
+	observeSubagentDuration(result, backend, agentName)
+	after := subagentSampleCount(t, backend, agentName, "false", "none")
+
+	assert.Equal(t, uint64(0), after-before,
+		"zero duration must not produce an observation")
+}
+
+func TestObserveSubagentDuration_FailurePathStillObserves(t *testing.T) {
+	const backend = "test-backend"
+	const agentName = "failed-run"
+	result := &agentpool.AgentResult{
+		Duration: 7 * time.Second,
+		Error:    errors.New("execution failed"),
+	}
+
+	before := subagentSampleCount(t, backend, agentName, "false", "none")
+	observeSubagentDuration(result, backend, agentName)
+	after := subagentSampleCount(t, backend, agentName, "false", "none")
+
+	assert.Equal(t, uint64(1), after-before,
+		"failed runs with positive duration must still be observed")
 }

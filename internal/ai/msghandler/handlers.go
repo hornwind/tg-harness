@@ -191,19 +191,28 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 		}
 	}
 
-	resp0, err := llm.GenerateContent(
-		ctx,
-		*historyptr,
-		llms.WithTemperature(params.Temperature),
-		llms.WithTools(toolsList),
-		llms.WithThinkingBudget(16384),
-		llms.WithPresencePenalty(params.PresencePenalty),
-		llms.WithFrequencyPenalty(params.FrequencyPenalty),
-		llms.WithTopP(params.TopP),
-		llms.WithReturnThinking(true),
-		llms.WithThinkingMode(llms.ThinkingModeHigh),
-		llms.WithInterleaveThinking(true),
-	)
+	backendName := backend.GetName()
+	if backendName == "" {
+		backendName = "unknown"
+		log.WithString("component", "metrics").
+			WithString("backend", backendName).
+			Warn("backend name empty; falling back to unknown")
+	}
+	resp0, err := trackLLMCall(chatID, backendName, true, func() (*llms.ContentResponse, error) {
+		return llm.GenerateContent(
+			ctx,
+			*historyptr,
+			llms.WithTemperature(params.Temperature),
+			llms.WithTools(toolsList),
+			llms.WithThinkingBudget(16384),
+			llms.WithPresencePenalty(params.PresencePenalty),
+			llms.WithFrequencyPenalty(params.FrequencyPenalty),
+			llms.WithTopP(params.TopP),
+			llms.WithReturnThinking(true),
+			llms.WithThinkingMode(llms.ThinkingModeHigh),
+			llms.WithInterleaveThinking(true),
+		)
+	})
 	if err != nil {
 		log.Errorf("Error generating content: %v", err)
 		return nil, fmt.Errorf("failed to generate content: %w", err)
@@ -218,7 +227,7 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 
 	// Renew notifier
 	// notifier.Notify(chatID)
-	resp, err := mh.toolCallHandler(ctx, chatID, backend, historyptr, &toolsList, resp0, params)
+	resp, err := mh.toolCallHandler(ctx, chatID, backend, historyptr, &toolsList, resp0, params, true)
 	if err != nil {
 		llms.ShowMessageContents(log, *historyptr)
 		return nil, fmt.Errorf("process failed in toolCallHandler: %w", err)
@@ -300,7 +309,7 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 	}, nil
 }
 
-func (mh *MessageHandler) toolCallHandler(ctx context.Context, chatID int64, backend *core.Backend, historyptr *[]llms.MessageContent, toolsList *[]llms.Tool, firstResp *llms.ContentResponse, params core.ScaledParameters) (*llms.ContentResponse, error) {
+func (mh *MessageHandler) toolCallHandler(ctx context.Context, chatID int64, backend *core.Backend, historyptr *[]llms.MessageContent, toolsList *[]llms.Tool, firstResp *llms.ContentResponse, params core.ScaledParameters, recordTokens bool) (*llms.ContentResponse, error) {
 	// If no tool calls and we have content, return immediately
 	if len(firstResp.Choices[0].ToolCalls) == 0 && firstResp.Choices[0].Content != "" {
 		log.Debug("No tool calls found in first response")
@@ -324,20 +333,32 @@ func (mh *MessageHandler) toolCallHandler(ctx context.Context, chatID int64, bac
 	}
 
 	llm := backend.GetLLM()
-	// Generate final response with tool results included in history
-	finalResp, err := llm.GenerateContent(
-		ctx,
-		*historyptr,
-		llms.WithTemperature(params.Temperature),
-		llms.WithTools(*toolsList),
-		llms.WithThinkingBudget(16384),
-		llms.WithPresencePenalty(params.PresencePenalty),
-		llms.WithFrequencyPenalty(params.FrequencyPenalty),
-		llms.WithTopP(params.TopP),
-		llms.WithReturnThinking(true),
-		llms.WithThinkingMode(llms.ThinkingModeHigh),
-		llms.WithInterleaveThinking(true),
-	)
+	// Generate final response with tool results included in history.
+	// The backend name is resolved once here; recursive self-calls resolve
+	// it again in their own frame, which is correct since each frame is a
+	// distinct GenerateContent invocation that gets its own latency sample.
+	backendName := backend.GetName()
+	if backendName == "" {
+		backendName = "unknown"
+		log.WithString("component", "metrics").
+			WithString("backend", backendName).
+			Warn("backend name empty; falling back to unknown")
+	}
+	finalResp, err := trackLLMCall(chatID, backendName, recordTokens, func() (*llms.ContentResponse, error) {
+		return llm.GenerateContent(
+			ctx,
+			*historyptr,
+			llms.WithTemperature(params.Temperature),
+			llms.WithTools(*toolsList),
+			llms.WithThinkingBudget(16384),
+			llms.WithPresencePenalty(params.PresencePenalty),
+			llms.WithFrequencyPenalty(params.FrequencyPenalty),
+			llms.WithTopP(params.TopP),
+			llms.WithReturnThinking(true),
+			llms.WithThinkingMode(llms.ThinkingModeHigh),
+			llms.WithInterleaveThinking(true),
+		)
+	})
 	if err != nil {
 		log.WithError(err).Error("Error generating final content")
 		return nil, fmt.Errorf("failed to generate final content: %w", err)
@@ -351,7 +372,7 @@ func (mh *MessageHandler) toolCallHandler(ctx context.Context, chatID int64, bac
 	// If we have more tool calls, execute them recursively
 	if len(finalResp.Choices[0].ToolCalls) > 0 {
 		log.Debug("More tool calls in final response, recursing...")
-		return mh.toolCallHandler(ctx, chatID, backend, historyptr, toolsList, finalResp, params)
+		return mh.toolCallHandler(ctx, chatID, backend, historyptr, toolsList, finalResp, params, recordTokens)
 	}
 
 	log.WithString("finalContent", finalResp.Choices[0].Content).Debug("Generated final response")

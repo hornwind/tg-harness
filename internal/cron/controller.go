@@ -1,6 +1,7 @@
 package cron
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/ctxwiring"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/ai/skills"
+	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/ctxbuild"
 	agent "github.com/hornwind/tg-harness/pkg/lightweight-agent"
@@ -650,11 +652,45 @@ func (c *Controller) handleSubagentComplete(
 			Warn("failed to update run after completion")
 	}
 
+	// Convergence point: fires once on both the success and failure branches.
+	// Must sit here (after the if/else, before the final log) so a single call
+	// records every outcome exactly once.
+	c.observeSubagentDuration(run, result)
+
 	controllerLog.
 		WithString("run_id", run.ID).
 		WithString("status", string(run.Status)).
 		WithAny("duration", result.Duration).
 		Info("subagent complete handled")
+}
+
+// observeSubagentDuration records the subagent execution duration on the
+// subagent_duration_seconds histogram. The deferred recover isolates the
+// metrics path: a panic here (e.g. a label-cardinality bug) is logged and
+// swallowed so it never breaks run handling.
+func (c *Controller) observeSubagentDuration(run *models.Run, result *AgentResult) {
+	defer func() {
+		if r := recover(); r != nil {
+			controllerLog.WithAny("panic", r).
+				Warn("recovered panic while observing subagent duration metric")
+		}
+	}()
+
+	// Skip zero/negative durations -- they would skew the histogram and carry
+	// no signal (a nil result or an instantly-failed run has no meaningful
+	// wall-clock).
+	if result == nil || result.Duration <= 0 {
+		return
+	}
+
+	// The cron path always resolves the "default" backend in
+	// processSubagentFlow. The controller's BackendRegistry returns the local
+	// LLMBackend interface, which exposes only GetLLM() (it abstracts
+	// core.Backend to avoid an import cycle), so the backend name is not
+	// reachable here; the literal matches what the registry resolves.
+	metrics.SubagentDurationSeconds.
+		WithLabelValues("default", cmp.Or(run.Agent, "general_purpose"), "true", cmp.Or(run.JobName, "none")).
+		Observe(result.Duration.Seconds())
 }
 
 // buildForkedContext assembles the full subagent context for a fork-mode run:
