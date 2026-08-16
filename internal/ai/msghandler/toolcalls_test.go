@@ -129,31 +129,6 @@ func toolResponseContent(t *testing.T, history []llms.MessageContent, id string)
 	return ""
 }
 
-func TestIsParallelTool(t *testing.T) {
-	testCases := []struct {
-		label string
-		input string
-		want  bool
-	}{
-		{label: "Agent", input: "Agent", want: true},
-		{label: "vision_analyze", input: "vision_analyze", want: true},
-		{label: "websearch", input: "websearch", want: true},
-		{label: "WebSearchCaseInsensitive", input: "WebSearch", want: true},
-		{label: "AgentSubstring", input: "my_agent_tool", want: true},
-		{label: "MCPWebsearch", input: "mcp_myserver_websearch", want: true},
-		{label: "SequentialThinking", input: "sequentialthinking", want: false},
-		{label: "ScheduleReminder", input: "schedule_reminder", want: false},
-		{label: "LoadSkill", input: "load_skill", want: false},
-		{label: "EmptyName", input: "", want: false},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.label, func(t *testing.T) {
-			assert.Equal(t, tc.want, isParallelTool(tc.input))
-		})
-	}
-}
-
 func TestExecuteToolCalls_NilExecutor(t *testing.T) {
 	// Zero-value handler: nil toolExecutor, singleton untouched.
 	mh := &MessageHandler{}
@@ -161,7 +136,7 @@ func TestExecuteToolCalls_NilExecutor(t *testing.T) {
 		llms.TextParts(llms.ChatMessageTypeAI, "assistant message"),
 	}
 
-	err := mh.executeToolCalls(t.Context(), makeToolCalls("websearch", "Agent"), &history)
+	err := mh.executeToolCalls(t.Context(), makeToolCalls("websearch", "delegate_task"), &history)
 
 	require.NoError(t, err)
 	assert.Len(t, history, 1, "history must be unchanged when the executor is nil")
@@ -241,12 +216,12 @@ func TestExecuteToolCallsWith_AllParallel_SpeedAndOverlap(t *testing.T) {
 	proc := &mockToolProcessor{
 		results: map[string]interface{}{
 			"websearch_a":      `{"result":"a"}`,
-			"Agent_b":          `{"result":"b"}`,
+			"delegate_task_b":  `{"result":"b"}`,
 			"vision_analyze_c": `{"result":"c"}`,
 		},
 		delays: map[string]time.Duration{
 			"websearch_a":      100 * time.Millisecond,
-			"Agent_b":          100 * time.Millisecond,
+			"delegate_task_b":  100 * time.Millisecond,
 			"vision_analyze_c": 100 * time.Millisecond,
 		},
 		tracker: tracker,
@@ -254,7 +229,7 @@ func TestExecuteToolCallsWith_AllParallel_SpeedAndOverlap(t *testing.T) {
 
 	var history []llms.MessageContent
 	start := time.Now()
-	err := executeToolCallsWith(t.Context(), proc, makeToolCalls("websearch_a", "Agent_b", "vision_analyze_c"), &history)
+	err := executeToolCallsWith(t.Context(), proc, makeToolCalls("websearch_a", "delegate_task_b", "vision_analyze_c"), &history)
 	elapsed := time.Since(start)
 	require.NoError(t, err)
 
@@ -273,12 +248,12 @@ func TestExecuteToolCallsWith_MixedInterleaving(t *testing.T) {
 		results: map[string]interface{}{
 			"websearch_p1":          `{"result":"p1"}`,
 			"sequentialthinking_s1": `{"result":"s1"}`,
-			"Agent_p2":              `{"result":"p2"}`,
+			"delegate_task_p2":      `{"result":"p2"}`,
 			"vision_analyze_p3":     `{"result":"p3"}`,
 		},
 		delays: map[string]time.Duration{
 			"websearch_p1":      80 * time.Millisecond,
-			"Agent_p2":          80 * time.Millisecond,
+			"delegate_task_p2":  80 * time.Millisecond,
 			"vision_analyze_p3": 80 * time.Millisecond,
 		},
 		tracker: tracker,
@@ -289,7 +264,7 @@ func TestExecuteToolCallsWith_MixedInterleaving(t *testing.T) {
 	err := executeToolCallsWith(
 		t.Context(),
 		proc,
-		makeToolCalls("websearch_p1", "sequentialthinking_s1", "Agent_p2", "vision_analyze_p3"),
+		makeToolCalls("websearch_p1", "sequentialthinking_s1", "delegate_task_p2", "vision_analyze_p3"),
 		&history,
 	)
 	elapsed := time.Since(start)
@@ -312,12 +287,12 @@ func TestExecuteToolCallsWith_ParallelErrorIsolation(t *testing.T) {
 			"vision_analyze_c": `{"result":"c"}`,
 		},
 		errors: map[string]error{
-			"Agent_b": fmt.Errorf("boom"),
+			"delegate_task_b": fmt.Errorf("boom"),
 		},
 	}
 
 	var history []llms.MessageContent
-	err := executeToolCallsWith(t.Context(), proc, makeToolCalls("websearch_a", "Agent_b", "vision_analyze_c"), &history)
+	err := executeToolCallsWith(t.Context(), proc, makeToolCalls("websearch_a", "delegate_task_b", "vision_analyze_c"), &history)
 	require.NoError(t, err)
 
 	require.Len(t, history, 3)
@@ -334,12 +309,12 @@ func TestExecuteToolCallsWith_ParallelPanicIsolation(t *testing.T) {
 			"vision_analyze_c": `{"result":"c"}`,
 		},
 		panics: map[string]bool{
-			"Agent_b": true,
+			"delegate_task_b": true,
 		},
 	}
 
 	var history []llms.MessageContent
-	err := executeToolCallsWith(t.Context(), proc, makeToolCalls("websearch_a", "Agent_b", "vision_analyze_c"), &history)
+	err := executeToolCallsWith(t.Context(), proc, makeToolCalls("websearch_a", "delegate_task_b", "vision_analyze_c"), &history)
 	require.NoError(t, err)
 
 	require.Len(t, history, 3)
@@ -351,7 +326,7 @@ func TestExecuteToolCallsWith_ParallelPanicIsolation(t *testing.T) {
 	panicContent := toolResponseContent(t, history, "call-1")
 	assert.Contains(t, panicContent, "panicked")
 	assert.Contains(t, panicContent, "boom-panic")
-	assert.Contains(t, panicContent, "Agent_b")
+	assert.Contains(t, panicContent, "delegate_task_b")
 
 	assert.Equal(t, `{"result":"c"}`, toolResponseContent(t, history, "call-2"))
 }
@@ -360,7 +335,7 @@ func TestExecuteToolCallsWith_ContextCanceled(t *testing.T) {
 	proc := &mockToolProcessor{
 		results: map[string]interface{}{
 			"websearch_a":          `{"result":"a"}`,
-			"Agent_b":              `{"result":"b"}`,
+			"delegate_task_b":      `{"result":"b"}`,
 			"sequentialthinking_c": `{"result":"c"}`,
 		},
 	}
@@ -369,7 +344,7 @@ func TestExecuteToolCallsWith_ContextCanceled(t *testing.T) {
 	cancel()
 
 	var history []llms.MessageContent
-	err := executeToolCallsWith(ctx, proc, makeToolCalls("websearch_a", "Agent_b", "sequentialthinking_c"), &history)
+	err := executeToolCallsWith(ctx, proc, makeToolCalls("websearch_a", "delegate_task_b", "sequentialthinking_c"), &history)
 	require.NoError(t, err)
 
 	require.Len(t, history, 3)

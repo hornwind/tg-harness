@@ -1,0 +1,623 @@
+package orchestrator
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/adrianbrad/queue"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/tmc/langchaingo/llms"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
+
+	"github.com/hornwind/tg-harness/internal/models"
+	"github.com/hornwind/tg-harness/pkg/config"
+	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
+	"github.com/hornwind/tg-harness/pkg/logging"
+)
+
+// observeLogs swaps the logging singleton's zap core for an observer;
+// restored on cleanup.
+func observeLogs(t *testing.T) (*zap.Logger, *observer.ObservedLogs) {
+	t.Helper()
+	core, obs := observer.New(zapcore.DebugLevel)
+	g := logging.GetLogger()
+	orig := g.SugaredLogger
+	g.SugaredLogger = zap.New(core).Sugar()
+	t.Cleanup(func() { g.SugaredLogger = orig })
+	return zap.New(core), obs
+}
+
+// runLLM is a scripted session LLM: sequential responses, optional error,
+// panic, or a block-until-cancelled mode.
+type runLLM struct {
+	mu        sync.Mutex
+	responses []*llms.ContentResponse
+	calls     int
+	err       error
+	panicOn   bool
+	block     bool
+}
+
+func (m *runLLM) GenerateContent(ctx context.Context, messages []llms.MessageContent, options ...llms.CallOption) (*llms.ContentResponse, error) {
+	m.mu.Lock()
+	m.calls++
+	call := m.calls
+	responses := m.responses
+	err, panicOn, block := m.err, m.panicOn, m.block
+	m.mu.Unlock()
+
+	if panicOn && call == 1 {
+		panic("session-llm-boom")
+	}
+	if block {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		return nil, err
+	}
+	if call <= len(responses) {
+		return responses[call-1], nil
+	}
+	return &llms.ContentResponse{Choices: []*llms.ContentChoice{{Content: "ran out of script"}}}, nil
+}
+
+func (m *runLLM) Call(ctx context.Context, prompt string, options ...llms.CallOption) (string, error) {
+	resp, err := m.GenerateContent(ctx, []llms.MessageContent{llms.TextParts(llms.ChatMessageTypeHuman, prompt)}, options...)
+	if err != nil {
+		return "", err
+	}
+	if len(resp.Choices) == 0 {
+		return "", nil
+	}
+	return resp.Choices[0].Content, nil
+}
+
+// runBackend is a fake session backend.
+type runBackend struct {
+	llm    llms.Model
+	ctxLen int
+	name   string
+}
+
+func (b runBackend) GetLLM() llms.Model    { return b.llm }
+func (b runBackend) GetContextLength() int { return b.ctxLen }
+func (b runBackend) GetName() string       { return b.name }
+
+// envelope is one captured terminal delivery.
+type envelope struct {
+	carriage  *models.Carriage
+	toOutputs bool
+}
+
+// envelopeRecorder captures deliveries and can simulate full queues.
+type envelopeRecorder struct {
+	mu             sync.Mutex
+	got            []envelope
+	inputFullFor   int // first N Inputs offers return ErrQueueIsFull
+	outputsFull    bool
+	inputsOffered  int
+	outputsOffered int
+}
+
+func (r *envelopeRecorder) offer(chatID int64, c *models.Carriage, toOutputs bool) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if toOutputs {
+		r.outputsOffered++
+		if r.outputsFull {
+			return queue.ErrQueueIsFull
+		}
+	} else {
+		r.inputsOffered++
+		if r.inputsOffered <= r.inputFullFor {
+			return queue.ErrQueueIsFull
+		}
+	}
+	r.got = append(r.got, envelope{carriage: c, toOutputs: toOutputs})
+	return nil
+}
+
+func (r *envelopeRecorder) all() []envelope {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]envelope(nil), r.got...)
+}
+
+// capturingBridge records the exclusion list the run loop passes.
+type capturingBridge struct {
+	*mockBridge
+	mu        sync.Mutex
+	exclusion []string
+	schemas   []llms.Tool
+}
+
+func (b *capturingBridge) GetFilteredToolSchemas(excludeTools ...string) []llms.Tool {
+	b.mu.Lock()
+	b.exclusion = append([]string(nil), excludeTools...)
+	b.mu.Unlock()
+	return b.schemas
+}
+
+// runHarness assembles a Tool with all seams pointed at fakes and a config
+// with compaction disabled unless overridden.
+type runHarness struct {
+	tool   *Tool
+	llm    *runLLM
+	bridge *capturingBridge
+	rec    *envelopeRecorder
+	chatID int64
+}
+
+func newRunHarness(t *testing.T, chatID int64, llm *runLLM, mutateCfg func(*config.OrchestratorConfig)) *runHarness {
+	t.Helper()
+
+	rec := &envelopeRecorder{}
+	bridge := &capturingBridge{
+		mockBridge: &mockBridge{results: map[string]interface{}{
+			"delegate_task": "leaf-result",
+		}},
+		schemas: []llms.Tool{
+			{Type: "function", Function: &llms.FunctionDefinition{Name: "delegate_task"}},
+			{Type: "function", Function: &llms.FunctionDefinition{Name: "read_text_file"}},
+		},
+	}
+
+	cfg := config.DefaultOrchestratorConfig()
+	cfg.Compaction.Enabled = false
+	cfg.MaxIterations = 10
+	if mutateCfg != nil {
+		mutateCfg(&cfg)
+	}
+	prev := config.GetConfig()
+	config.SetConfig(&config.Config{Orchestrator: cfg})
+	t.Cleanup(func() { config.SetConfig(prev) })
+
+	tool := NewTool(bridge)
+	tool.offerCarriage = rec.offer
+	tool.resolveBackend = func() (sessionBackend, error) {
+		return runBackend{llm: llm, ctxLen: 100000, name: "test-backend"}, nil
+	}
+	tool.deliveryBackoff = time.Millisecond
+	t.Cleanup(tool.Stop)
+
+	return &runHarness{tool: tool, llm: llm, bridge: bridge, rec: rec, chatID: chatID}
+}
+
+// waitEnvelopes waits for n envelopes with a generous deadline.
+func waitEnvelopes(t *testing.T, rec *envelopeRecorder, n int) []envelope {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Since(deadline) < 0 {
+		if got := rec.all(); len(got) >= n {
+			return got
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %d envelopes, got %d", n, len(rec.all()))
+	return nil
+}
+
+func delegateRound(calls ...llms.ToolCall) *llms.ContentResponse {
+	return &llms.ContentResponse{
+		Choices: []*llms.ContentChoice{{ToolCalls: calls}},
+	}
+}
+
+func finalAnswer(text string) *llms.ContentResponse {
+	return &llms.ContentResponse{
+		Choices: []*llms.ContentChoice{{Content: text}},
+	}
+}
+
+// TestRunLoop_HappyPath: ack, parallel delegate_task fan-out round, exactly
+// one success envelope on the chat inputs as MsgTypeReply.
+func TestRunLoop_HappyPath(t *testing.T) {
+	const chatID int64 = 201
+	llm := &runLLM{responses: []*llms.ContentResponse{
+		delegateRound(
+			llms.ToolCall{ID: "d1", FunctionCall: &llms.FunctionCall{Name: "delegate_task", Arguments: `{"prompt": "a"}`}},
+			llms.ToolCall{ID: "d2", FunctionCall: &llms.FunctionCall{Name: "delegate_task", Arguments: `{"prompt": "b"}`}},
+		),
+		finalAnswer("FINAL-ANSWER"),
+	}}
+	h := newRunHarness(t, chatID, llm, nil)
+
+	ack, err := h.tool.Call(controlCtx(t, chatID), `{"prompt": "orchestrate the report"}`)
+	require.NoError(t, err)
+	assert.Contains(t, ack, "orch_", "the ack carries the session key")
+	assert.Contains(t, ack, "delivered", "the ack states async delivery")
+
+	envs := waitEnvelopes(t, h.rec, 1)
+	require.Len(t, h.rec.all(), 1, "exactly one terminal envelope")
+	c := envs[0].carriage
+	assert.False(t, envs[0].toOutputs, "delivered to the chat inputs queue")
+	assert.Equal(t, chatID, c.ChatID)
+	assert.Equal(t, models.MsgTypeReply, c.MsgType)
+	assert.Equal(t, "FINAL-ANSWER", c.Msg.Text)
+	assert.Equal(t, orchestratorUsername, c.Msg.Username)
+	assert.NotEmpty(t, c.Msg.Timestamp)
+
+	// Both leaf dispatches were forwarded through the interception executor.
+	require.Equal(t, 2, h.bridge.forwarded())
+
+	require.Eventually(t, func() bool {
+		_, found := h.tool.get(chatID)
+		return !found
+	}, 2*time.Second, 5*time.Millisecond, "session must leave the in-flight map after completion")
+
+	// The semaphore slot is free again.
+	entry, ok := h.tool.tryAcquire(chatID)
+	require.True(t, ok)
+	h.tool.release(chatID, entry)
+}
+
+// TestRunLoop_SemaphoreDecline: a second Call while a session is active
+// returns a non-error decline naming the active session.
+func TestRunLoop_SemaphoreDecline(t *testing.T) {
+	const chatID int64 = 202
+	llm := &runLLM{block: true}
+	h := newRunHarness(t, chatID, llm, nil)
+
+	ack, err := h.tool.Call(controlCtx(t, chatID), `{"prompt": "long work"}`)
+	require.NoError(t, err)
+	assert.Contains(t, ack, "orch_")
+
+	active, found := h.tool.get(chatID)
+	require.True(t, found)
+
+	decline, err := h.tool.Call(controlCtx(t, chatID), `{"prompt": "more work"}`)
+	require.NoError(t, err, "the decline is a non-error result")
+	assert.Contains(t, decline, active.Key, "the decline names the active session")
+	assert.Contains(t, decline, "orchestrator_stop")
+
+	// Unblock the session and let it deliver its stopped envelope.
+	active.cancel()
+	waitEnvelopes(t, h.rec, 1)
+}
+
+// TestRunLoop_MissingChatID: no chat in request state -> actionable error,
+// no session created.
+func TestRunLoop_MissingChatID(t *testing.T) {
+	h := newRunHarness(t, 203, &runLLM{}, nil)
+
+	out, err := h.tool.Call(t.Context(), `{"prompt": "p"}`)
+	require.Error(t, err)
+	assert.Empty(t, out)
+	assert.Contains(t, err.Error(), "no chat ID in the request state")
+
+	_, found := h.tool.get(203)
+	assert.False(t, found)
+}
+
+func TestRunLoop_InputValidation(t *testing.T) {
+	h := newRunHarness(t, 204, &runLLM{}, nil)
+
+	_, err := h.tool.Call(controlCtx(t, 204), "not json")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not valid JSON")
+
+	_, err = h.tool.Call(controlCtx(t, 204), `{"prompt": ""}`)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "prompt is required")
+
+	require.NoError(t, h.tool.ValidateParameters(map[string]any{"prompt": "x"}))
+}
+
+// TestRunLoop_FailureEnvelope: an erroring backend yields exactly one
+// failure envelope.
+func TestRunLoop_FailureEnvelope(t *testing.T) {
+	const chatID int64 = 205
+	llm := &runLLM{err: errors.New("provider exploded mid-run")}
+	h := newRunHarness(t, chatID, llm, nil)
+
+	_, err := h.tool.Call(controlCtx(t, chatID), `{"prompt": "p"}`)
+	require.NoError(t, err)
+
+	envs := waitEnvelopes(t, h.rec, 1)
+	require.Len(t, h.rec.all(), 1)
+	assert.Contains(t, envs[0].carriage.Msg.Text, "failed")
+	assert.Contains(t, envs[0].carriage.Msg.Text, "provider exploded")
+}
+
+// TestRunLoop_StoppedEnvelope: cancelling the session context mid-run
+// (as orchestrator_stop would) yields exactly one stopped envelope.
+func TestRunLoop_StoppedEnvelope(t *testing.T) {
+	const chatID int64 = 206
+	llm := &runLLM{block: true}
+	h := newRunHarness(t, chatID, llm, nil)
+
+	_, err := h.tool.Call(controlCtx(t, chatID), `{"prompt": "p"}`)
+	require.NoError(t, err)
+
+	s, found := h.tool.get(chatID)
+	require.True(t, found)
+	s.cancel()
+
+	envs := waitEnvelopes(t, h.rec, 1)
+	require.Len(t, h.rec.all(), 1)
+	assert.Contains(t, envs[0].carriage.Msg.Text, "was stopped")
+}
+
+// TestRunLoop_StopRacingCompletion: cancel fired concurrently with natural
+// completion still yields exactly one terminal envelope.
+func TestRunLoop_StopRacingCompletion(t *testing.T) {
+	const chatID int64 = 207
+	llm := &runLLM{responses: []*llms.ContentResponse{finalAnswer("done racing")}}
+	// Slow the LLM so the cancel has a real chance to interleave: wrap the
+	// scripted flow with a short sleep.
+	slow := &slowLLM{inner: llm, delay: 30 * time.Millisecond}
+	h := newRunHarness(t, chatID, llm, nil)
+	h.tool.resolveBackend = func() (sessionBackend, error) {
+		return runBackend{llm: slow, ctxLen: 100000, name: "test-backend"}, nil
+	}
+
+	_, err := h.tool.Call(controlCtx(t, chatID), `{"prompt": "p"}`)
+	require.NoError(t, err)
+
+	s, found := h.tool.get(chatID)
+	require.True(t, found)
+	time.AfterFunc(10*time.Millisecond, s.cancel)
+
+	envs := waitEnvelopes(t, h.rec, 1)
+	require.Len(t, h.rec.all(), 1, "exactly one terminal envelope regardless of who wins the race")
+	_ = envs
+}
+
+// slowLLM wraps a scripted LLM with a delay, so completion and
+// cancellation genuinely race.
+type slowLLM struct {
+	inner *runLLM
+	delay time.Duration
+}
+
+func (m *slowLLM) GenerateContent(ctx context.Context, messages []llms.MessageContent, options ...llms.CallOption) (*llms.ContentResponse, error) {
+	select {
+	case <-time.After(m.delay):
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return m.inner.GenerateContent(ctx, messages, options...)
+}
+
+func (m *slowLLM) Call(ctx context.Context, prompt string, options ...llms.CallOption) (string, error) {
+	resp, err := m.GenerateContent(ctx, []llms.MessageContent{llms.TextParts(llms.ChatMessageTypeHuman, prompt)}, options...)
+	if err != nil {
+		return "", err
+	}
+	if len(resp.Choices) == 0 {
+		return "", nil
+	}
+	return resp.Choices[0].Content, nil
+}
+
+// TestFinishRun_Classification: each error class maps to the right envelope
+// text through the real delivery path.
+func TestFinishRun_Classification(t *testing.T) {
+	tests := []struct {
+		name     string
+		resp     *llms.ContentResponse
+		err      error
+		contains []string
+		absent   string
+	}{
+		{
+			name:     "success",
+			resp:     finalAnswer("THE-RESULT"),
+			contains: []string{"THE-RESULT"},
+		},
+		{
+			name:     "stopped",
+			err:      context.Canceled,
+			contains: []string{"was stopped"},
+		},
+		{
+			name:     "compaction storm",
+			err:      fmt.Errorf("wrapped: %w", lightweight.ErrCompactionStorm),
+			contains: []string{"compaction storm"},
+		},
+		{
+			name:     "max iterations",
+			err:      lightweight.ErrMaxIterationsExceeded,
+			contains: []string{"iteration limit"},
+		},
+		{
+			name:     "generic failure",
+			err:      errors.New("backend 429"),
+			contains: []string{"failed", "backend 429"},
+		},
+	}
+
+	for i, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			chatID := int64(300 + i)
+			h := newRunHarness(t, chatID, &runLLM{}, nil)
+			s := &Session{
+				Key:        newSessionKey(chatID),
+				ChatID:     chatID,
+				cancel:     func() {},
+				StartedAt:  time.Now(),
+				dispatches: newDispatchRegistry(16),
+			}
+			h.tool.finishRun(t.Context(), s, tc.resp, tc.err)
+
+			envs := waitEnvelopes(t, h.rec, 1)
+			text := envs[0].carriage.Msg.Text
+			for _, want := range tc.contains {
+				assert.Contains(t, text, want)
+			}
+			if tc.absent != "" {
+				assert.NotContains(t, text, tc.absent)
+			}
+		})
+	}
+}
+
+// TestDeliver_ExactlyOnce: a second terminal attempt on the same session is
+// a no-op.
+func TestDeliver_ExactlyOnce(t *testing.T) {
+	const chatID int64 = 310
+	h := newRunHarness(t, chatID, &runLLM{}, nil)
+	s := &Session{
+		Key:        newSessionKey(chatID),
+		ChatID:     chatID,
+		cancel:     func() {},
+		StartedAt:  time.Now(),
+		dispatches: newDispatchRegistry(16),
+	}
+
+	h.tool.finishRun(t.Context(), s, finalAnswer("first"), nil)
+	h.tool.finishRun(t.Context(), s, nil, errors.New("second attempt"))
+
+	waitEnvelopes(t, h.rec, 1)
+	time.Sleep(20 * time.Millisecond)
+	require.Len(t, h.rec.all(), 1, "exactly one terminal envelope per session")
+	assert.Contains(t, h.rec.all()[0].carriage.Msg.Text, "first")
+}
+
+// TestRunLoop_PanicRecoveredAndCleanup: a panicking session delivers one
+// failure envelope and still releases its slot and map entry.
+func TestRunLoop_PanicRecoveredAndCleanup(t *testing.T) {
+	const chatID int64 = 211
+	llm := &runLLM{panicOn: true}
+	h := newRunHarness(t, chatID, llm, nil)
+
+	_, err := h.tool.Call(controlCtx(t, chatID), `{"prompt": "p"}`)
+	require.NoError(t, err)
+
+	envs := waitEnvelopes(t, h.rec, 1)
+	require.Len(t, h.rec.all(), 1)
+	assert.Contains(t, envs[0].carriage.Msg.Text, "panic recovered")
+
+	// Cleanup ran despite the panic: map entry gone, slot re-acquirable.
+	require.Eventually(t, func() bool {
+		_, found := h.tool.get(chatID)
+		return !found
+	}, 2*time.Second, 5*time.Millisecond)
+
+	entry, ok := h.tool.tryAcquire(chatID)
+	require.True(t, ok, "semaphore must be released after a panicking session")
+	h.tool.release(chatID, entry)
+}
+
+// TestDeliver_BackpressureFallsBackToOutputs: three full Inputs offers,
+// then the envelope lands on Outputs.
+func TestDeliver_BackpressureFallsBackToOutputs(t *testing.T) {
+	const chatID int64 = 212
+	h := newRunHarness(t, chatID, &runLLM{}, nil)
+	h.rec.inputFullFor = 3
+
+	s := &Session{
+		Key:        newSessionKey(chatID),
+		ChatID:     chatID,
+		cancel:     func() {},
+		StartedAt:  time.Now(),
+		dispatches: newDispatchRegistry(16),
+	}
+	h.tool.finishRun(t.Context(), s, finalAnswer("fallback"), nil)
+
+	envs := waitEnvelopes(t, h.rec, 1)
+	require.Len(t, h.rec.all(), 1)
+	assert.True(t, envs[0].toOutputs, "after three full Inputs the envelope goes to Outputs")
+	assert.Equal(t, 3, h.rec.inputsOffered)
+	assert.Equal(t, 1, h.rec.outputsOffered)
+}
+
+// TestDeliver_BothQueuesFullLogOnly: every offer fails; the session ends
+// without panicking and without an envelope.
+func TestDeliver_BothQueuesFullLogOnly(t *testing.T) {
+	const chatID int64 = 213
+	h := newRunHarness(t, chatID, &runLLM{}, nil)
+	h.rec.inputFullFor = 1 << 30
+	h.rec.outputsFull = true
+
+	s := &Session{
+		Key:        newSessionKey(chatID),
+		ChatID:     chatID,
+		cancel:     func() {},
+		StartedAt:  time.Now(),
+		dispatches: newDispatchRegistry(16),
+	}
+	require.NotPanics(t, func() {
+		h.tool.finishRun(t.Context(), s, finalAnswer("lost"), nil)
+	})
+
+	time.Sleep(30 * time.Millisecond)
+	assert.Empty(t, h.rec.all(), "no envelope can be delivered when both queues are full")
+	assert.Equal(t, 3, h.rec.inputsOffered)
+	assert.Equal(t, 1, h.rec.outputsOffered)
+}
+
+// TestRunLoop_FR32Warning: a toolset without file-read capability triggers
+// the warning; the session still runs to completion.
+func TestRunLoop_FR32Warning(t *testing.T) {
+	const chatID int64 = 214
+	llm := &runLLM{responses: []*llms.ContentResponse{finalAnswer("done")}}
+
+	// The Tool caches its derived logger at construction, so the observer
+	// must be installed before the harness builds the tool.
+	_, obs := observeLogs(t)
+
+	h := newRunHarness(t, chatID, llm, nil)
+	h.bridge.schemas = []llms.Tool{
+		{Type: "function", Function: &llms.FunctionDefinition{Name: "websearch"}},
+	}
+
+	_, err := h.tool.Call(controlCtx(t, chatID), `{"prompt": "p"}`)
+	require.NoError(t, err)
+
+	waitEnvelopes(t, h.rec, 1)
+	warned := false
+	for _, e := range obs.FilterLevelExact(zapcore.WarnLevel).All() {
+		if strings.Contains(e.Message, "no file-read tool") {
+			warned = true
+		}
+	}
+	assert.True(t, warned, "a session toolset without file-read capability must be flagged")
+}
+
+// TestRunLoop_BackendMissing: no resolvable backend -> failure envelope.
+func TestRunLoop_BackendMissing(t *testing.T) {
+	const chatID int64 = 215
+	h := newRunHarness(t, chatID, &runLLM{}, nil)
+	h.tool.resolveBackend = func() (sessionBackend, error) {
+		return nil, errors.New("no AI backend available for orchestration: no backends registered")
+	}
+
+	_, err := h.tool.Call(controlCtx(t, chatID), `{"prompt": "p"}`)
+	require.NoError(t, err)
+
+	envs := waitEnvelopes(t, h.rec, 1)
+	require.Len(t, h.rec.all(), 1)
+	assert.Contains(t, envs[0].carriage.Msg.Text, "failed")
+	assert.Contains(t, envs[0].carriage.Msg.Text, "no AI backend")
+}
+
+// TestRunLoop_ToolsetExclusion: the session toolset excludes exactly the
+// six pinned names; delegate_task is not among them.
+func TestRunLoop_ToolsetExclusion(t *testing.T) {
+	const chatID int64 = 216
+	llm := &runLLM{responses: []*llms.ContentResponse{finalAnswer("done")}}
+	h := newRunHarness(t, chatID, llm, nil)
+
+	_, err := h.tool.Call(controlCtx(t, chatID), `{"prompt": "p"}`)
+	require.NoError(t, err)
+	waitEnvelopes(t, h.rec, 1)
+
+	h.bridge.mu.Lock()
+	defer h.bridge.mu.Unlock()
+	want := []string{
+		"agent", "aletheia_solve", "image_generation",
+		"context_compaction", "orchestrator_status", "orchestrator_stop",
+	}
+	assert.ElementsMatch(t, want, h.bridge.exclusion)
+	assert.NotContains(t, h.bridge.exclusion, "delegate_task")
+}

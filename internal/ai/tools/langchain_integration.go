@@ -78,10 +78,11 @@ import (
 
 	"github.com/hornwind/tg-harness/internal/ai/agents/aletheia"
 	"github.com/hornwind/tg-harness/internal/ai/skills"
-	"github.com/hornwind/tg-harness/internal/ai/tools/agenttool"
+	"github.com/hornwind/tg-harness/internal/ai/tools/delegatetask"
 	"github.com/hornwind/tg-harness/internal/ai/tools/imagegeneration"
 	"github.com/hornwind/tg-harness/internal/ai/tools/mcpintegration"
 	"github.com/hornwind/tg-harness/internal/ai/tools/memorygraph"
+	"github.com/hornwind/tg-harness/internal/ai/tools/orchestrator"
 	"github.com/hornwind/tg-harness/internal/ai/tools/scheduler"
 	"github.com/hornwind/tg-harness/internal/ai/tools/sequentialthinking"
 	"github.com/hornwind/tg-harness/internal/ai/tools/vision"
@@ -650,14 +651,38 @@ func (te *ToolExecutor) initializeTools() error {
 
 	log.Infof("registered %d tools in LangChainToolRegistry", len(entityTools))
 
-	// Register Agent tool for subagent delegation
-	// The Agent tool enables the main AI model to delegate complex tasks to subagents.
+	// Register delegate_task tool for synchronous subagent delegation
+	// The delegate_task tool enables the main AI model to delegate a quick,
+	// well-scoped task to a subagent and wait synchronously for its result.
 	// It requires the executor reference for tool filtering and execution.
-	agentTool := agenttool.NewAgentTool(te)
-	if err := te.registry.RegisterTool(agentTool); err != nil {
-		return fmt.Errorf("failed to register tool %s: %w", agentTool.Name(), err)
+	delegateTaskTool := delegatetask.NewDelegateTaskTool(te)
+	if err := te.registry.RegisterTool(delegateTaskTool); err != nil {
+		return fmt.Errorf("failed to register tool %s: %w", delegateTaskTool.Name(), err)
 	}
-	log.Infof("registered agent tool: %s", agentTool.Name())
+	log.Infof("registered delegate_task tool: %s", delegateTaskTool.Name())
+
+	// Register the orchestrator surface: the agent tool spawns async
+	// orchestration sessions; the two control tools share its state (the
+	// semaphores, in-flight map, and crash-leak sweeper live in this single
+	// construction). Reverting this block disables the feature cleanly -
+	// all session state is in-memory.
+	orchestratorTool := orchestrator.NewTool(te)
+	if err := te.registry.RegisterTool(orchestratorTool); err != nil {
+		return fmt.Errorf("failed to register tool %s: %w", orchestratorTool.Name(), err)
+	}
+	log.Infof("registered orchestrator agent tool: %s", orchestratorTool.Name())
+
+	orchestratorStatusTool := orchestrator.NewStatusTool(orchestratorTool)
+	if err := te.registry.RegisterTool(orchestratorStatusTool); err != nil {
+		return fmt.Errorf("failed to register tool %s: %w", orchestratorStatusTool.Name(), err)
+	}
+	log.Infof("registered orchestrator status tool: %s", orchestratorStatusTool.Name())
+
+	orchestratorStopTool := orchestrator.NewStopTool(orchestratorTool)
+	if err := te.registry.RegisterTool(orchestratorStopTool); err != nil {
+		return fmt.Errorf("failed to register tool %s: %w", orchestratorStopTool.Name(), err)
+	}
+	log.Infof("registered orchestrator stop tool: %s", orchestratorStopTool.Name())
 
 	// Register schedule_reminder tool
 	// Create adapter to bridge models.Repository to scheduler.Repository interface

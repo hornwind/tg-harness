@@ -294,9 +294,9 @@ func TestValidateParameters_InvalidAspectRatio(t *testing.T) {
 		"16:10",   // Not in AllowedAspectRatios
 		"invalid", // Completely invalid
 		// Note: Empty string is allowed (omitempty) and defaults to "1:1"
-		"1:1:1",   // Too many parts
-		"16",      // Missing second part
-		":9",      // Missing first part
+		"1:1:1", // Too many parts
+		"16",    // Missing second part
+		":9",    // Missing first part
 	}
 
 	for _, ratio := range invalidRatios {

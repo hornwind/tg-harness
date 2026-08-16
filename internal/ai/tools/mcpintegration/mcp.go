@@ -2,6 +2,7 @@ package mcpintegration
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -369,6 +370,15 @@ func (c *MCPClient) translateConnectError(cause error) error {
 // io.EOF / *os.PathError / "file already closed" / "exec:" / spawn-error
 // text: it is built from the classifier's Cause and the server name ONLY.
 //
+// The timeout branch fires when the budget was spent on per-attempt
+// timeouts (each already followed by a synchronous hard restart): its
+// message must say the restarts happened but the server stayed
+// unresponsive — NOT "could not be restarted" (the fallback wording would
+// be wrong: the restarts succeeded, the calls kept timing out).
+// FAILED RECONNECTS are excluded even when their chain embeds
+// DeadlineExceeded (a respawn whose Initialize timed out): there the
+// restarts themselves failed, so the accurate message is the fallback's.
+//
 // The fallback branch is hit when the budget was exhausted because
 // Reconnect KEPT FAILING (lastErr is a reconnect failure, not a
 // classified down-signal). Its message is plain-language and
@@ -376,7 +386,27 @@ func (c *MCPClient) translateConnectError(cause error) error {
 // lastErr: the LLM-facing string must not contain Go-internal error text.
 // lastErr is still wrapped via ErrConnectionFailed.Err so tests and
 // internal code can inspect it via Unwrap.
-func (c *MCPClient) budgetExhaustedError(maxFailures int, lastErr error) error {
+func (c *MCPClient) budgetExhaustedError(maxFailures int, lastErr error, tool string, includeTool bool) error {
+	_, isReconnectFailure := errors.AsType[*translatedConnectError](lastErr)
+	if isTimeoutError(lastErr) && !isReconnectFailure {
+		var cause string
+		if includeTool {
+			cause = fmt.Sprintf(
+				"call to MCP tool '%s' repeatedly timed out across %d attempt(s); the MCP server process was hard-restarted after each timeout but stayed unresponsive. The server is too slow or wedged for this request; retry later or use a different approach.",
+				tool, maxFailures,
+			)
+		} else {
+			cause = fmt.Sprintf(
+				"tool listing repeatedly timed out across %d attempt(s); the MCP server process was hard-restarted after each timeout but stayed unresponsive. The server is too slow or wedged for this request; retry later or use a different approach.",
+				maxFailures,
+			)
+		}
+		return &ErrConnectionFailed{
+			Server: c.Name,
+			Cause:  cause,
+			Err:    lastErr,
+		}
+	}
 	if classified, ok := classifyDownSignal(lastErr); ok && classified != nil {
 		return &ErrConnectionFailed{
 			Server: c.Name,
@@ -401,13 +431,20 @@ func (c *MCPClient) budgetExhaustedError(maxFailures int, lastErr error) error {
 // ListTools retrieves the list of available tools from the MCP server.
 // This method ensures the client is connected before listing tools.
 //
-// When the transport returns a down-signal (the stdio child died),
-// ListTools performs up to MaxFailures reconnect attempts WITHIN this
-// single call, re-fetching the ClientConn pointer under mu before each
-// retry (closing the reconnect-swap TOCTOU race). A non-down error
-// (including the per-call deadline timeout from withCallDeadline)
-// returns immediately with no reconnect. Exhausting the budget returns a
-// plain-language error built from the classifier's Cause.
+// When the transport returns a down-signal (the stdio child died), or a
+// per-attempt timeout fires while the caller is still live, ListTools
+// performs up to MaxFailures reconnect attempts WITHIN this single call,
+// re-fetching the ClientConn pointer under mu before each retry (closing
+// the reconnect-swap TOCTOU race). The timeout-triggered restart is a
+// remedy, not a diagnosis: a wedged (not dead) child is killed and
+// respawned synchronously so the retried call lands on a fresh process.
+// A timeout whose deadline came from the CALLER (its own deadline or
+// cancellation fired mid-call), like any other non-down error, returns
+// immediately with no reconnect. Exhausting the budget returns a
+// plain-language error naming the failure mode: the timeout variant when
+// the attempts kept timing out despite the restarts, the classifier's
+// Cause when they kept returning down-signals, or the restart-failure
+// fallback when the respawns themselves kept failing.
 func (c *MCPClient) ListTools(ctx context.Context) ([]mcp.Tool, error) {
 	if err := c.ensureConnected(ctx); err != nil {
 		return nil, err
@@ -451,6 +488,28 @@ func (c *MCPClient) ListTools(ctx context.Context) ([]mcp.Tool, error) {
 		}
 		lastErr = err
 
+		// Per-attempt timeout with a LIVE caller: the child may be wedged,
+		// not dead (the classifier correctly reports no down-signal). Treat
+		// the timeout like a down-signal anyway: hard-restart the server
+		// process synchronously and retry in-band. ctx.Err() == nil
+		// distinguishes the per-attempt deadline from a caller whose own
+		// deadline/cancellation fired mid-call — that case falls through to
+		// the immediate return below (no restart churn for a caller that is
+		// already gone).
+		if isTimeoutError(err) && ctx.Err() == nil {
+			mcpLog.WithError(err).Warn(
+				"MCP ListTools call timed out; hard-restarting MCP server and retrying")
+			if rcErr := c.Reconnect(context.Background(), gen); rcErr != nil {
+				mcpLog.WithInt("attempt", attempt).WithError(rcErr).Error(
+					"MCP hard restart after timeout failed")
+				lastErr = rcErr
+				continue
+			}
+			mcpLog.WithInt("attempt", attempt).Warn(
+				"MCP hard restart after timeout succeeded; retrying")
+			continue
+		}
+
 		classified, isDown := classifyDownSignal(err)
 		if !isDown {
 			// Non-down error (timeout, cancellation, etc.) -> no reconnect.
@@ -487,7 +546,7 @@ func (c *MCPClient) ListTools(ctx context.Context) ([]mcp.Tool, error) {
 	// The returned message is the actionable *ErrConnectionFailed string;
 	// no bare %w wrap that could surface raw text.
 	mcpLog.WithInt("attempts", maxFailures).Error("MCP reconnect budget exhausted; propagating error to caller")
-	return nil, c.budgetExhaustedError(maxFailures, lastErr)
+	return nil, c.budgetExhaustedError(maxFailures, lastErr, "", false)
 }
 
 // CallTool invokes a tool on the MCP server with the given arguments.
@@ -496,13 +555,35 @@ func (c *MCPClient) ListTools(ctx context.Context) ([]mcp.Tool, error) {
 // The arguments map should contain the tool parameters as specified by the
 // tool's input schema. The response contains the tool's output.
 //
-// When the transport returns a down-signal (the stdio child died),
-// CallTool performs up to MaxFailures reconnect attempts WITHIN this
-// single call, re-fetching the ClientConn pointer under mu before each
-// retry (closing the reconnect-swap TOCTOU race). A non-down error
-// (including the per-call deadline timeout from withCallDeadline)
-// returns immediately with no reconnect. Exhausting the budget returns a
-// plain-language error built from the classifier's Cause.
+// When the transport returns a down-signal (the stdio child died), or a
+// per-attempt timeout fires while the caller is still live, CallTool
+// performs up to MaxFailures reconnect attempts WITHIN this single call,
+// re-fetching the ClientConn pointer under mu before each retry (closing
+// the reconnect-swap TOCTOU race). The timeout-triggered restart is a
+// remedy, not a diagnosis: a wedged (not dead) child is killed and
+// respawned synchronously so the retried call lands on a fresh process.
+// That retry is not exactly-once: MCP carries no idempotency signal, so a
+// tool that already performed its side effect and hung on the response
+// may perform it again on the fresh process. Self-healing is deliberately
+// preferred over exactly-once semantics here, matching the pre-existing
+// down-signal retry path.
+//
+// **Important**: Non-idempotent tools (filesystem writes, git commits, API
+// calls with side effects) are silently retried without any exactly-once
+// guarantee. If a tool performs a side effect and then times out or the
+// child dies, the retry may perform that side effect again. This is a
+// deliberate trade-off: self-healing of the shared MCP connection takes
+// priority over exact-once semantics. Tool authors and callers should be
+// aware of this behavior and design idempotent tools where possible, or
+// accept the risk of duplicate side effects on retries.
+//
+// A timeout whose deadline came from the CALLER (its own deadline or
+// cancellation fired mid-call), like any other non-down error, returns
+// immediately with no reconnect. Exhausting the budget returns a
+// plain-language error naming the failure mode: the timeout variant when
+// the attempts kept timing out despite the restarts, the classifier's
+// Cause when they kept returning down-signals, or the restart-failure
+// fallback when the respawns themselves kept failing.
 func (c *MCPClient) CallTool(ctx context.Context, toolName string, arguments map[string]any) (*mcp.CallToolResult, error) {
 	if err := c.ensureConnected(ctx); err != nil {
 		return nil, err
@@ -557,6 +638,28 @@ func (c *MCPClient) CallTool(ctx context.Context, toolName string, arguments map
 		}
 		lastErr = err
 
+		// Per-attempt timeout with a LIVE caller: the child may be wedged,
+		// not dead (the classifier correctly reports no down-signal). Treat
+		// the timeout like a down-signal anyway: hard-restart the server
+		// process synchronously and retry in-band. ctx.Err() == nil
+		// distinguishes the per-attempt deadline from a caller whose own
+		// deadline/cancellation fired mid-call — that case falls through to
+		// the immediate return below (no restart churn for a caller that is
+		// already gone).
+		if isTimeoutError(err) && ctx.Err() == nil {
+			mcpLog.WithError(err).WithString("tool", toolName).Warn(
+				"MCP tool call timed out; hard-restarting MCP server and retrying")
+			if rcErr := c.Reconnect(context.Background(), gen); rcErr != nil {
+				mcpLog.WithInt("attempt", attempt).WithError(rcErr).Error(
+					"MCP hard restart after timeout failed")
+				lastErr = rcErr
+				continue
+			}
+			mcpLog.WithInt("attempt", attempt).Warn(
+				"MCP hard restart after timeout succeeded; retrying")
+			continue
+		}
+
 		classified, isDown := classifyDownSignal(err)
 		if !isDown {
 			// Non-down error (timeout, cancellation, etc.) -> no reconnect.
@@ -593,7 +696,7 @@ func (c *MCPClient) CallTool(ctx context.Context, toolName string, arguments map
 	// The returned message is the actionable *ErrConnectionFailed string;
 	// no bare %w wrap that could surface raw text.
 	mcpLog.WithInt("attempts", maxFailures).Error("MCP reconnect budget exhausted; propagating error to caller")
-	return nil, c.budgetExhaustedError(maxFailures, lastErr)
+	return nil, c.budgetExhaustedError(maxFailures, lastErr, toolName, true)
 }
 
 // ensureConnected ensures the client is connected before performing operations.
@@ -628,7 +731,10 @@ func (c *MCPClient) ensureConnected(ctx context.Context) error {
 // per-call timeout (Config.GetTimeout), capped by the caller's existing
 // deadline if that is sooner. The returned cancel MUST be deferred by the
 // caller. A timeout surfaced through this context is returned as-is by the
-// caller; reconnect / classifier handling lives in the retry loop.
+// transport; the timeout-triggered hard restart and the classifier handling
+// live in the retry loop (which distinguishes the two deadline sources via
+// ctx.Err(): nil means the per-attempt deadline fired, non-nil means the
+// caller's own deadline did).
 //
 // A zero-value or negative configured timeout yields no deadline (the caller's
 // context is returned unchanged), preserving historical behavior for callers

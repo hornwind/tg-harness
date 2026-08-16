@@ -1,4 +1,4 @@
-package agenttool
+package delegatetask
 
 import (
 	"context"
@@ -62,23 +62,23 @@ func (m *mockSchemaProvider) ProcessToolCall(ctx context.Context, tc llms.ToolCa
 	return m.callResult, m.callError
 }
 
-func TestNewAgentTool(t *testing.T) {
+func TestNewDelegateTaskTool(t *testing.T) {
 	t.Run("creates tool with executor", func(t *testing.T) {
 		mock := &mockSchemaProvider{}
-		tool := NewAgentTool(mock)
+		tool := NewDelegateTaskTool(mock)
 
 		assert.NotNil(t, tool)
 		assert.Equal(t, mock, tool.executor)
 	})
 }
 
-func TestAgentTool_Name(t *testing.T) {
-	tool := NewAgentTool(&mockSchemaProvider{})
-	assert.Equal(t, "Agent", tool.Name())
+func TestDelegateTaskTool_Name(t *testing.T) {
+	tool := NewDelegateTaskTool(&mockSchemaProvider{})
+	assert.Equal(t, "delegate_task", tool.Name())
 }
 
-func TestAgentTool_Description(t *testing.T) {
-	tool := NewAgentTool(&mockSchemaProvider{})
+func TestDelegateTaskTool_Description(t *testing.T) {
+	tool := NewDelegateTaskTool(&mockSchemaProvider{})
 	desc := tool.Description()
 
 	assert.NotEmpty(t, desc)
@@ -86,13 +86,13 @@ func TestAgentTool_Description(t *testing.T) {
 	assert.Contains(t, desc, "complex")
 }
 
-func TestAgentTool_GetOpenAISchema(t *testing.T) {
-	tool := NewAgentTool(&mockSchemaProvider{})
+func TestDelegateTaskTool_GetOpenAISchema(t *testing.T) {
+	tool := NewDelegateTaskTool(&mockSchemaProvider{})
 	schema := tool.GetOpenAISchema()
 
 	assert.Equal(t, "function", schema.Type)
 	assert.NotNil(t, schema.Function)
-	assert.Equal(t, "Agent", schema.Function.Name)
+	assert.Equal(t, "delegate_task", schema.Function.Name)
 	assert.NotEmpty(t, schema.Function.Description)
 
 	// Verify parameters structure
@@ -124,8 +124,8 @@ func TestAgentTool_GetOpenAISchema(t *testing.T) {
 	assert.Contains(t, required, "prompt")
 }
 
-func TestAgentTool_ValidateParameters(t *testing.T) {
-	tool := NewAgentTool(&mockSchemaProvider{})
+func TestDelegateTaskTool_ValidateParameters(t *testing.T) {
+	tool := NewDelegateTaskTool(&mockSchemaProvider{})
 
 	tests := []struct {
 		name    string
@@ -189,13 +189,13 @@ func TestAgentTool_ValidateParameters(t *testing.T) {
 	}
 }
 
-func TestAgentTool_HasRequestScopedState(t *testing.T) {
-	tool := NewAgentTool(&mockSchemaProvider{})
+func TestDelegateTaskTool_HasRequestScopedState(t *testing.T) {
+	tool := NewDelegateTaskTool(&mockSchemaProvider{})
 	assert.False(t, tool.HasRequestScopedState())
 }
 
-func TestAgentTool_Call_InvalidJSON(t *testing.T) {
-	tool := NewAgentTool(&mockSchemaProvider{})
+func TestDelegateTaskTool_Call_InvalidJSON(t *testing.T) {
+	tool := NewDelegateTaskTool(&mockSchemaProvider{})
 
 	result, err := tool.Call(context.Background(), "not valid json")
 
@@ -204,8 +204,8 @@ func TestAgentTool_Call_InvalidJSON(t *testing.T) {
 	assert.Empty(t, result)
 }
 
-func TestAgentTool_Call_MissingPrompt(t *testing.T) {
-	tool := NewAgentTool(&mockSchemaProvider{})
+func TestDelegateTaskTool_Call_MissingPrompt(t *testing.T) {
+	tool := NewDelegateTaskTool(&mockSchemaProvider{})
 
 	result, err := tool.Call(context.Background(), `{"tools": ["tool1"]}`)
 
@@ -214,7 +214,7 @@ func TestAgentTool_Call_MissingPrompt(t *testing.T) {
 	assert.Empty(t, result)
 }
 
-func TestAgentTool_GetFilteredToolSchemas(t *testing.T) {
+func TestDelegateTaskTool_GetFilteredToolSchemas(t *testing.T) {
 	t.Run("filters excluded tools", func(t *testing.T) {
 		mock := &mockSchemaProvider{
 			tools: []llms.Tool{
@@ -244,8 +244,8 @@ func TestAgentTool_GetFilteredToolSchemas(t *testing.T) {
 	})
 }
 
-func TestAgentInput_Structure(t *testing.T) {
-	input := AgentInput{
+func TestDelegateTaskInput_Structure(t *testing.T) {
+	input := DelegateTaskInput{
 		Prompt:       "Test prompt",
 		SubagentType: "agent-critic",
 	}
@@ -256,20 +256,23 @@ func TestAgentInput_Structure(t *testing.T) {
 
 func TestPackageDefaults(t *testing.T) {
 	// Verify package-level defaults are reasonable
-	assert.Equal(t, 20*time.Minute, defaultTimeout)
+	assert.Equal(t, 35*time.Minute, fallbackTimeout)
 	assert.Equal(t, 25, maxIterations)
-	assert.Contains(t, excludedTools, "Agent")
+	assert.Contains(t, excludedTools, "delegate_task")
 	assert.Contains(t, excludedTools, "aletheia_solve")
+	assert.Contains(t, excludedTools, "agent")
+	assert.Contains(t, excludedTools, "orchestrator_status")
+	assert.Contains(t, excludedTools, "orchestrator_stop")
 	assert.NotEmpty(t, defaultSystemPrompt)
 }
 
 // Test interface compliance
-func TestAgentTool_InterfaceCompliance(t *testing.T) {
-	// This test ensures agentTool implements the expected interfaces
-	// The compile-time check at the top of agenttool.go handles this,
+func TestDelegateTaskTool_InterfaceCompliance(t *testing.T) {
+	// This test ensures delegateTaskTool implements the expected interfaces
+	// The compile-time check at the top of delegatetask.go handles this,
 	// but we add this test for documentation purposes.
 
-	tool := NewAgentTool(&mockSchemaProvider{})
+	tool := NewDelegateTaskTool(&mockSchemaProvider{})
 
 	// Verify langchainToolCore interface methods exist and work
 	_ = tool.Name()
@@ -282,7 +285,7 @@ func TestAgentTool_InterfaceCompliance(t *testing.T) {
 }
 
 // Test error handling with mock executor
-func TestAgentTool_Call_WithMockExecutor(t *testing.T) {
+func TestDelegateTaskTool_Call_WithMockExecutor(t *testing.T) {
 	t.Run("handles tool schema provider", func(t *testing.T) {
 		mock := &mockSchemaProvider{
 			tools: []llms.Tool{
@@ -290,7 +293,7 @@ func TestAgentTool_Call_WithMockExecutor(t *testing.T) {
 			},
 		}
 
-		_ = NewAgentTool(mock) // Verify construction works
+		_ = NewDelegateTaskTool(mock) // Verify construction works
 
 		// Just verify the tool can be created and schema filtering works
 		filtered := mock.GetFilteredToolSchemas("Task", "aletheia", "image_generation")
@@ -309,13 +312,13 @@ type mockRepo struct {
 	getBktErr error
 }
 
-func (m *mockRepo) CreateBucket(string) error     { return nil }
-func (m *mockRepo) DeleteBucket(string) error     { return nil }
+func (m *mockRepo) CreateBucket(string) error      { return nil }
+func (m *mockRepo) DeleteBucket(string) error      { return nil }
 func (m *mockRepo) InitContextBucket(string) error { return nil }
 func (m *mockRepo) GetRunBucket(string) (models.RunBucket, error) {
 	return nil, nil
 }
-func (m *mockRepo) GetBuckets() ([]string, error)  { return nil, nil }
+func (m *mockRepo) GetBuckets() ([]string, error)   { return nil, nil }
 func (m *mockRepo) GetTgBuckets() ([]string, error) { return nil, nil }
 func (m *mockRepo) Close()                          {}
 
@@ -333,8 +336,8 @@ func contextWithChatID(chatID int64) context.Context {
 	return requeststate.SetRequestIDInContext(context.Background(), requestID)
 }
 
-func TestAgentTool_GetOpenAISchema_ForkContext(t *testing.T) {
-	tool := NewAgentTool(&mockSchemaProvider{})
+func TestDelegateTaskTool_GetOpenAISchema_ForkContext(t *testing.T) {
+	tool := NewDelegateTaskTool(&mockSchemaProvider{})
 	schema := tool.GetOpenAISchema()
 
 	params, ok := schema.Function.Parameters.(map[string]interface{})
@@ -357,22 +360,22 @@ func TestAgentTool_GetOpenAISchema_ForkContext(t *testing.T) {
 	}
 }
 
-func TestAgentTool_Description_ForkContext(t *testing.T) {
-	tool := NewAgentTool(&mockSchemaProvider{})
+func TestDelegateTaskTool_Description_ForkContext(t *testing.T) {
+	tool := NewDelegateTaskTool(&mockSchemaProvider{})
 	desc := tool.Description()
 	assert.Contains(t, desc, "fork_context")
 	assert.Contains(t, desc, "By default")
 }
 
-func TestAgentInput_ForkContext(t *testing.T) {
+func TestDelegateTaskInput_ForkContext(t *testing.T) {
 	t.Run("default is false", func(t *testing.T) {
-		input := AgentInput{Prompt: "test"}
+		input := DelegateTaskInput{Prompt: "test"}
 		assert.False(t, input.ForkContext)
 	})
 
 	t.Run("JSON unmarshal", func(t *testing.T) {
 		jsonStr := `{"prompt": "test", "fork_context": true}`
-		var input AgentInput
+		var input DelegateTaskInput
 		err := json.Unmarshal([]byte(jsonStr), &input)
 		require.NoError(t, err)
 		assert.True(t, input.ForkContext)
@@ -555,7 +558,7 @@ func TestForkContext_PrefixIdentity(t *testing.T) {
 
 	// Fork path: merkle OFF (read-only, always ready) via buildForkContext.
 	// Unknown agent + no skills => suffix is a single human message.
-	tool := NewAgentTool(&mockSchemaProvider{repo: repo})
+	tool := NewDelegateTaskTool(&mockSchemaProvider{repo: repo})
 	forkMgr := ctxwiring.NewManager(repo, false)
 	full := tool.buildForkContext(ctx, forkMgr, "", nil, "FORK-TASK-PROMPT")
 	require.NotEmpty(t, full)
@@ -583,7 +586,7 @@ func TestForkContext_NoBucketWrites(t *testing.T) {
 	bkt.messages = []*models.Message{{Role: "user", Text: "seeded history"}}
 	repo := &mockRepo{bucket: bkt}
 
-	tool := NewAgentTool(&mockSchemaProvider{repo: repo})
+	tool := NewDelegateTaskTool(&mockSchemaProvider{repo: repo})
 	forkMgr := ctxwiring.NewManager(repo, false)
 
 	hist := tool.buildForkContext(contextWithChatID(5050), forkMgr, "", nil, "prompt")
@@ -640,7 +643,7 @@ func TestForkContext_BuildErrorFallback(t *testing.T) {
 		getBktErr: fmt.Errorf("bucket unreadable: disk on fire"),
 	}
 
-	tool := NewAgentTool(&mockSchemaProvider{repo: repo})
+	tool := NewDelegateTaskTool(&mockSchemaProvider{repo: repo})
 	forkMgr := ctxwiring.NewManager(repo, false)
 
 	obs := captureLogs(t)
@@ -681,7 +684,7 @@ func TestForkContext_MissingChatIDFallback(t *testing.T) {
 	seedForkSkills(t, map[string]string{})
 
 	repo := &mockRepo{bucket: newForkBucket()}
-	tool := NewAgentTool(&mockSchemaProvider{repo: repo})
+	tool := NewDelegateTaskTool(&mockSchemaProvider{repo: repo})
 	forkMgr := ctxwiring.NewManager(repo, false)
 
 	obs := captureLogs(t)
@@ -791,7 +794,7 @@ func TestForkContext_SanitizesMalformedToolCallArgs(t *testing.T) {
 	}
 	repo := &mockRepo{bucket: bkt}
 
-	tool := NewAgentTool(&mockSchemaProvider{repo: repo})
+	tool := NewDelegateTaskTool(&mockSchemaProvider{repo: repo})
 	forkMgr := ctxwiring.NewManager(repo, false)
 
 	hist := tool.buildForkContext(contextWithChatID(7070), forkMgr, "", nil, "prompt")
@@ -925,8 +928,8 @@ func TestIsolatedContext_UnknownAgentDefaultPrompt(t *testing.T) {
 }
 
 // Benchmarks
-func BenchmarkAgentTool_ValidateParameters(b *testing.B) {
-	tool := NewAgentTool(&mockSchemaProvider{})
+func BenchmarkDelegateTaskTool_ValidateParameters(b *testing.B) {
+	tool := NewDelegateTaskTool(&mockSchemaProvider{})
 	params := map[string]interface{}{
 		"prompt":  "Test prompt",
 		"tools":   []interface{}{"tool1", "tool2"},
@@ -939,8 +942,8 @@ func BenchmarkAgentTool_ValidateParameters(b *testing.B) {
 	}
 }
 
-func BenchmarkAgentTool_GetOpenAISchema(b *testing.B) {
-	tool := NewAgentTool(&mockSchemaProvider{})
+func BenchmarkDelegateTaskTool_GetOpenAISchema(b *testing.B) {
+	tool := NewDelegateTaskTool(&mockSchemaProvider{})
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {

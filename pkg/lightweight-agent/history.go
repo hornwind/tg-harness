@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
+	"sync"
 
 	"github.com/tmc/langchaingo/llms"
 
@@ -81,6 +83,46 @@ type ToolExecutor interface {
 	ProcessToolCall(ctx context.Context, tc llms.ToolCall) (interface{}, error)
 }
 
+// matchesParallel reports whether the named tool may run concurrently with
+// other matching calls of the same round. Matching is a case-insensitive
+// substring check against the configured substrings.
+func matchesParallel(name string, substrings []string) bool {
+	lowered := strings.ToLower(name)
+	for _, substr := range substrings {
+		if strings.Contains(lowered, strings.ToLower(substr)) {
+			return true
+		}
+	}
+	return false
+}
+
+// executeSingleToolCall runs one tool call and returns the ToolCallResponse
+// message to append to history. Per-call errors never propagate: they become
+// error tool responses for the LLM.
+func (a *Agent) executeSingleToolCall(ctx context.Context, executor ToolExecutor, tc llms.ToolCall, logger *logging.Logger) llms.MessageContent {
+	if logger != nil {
+		logger.WithString("tool", tc.FunctionCall.Name).WithString("id", tc.ID).Debug("Executing tool")
+	}
+
+	result, err := executor.ProcessToolCall(ctx, tc)
+	content := marshalToolResult(result, err)
+
+	if err != nil && logger != nil {
+		logger.WithString("tool", tc.FunctionCall.Name).WithError(err).Error("Tool execution failed")
+	}
+
+	return llms.MessageContent{
+		Role: llms.ChatMessageTypeTool,
+		Parts: []llms.ContentPart{
+			llms.ToolCallResponse{
+				ToolCallID: tc.ID,
+				Name:       tc.FunctionCall.Name,
+				Content:    content,
+			},
+		},
+	}
+}
+
 // executeToolCalls executes all tool calls and appends results to history.
 // Errors from tool execution are added as tool responses, not returned.
 func (a *Agent) executeToolCalls(ctx context.Context, executor ToolExecutor, toolCalls []llms.ToolCall, history *[]llms.MessageContent, logger *logging.Logger) error {
@@ -91,33 +133,95 @@ func (a *Agent) executeToolCalls(ctx context.Context, executor ToolExecutor, too
 		return nil
 	}
 
-	for _, tc := range toolCalls {
-		if logger != nil {
-			logger.WithString("tool", tc.FunctionCall.Name).WithString("id", tc.ID).Debug("Executing tool")
-		}
+	if len(a.options.ParallelToolSubstrings) == 0 {
+		for _, tc := range toolCalls {
+			if logger != nil {
+				logger.WithString("tool", tc.FunctionCall.Name).WithString("id", tc.ID).Debug("Executing tool")
+			}
 
-		result, err := executor.ProcessToolCall(ctx, tc)
-		content := marshalToolResult(result, err)
+			result, err := executor.ProcessToolCall(ctx, tc)
+			content := marshalToolResult(result, err)
 
-		if err != nil && logger != nil {
-			logger.WithString("tool", tc.FunctionCall.Name).WithError(err).Error("Tool execution failed")
-		}
+			if err != nil && logger != nil {
+				logger.WithString("tool", tc.FunctionCall.Name).WithError(err).Error("Tool execution failed")
+			}
 
-		// Append tool response to history
-		toolResponse := llms.MessageContent{
-			Role: llms.ChatMessageTypeTool,
-			Parts: []llms.ContentPart{
-				llms.ToolCallResponse{
-					ToolCallID: tc.ID,
-					Name:       tc.FunctionCall.Name,
-					Content:    content,
+			// Append tool response to history
+			toolResponse := llms.MessageContent{
+				Role: llms.ChatMessageTypeTool,
+				Parts: []llms.ContentPart{
+					llms.ToolCallResponse{
+						ToolCallID: tc.ID,
+						Name:       tc.FunctionCall.Name,
+						Content:    content,
+					},
 				},
-			},
+			}
+			a.mu.Lock()
+			*history = append(*history, toolResponse)
+			a.mu.Unlock()
 		}
-		a.mu.Lock()
-		*history = append(*history, toolResponse)
-		a.mu.Unlock()
+
+		return nil
 	}
+
+	// Parallel dispatch: matching calls run concurrently, each goroutine
+	// writing only its own slot of the preallocated responses slice; the
+	// other calls run inline in original order. All responses are appended
+	// in tool-call order under a single mutex take after every call
+	// finished, preserving the one-response-per-call history protocol.
+	responses := make([]llms.MessageContent, len(toolCalls))
+
+	var wg sync.WaitGroup
+	for i, toolCall := range toolCalls {
+		if !matchesParallel(toolCall.FunctionCall.Name, a.options.ParallelToolSubstrings) {
+			// Sequential tool: run inline, in original order. Panics keep
+			// propagating here so the caller's deferred recovery still
+			// handles them as before.
+			responses[i] = a.executeSingleToolCall(ctx, executor, toolCall, logger)
+			continue
+		}
+		slot := i
+		call := toolCall
+		// The recover below is required because Go cannot recover a panic
+		// across goroutines: without it, a panicking tool would crash the
+		// whole process instead of being converted into an error response.
+		// It only covers this loop's own goroutines; a panic inside a leaf
+		// agent running on an agentpool worker goroutine cannot be caught
+		// here - in that case the pool's completion callback never fires
+		// and the submitter only returns once the leaf's deadline expires.
+		wg.Go(func() {
+			defer func() {
+				if r := recover(); r != nil {
+					if logger != nil {
+						logger.WithString("toolName", call.FunctionCall.Name).
+							WithString("toolCallID", call.ID).
+							WithAny("panic", r).
+							Error("Tool panicked during parallel execution")
+					}
+					responses[slot] = llms.MessageContent{
+						Role: llms.ChatMessageTypeTool,
+						Parts: []llms.ContentPart{
+							llms.ToolCallResponse{
+								ToolCallID: call.ID,
+								Name:       call.FunctionCall.Name,
+								Content: fmt.Sprintf(
+									"tool %q panicked during execution: %v. The tool call failed; retry the call or try a different approach",
+									call.FunctionCall.Name, r,
+								),
+							},
+						},
+					}
+				}
+			}()
+			responses[slot] = a.executeSingleToolCall(ctx, executor, call, logger)
+		})
+	}
+	wg.Wait()
+
+	a.mu.Lock()
+	*history = append(*history, responses...)
+	a.mu.Unlock()
 
 	return nil
 }

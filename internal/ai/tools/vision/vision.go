@@ -476,7 +476,7 @@ func (t *visionTool) Call(ctx context.Context, input string) (string, error) {
 }
 
 // defaultVisionTimeout caps the vision LLM call duration. Package var per
-// Decision 7; aligned with agenttool.defaultTimeout (20m) for consistency with
+// Decision 7; aligned with delegatetask.defaultTimeout (20m) for consistency with
 // the sibling subagent tool.
 var defaultVisionTimeout = 20 * time.Minute
 

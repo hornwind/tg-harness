@@ -4,61 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"sync"
 
+	"github.com/hornwind/tg-harness/internal/ai/parallel"
 	"github.com/tmc/langchaingo/llms"
 )
-
-// parallelToolSubstrings lists substrings that mark a tool call as safe for
-// parallel execution. A tool call whose lowercased name contains any of these
-// (lowercased) substrings runs concurrently; all other tool calls run inline
-// in original order. Responses are always appended to history in tool-call
-// order.
-var parallelToolSubstrings = []string{
-	"Agent",
-	"vision_analyze",
-	"websearch",
-	"wiki_query",
-	"read_text_file",
-	"directory_tree",
-	"get_file_info",
-	"list_allowed_directories",
-	"list_directory",
-	"read_multiple_text_files",
-	"search_files_content",
-	"list_directory_with_sizes",
-	"head_file",
-	"tail_file",
-	"read_file_lines",
-	"find_empty_directories",
-	"calculate_directory_size",
-	"find_duplicate_files",
-	"lightpanda_search",
-	"lightpanda_markdown",
-	"lightpanda_html",
-	"lightpanda_links",
-	"lightpanda_evaluate",
-	"lightpanda_extract",
-	"lightpanda_tree",
-	"lightpanda_nodeDetails",
-	"lightpanda_structuredData",
-	"lightpanda_getUrl",
-	"lightpanda_getCookies",
-}
-
-// isParallelTool reports whether the tool with the given name may run in
-// parallel. Matching is a case-insensitive substring check against
-// parallelToolSubstrings.
-func isParallelTool(name string) bool {
-	lowered := strings.ToLower(name)
-	for _, substr := range parallelToolSubstrings {
-		if strings.Contains(lowered, strings.ToLower(substr)) {
-			return true
-		}
-	}
-	return false
-}
 
 // toolCallProcessor is the subset of *tools.ToolExecutor needed to execute
 // tool calls. It mirrors the ToolExecutor interface in pkg/lightweight-agent
@@ -152,7 +102,7 @@ func executeSingleToolCall(ctx context.Context, processor toolCallProcessor, too
 }
 
 // executeToolCallsWith executes tool calls and appends their responses to
-// history in tool-call order. Calls whose name matches isParallelTool run
+// history in tool-call order. Calls whose name matches parallel.Matches run
 // concurrently via sync.WaitGroup.Go; every other call runs inline in
 // original order. Results are collected into preallocated indexed slots
 // (each goroutine writes only its own slot, so no locking is needed) and
@@ -165,7 +115,7 @@ func executeToolCallsWith(ctx context.Context, processor toolCallProcessor, tool
 
 	var wg sync.WaitGroup
 	for i, toolCall := range toolCalls {
-		if isParallelTool(toolCall.FunctionCall.Name) {
+		if parallel.Matches(toolCall.FunctionCall.Name) {
 			slot := i
 			call := toolCall
 			// Each goroutine writes only its own slot of responses. The

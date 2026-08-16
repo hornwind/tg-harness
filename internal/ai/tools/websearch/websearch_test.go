@@ -225,9 +225,9 @@ func TestWebSearchTool_Call(t *testing.T) {
 
 func TestWebSearchTool_Call_MaxResultsClamping(t *testing.T) {
 	tests := []struct {
-		name       string
-		input      string
-		wantMax    int
+		name    string
+		input   string
+		wantMax int
 	}{
 		{"default when omitted", `{"query": "test"}`, defaultMaxResults},
 		{"clamped to 1 from 0", `{"query": "test", "max_results": 0}`, 1},

@@ -401,7 +401,6 @@ func (m *MockMemoryGraph) GetEntity(ctx context.Context, identifier string, byNa
 	return nil, ErrEntityNotFound
 }
 
-
 // AddObservations mock implementation
 func (m *MockMemoryGraph) AddObservations(ctx context.Context, entityName string, observations []string) error {
 	if err := ctx.Err(); err != nil {
