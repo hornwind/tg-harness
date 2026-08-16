@@ -7,34 +7,34 @@ import (
 // TestExtractChatID_ValidFormat tests successful extraction of chatID from valid requestID formats
 func TestExtractChatID_ValidFormat(t *testing.T) {
 	tests := []struct {
-		name     string
+		name      string
 		requestID string
-		expected int64
+		expected  int64
 	}{
 		{
-			name:     "standard valid format",
+			name:      "standard valid format",
 			requestID: "req_123456_1234567890",
-			expected: 123456,
+			expected:  123456,
 		},
 		{
-			name:     "large chatID",
+			name:      "large chatID",
 			requestID: "req_9223372036854775807_1234567890",
-			expected: 9223372036854775807, // max int64
+			expected:  9223372036854775807, // max int64
 		},
 		{
-			name:     "zero chatID",
+			name:      "zero chatID",
 			requestID: "req_0_1234567890",
-			expected: 0,
+			expected:  0,
 		},
 		{
-			name:     "negative chatID",
+			name:      "negative chatID",
 			requestID: "req_-1_1234567890",
-			expected: -1,
+			expected:  -1,
 		},
 		{
-			name:     "small negative chatID",
+			name:      "small negative chatID",
 			requestID: "req_-100_1234567890",
-			expected: -100,
+			expected:  -100,
 		},
 	}
 
@@ -55,23 +55,23 @@ func TestExtractChatID_ValidFormat(t *testing.T) {
 // TestExtractChatID_MissingPrefix tests error handling when 'req' prefix is missing
 func TestExtractChatID_MissingPrefix(t *testing.T) {
 	tests := []struct {
-		name     string
+		name      string
 		requestID string
 	}{
 		{
-			name:     "missing prefix with underscores",
+			name:      "missing prefix with underscores",
 			requestID: "_123456_1234567890",
 		},
 		{
-			name:     "wrong prefix abc",
+			name:      "wrong prefix abc",
 			requestID: "abc_123_456",
 		},
 		{
-			name:     "wrong prefix xyz",
+			name:      "wrong prefix xyz",
 			requestID: "xyz_123456_123",
 		},
 		{
-			name:     "missing prefix entirely",
+			name:      "missing prefix entirely",
 			requestID: "123456_1234567890",
 		},
 	}
@@ -95,27 +95,27 @@ func TestExtractChatID_MissingPrefix(t *testing.T) {
 // TestExtractChatID_InvalidChatID tests error handling when chatID is not a valid integer
 func TestExtractChatID_InvalidChatID(t *testing.T) {
 	tests := []struct {
-		name     string
+		name      string
 		requestID string
 	}{
 		{
-			name:     "non-numeric chatID",
+			name:      "non-numeric chatID",
 			requestID: "req_abc_123",
 		},
 		{
-			name:     "alphanumeric chatID",
+			name:      "alphanumeric chatID",
 			requestID: "req_123abc_456",
 		},
 		{
-			name:     "special characters in chatID",
+			name:      "special characters in chatID",
 			requestID: "req_12!@#_456",
 		},
 		{
-			name:     "float-like chatID",
+			name:      "float-like chatID",
 			requestID: "req_12.34_567",
 		},
 		{
-			name:     "chatID with leading zeros that cause overflow",
+			name:      "chatID with leading zeros that cause overflow",
 			requestID: "req_99999999999999999999_123", // exceeds int64
 		},
 	}
@@ -139,31 +139,31 @@ func TestExtractChatID_InvalidChatID(t *testing.T) {
 // TestExtractChatID_MissingParts tests error handling when requestID doesn't have all three parts
 func TestExtractChatID_MissingParts(t *testing.T) {
 	tests := []struct {
-		name     string
+		name      string
 		requestID string
 	}{
 		{
-			name:     "only two parts",
+			name:      "only two parts",
 			requestID: "req_123",
 		},
 		{
-			name:     "only prefix",
+			name:      "only prefix",
 			requestID: "req",
 		},
 		{
-			name:     "empty string",
+			name:      "empty string",
 			requestID: "",
 		},
 		{
-			name:     "single underscore",
+			name:      "single underscore",
 			requestID: "req_",
 		},
 		{
-			name:     "four parts instead of three",
+			name:      "four parts instead of three",
 			requestID: "req_123_456_789",
 		},
 		{
-			name:     "many parts",
+			name:      "many parts",
 			requestID: "req_123_456_789_012",
 		},
 	}
@@ -187,47 +187,47 @@ func TestExtractChatID_MissingParts(t *testing.T) {
 // TestExtractChatID_EdgeCases tests various edge cases
 func TestExtractChatID_EdgeCases(t *testing.T) {
 	tests := []struct {
-		name     string
+		name      string
 		requestID string
-		expected int64
-		wantErr  bool
+		expected  int64
+		wantErr   bool
 	}{
 		{
-			name:     "minimum int64 value",
+			name:      "minimum int64 value",
 			requestID: "req_-9223372036854775808_1234567890",
-			expected: -9223372036854775808,
-			wantErr:  false,
+			expected:  -9223372036854775808,
+			wantErr:   false,
 		},
 		{
-			name:     "empty timestamp part",
+			name:      "empty timestamp part",
 			requestID: "req_123_",
-			expected: 123, // empty timestamp is valid for our purposes
-			wantErr:  false,
+			expected:  123, // empty timestamp is valid for our purposes
+			wantErr:   false,
 		},
 		{
-			name:     "timestamp with special chars",
+			name:      "timestamp with special chars",
 			requestID: "req_123_abc!@#",
-			expected: 123,
-			wantErr:  false, // timestamp validation is not our concern
+			expected:  123,
+			wantErr:   false, // timestamp validation is not our concern
 		},
 		{
-			name:     "extra leading zeros in chatID",
+			name:      "extra leading zeros in chatID",
 			requestID: "req_00000123_456",
-			expected: 123,
-			wantErr:  false,
+			expected:  123,
+			wantErr:   false,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-		result, err := extractChatID(tt.requestID)
-		if (err != nil) != tt.wantErr {
-			t.Errorf("extractChatID(%q) error = %v, wantErr %v", tt.requestID, err, tt.wantErr)
-			return
-		}
-		if !tt.wantErr && result != tt.expected {
-			t.Errorf("extractChatID(%q) = %d, want %d", tt.requestID, result, tt.expected)
-		}
+			result, err := extractChatID(tt.requestID)
+			if (err != nil) != tt.wantErr {
+				t.Errorf("extractChatID(%q) error = %v, wantErr %v", tt.requestID, err, tt.wantErr)
+				return
+			}
+			if !tt.wantErr && result != tt.expected {
+				t.Errorf("extractChatID(%q) = %d, want %d", tt.requestID, result, tt.expected)
+			}
 		})
 	}
 }
@@ -235,39 +235,39 @@ func TestExtractChatID_EdgeCases(t *testing.T) {
 // TestExtractChatID_FormatVariations tests various format variations that should fail
 func TestExtractChatID_FormatVariations(t *testing.T) {
 	tests := []struct {
-		name     string
+		name      string
 		requestID string
 	}{
 		{
-			name:     "uppercase REQ prefix",
+			name:      "uppercase REQ prefix",
 			requestID: "REQ_123_456",
 		},
 		{
-			name:     "mixed case prefix",
+			name:      "mixed case prefix",
 			requestID: "Req_123_456",
 		},
 		{
-			name:     "wrong separator - dash",
+			name:      "wrong separator - dash",
 			requestID: "req-123-456",
 		},
 		{
-			name:     "wrong separator - dot",
+			name:      "wrong separator - dot",
 			requestID: "req.123.456",
 		},
 		{
-			name:     "double underscore prefix",
+			name:      "double underscore prefix",
 			requestID: "req__123_456",
 		},
 		{
-			name:     "double underscore middle",
+			name:      "double underscore middle",
 			requestID: "req_123__456",
 		},
 		{
-			name:     "trailing underscore",
+			name:      "trailing underscore",
 			requestID: "req_123_456_",
 		},
 		{
-			name:     "leading underscore",
+			name:      "leading underscore",
 			requestID: "_req_123_456",
 		},
 	}

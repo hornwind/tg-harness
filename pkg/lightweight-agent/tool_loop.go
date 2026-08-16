@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/tmc/langchaingo/llms"
@@ -17,7 +18,8 @@ func (a *Agent) toolLoop(
 	depth int,
 ) (*llms.ContentResponse, error) {
 	// Enforce max iterations (0 = unlimited). Check before doing any work at
-	// this depth so the limit is the number of tool-call rounds executed.
+	// this depth so the limit is the number of tool-call rounds executed, and
+	// history never ends with an unanswered tool_call.
 	if a.options.MaxIterations > 0 && depth >= a.options.MaxIterations {
 		if a.options.Logger != nil {
 			a.options.Logger.
@@ -38,15 +40,6 @@ func (a *Agent) toolLoop(
 		return resp, nil
 	}
 
-	// Enforce max iterations (0 = unlimited). Checked before appending the
-	// tool-call message so history never ends with an unanswered tool_call.
-	if a.options.MaxIterations > 0 && depth >= a.options.MaxIterations {
-		if a.options.Logger != nil {
-			a.options.Logger.Error("Max iterations exceeded", "depth", depth, "max", a.options.MaxIterations)
-		}
-		return nil, ErrMaxIterationsExceeded
-	}
-
 	// Add first response to history (protected by mutex)
 	a.mu.Lock()
 	appendAssistantMessage(history, resp, a.options.Logger)
@@ -59,6 +52,25 @@ func (a *Agent) toolLoop(
 	// Execute tool calls (appends results to history)
 	if err := a.executeToolCalls(ctx, a.executor, resp.Choices[0].ToolCalls, history, a.options.Logger); err != nil {
 		return nil, err
+	}
+
+	// Compaction hook: fires before the next LLM call, strictly after the
+	// tool batch of this round completed (executeToolCalls ends in a wait),
+	// on the single-goroutine loop. The hook may rewrite the history through
+	// the pointer; the rebuilt slice is what GenerateContent receives. A hook
+	// error wrapping ErrCompactionStorm aborts the loop; any other error is
+	// logged and swallowed so compaction failures never break a run.
+	if a.options.CompactionHook != nil {
+		if hookErr := a.options.CompactionHook(ctx, history, resp.Choices[0].GenerationInfo); hookErr != nil {
+			if errors.Is(hookErr, ErrCompactionStorm) {
+				return nil, hookErr
+			}
+			if a.options.Logger != nil {
+				a.options.Logger.
+					WithError(hookErr).
+					Warn("compaction hook failed; continuing without compaction")
+			}
+		}
 	}
 
 	// Generate next response with tools

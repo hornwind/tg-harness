@@ -47,9 +47,14 @@ func (r *RegistryProvider) ProcessToolCall(ctx context.Context, tc llms.ToolCall
 var RegistryProviderInst Provider = &RegistryProvider{}
 
 // DefaultExcludedTools lists tools excluded from wiki agent sessions for safety.
-// Both the compiler and query agents use this list.
+// Both the compiler and query agents use this list. The control tools
+// (delegate_task, agent, orchestrator_status, orchestrator_stop) are excluded
+// so a wiki agent cannot spawn subagents or stop an orchestration.
 var DefaultExcludedTools = []string{
-	"Agent",
+	"delegate_task",
+	"agent",
+	"orchestrator_status",
+	"orchestrator_stop",
 	"aletheia_solve",
 	"mcp_rust-mcp-filesystem_search_files",
 	"mcp_rust-mcp-filesystem_zip_files",

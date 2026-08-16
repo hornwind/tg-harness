@@ -73,7 +73,7 @@ type AgentPool struct {
 // New creates a new agent pool with the given options.
 //
 // Default configuration:
-//   - MaxWorkers: 10
+//   - MaxWorkers: 32
 //   - QueueSize: 100
 //   - TaskTimeout: 30 minutes
 //   - MaxRetries: 3
@@ -192,8 +192,14 @@ func (p *AgentPool) Submit(ctx context.Context, task *AgentTask) error {
 		start := time.Now()
 		result := &AgentResult{TaskID: task.ID}
 
+		// Per-task timeout overrides the pool-wide default when set.
+		timeout := p.options.TaskTimeout
+		if task.Timeout > 0 {
+			timeout = task.Timeout
+		}
+
 		// Create timeout context from provided context (for proper cancellation)
-		taskCtx, cancel := context.WithTimeout(ctx, p.options.TaskTimeout)
+		taskCtx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 
 		// Propagate requestID from caller's context to task context
@@ -434,8 +440,14 @@ func (p *AgentPool) SubmitGroup(ctx context.Context, tasks []*AgentTask) error {
 			start := time.Now()
 			result := &AgentResult{TaskID: task.ID}
 
+			// Per-task timeout overrides the pool-wide default when set.
+			timeout := p.options.TaskTimeout
+			if task.Timeout > 0 {
+				timeout = task.Timeout
+			}
+
 			// Create timeout context from pool's context (for proper cancellation)
-			taskCtx, cancel := context.WithTimeout(ctx, p.options.TaskTimeout)
+			taskCtx, cancel := context.WithTimeout(ctx, timeout)
 			defer cancel()
 
 			// Propagate requestID from caller's context to task context

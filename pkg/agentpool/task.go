@@ -82,6 +82,12 @@ type AgentTask struct {
 	//   - llms.WithModel("gpt-4") - Specify model
 	LLMOptions []llms.CallOption
 
+	// Timeout is an optional per-task execution timeout. Zero (the default)
+	// means the pool-wide TaskTimeout applies; a positive value overrides it
+	// for this task only. Cancellation still propagates from the caller
+	// context regardless of which deadline applies.
+	Timeout time.Duration
+
 	// OnComplete is called when execution finishes.
 	// May be nil for fire-and-forget tasks.
 	//

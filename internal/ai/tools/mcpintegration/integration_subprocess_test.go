@@ -26,11 +26,14 @@ import (
 // spawn -> Initialize -> CallTool -> death -> reconnect -> success path that
 // the unit tests cover only via the fake ClientConn.
 //
-// Two scenarios:
+// Three scenarios:
 //  1. Kill mid-session: a successful CallTool, then the subprocess dies, then
 //     the next CallTool reconnects (within MaxFailures) and succeeds.
 //  2. Missing command: a server whose Command does not exist fails GRACEFULLY
 //     with a plain-language LLM-facing error (no panic, no raw exec: leak).
+//  3. Timeout hard-restart: a tool call whose handler never responds times
+//     out per-attempt; each timeout synchronously kills + respawns the wedged
+//     subprocess, and the follow-up call recovers on the fresh process.
 //
 // Helper-binary pattern: the test process is re-executed with
 // MCP_HELPER_PROCESS=1, which makes TestMCPHelperProcess take over and run
@@ -41,6 +44,12 @@ import (
 // mcpHelperToolEchoName is the tool name the helper exposes for normal
 // successful calls. It echoes the "text" argument verbatim.
 const mcpHelperToolEchoName = "echo"
+
+// mcpHelperToolHangName is the tool name the helper exposes ONLY when the
+// controlling test sets MCP_HELPER_HANG_TOOL=1 (the timeout-restart
+// scenario). Its handler never responds, simulating a wedged server
+// process that must be hard-restarted by the client.
+const mcpHelperToolHangName = "hang"
 
 // TestMCPHelperProcess is the helper-binary entry point. It is NEVER run as
 // a normal test; the integration tests below re-invoke the test binary with
@@ -79,6 +88,20 @@ func TestMCPHelperProcess(t *testing.T) {
 			IsError: false,
 		}, nil
 	})
+
+	// The "hang" tool is registered only when the controlling test opts in
+	// via MCP_HELPER_HANG_TOOL=1, leaving the KillMidSession surface
+	// unchanged. The handler blocks forever on a channel nobody closes:
+	// the client's per-attempt deadline fires, and the hard restart kills
+	// this process mid-block.
+	if os.Getenv("MCP_HELPER_HANG_TOOL") == "1" {
+		srv.AddTool(mcp.NewTool(mcpHelperToolHangName,
+			mcp.WithDescription("blocks forever; simulates a wedged server"),
+		), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			<-make(chan struct{})
+			return nil, nil
+		})
+	}
 
 	// ServeStdio blocks until stdin closes or the process is killed. When
 	// the controlling test sends SIGKILL, the process disappears and the
@@ -160,7 +183,7 @@ func TestIntegration_KillMidSession_ReconnectAndSucceed(t *testing.T) {
 	// where to write its OS PID so this test can kill it directly.
 	pidFile := filepath.Join(t.TempDir(), "helper.pid")
 	cfg.Env = map[string]string{
-		"MCP_HELPER_PROCESS": "1",
+		"MCP_HELPER_PROCESS":  "1",
 		"MCP_HELPER_PID_FILE": pidFile,
 	}
 
@@ -249,6 +272,118 @@ func readHelperPID(t *testing.T, pidFile string) int {
 	}
 	t.Fatalf("helper did not write its PID file %q within 3s", pidFile)
 	return 0
+}
+
+// =============================================================================
+// Integration scenario 3: wedged tool call -> timeout hard-restart + recovery.
+// =============================================================================
+
+// TestIntegration_TimeoutHardRestart_KillAndRespawnThenRecover spawns the
+// real helper with the "hang" tool enabled, calls it (the handler never
+// responds), and proves the client treats a per-attempt timeout with a live
+// caller as a hard-restart trigger: each timed-out attempt synchronously
+// kills and respawns the wedged subprocess, the budget error is the
+// plain-language timeout message (naming the restarts, keeping
+// DeadlineExceeded reachable via Unwrap), and the follow-up call succeeds
+// on the FRESH process with no further restarts.
+//
+// Skipped on short runs because it spawns subprocesses.
+func TestIntegration_TimeoutHardRestart_KillAndRespawnThenRecover(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration subprocess test; skipped in -short mode")
+	}
+
+	cmd, args := helperCommand(t)
+
+	// Timeout 5s bounds both each attempt and the respawn (Reconnect bounds
+	// the connect by GetTimeout internally); generous because -race slows
+	// subprocess spawn + Initialize. MaxFailures=2: two hang attempts, each
+	// followed by a synchronous hard restart.
+	cfg := &MCPServerConfig{
+		Command:     cmd,
+		Args:        args,
+		Timeout:     5 * time.Second,
+		MaxFailures: 2,
+	}
+	pidFile := filepath.Join(t.TempDir(), "helper.pid")
+	cfg.Env = map[string]string{
+		"MCP_HELPER_PROCESS":   "1",
+		"MCP_HELPER_PID_FILE":  pidFile,
+		"MCP_HELPER_HANG_TOOL": "1",
+	}
+
+	client, err := NewMCPClient("timeout-restart", cfg)
+	require.NoError(t, err)
+
+	// 60s caller deadline: far beyond the 2x5s attempts, so the caller
+	// stays live (ctx.Err() == nil) and each attempt timeout fires the
+	// hard-restart branch instead of the caller-deadline early return.
+	callerCtx, callerCancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer callerCancel()
+
+	require.NoError(t, client.Connect(callerCtx),
+		"initial Connect must succeed against the real helper subprocess")
+
+	// Happy path first: the helper answers echo.
+	echoRes, echoErr := client.CallTool(callerCtx, mcpHelperToolEchoName,
+		map[string]any{"text": "before"})
+	require.NoError(t, echoErr, "pre-hang echo must succeed")
+	require.Equal(t, "before", echoRes.Content[0].(mcp.TextContent).Text,
+		"pre-hang echo must return the input")
+
+	// The wedged helper's PID, for the post-restart comparison.
+	pidBefore := readHelperPID(t, pidFile)
+
+	// The hang call: both attempts time out, each triggering a synchronous
+	// kill + respawn, then the budget surfaces the plain-language timeout
+	// error.
+	var hangErr error
+	runWithWatchdog(t, 30*time.Second, func() {
+		_, hangErr = client.CallTool(callerCtx, mcpHelperToolHangName, nil)
+	})
+
+	require.Error(t, hangErr, "the hang call must surface the timeout budget error")
+	assert.True(t, errors.Is(hangErr, context.DeadlineExceeded),
+		"the budget error must keep DeadlineExceeded reachable via Unwrap; got: %v", hangErr)
+	hangStr := hangErr.Error()
+	assert.Contains(t, hangStr, "timed out",
+		"error must state what happened; got: %s", hangStr)
+	assert.Contains(t, hangStr, "hard-restarted",
+		"error must state that restarts were attempted; got: %s", hangStr)
+	for _, forbidden := range []string{"context.DeadlineExceeded", "context.deadline"} {
+		assert.NotContains(t, hangStr, forbidden,
+			"raw %q MUST NOT leak into the LLM-facing message; got: %s", forbidden, hangStr)
+	}
+
+	// Both hard restarts succeeded (the respawn spawn worked), so the
+	// client is connected on the FRESH subprocess and generation advanced
+	// by exactly 2.
+	assert.True(t, client.Connected.Load(),
+		"Connected must be true after the restarts (the fresh subprocess is live)")
+	assert.Equal(t, int64(2), client.generation.Load(),
+		"generation must advance by exactly 2 (one per successful hard restart)")
+
+	// The last respawn overwrote the PID file with a NEW process: the
+	// wedged subprocess was really killed and replaced.
+	pidAfter := readHelperPID(t, pidFile)
+	assert.NotEqual(t, pidBefore, pidAfter,
+		"the helper subprocess must have been respawned (PID changed)")
+
+	// Recovery: the follow-up call succeeds on the fresh process with no
+	// further restarts (generation still 2).
+	var afterRes *mcp.CallToolResult
+	var afterErr error
+	runWithWatchdog(t, 15*time.Second, func() {
+		afterRes, afterErr = client.CallTool(callerCtx, mcpHelperToolEchoName,
+			map[string]any{"text": "after"})
+	})
+	require.NoError(t, afterErr,
+		"post-restart echo must succeed on the fresh subprocess; got: %v", afterErr)
+	require.Len(t, afterRes.Content, 1, "post-restart echo must return one content block")
+	require.Equal(t, "after", afterRes.Content[0].(mcp.TextContent).Text,
+		"post-restart echo must return the input from the fresh subprocess")
+	assert.Equal(t, int64(2), client.generation.Load(),
+		"no further restarts on the recovered connection")
 }
 
 // =============================================================================

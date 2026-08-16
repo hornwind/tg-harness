@@ -226,9 +226,9 @@ func TestTool_RunAsSubagent_True(t *testing.T) {
 	ctx := contextWithChatID(chatID)
 
 	args := map[string]any{
-		"delay":            "1h",
-		"message":          "test reminder",
-		"run_as_subagent":  true,
+		"delay":           "1h",
+		"message":         "test reminder",
+		"run_as_subagent": true,
 	}
 	inputJSON, _ := json.Marshal(args)
 
@@ -517,7 +517,7 @@ func TestTool_RunFields(t *testing.T) {
 	assert.True(t, run.RunAsSubagent)
 	assert.NotEmpty(t, run.ID) // ULID should be generated
 	assert.True(t, run.ScheduledFor.After(beforeCall))
-	assert.True(t, run.ScheduledFor.Before(beforeCall.Add(3 * time.Hour)))
+	assert.True(t, run.ScheduledFor.Before(beforeCall.Add(3*time.Hour)))
 }
 
 func TestTool_DayParsing(t *testing.T) {

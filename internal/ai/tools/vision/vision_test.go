@@ -497,7 +497,7 @@ func TestCall_LLMOpts_HasReturnThinking_NoTools(t *testing.T) {
 	// The vision call carries exactly two options (WithThinkingBudget +
 	// WithReturnThinking) and NO WithTools (the contract: pure description,
 	// no tool loop). CallOption is an opaque func, so the durable assertion is
-	// the count: agenttool.Call uses 3 (adds WithTools); vision uses 2.
+	// the count: delegatetask.Call uses 3 (adds WithTools); vision uses 2.
 	require.Len(t, capturedOpts, 2, "vision llmOpts must be exactly [budget, return-thinking] (no WithTools)")
 }
 

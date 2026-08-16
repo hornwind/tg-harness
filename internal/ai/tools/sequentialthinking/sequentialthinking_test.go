@@ -158,9 +158,9 @@ func TestSequentialThinkingTool_Call_ValidInput(t *testing.T) {
 	ctx = requeststate.SetRequestIDInContext(ctx, "test-request-call-valid")
 
 	tests := []struct {
-		name        string
-		inputJSON   string
-		expectError bool
+		name           string
+		inputJSON      string
+		expectError    bool
 		validateResult func(*testing.T, string)
 	}{
 		{
@@ -258,8 +258,8 @@ func TestSequentialThinkingTool_Call_InvalidJSON(t *testing.T) {
 	ctx = requeststate.SetRequestIDInContext(ctx, "test-request-call-invalid-json")
 
 	tests := []struct {
-		name        string
-		inputJSON   string
+		name          string
+		inputJSON     string
 		errorContains string
 	}{
 		{
@@ -301,8 +301,8 @@ func TestSequentialThinkingTool_Call_MissingParameters(t *testing.T) {
 	ctx = requeststate.SetRequestIDInContext(ctx, "test-request-call-missing-params")
 
 	tests := []struct {
-		name        string
-		inputJSON   string
+		name          string
+		inputJSON     string
 		errorContains string
 	}{
 		{

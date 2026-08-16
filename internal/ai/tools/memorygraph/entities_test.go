@@ -17,9 +17,9 @@ func TestEntity_Validate(t *testing.T) {
 		{
 			name: "valid entity",
 			entity: &Entity{
-				ID:         "user-123",
-				Name:       "Alice Johnson",
-				EntityType: "person",
+				ID:           "user-123",
+				Name:         "Alice Johnson",
+				EntityType:   "person",
 				Observations: []string{"joined chat", "asked question"},
 			},
 			wantErr: false,
@@ -27,9 +27,9 @@ func TestEntity_Validate(t *testing.T) {
 		{
 			name: "valid entity with empty observations",
 			entity: &Entity{
-				ID:         "team-456",
-				Name:       "Development Team",
-				EntityType: "group",
+				ID:           "team-456",
+				Name:         "Development Team",
+				EntityType:   "group",
 				Observations: []string{},
 			},
 			wantErr: false,
@@ -37,9 +37,9 @@ func TestEntity_Validate(t *testing.T) {
 		{
 			name: "invalid entity - empty ID",
 			entity: &Entity{
-				ID:         "",
-				Name:       "Alice Johnson",
-				EntityType: "person",
+				ID:           "",
+				Name:         "Alice Johnson",
+				EntityType:   "person",
 				Observations: []string{"joined chat"},
 			},
 			wantErr: true,
@@ -48,9 +48,9 @@ func TestEntity_Validate(t *testing.T) {
 		{
 			name: "invalid entity - empty name",
 			entity: &Entity{
-				ID:         "user-123",
-				Name:       "",
-				EntityType: "person",
+				ID:           "user-123",
+				Name:         "",
+				EntityType:   "person",
 				Observations: []string{"joined chat"},
 			},
 			wantErr: true,
@@ -59,9 +59,9 @@ func TestEntity_Validate(t *testing.T) {
 		{
 			name: "invalid entity - empty entity type",
 			entity: &Entity{
-				ID:         "user-123",
-				Name:       "Alice Johnson",
-				EntityType: "",
+				ID:           "user-123",
+				Name:         "Alice Johnson",
+				EntityType:   "",
 				Observations: []string{"joined chat"},
 			},
 			wantErr: true,
@@ -70,9 +70,9 @@ func TestEntity_Validate(t *testing.T) {
 		{
 			name: "invalid entity - all required fields empty",
 			entity: &Entity{
-				ID:         "",
-				Name:       "",
-				EntityType: "",
+				ID:           "",
+				Name:         "",
+				EntityType:   "",
 				Observations: []string{"observation"},
 			},
 			wantErr: true,
@@ -106,9 +106,9 @@ func TestEntity_MarshalJSON(t *testing.T) {
 		{
 			name: "complete entity",
 			entity: &Entity{
-				ID:         "user-123",
-				Name:       "Alice Johnson",
-				EntityType: "person",
+				ID:           "user-123",
+				Name:         "Alice Johnson",
+				EntityType:   "person",
 				Observations: []string{"joined chat", "asked question"},
 			},
 			want:    `{"id":"user-123","name":"Alice Johnson","entity_type":"person","observations":["joined chat","asked question"]}`,
@@ -117,9 +117,9 @@ func TestEntity_MarshalJSON(t *testing.T) {
 		{
 			name: "entity with empty observations",
 			entity: &Entity{
-				ID:         "team-456",
-				Name:       "Development Team",
-				EntityType: "group",
+				ID:           "team-456",
+				Name:         "Development Team",
+				EntityType:   "group",
 				Observations: []string{},
 			},
 			want:    `{"id":"team-456","name":"Development Team","entity_type":"group","observations":[]}`,
@@ -128,9 +128,9 @@ func TestEntity_MarshalJSON(t *testing.T) {
 		{
 			name: "minimal entity",
 			entity: &Entity{
-				ID:         "entity-789",
-				Name:       "Test Entity",
-				EntityType: "test",
+				ID:           "entity-789",
+				Name:         "Test Entity",
+				EntityType:   "test",
 				Observations: []string{},
 			},
 			want:    `{"id":"entity-789","name":"Test Entity","entity_type":"test","observations":[]}`,
@@ -161,22 +161,22 @@ func TestEntity_UnmarshalJSON(t *testing.T) {
 	}{
 		{
 			name: "complete entity",
-			data:  `{"id":"user-123","name":"Alice Johnson","entity_type":"person","observations":["joined chat","asked question"]}`,
+			data: `{"id":"user-123","name":"Alice Johnson","entity_type":"person","observations":["joined chat","asked question"]}`,
 			want: &Entity{
-				ID:         "user-123",
-				Name:       "Alice Johnson",
-				EntityType: "person",
+				ID:           "user-123",
+				Name:         "Alice Johnson",
+				EntityType:   "person",
 				Observations: []string{"joined chat", "asked question"},
 			},
 			wantErr: false,
 		},
 		{
 			name: "entity with empty observations",
-			data:  `{"id":"team-456","name":"Development Team","entity_type":"group","observations":[]}`,
+			data: `{"id":"team-456","name":"Development Team","entity_type":"group","observations":[]}`,
 			want: &Entity{
-				ID:         "team-456",
-				Name:       "Development Team",
-				EntityType: "group",
+				ID:           "team-456",
+				Name:         "Development Team",
+				EntityType:   "group",
 				Observations: []string{},
 			},
 			wantErr: false,
@@ -213,9 +213,9 @@ func TestEntity_String(t *testing.T) {
 		{
 			name: "entity with observations",
 			entity: &Entity{
-				ID:         "user-123",
-				Name:       "Alice Johnson",
-				EntityType: "person",
+				ID:           "user-123",
+				Name:         "Alice Johnson",
+				EntityType:   "person",
 				Observations: []string{"joined chat", "asked question"},
 			},
 			want: "Entity{ID: user-123, Name: Alice Johnson, Type: person, Observations: 2}",
@@ -223,9 +223,9 @@ func TestEntity_String(t *testing.T) {
 		{
 			name: "entity with empty observations",
 			entity: &Entity{
-				ID:         "team-456",
-				Name:       "Development Team",
-				EntityType: "group",
+				ID:           "team-456",
+				Name:         "Development Team",
+				EntityType:   "group",
 				Observations: []string{},
 			},
 			want: "Entity{ID: team-456, Name: Development Team, Type: group, Observations: 0}",
@@ -233,9 +233,9 @@ func TestEntity_String(t *testing.T) {
 		{
 			name: "nil observations slice",
 			entity: &Entity{
-				ID:         "entity-789",
-				Name:       "Test Entity",
-				EntityType: "test",
+				ID:           "entity-789",
+				Name:         "Test Entity",
+				EntityType:   "test",
 				Observations: nil,
 			},
 			want: "Entity{ID: entity-789, Name: Test Entity, Type: test, Observations: 0}",
@@ -259,27 +259,27 @@ func TestEntity_JSONRoundTrip(t *testing.T) {
 		{
 			name: "complete entity",
 			entity: &Entity{
-				ID:         "user-123",
-				Name:       "Alice Johnson",
-				EntityType: "person",
+				ID:           "user-123",
+				Name:         "Alice Johnson",
+				EntityType:   "person",
 				Observations: []string{"joined chat", "asked question"},
 			},
 		},
 		{
 			name: "entity with empty observations",
 			entity: &Entity{
-				ID:         "team-456",
-				Name:       "Development Team",
-				EntityType: "group",
+				ID:           "team-456",
+				Name:         "Development Team",
+				EntityType:   "group",
 				Observations: []string{},
 			},
 		},
 		{
 			name: "minimal entity",
 			entity: &Entity{
-				ID:         "entity-789",
-				Name:       "Test Entity",
-				EntityType: "test",
+				ID:           "entity-789",
+				Name:         "Test Entity",
+				EntityType:   "test",
 				Observations: nil,
 			},
 		},
@@ -317,7 +317,7 @@ func TestRelation_Validate(t *testing.T) {
 		{
 			name: "valid relation",
 			relation: &Relation{
-				ID:          "rel-123",
+				ID:           "rel-123",
 				FromEntityID: "user-456",
 				ToEntityID:   "team-789",
 				RelationType: "member_of",
@@ -327,7 +327,7 @@ func TestRelation_Validate(t *testing.T) {
 		{
 			name: "valid relation with empty relation type",
 			relation: &Relation{
-				ID:          "rel-456",
+				ID:           "rel-456",
 				FromEntityID: "entity-1",
 				ToEntityID:   "entity-2",
 				RelationType: "",
@@ -337,7 +337,7 @@ func TestRelation_Validate(t *testing.T) {
 		{
 			name: "invalid relation - empty ID",
 			relation: &Relation{
-				ID:          "",
+				ID:           "",
 				FromEntityID: "user-456",
 				ToEntityID:   "team-789",
 				RelationType: "member_of",
@@ -348,7 +348,7 @@ func TestRelation_Validate(t *testing.T) {
 		{
 			name: "invalid relation - empty from entity ID",
 			relation: &Relation{
-				ID:          "rel-123",
+				ID:           "rel-123",
 				FromEntityID: "",
 				ToEntityID:   "team-789",
 				RelationType: "member_of",
@@ -359,7 +359,7 @@ func TestRelation_Validate(t *testing.T) {
 		{
 			name: "invalid relation - empty to entity ID",
 			relation: &Relation{
-				ID:          "rel-123",
+				ID:           "rel-123",
 				FromEntityID: "user-456",
 				ToEntityID:   "",
 				RelationType: "member_of",
@@ -370,7 +370,7 @@ func TestRelation_Validate(t *testing.T) {
 		{
 			name: "invalid relation - all required fields empty",
 			relation: &Relation{
-				ID:          "",
+				ID:           "",
 				FromEntityID: "",
 				ToEntityID:   "",
 				RelationType: "some_type",
@@ -381,7 +381,7 @@ func TestRelation_Validate(t *testing.T) {
 		{
 			name: "invalid relation - same entity for from and to",
 			relation: &Relation{
-				ID:          "rel-123",
+				ID:           "rel-123",
 				FromEntityID: "entity-456",
 				ToEntityID:   "entity-456",
 				RelationType: "self_relation",
@@ -490,7 +490,7 @@ func TestRelation_MarshalJSON(t *testing.T) {
 		{
 			name: "complete relation",
 			relation: &Relation{
-				ID:          "rel-123",
+				ID:           "rel-123",
 				FromEntityID: "user-456",
 				ToEntityID:   "team-789",
 				RelationType: "member_of",
@@ -501,7 +501,7 @@ func TestRelation_MarshalJSON(t *testing.T) {
 		{
 			name: "relation with empty relation type",
 			relation: &Relation{
-				ID:          "rel-456",
+				ID:           "rel-456",
 				FromEntityID: "entity-1",
 				ToEntityID:   "entity-2",
 				RelationType: "",
@@ -577,7 +577,7 @@ func TestRelation_String(t *testing.T) {
 		{
 			name: "complete relation",
 			relation: &Relation{
-				ID:          "rel-123",
+				ID:           "rel-123",
 				FromEntityID: "user-456",
 				ToEntityID:   "team-789",
 				RelationType: "member_of",
@@ -587,7 +587,7 @@ func TestRelation_String(t *testing.T) {
 		{
 			name: "relation with empty fields",
 			relation: &Relation{
-				ID:          "rel-456",
+				ID:           "rel-456",
 				FromEntityID: "",
 				ToEntityID:   "",
 				RelationType: "",

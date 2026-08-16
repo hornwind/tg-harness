@@ -230,14 +230,14 @@ func TestFetchImageFromURL_StatusClasses(t *testing.T) {
 	withTinyBackoff(t)
 
 	tests := []struct {
-		name         string
-		handler      http.HandlerFunc
-		wantErr      bool
-		wantBody     []byte
-		wantCT       string
-		wantHits     int32
-		errContains  []string
-		timeout      time.Duration
+		name        string
+		handler     http.HandlerFunc
+		wantErr     bool
+		wantBody    []byte
+		wantCT      string
+		wantHits    int32
+		errContains []string
+		timeout     time.Duration
 	}{
 		{
 			name: "200 success returns exact bytes and content type",
