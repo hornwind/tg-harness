@@ -102,6 +102,9 @@ type Carriage struct {
 	MsgType   MsgType
 	Recipient string
 	Images    []string
+	// Files carries validated local file paths to attach to the outgoing
+	// response, delivered by the router in the same cycle as the text.
+	Files []string
 }
 
 func NewMessage(addTimestamp bool, id int, username, role, text, instructions, relatedMsg string) *Message {

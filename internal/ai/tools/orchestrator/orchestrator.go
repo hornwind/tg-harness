@@ -34,6 +34,9 @@ const (
 // orchestrator toolset never contains itself or the control tools (a
 // session cannot status or stop itself), nor the resource-heavy tools.
 // delegate_task is deliberately INCLUDED - it is the delegation channel.
+// attach_files is excluded because a session carries its own request ID and
+// its delivery path never drains attachment state: the tool would confirm
+// success while the attachments are silently dropped.
 var orchestratorExcludedTools = []string{
 	"agent",
 	"aletheia_solve",
@@ -41,6 +44,7 @@ var orchestratorExcludedTools = []string{
 	"context_compaction",
 	"orchestrator_status",
 	"orchestrator_stop",
+	"attach_files",
 }
 
 // orchestratorFileReadTools backs the containment warning when the session

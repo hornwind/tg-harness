@@ -166,6 +166,9 @@ var (
 	// The control tools (delegate_task, agent, orchestrator_status,
 	// orchestrator_stop) are excluded so a leaf subagent cannot spawn
 	// sub-subagents or stop its own orchestration: delegation depth stays 1.
+	// attach_files is excluded because a subagent shares the parent request
+	// identity: an attachment made by a subagent would silently ride the
+	// parent's response instead of the subagent's own output.
 	excludedTools = []string{
 		"delegate_task",
 		"agent",
@@ -174,6 +177,7 @@ var (
 		"aletheia_solve",
 		"image_generation",
 		"context_compaction",
+		"attach_files",
 	}
 
 	// defaultSystemPrompt is the system instruction for subtask agents.
@@ -224,7 +228,7 @@ You MUST include:
 2. The exact objective and specific steps you want the sub-agent to take.
 3. Precisely what information or format it should return to you.
 Optionally specify 'subagent_type' to use a specialized agent (e.g., 'agent-critic', 'go-expert-developer').
-The sub-agent has access to most tools (except delegate_task, agent, orchestrator_status, orchestrator_stop, aletheia_solve, image_generation, context_compaction).`
+The sub-agent has access to most tools (except delegate_task, agent, orchestrator_status, orchestrator_stop, aletheia_solve, image_generation, context_compaction, attach_files).`
 }
 
 // DelegateTaskInput defines the parameters for creating a subagent.

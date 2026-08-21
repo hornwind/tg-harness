@@ -77,7 +77,9 @@ import (
 	"time"
 
 	"github.com/hornwind/tg-harness/internal/ai/agents/aletheia"
+	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/ai/skills"
+	"github.com/hornwind/tg-harness/internal/ai/tools/attachfiles"
 	"github.com/hornwind/tg-harness/internal/ai/tools/delegatetask"
 	"github.com/hornwind/tg-harness/internal/ai/tools/imagegeneration"
 	"github.com/hornwind/tg-harness/internal/ai/tools/mcpintegration"
@@ -640,6 +642,11 @@ func (te *ToolExecutor) initializeTools() error {
 		// A backend with purpose "vision" must be present in config (see internal/ai/core/fillregistry.go)
 		// for the tool to function; otherwise Call returns an actionable "no vision model configured" error.
 		vision.NewVisionTool(visionFetchUserAgent, visionFetchTimeout),
+		// attach_files: registers attachments under the current request ID.
+		// The constructor falls back to ./images when the configured
+		// allowed-dirs list is empty. Subagent and orchestrator toolsets
+		// exclude this tool by name in their own packages.
+		attachfiles.NewAttachFilesTool(te.config.AttachFilesAllowedDirs, requeststate.GetSharedManager()),
 	}
 
 	// Register all tools in LangChainToolRegistry
