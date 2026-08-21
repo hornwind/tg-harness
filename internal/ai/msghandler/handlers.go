@@ -13,6 +13,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/notifier"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/ai/tools"
+	"github.com/hornwind/tg-harness/internal/ai/tools/attachfiles"
 	"github.com/hornwind/tg-harness/internal/ai/tools/contextcompaction"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
@@ -55,7 +56,7 @@ func NewMessageHandler(storage models.Repository) *MessageHandler {
 		}
 
 		// Initialize request state manager for disposable tools
-		stateManager := requeststate.NewDefaultRequestStateManager()
+		stateManager := requeststate.GetSharedManager()
 		log.Info("initialized request state manager for disposable tools")
 
 		handlerStorage = &MessageHandler{
@@ -291,6 +292,11 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 		log.Errorf("Error checking and compacting context: %v", err)
 	}
 
+	var attachedFiles []string
+	if hasRequestID {
+		attachedFiles = mh.drainAttachments(requestID)
+	}
+
 	if (carriage.MsgType == models.MsgTypeReply || carriage.MsgType == models.MsgTypeMention) && carriage.ReplyTo != 0 {
 		return &models.Carriage{
 			ChatID:    chatID,
@@ -298,6 +304,7 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 			MsgType:   models.MsgTypeReplyResponse,
 			Recipient: carriage.Recipient,
 			Msg:       msgFromLLM,
+			Files:     attachedFiles,
 		}, nil
 	}
 
@@ -306,7 +313,34 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 		MsgType:   models.MsgTypeIntervalResponse,
 		Recipient: carriage.Recipient,
 		Msg:       msgFromLLM,
+		Files:     attachedFiles,
 	}, nil
+}
+
+// drainAttachments moves this request's pending attach_files entries onto
+// the outgoing carriage and clears the accumulator. The deferred
+// CleanupRequest remains the safety net for state the drain never saw.
+func (mh *MessageHandler) drainAttachments(requestID string) []string {
+	if requestID == "" {
+		return nil
+	}
+	state, ok := mh.stateManager.GetState(requestID, attachfiles.ToolName)
+	if !ok {
+		return nil
+	}
+	fl, ok := state.(*attachfiles.FileList)
+	if !ok {
+		log.WithString("tool", attachfiles.ToolName).
+			WithString("requestID", requestID).
+			Warn("unexpected state type for attach_files, skipping drain")
+		return nil
+	}
+	files := fl.Snapshot()
+	if len(files) == 0 {
+		return nil
+	}
+	fl.Clear()
+	return files
 }
 
 func (mh *MessageHandler) toolCallHandler(ctx context.Context, chatID int64, backend *core.Backend, historyptr *[]llms.MessageContent, toolsList *[]llms.Tool, firstResp *llms.ContentResponse, params core.ScaledParameters, recordTokens bool) (*llms.ContentResponse, error) {

@@ -276,6 +276,13 @@ type Config struct {
 
 	ImagesDir string `yaml:"imagesDir"`
 
+	// AttachFilesAllowedDirs lists directories whose files the attach_files
+	// tool may send to the chat. Optional; when empty the read site applies
+	// the default ["./images"]. Entries are relative to the bot process
+	// working directory or absolute, and resolve once at startup. Widening
+	// this list widens what the model can upload out of the host.
+	AttachFilesAllowedDirs []string `yaml:"attachFilesAllowedDirs"`
+
 	// VisionFetchUserAgent is the User-Agent header the vision_analyze tool
 	// sends when downloading an image from an http(s) URL. Optional; a
 	// fallback default is applied at the tool-construction read site when

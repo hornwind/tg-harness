@@ -263,6 +263,8 @@ func TestPackageDefaults(t *testing.T) {
 	assert.Contains(t, excludedTools, "agent")
 	assert.Contains(t, excludedTools, "orchestrator_status")
 	assert.Contains(t, excludedTools, "orchestrator_stop")
+	assert.Contains(t, excludedTools, "attach_files")
+	assert.Contains(t, NewDelegateTaskTool(&mockSchemaProvider{}).Description(), "attach_files")
 	assert.NotEmpty(t, defaultSystemPrompt)
 }
 

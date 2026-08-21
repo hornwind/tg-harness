@@ -911,16 +911,20 @@ func (o *routerOptions) handleQueueResponse(carriage *models.Carriage) {
 	// Send message based on message type
 	switch carriage.MsgType {
 	case models.MsgTypeReply, models.MsgTypeReplyResponse:
+		plan := planAttachments(carriage)
+		hasAttachments := plan.mode != attachmentNone
 		for _, chunk := range chunks {
 			if chunk == "" {
 				logger.Debug("Skipping empty message send")
-				return
+				if !hasAttachments {
+					return // historical behavior when nothing follows the text
+				}
+				break // skip only the remaining text; attachments still send
 			}
 			logger.Debugf("Sending %s message to chat %d", carriage.MsgType, carriage.ChatID)
 			// Set message text
 			commonTeleUpdate.Message.Text = chunk
 			teleCtx := o.Bot.NewContext(commonTeleUpdate)
-			notifier.NotifyStop(carriage.ChatID)
 			logger.Debugf("Sending reply message to msg %d", carriage.ReplyTo)
 			if carriage.ReplyTo != 0 {
 				// Add reply message ID
@@ -937,14 +941,31 @@ func (o *routerOptions) handleQueueResponse(carriage *models.Carriage) {
 					logger.Errorf("Error sending message: %v", err)
 				}
 			}
+			if !hasAttachments {
+				notifier.NotifyStop(carriage.ChatID) // historical per-chunk stop
+			}
 			time.Sleep(100 * time.Millisecond)
 		}
+		if hasAttachments {
+			switch plan.mode {
+			case attachmentDocuments:
+				o.sendDocuments(carriage, plan.documents)
+			case attachmentPhotoAlbum:
+				o.sendPhotos(carriage, plan.photos)
+			}
+			notifier.NotifyStop(carriage.ChatID) // single stop after the final send
+		}
 	case models.MsgTypeIntervalResponse:
+		plan := planAttachments(carriage)
+		hasAttachments := plan.mode != attachmentNone
 		for _, chunk := range chunks {
 			// text := utils.CleanupMessage(carriage.Msg.Text)
 			if chunk == "" {
 				logger.Debug("Skipping empty message send")
-				return
+				if !hasAttachments {
+					return // historical behavior when nothing follows the text
+				}
+				break // skip only the remaining text; attachments still send
 			}
 			logger.Debugf("Sending %s message to chat %d", carriage.MsgType, carriage.ChatID)
 
@@ -952,11 +973,22 @@ func (o *routerOptions) handleQueueResponse(carriage *models.Carriage) {
 			commonTeleUpdate.Message.Text = chunk
 			teleCtx := o.Bot.NewContext(commonTeleUpdate)
 
-			notifier.NotifyStop(carriage.ChatID)
+			if !hasAttachments {
+				notifier.NotifyStop(carriage.ChatID) // historical per-chunk stop
+			}
 			if err := teleCtx.Send(chunk); err != nil {
 				logger.Errorf("Error sending message: %v", err)
 			}
 			time.Sleep(100 * time.Millisecond)
+		}
+		if hasAttachments {
+			switch plan.mode {
+			case attachmentDocuments:
+				o.sendDocuments(carriage, plan.documents)
+			case attachmentPhotoAlbum:
+				o.sendPhotos(carriage, plan.photos)
+			}
+			notifier.NotifyStop(carriage.ChatID) // single stop after the final send
 		}
 	case models.MsgTypeOutputImages:
 		text := "generated image"

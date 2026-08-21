@@ -195,6 +195,13 @@ imagegeneration:
 visionFetchUserAgent: "Mozilla/5.0 (compatible; VisionTool/1.0)"  # User-Agent sent when downloading images from URLs
 visionFetchTimeoutSeconds: 30                                      # Per-attempt download timeout for URL images
 
+# Attach files tool (optional - default: ./images when omitted)
+# Directories whose files the attach_files tool may send to the chat.
+# Relative paths resolve against the bot working directory.
+# Widening this list widens what the model can upload out of the host.
+attachFilesAllowedDirs:
+  - "./images"
+
 # Access control
 allowUsers:
   - 123456789  # Replace with actual user IDs

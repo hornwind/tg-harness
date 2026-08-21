@@ -602,7 +602,7 @@ func TestRunLoop_BackendMissing(t *testing.T) {
 }
 
 // TestRunLoop_ToolsetExclusion: the session toolset excludes exactly the
-// six pinned names; delegate_task is not among them.
+// seven pinned names; delegate_task is not among them.
 func TestRunLoop_ToolsetExclusion(t *testing.T) {
 	const chatID int64 = 216
 	llm := &runLLM{responses: []*llms.ContentResponse{finalAnswer("done")}}
@@ -617,6 +617,7 @@ func TestRunLoop_ToolsetExclusion(t *testing.T) {
 	want := []string{
 		"agent", "aletheia_solve", "image_generation",
 		"context_compaction", "orchestrator_status", "orchestrator_stop",
+		"attach_files",
 	}
 	assert.ElementsMatch(t, want, h.bridge.exclusion)
 	assert.NotContains(t, h.bridge.exclusion, "delegate_task")

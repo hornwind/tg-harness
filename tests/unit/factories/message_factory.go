@@ -378,6 +378,13 @@ func (f *MessageFactory) CreateCarriage(text string, chatID int64, userID int64)
 	}
 }
 
+// CreateCarriageWithFiles creates a models.Carriage carrying file attachments.
+func (f *MessageFactory) CreateCarriageWithFiles(text string, chatID int64, userID int64, files []string) *models.Carriage {
+	c := f.CreateCarriage(text, chatID, userID)
+	c.Files = files
+	return c
+}
+
 // Tool call message factories
 
 func (f *MessageFactory) CreateAssistantToolCallMessage(
