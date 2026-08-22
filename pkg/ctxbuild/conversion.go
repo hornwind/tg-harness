@@ -83,7 +83,7 @@ func ChatMessageToMessageContent(msg llms.ChatMessage) llms.MessageContent {
 
 	// Tool messages: Parts = [ToolCallResponse{ToolCallID, Content}].
 	if toolMsg, ok := msg.(llms.ToolChatMessage); ok {
-		return llms.MessageContent{
+		mc := llms.MessageContent{
 			Role: msgType,
 			Parts: []llms.ContentPart{
 				llms.ToolCallResponse{
@@ -92,11 +92,12 @@ func ChatMessageToMessageContent(msg llms.ChatMessage) llms.MessageContent {
 				},
 			},
 		}
+		return mc
 	}
 
 	// Function messages: Parts = [ToolCallResponse{randomHex8, content}].
 	if msgType == llms.ChatMessageTypeFunction {
-		return llms.MessageContent{
+		mc := llms.MessageContent{
 			Role: msgType,
 			Parts: []llms.ContentPart{
 				llms.ToolCallResponse{
@@ -105,6 +106,7 @@ func ChatMessageToMessageContent(msg llms.ChatMessage) llms.MessageContent {
 				},
 			},
 		}
+		return mc
 	}
 
 	// Default: text-only.
@@ -284,17 +286,22 @@ func sanitizeToolCallArgs(tc *llms.ToolCall) {
 // non-suppressing case.
 func messageToText(msg models.Message, characterName string) string {
 	var b strings.Builder
-	if strings.TrimSpace(msg.RelatedMsg) != "" {
+	if msg.Role != "assistant" && strings.TrimSpace(msg.RelatedMsg) != "" {
 		b.WriteString(fmt.Sprintf("<related_message>\n%s\n</related_message>\n", msg.RelatedMsg))
 		b.WriteString("\n---\n")
 	}
-	if strings.TrimSpace(msg.Instructions) != "" {
+	if msg.Role != "assistant" && strings.TrimSpace(msg.Instructions) != "" {
 		b.WriteString(fmt.Sprintf("<instructions>%s</instructions>\n", msg.Instructions))
 	}
-	if strings.TrimSpace(msg.Timestamp) != "" {
+	// Assistant messages were sent to the model as raw text; stamping a
+	// timestamp prefix on replay would mutate them between send-time and
+	// replay-time. Stored timestamps on assistant messages remain available
+	// to the summarizer, which reads the field directly.
+	if msg.Role != "assistant" && strings.TrimSpace(msg.Timestamp) != "" {
+		// if strings.TrimSpace(msg.Timestamp) != "" {
 		b.WriteString(fmt.Sprintf("<timestamp>%s</timestamp>\n", msg.Timestamp))
 	}
-	if strings.TrimSpace(msg.Username) != "" && msg.Username != characterName {
+	if msg.Role != "assistant" && strings.TrimSpace(msg.Username) != "" && msg.Username != characterName {
 		b.WriteString(fmt.Sprintf("<username>%s</username>\n", msg.Username))
 	}
 	if msg.Text != "" {
