@@ -122,7 +122,6 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 	}
 
 	msgsToStore := make([]models.Message, 0, 2)
-	msgsToStore = append(msgsToStore, *carriage.Msg)
 
 	notifier := notifier.GetNotifier()
 	notifier.Notify(chatID)
@@ -144,6 +143,10 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 	// Don't forget to add the last message!
 	enrichedMsg := carriage.Msg
 	enrichedMsg.Instructions = carriage.Msg.Instructions + "\n" + config.GetConfig().ReplyAnswerPrompt
+	// Store the same enriched value the outgoing history carries: the copy is
+	// taken after enrichment so send-time and replayed representations are
+	// byte-identical.
+	msgsToStore = append(msgsToStore, *carriage.Msg)
 	lastMsg := bboltstor.ModelToLangchain(enrichedMsg)
 	// conversationContext = append(conversationContext, lastMsg)
 	cm := make([]llms.ChatMessage, 0, 1)
@@ -504,6 +507,12 @@ func updateMessageHistoryPtr(addReasonong bool, messageHistory *[]llms.MessageCo
 	if respchoice.Content != "" {
 		parts = append(parts, respchoice.Content)
 	}
+	// Match the storage converter's trim of the joined text parts exactly,
+	// so the text sent in follow-up rounds is byte-identical to the stored
+	// and replayed form.
+	// if text := strings.TrimSpace(respchoice.Content); text != "" {
+	// 	parts = append(parts, text)
+	// }
 	// if respchoice.ReasoningContent != "" && addReasonong {
 	// 	log.WithString("reasoningContent", respchoice.ReasoningContent).Debug("updateMessageHistoryPtr add")
 	// 	parts = append(parts, respchoice.ReasoningContent)

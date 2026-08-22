@@ -72,6 +72,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -365,6 +366,10 @@ func (tr *LangChainToolRegistry) ListTools() []string {
 	for name := range tr.tools {
 		toolNames = append(toolNames, name)
 	}
+	// Deterministic emission: map iteration order is randomized per call, and
+	// consumers downstream build wire payloads from this order; sort so the
+	// array is a pure function of the registered set.
+	slices.Sort(toolNames)
 
 	log.Debugf("listed %d tools: %v", len(toolNames), toolNames)
 	return toolNames
@@ -405,10 +410,18 @@ func (tr *LangChainToolRegistry) GetOpenAITools() []llms.Tool {
 		log.WithInt("factories_cleared", factoryCount).Info("cleared resolved factories")
 	}
 
-	// Generate OpenAI schemas for all cached tools
+	// Generate OpenAI schemas for all cached tools.
+	// Collect keys, sort, then emit schemas in key order so repeated calls
+	// produce identical arrays while the registry is unchanged.
+	names := make([]string, 0, len(tr.tools))
+	for name := range tr.tools {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+
 	openAITools := make([]llms.Tool, 0, len(tr.tools))
-	for _, tool := range tr.tools {
-		openAITools = append(openAITools, tool.GetOpenAISchema())
+	for _, name := range names {
+		openAITools = append(openAITools, tr.tools[name].GetOpenAISchema())
 	}
 
 	log.WithInt("tool_count", len(openAITools)).Info("generated OpenAI tool definitions")
@@ -533,8 +546,17 @@ func (te *ToolExecutor) GetToolSchemas(opts ...ToolFilterOption) []llms.Tool {
 	}
 
 	// Apply filtering logic
+	// Emit in ascending name order: iteration over availableTools is
+	// randomized per call, and the filtered array reaches the wire.
+	filteredNames := make([]string, 0, len(availableTools))
+	for name := range availableTools {
+		filteredNames = append(filteredNames, name)
+	}
+	slices.Sort(filteredNames)
+
 	var result []llms.Tool
-	for name, tool := range availableTools {
+	for _, name := range filteredNames {
+		tool := availableTools[name]
 		// If includeOnly is set, restrict to those tools
 		if cfg.includeOnly != nil {
 			if !cfg.includeOnly[name] {
