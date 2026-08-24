@@ -75,9 +75,7 @@ func ChatMessageToMessageContent(msg llms.ChatMessage) llms.MessageContent {
 			Role:  msgType,
 			Parts: []llms.ContentPart{llms.TextPart(aiMsg.Content)},
 		}
-		if aiMsg.ReasoningContent != "" {
-			mc.ReasoningContent = aiMsg.ReasoningContent
-		}
+		mc.ReasoningContent = aiMsg.ReasoningContent
 		return mc
 	}
 
