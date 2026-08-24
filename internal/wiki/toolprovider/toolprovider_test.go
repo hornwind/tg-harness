@@ -2,6 +2,7 @@ package toolprovider
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -43,15 +44,29 @@ func (m *mockLangChainTool) HasRequestScopedState() bool                     { r
 
 func TestRegistryProvider_GetFilteredToolSchemas_ExcludesTools(t *testing.T) {
 	provider := &RegistryProvider{}
-	result := provider.GetFilteredToolSchemas("Agent", "aletheia_solve")
+	result := provider.GetFilteredToolSchemas("delegate_task", "aletheia_solve")
 
 	for _, tool := range result {
 		if tool.Function != nil {
 			name := tool.Function.Name
-			if name == "Agent" || name == "aletheia_solve" {
+			if name == "delegate_task" || name == "aletheia_solve" {
 				t.Errorf("filtered result contains excluded tool %q", name)
 			}
 		}
+	}
+}
+
+// TestDefaultExcludedTools_ContainsControlTools pins the containment matrix:
+// wiki agent sessions must exclude all four control tools so a wiki agent
+// cannot spawn subagents or stop an orchestration.
+func TestDefaultExcludedTools_ContainsControlTools(t *testing.T) {
+	for _, name := range []string{"delegate_task", "agent", "orchestrator_status", "orchestrator_stop"} {
+		if !slices.Contains(DefaultExcludedTools, name) {
+			t.Errorf("DefaultExcludedTools must contain %q", name)
+		}
+	}
+	if slices.Contains(DefaultExcludedTools, "Agent") {
+		t.Error("DefaultExcludedTools must not contain the legacy \"Agent\" name")
 	}
 }
 

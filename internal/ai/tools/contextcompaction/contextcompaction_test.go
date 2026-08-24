@@ -15,19 +15,19 @@ import (
 
 // mockContextCompactor is a mock implementation of the ContextCompactor interface for testing.
 type mockContextCompactor struct {
-	mu            sync.Mutex
-	calls         []int64
-	shouldError   bool
-	errorMessage  string
-	validateCalls bool
+	mu             sync.Mutex
+	calls          []int64
+	shouldError    bool
+	errorMessage   string
+	validateCalls  bool
 	expectedChatID int64
 }
 
 // newMockContextCompactor creates a new mock context compactor with configurable behavior.
 func newMockContextCompactor() *mockContextCompactor {
 	return &mockContextCompactor{
-		calls:       make([]int64, 0),
-		shouldError: false,
+		calls:        make([]int64, 0),
+		shouldError:  false,
 		errorMessage: "",
 	}
 }

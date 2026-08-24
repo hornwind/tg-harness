@@ -433,8 +433,8 @@ func TestMemoryGraphTool_Execute_ContextCancellation(t *testing.T) {
 	cancel()
 
 	_, err := tool.Execute(ctx, map[string]any{
-		"action": "add",
-		"entity": "John Doe",
+		"action":   "add",
+		"entity":   "John Doe",
 		"relation": "works_at",
 		"value":    "AI Lab",
 	})

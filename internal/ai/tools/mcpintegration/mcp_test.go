@@ -1355,12 +1355,14 @@ func TestMCPClient_Connect_WithTimeout(t *testing.T) {
 // Per-call deadline on CallTool / ListTools.
 //
 // A CallTool/ListTools call MUST return within the configured deadline,
-// even if the transport hangs forever.
-// On timeout, NO reconnect is attempted; reconnect-on-timeout is a separate
-// concern covered by the bounded-retry tests below.
+// even if the transport hangs forever. A per-attempt timeout with a LIVE
+// caller hard-restarts the server process and retries in-band up to
+// MaxFailures (the timeout branch in the retry loop); a timeout whose
+// deadline came from the CALLER still returns immediately with no restart.
 //
-// These tests are REPRODUCE-FIRST: they MUST fail/hang before the deadline
-// wrapping is added to CallTool/ListTools (mcp.go), and pass after.
+// These tests were REPRODUCE-FIRST for the deadline wrapping and were
+// flipped when the timeout hard-restart landed: the restart assertions
+// MUST fail before the timeout branch exists in mcp.go.
 // ==============================================================================
 
 // runWithWatchdog runs fn in a goroutine and fails the test (without blocking
@@ -1380,11 +1382,13 @@ func runWithWatchdog(t *testing.T, max time.Duration, fn func()) {
 	}
 }
 
-// newDeadlineTestClient builds an MCPClient whose ConnFactory is a hanging
-// FakeClientConn (BlockDuration >> deadline) and whose Timeout is small. The
-// client is connected before returning so callers can exercise CallTool /
-// ListTools directly. The returned fake records Close/Call/List calls so the
-// test can assert no reconnect happened.
+// newDeadlineTestClient builds an MCPClient whose ConnFactory hands out the
+// SAME hanging FakeClientConn (BlockDuration >> deadline) on every Create,
+// so every respawn after a timeout-triggered hard restart hangs again. The
+// Timeout is small and the client is connected before returning so callers
+// can exercise CallTool / ListTools directly. The returned fake records
+// Close/Call/List calls so the test can assert how many hard restarts the
+// retry loop performed.
 func newDeadlineTestClient(t *testing.T, timeout time.Duration) (*MCPClient, *mocks.FakeClientConn) {
 	t.Helper()
 	hanging := &mocks.FakeClientConn{
@@ -1396,8 +1400,12 @@ func newDeadlineTestClient(t *testing.T, timeout time.Duration) (*MCPClient, *mo
 	}
 	client, err := NewMCPClient("deadline-server", config)
 	require.NoError(t, err)
-	// Inject the hanging fake factory BEFORE the first Connect / lazy connect.
-	client.factory = newFakeConnFactory(hanging)
+	// Inject the hanging fake factory BEFORE the first Connect / lazy
+	// connect. Every Create returns the SAME fake: a respawn after a
+	// timeout-triggered hard restart must face a hanging server again.
+	client.factory = func(ctx context.Context, name string, cfg *MCPServerConfig) (ClientConn, error) {
+		return hanging, nil
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -1407,28 +1415,31 @@ func newDeadlineTestClient(t *testing.T, timeout time.Duration) (*MCPClient, *mo
 }
 
 // TestMCPClient_CallTool_DeadlineBounded_FR1_FR10 proves CallTool returns
-// within the configured deadline (not the 5s block) when the transport hangs.
-// FAILS/HANGS before the deadline wrapping is added (reproduce-first).
+// within the configured deadline (not the 5s block) when the transport
+// hangs, and that each per-attempt timeout with a LIVE caller hard-restarts
+// the server process and retries in-band: with the default MaxFailures=3
+// budget, all 3 attempts time out, all 3 restarts run, and the surfaced
+// error is the plain-language budget message.
 func TestMCPClient_CallTool_DeadlineBounded_FR1_FR10(t *testing.T) {
 	const deadline = 100 * time.Millisecond
 	client, hanging := newDeadlineTestClient(t, deadline)
 
 	start := time.Now()
 	var callErr error
-	runWithWatchdog(t, 1*time.Second, func() {
-		_, callErr = client.CallTool(context.Background(), "stuck", nil)
+	runWithWatchdog(t, 2*time.Second, func() {
+		_, callErr = client.CallTool(t.Context(), "stuck", nil)
 	})
 	elapsed := time.Since(start)
 
-	require.Error(t, callErr, "CallTool must surface an error on deadline")
+	require.Error(t, callErr, "CallTool must surface an error once the budget is spent")
 	assert.True(t, errors.Is(callErr, context.DeadlineExceeded),
 		"CallTool err must wrap context.DeadlineExceeded, got: %v", callErr)
-	assert.Less(t, elapsed, 500*time.Millisecond,
-		"CallTool must return well under the 5s block (got %v)", elapsed)
+	assert.Less(t, elapsed, 1500*time.Millisecond,
+		"3 bounded attempts must complete well under the watchdog (got %v)", elapsed)
 
 	// The LLM-facing error string MUST be plain-language.
 	// Raw "context.DeadlineExceeded" text must NOT appear verbatim; the
-	// actionable timeout message names the server and tool instead.
+	// actionable budget message names the server and tool instead.
 	errStr := callErr.Error()
 	for _, forbidden := range []string{"context.DeadlineExceeded", "context.deadline"} {
 		assert.NotContains(t, errStr, forbidden,
@@ -1440,37 +1451,45 @@ func TestMCPClient_CallTool_DeadlineBounded_FR1_FR10(t *testing.T) {
 		"timeout message must name the tool; got: %s", errStr)
 	assert.Contains(t, errStr, "timed out",
 		"timeout message must state what happened; got: %s", errStr)
+	assert.Contains(t, errStr, "hard-restarted",
+		"timeout message must state that restarts were attempted; got: %s", errStr)
 
-	// NO reconnect on timeout. Connected unchanged, Close not called.
-	assert.True(t, client.Connected.Load(), "Connected must remain true after a timeout")
+	// Every attempt timed out with a live caller: exactly MaxFailures (3)
+	// transport calls, each followed by a synchronous kill + respawn of the
+	// hanging fake, ending connected (the last restart succeeded).
+	assert.True(t, client.Connected.Load(), "Connected must remain true after the restarts")
 	callToolN, listToolsN, closeN := hanging.Snapshot()
-	assert.Equal(t, 1, callToolN, "exactly one CallTool transport call expected")
+	assert.Equal(t, 3, callToolN, "exactly MaxFailures (3) CallTool transport calls expected")
 	assert.Equal(t, 0, listToolsN, "ListTools must not be called")
-	assert.Equal(t, 0, closeN, "Close must NOT be called on timeout")
+	assert.Equal(t, 3, closeN, "one hard restart per timeout: 3 closes expected")
+	assert.Equal(t, int64(3), client.generation.Load(),
+		"generation must advance by 3 (one per successful hard restart)")
 }
 
 // TestMCPClient_ListTools_DeadlineBounded_FR1_FR10 mirrors the CallTool test
-// for ListTools.
+// for ListTools: all MaxFailures (3) attempts time out against the hanging
+// fake, each triggering a hard restart, and the budget error is plain
+// language (no tool name, since ListTools has no single tool).
 func TestMCPClient_ListTools_DeadlineBounded_FR1_FR10(t *testing.T) {
 	const deadline = 100 * time.Millisecond
 	client, hanging := newDeadlineTestClient(t, deadline)
 
 	start := time.Now()
 	var listErr error
-	runWithWatchdog(t, 1*time.Second, func() {
-		_, listErr = client.ListTools(context.Background())
+	runWithWatchdog(t, 2*time.Second, func() {
+		_, listErr = client.ListTools(t.Context())
 	})
 	elapsed := time.Since(start)
 
-	require.Error(t, listErr, "ListTools must surface an error on deadline")
+	require.Error(t, listErr, "ListTools must surface an error once the budget is spent")
 	assert.True(t, errors.Is(listErr, context.DeadlineExceeded),
 		"ListTools err must wrap context.DeadlineExceeded, got: %v", listErr)
-	assert.Less(t, elapsed, 500*time.Millisecond,
-		"ListTools must return well under the 5s block (got %v)", elapsed)
+	assert.Less(t, elapsed, 1500*time.Millisecond,
+		"3 bounded attempts must complete well under the watchdog (got %v)", elapsed)
 
 	// The LLM-facing error string MUST be plain-language.
 	// Raw "context.DeadlineExceeded" text must NOT appear verbatim; the
-	// actionable timeout message names the server (no tool, since ListTools
+	// actionable budget message names the server (no tool, since ListTools
 	// has no single tool).
 	errStr := listErr.Error()
 	for _, forbidden := range []string{"context.DeadlineExceeded", "context.deadline"} {
@@ -1481,22 +1500,31 @@ func TestMCPClient_ListTools_DeadlineBounded_FR1_FR10(t *testing.T) {
 		"timeout message must name the server; got: %s", errStr)
 	assert.Contains(t, errStr, "timed out",
 		"timeout message must state what happened; got: %s", errStr)
+	assert.Contains(t, errStr, "hard-restarted",
+		"timeout message must state that restarts were attempted; got: %s", errStr)
 
-	assert.True(t, client.Connected.Load(), "Connected must remain true after a timeout")
+	// Every attempt timed out with a live caller: 3 transport calls, 3
+	// synchronous kill + respawn cycles, ending connected.
+	assert.True(t, client.Connected.Load(), "Connected must remain true after the restarts")
 	callToolN, listToolsN, closeN := hanging.Snapshot()
-	assert.Equal(t, 1, listToolsN, "exactly one ListTools transport call expected")
+	assert.Equal(t, 3, listToolsN, "exactly MaxFailures (3) ListTools transport calls expected")
 	assert.Equal(t, 0, callToolN, "CallTool must not be called")
-	assert.Equal(t, 0, closeN, "Close must NOT be called on timeout")
+	assert.Equal(t, 3, closeN, "one hard restart per timeout: 3 closes expected")
+	assert.Equal(t, int64(3), client.generation.Load(),
+		"generation must advance by 3 (one per successful hard restart)")
 }
 
 // TestMCPClient_CallTool_DeadlineRespectsCallerContext proves the per-call
 // deadline is capped by the caller's existing context deadline: a tighter
-// caller deadline wins over the configured one.
+// caller deadline wins over the configured one. This is also the guard test
+// for the retry loop's timeout branch: when the CALLER's own deadline fires
+// (ctx.Err() != nil), the timeout must NOT trigger a hard restart — the
+// caller is already gone, so restarting would be pure churn.
 func TestMCPClient_CallTool_DeadlineRespectsCallerContext(t *testing.T) {
 	// Configured deadline is generous; caller deadline is tight.
 	client, hanging := newDeadlineTestClient(t, 5*time.Second)
 
-	callerCtx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	callerCtx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
 
 	start := time.Now()
@@ -1512,9 +1540,13 @@ func TestMCPClient_CallTool_DeadlineRespectsCallerContext(t *testing.T) {
 	assert.Less(t, elapsed, 300*time.Millisecond,
 		"caller's tighter deadline must win (got %v)", elapsed)
 
+	// Caller-deadline timeout: exactly one transport call, NO hard restart
+	// (Close not called, generation unchanged).
 	callToolN, _, closeN := hanging.Snapshot()
 	assert.Equal(t, 1, callToolN, "one CallTool call")
-	assert.Equal(t, 0, closeN, "no Close on timeout")
+	assert.Equal(t, 0, closeN, "no Close when the caller's own deadline fired")
+	assert.Equal(t, int64(0), client.generation.Load(),
+		"no hard restart when the caller's own deadline fired")
 }
 
 // ==============================================================================
@@ -2060,6 +2092,188 @@ func TestMCPClient_ListTools_RetryLoop_HealsWithinBudget_FR5(t *testing.T) {
 	created := fakeFactory.Created()
 	require.Len(t, created, 2)
 	assert.Same(t, healed, created[1])
+}
+
+// TestMCPClient_CallTool_TimeoutHardRestart_HealsWithinBudget: the timeout
+// mirror of the io.EOF FR5 heal test. A dead fake whose CallTool returns
+// context.DeadlineExceeded (wedged, not dead: the classifier reports no
+// down-signal) triggers the timeout branch, which hard-restarts the server
+// and retries in-band; the healed fake then answers. The live caller
+// (t.Context) keeps the restart branch eligible.
+func TestMCPClient_CallTool_TimeoutHardRestart_HealsWithinBudget(t *testing.T) {
+	// dead times out forever; healed returns a result.
+	dead := &mocks.FakeClientConn{CallToolErr: context.DeadlineExceeded}
+	healed := &mocks.FakeClientConn{
+		CallToolResult: mocks.CreateMockCallToolResult("healed-result", false),
+	}
+	// MaxFailures=3 -> up to 3 attempts. First attempt times out against
+	// dead, triggers a hard restart, then the healed fake succeeds on
+	// attempt 2.
+	client, fakeFactory := newRetryTestClient(t, 3, dead, healed)
+
+	var result *mcp.CallToolResult
+	var callErr error
+	runWithWatchdog(t, 3*time.Second, func() {
+		result, callErr = client.CallTool(t.Context(), "tool1", nil)
+	})
+
+	require.NoError(t, callErr, "CallTool must hard-restart and heal within the MaxFailures budget")
+	require.NotNil(t, result, "healed result must be returned")
+	require.Len(t, result.Content, 1, "healed result must have one content block")
+
+	// Dead fake: CallTool invoked once (attempt 1), Close invoked once by
+	// the hard restart's Disconnect inside Reconnect.
+	deadCallN, deadListN, deadCloseN := dead.Snapshot()
+	assert.Equal(t, 1, deadCallN, "dead fake must be called exactly once")
+	assert.Equal(t, 0, deadListN, "dead fake ListTools must not be called")
+	assert.Equal(t, 1, deadCloseN, "dead fake Close must be called exactly once (hard restart)")
+
+	// Healed fake: CallTool invoked once (attempt 2), Close NOT called
+	// (it is the live client now).
+	healedCallN, _, healedCloseN := healed.Snapshot()
+	assert.Equal(t, 1, healedCallN, "healed fake must be called exactly once")
+	assert.Equal(t, 0, healedCloseN, "healed fake Close must NOT be called (it is live)")
+
+	// One timeout-triggered hard restart: generation advanced by exactly 1.
+	assert.Equal(t, int64(1), client.generation.Load(),
+		"generation must advance by exactly 1")
+
+	created := fakeFactory.Created()
+	require.Len(t, created, 2, "factory must produce exactly dead + healed")
+	assert.Same(t, dead, created[0])
+	assert.Same(t, healed, created[1])
+}
+
+// TestMCPClient_ListTools_TimeoutHardRestart_HealsWithinBudget: the
+// ListTools mirror of the CallTool timeout heal test.
+func TestMCPClient_ListTools_TimeoutHardRestart_HealsWithinBudget(t *testing.T) {
+	dead := &mocks.FakeClientConn{ListToolsErr: context.DeadlineExceeded}
+	healed := &mocks.FakeClientConn{
+		Tools: []mcp.Tool{mocks.CreateMockTool("t1", "desc")},
+	}
+	client, fakeFactory := newRetryTestClient(t, 3, dead, healed)
+
+	var tools []mcp.Tool
+	var listErr error
+	runWithWatchdog(t, 3*time.Second, func() {
+		tools, listErr = client.ListTools(t.Context())
+	})
+
+	require.NoError(t, listErr, "ListTools must hard-restart and heal within the MaxFailures budget")
+	require.Len(t, tools, 1, "healed tools list must have one entry")
+
+	deadCallN, deadListN, deadCloseN := dead.Snapshot()
+	assert.Equal(t, 1, deadListN, "dead fake ListTools must be called exactly once")
+	assert.Equal(t, 0, deadCallN, "dead fake CallTool must not be called")
+	assert.Equal(t, 1, deadCloseN, "dead fake Close must be called exactly once (hard restart)")
+
+	_, healedListN, healedCloseN := healed.Snapshot()
+	assert.Equal(t, 1, healedListN, "healed fake ListTools must be called exactly once")
+	assert.Equal(t, 0, healedCloseN, "healed fake Close must NOT be called (it is live)")
+
+	assert.Equal(t, int64(1), client.generation.Load(),
+		"generation must advance by exactly 1")
+
+	created := fakeFactory.Created()
+	require.Len(t, created, 2)
+	assert.Same(t, healed, created[1])
+}
+
+// TestMCPClient_CallTool_TimeoutBudgetExhausted_PlainLanguage: every attempt
+// times out and every hard restart yields a fake that times out again. The
+// budget error must be the timeout-aware *ErrConnectionFailed message (the
+// restarts SUCCEEDED, the calls kept timing out — NOT the "could not be
+// restarted" fallback), keep DeadlineExceeded reachable via Unwrap, and
+// contain no raw Go error text.
+func TestMCPClient_CallTool_TimeoutBudgetExhausted_PlainLanguage(t *testing.T) {
+	// maxFailures=2 to keep the test fast. All fakes time out.
+	dead := &mocks.FakeClientConn{CallToolErr: context.DeadlineExceeded}
+	healed1 := &mocks.FakeClientConn{CallToolErr: context.DeadlineExceeded}
+	healed2 := &mocks.FakeClientConn{CallToolErr: context.DeadlineExceeded}
+	client, _ := newRetryTestClient(t, 2, dead, healed1, healed2)
+
+	var callErr error
+	runWithWatchdog(t, 3*time.Second, func() {
+		_, callErr = client.CallTool(t.Context(), "tool1", nil)
+	})
+
+	require.Error(t, callErr, "budget exhaustion must surface an error")
+
+	// The timeout branch of budgetExhaustedError: *ErrConnectionFailed with
+	// the raw DeadlineExceeded preserved via Err for tests.
+	var connErr *ErrConnectionFailed
+	require.True(t, errors.As(callErr, &connErr),
+		"timeout budget-exhausted error must be an *ErrConnectionFailed; got %T", callErr)
+	assert.True(t, errors.Is(callErr, context.DeadlineExceeded),
+		"DeadlineExceeded must stay reachable via Unwrap; got: %v", callErr)
+
+	// Plain-language, actionable: states the timeouts AND the restarts, no
+	// raw Go error text leaks.
+	errStr := callErr.Error()
+	assert.Contains(t, errStr, "timed out",
+		"error must state what happened; got: %s", errStr)
+	assert.Contains(t, errStr, "hard-restarted",
+		"error must state that restarts were attempted; got: %s", errStr)
+	assert.Contains(t, errStr, "retry-server",
+		"error must name the server; got: %s", errStr)
+	for _, forbidden := range []string{"context.DeadlineExceeded", "context.deadline"} {
+		assert.NotContains(t, errStr, forbidden,
+			"raw %q MUST NOT leak into the LLM-facing message; got: %s", forbidden, errStr)
+	}
+}
+
+// TestMCPClient_CallTool_BudgetExhausted_ReconnectTimeoutNotMisclassified:
+// the regression test for the budget-exhaustion misclassification. The
+// transport returns a DOWN-SIGNAL (io.EOF) and every respawn's Initialize
+// times out: lastErr is a failed Reconnect whose chain embeds
+// DeadlineExceeded (rcErr wraps connectLocked's *translatedConnectError).
+// That is NOT a tool-call timeout budget — no call timed out and the
+// restarts FAILED — so the message must be the fallback "could not be
+// restarted", never the timeout branch's "hard-restarted after each
+// timeout" wording.
+func TestMCPClient_CallTool_BudgetExhausted_ReconnectTimeoutNotMisclassified(t *testing.T) {
+	dead := &mocks.FakeClientConn{CallToolErr: io.EOF}
+	const maxFailures = 2
+	config := &MCPServerConfig{
+		Command:     "fake",
+		Timeout:     500 * time.Millisecond,
+		MaxFailures: maxFailures,
+	}
+	client, err := NewMCPClient("restart-timeout-server", config)
+	require.NoError(t, err)
+
+	// Every respawn's Initialize times out: the factory returns an error
+	// wrapping context.DeadlineExceeded — the shape connectLocked wraps in
+	// a *translatedConnectError via translateConnectError.
+	client.factory = func(ctx context.Context, name string, cfg *MCPServerConfig) (ClientConn, error) {
+		return nil, fmt.Errorf("initialize timed out: %w", context.DeadlineExceeded)
+	}
+
+	// Prime the initial connection directly (mirrors the FR8 fallback
+	// test) so the retry loop has a dead client to down-signal from
+	// without going through the failing factory.
+	client.client = dead
+	client.clientOnce = sync.Once{}
+	client.Connected.Store(true)
+
+	var callErr error
+	runWithWatchdog(t, 3*time.Second, func() {
+		_, callErr = client.CallTool(t.Context(), "tool1", nil)
+	})
+
+	require.Error(t, callErr, "budget exhaustion must surface an error")
+
+	// The fallback branch, NOT the timeout branch: the restarts failed,
+	// no tool call timed out.
+	errStr := callErr.Error()
+	assert.Contains(t, errStr, "could not be restarted",
+		"a failed-respawn budget must use the fallback message; got: %s", errStr)
+	assert.NotContains(t, errStr, "hard-restarted",
+		"the timeout-branch wording must NOT appear when no tool-call timeouts happened; got: %s", errStr)
+
+	// The chain keeps the respawn's DeadlineExceeded reachable for tests.
+	assert.True(t, errors.Is(callErr, context.DeadlineExceeded),
+		"DeadlineExceeded must stay reachable via Unwrap; got: %v", callErr)
 }
 
 // TestMCPClient_CallTool_RetryLoop_BudgetExhausted_NoInfiniteLoop_FR5:
@@ -3022,7 +3236,10 @@ func TestFR9_StartupListTools_BoundedDeadline_SkipsHungServer_FR9(t *testing.T) 
 		"hung startup must fail with DeadlineExceeded, got: %v", listErr)
 
 	// Bounded-startup contract: a timeout at startup is NOT a down-signal,
-	// so NO reconnect happens. Connected stays true (the spawn is still
+	// so NO reconnect happens. The timeout branch skips the hard restart
+	// too: the startup deadline IS the caller's (langchain_integration.go
+	// wraps ListTools in WithTimeout(GetTimeout())), so ctx.Err() != nil
+	// when the deadline fires. Connected stays true (the spawn is still
 	// alive, just unresponsive) and Close was never called on the hung fake.
 	assert.True(t, client.Connected.Load(),
 		"a startup timeout must NOT disconnect (no spawn death)")
@@ -3049,23 +3266,25 @@ func TestFR9_StartupListTools_BoundedDeadline_SkipsHungServer_FR9(t *testing.T) 
 // generation unchanged), and lazy/eager connect paths produce identical
 // observable state.
 func TestFR10_BehavioralPreservation_Invariants_FR10(t *testing.T) {
-	t.Run("timeout_no_reconnect", func(t *testing.T) {
+	t.Run("timeout_hard_restarts", func(t *testing.T) {
 		client, hanging := newDeadlineTestClient(t, 100*time.Millisecond)
 		genBefore := client.generation.Load()
 
 		var callErr error
-		runWithWatchdog(t, 1*time.Second, func() {
-			_, callErr = client.CallTool(context.Background(), "stuck", nil)
+		runWithWatchdog(t, 2*time.Second, func() {
+			_, callErr = client.CallTool(t.Context(), "stuck", nil)
 		})
 
 		require.Error(t, callErr)
 		assert.True(t, errors.Is(callErr, context.DeadlineExceeded))
+		// Per-attempt timeouts with a live caller hard-restart: one kill +
+		// respawn per timeout (default MaxFailures=3), ending connected.
 		assert.True(t, client.Connected.Load(),
-			"Connected unchanged after timeout")
+			"Connected must remain true (each restart heals)")
 		_, _, closeN := hanging.Snapshot()
-		assert.Equal(t, 0, closeN, "no Close on timeout")
-		assert.Equal(t, genBefore, client.generation.Load(),
-			"generation unchanged after timeout")
+		assert.Equal(t, 3, closeN, "one hard restart per timeout: 3 closes expected")
+		assert.Equal(t, genBefore+3, client.generation.Load(),
+			"generation +3: one per successful hard restart")
 	})
 
 	t.Run("nondown_error_no_reconnect", func(t *testing.T) {

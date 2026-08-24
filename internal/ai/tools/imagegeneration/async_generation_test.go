@@ -18,7 +18,7 @@ import (
 type mockImageGenClient struct {
 	healthCheckResult bool
 	healthCheckError  error
-	generateResult     []byte
+	generateResult    []byte
 	generateError     error
 	generateDelay     time.Duration
 	generateDone      chan struct{}

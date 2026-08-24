@@ -6,11 +6,11 @@ import "time"
 // The pool manages concurrent execution of lightweight AI agents.
 type AgentPoolConfig struct {
 	// MaxWorkers is the maximum number of concurrent workers.
-	// Default: 20
+	// Default: 32
 	MaxWorkers int `yaml:"maxWorkers" mapstructure:"maxWorkers"`
 
 	// QueueSize is the task queue size.
-	// Default: 5 (small queue with backpressure)
+	// Default: 32
 	QueueSize int `yaml:"queueSize" mapstructure:"queueSize"`
 
 	// NonBlocking enables non-blocking submission mode.
@@ -34,8 +34,8 @@ func (a *AgentPoolConfig) GetTaskTimeout() (time.Duration, error) {
 // DefaultAgentPoolConfig returns the default agent pool configuration.
 func DefaultAgentPoolConfig() AgentPoolConfig {
 	return AgentPoolConfig{
-		MaxWorkers:  20,
-		QueueSize:   5,
+		MaxWorkers:  32,
+		QueueSize:   32,
 		NonBlocking: true,
 		TaskTimeout: "30m",
 	}

@@ -169,9 +169,9 @@ var validate = validator.New(validator.WithRequiredStructEnabled())
 // use go-validation skill for implementing validation
 // Entity represents a distinct object, concept, or individual in the memory graph.
 type Entity struct {
-	ID           string   `json:"id" validate:"required"`           // Unique identifier for the entity
-	Name         string   `json:"name" validate:"required"`         // Human-readable name
-	EntityType   string   `json:"entity_type" validate:"required"`  // Type classification of the entity
+	ID           string   `json:"id" validate:"required"`            // Unique identifier for the entity
+	Name         string   `json:"name" validate:"required"`          // Human-readable name
+	EntityType   string   `json:"entity_type" validate:"required"`   // Type classification of the entity
 	Observations []string `json:"observations" validate:"omitempty"` // Associated observations
 }
 
