@@ -51,8 +51,8 @@ import (
 //		log.Fatalf("Failed to register tool: %v", err)
 //	}
 type LangChainToolAdapter struct {
-	tool   tools.Tool    // The wrapped third-party LangChain tool
-	schema llms.Tool     // OpenAI function calling schema for the tool
+	tool   tools.Tool // The wrapped third-party LangChain tool
+	schema llms.Tool  // OpenAI function calling schema for the tool
 }
 
 // NewLangChainToolAdapter creates a new adapter that wraps a third-party LangChain tool.

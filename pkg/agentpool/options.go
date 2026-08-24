@@ -9,7 +9,7 @@ import (
 // Options contains pool configuration.
 type Options struct {
 	// MaxWorkers is the maximum number of concurrent workers.
-	// Default: 10
+	// Default: 32
 	//
 	// Each worker handles one task at a time.
 	// Set based on:
@@ -55,7 +55,7 @@ type Option func(*Options)
 // defaultOptions returns Options with sensible defaults.
 func defaultOptions() Options {
 	return Options{
-		MaxWorkers:  10,
+		MaxWorkers:  32,
 		QueueSize:   100,
 		TaskTimeout: 30 * time.Minute,
 		NonBlocking: false,
@@ -63,7 +63,7 @@ func defaultOptions() Options {
 }
 
 // WithMaxWorkers sets the maximum number of concurrent workers.
-// Default: 10
+// Default: 32
 //
 // n must be > 0, otherwise default is used.
 func WithMaxWorkers(n int) Option {

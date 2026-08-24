@@ -51,6 +51,24 @@ func NewDefaultRequestStateManager() *DefaultRequestStateManager {
 	}
 }
 
+// sharedManager is the process-wide request state manager. Tools write
+// request-scoped state through it and msghandler drains the same entries,
+// so both sides must resolve the identical instance.
+var (
+	sharedOnce    sync.Once
+	sharedManager *DefaultRequestStateManager
+)
+
+// GetSharedManager returns the process-wide request state manager, created
+// on first use. The tool side (writer) and the msghandler side (drainer)
+// both resolve state through this single instance.
+func GetSharedManager() *DefaultRequestStateManager {
+	sharedOnce.Do(func() {
+		sharedManager = NewDefaultRequestStateManager()
+	})
+	return sharedManager
+}
+
 // GetState retrieves state for a specific request and tool
 func (rsm *DefaultRequestStateManager) GetState(requestID, toolName string) (interface{}, bool) {
 	rsm.mu.RLock()

@@ -10,10 +10,10 @@ import (
 // for manual testing purposes. Uses basic in-memory storage with sync.RWMutex.
 type SimpleMockMemoryGraph struct {
 	mu           sync.RWMutex
-	entities     map[string]Entity     // key: entity ID
-	relations    map[string]Relation   // key: relation ID
-	observations map[string][]string   // key: entity ID -> observations
-	nameToID     map[string]string     // key: entity name -> entity ID (for lookup)
+	entities     map[string]Entity   // key: entity ID
+	relations    map[string]Relation // key: relation ID
+	observations map[string][]string // key: entity ID -> observations
+	nameToID     map[string]string   // key: entity name -> entity ID (for lookup)
 }
 
 // NewMockMemoryGraph creates a new mock memory graph instance

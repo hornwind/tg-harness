@@ -333,13 +333,13 @@ func (t *MemoryGraphTool) executeAdd(ctx context.Context, args map[string]any, r
 	}
 
 	result := map[string]interface{}{
-		"action":       "add",
-		"success":      true,
-		"message":      "Observation added successfully",
-		"entity":       entity,
-		"relation":     relation,
-		"value":        value,
-		"observation":  observation,
+		"action":      "add",
+		"success":     true,
+		"message":     "Observation added successfully",
+		"entity":      entity,
+		"relation":    relation,
+		"value":       value,
+		"observation": observation,
 	}
 
 	log.WithString("tool", t.Name()).
@@ -476,12 +476,12 @@ func (t *MemoryGraphTool) executeSearch(ctx context.Context, args map[string]any
 	if t.memoryGraph == nil {
 		// Return placeholder response
 		result := map[string]interface{}{
-			"action":    "search",
-			"success":   false,
-			"message":   "Memory graph not available - placeholder implementation",
-			"query":     query,
-			"count":     0,
-			"entities":  []Entity{},
+			"action":   "search",
+			"success":  false,
+			"message":  "Memory graph not available - placeholder implementation",
+			"query":    query,
+			"count":    0,
+			"entities": []Entity{},
 		}
 		return t.marshalResult(result)
 	}

@@ -1,22 +1,22 @@
-// Package agenttool provides a tool for spawning specialized AI subagents.
+// Package delegatetask provides a tool for spawning specialized AI subagents.
 // This tool enables AI agents to delegate work to specialized subagents with configurable behaviors.
 //
 // # Architecture
 //
-// The agenttool integrates with the ToolExecutor to enable recursive tool calling
+// The delegatetask integrates with the ToolExecutor to enable recursive tool calling
 // patterns where an AI agent can delegate work to specialized subagents.
 //
 // # Import Cycle Avoidance
 //
 // This package defines local interfaces (langchainToolCore, toolSchemaProvider)
 // to avoid an import cycle with internal/ai/tools. The tools package imports
-// agenttool for registration, so agenttool cannot import tools.
+// delegatetask for registration, so delegatetask cannot import tools.
 //
 // # Usage
 //
-// The Agent tool is registered with the LangChainToolRegistry and can be invoked
+// The delegate_task tool is registered with the LangChainToolRegistry and can be invoked
 // by AI agents through the standard tool calling interface.
-package agenttool
+package delegatetask
 
 import (
 	"cmp"
@@ -34,9 +34,11 @@ import (
 	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/agentpool"
+	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/ctxbuild"
 	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/hornwind/tg-harness/pkg/logging"
+	"github.com/hornwind/tg-harness/pkg/sessioncompact"
 	"github.com/tmc/langchaingo/llms"
 )
 
@@ -57,18 +59,126 @@ type toolSchemaProvider interface {
 	lightweight.ToolExecutor // Embed the executor interface for agent compatibility
 }
 
-// Compile-time interface verification ensures agentTool implements langchainToolCore.
-var _ langchainToolCore = (*agentTool)(nil)
+// Compile-time interface verification ensures delegateTaskTool implements langchainToolCore.
+var _ langchainToolCore = (*delegateTaskTool)(nil)
 
-// Package-level configuration variables for the Agent tool.
+// resolveTimeout reads the configured delegate_task timeout lazily. Valid
+// values pass through (the config accessor already enforces the 30m floor
+// with a warning); a parse failure or missing configuration falls back to
+// the 35m default so a broken config value never disables delegation.
+func resolveTimeout(log *logging.Logger) time.Duration {
+	cfg := config.GetConfig()
+	if cfg == nil {
+		return fallbackTimeout
+	}
+	timeout, err := cfg.GetDelegateTaskConfig().GetTimeout()
+	if err != nil {
+		log.WithError(err).
+			WithString("component", "delegatetask").
+			WithString("configured", cfg.GetDelegateTaskConfig().Timeout).
+			Warn("configured delegate_task timeout is invalid; falling back to the 35m default")
+		return fallbackTimeout
+	}
+	return timeout
+}
+
+// buildAgentTask assembles the pool task for one leaf run. The timeout is
+// applied here AND as the tool cap around the submission: the two wraps
+// must carry the same value or the tighter one silently wins.
+func buildAgentTask(agent agentpool.Agent, history *[]llms.MessageContent, llmOpts []llms.CallOption, timeout time.Duration) *agentpool.AgentTask {
+	return &agentpool.AgentTask{
+		Agent:      agent,
+		History:    history,
+		LLMOptions: llmOpts,
+		Timeout:    timeout,
+	}
+}
+
+// newLeafIdentity builds the archive-name identity for one leaf run.
+func newLeafIdentity(chatID int64) string {
+	return fmt.Sprintf("leaf_%d_%d", chatID, time.Now().UnixNano())
+}
+
+// leafCompactionHook returns the compaction hook for a leaf run, or nil
+// when leaf compaction is disabled (the default). The hook is built from
+// the leaf's own backend and context length so archive naming and cleanup
+// calls stay leaf-scoped.
+func leafCompactionHook(llm llms.Model, contextLength int, chatID int64, filteredTools []llms.Tool, log *logging.Logger) lightweight.CompactionHook {
+	cfg := config.GetConfig()
+	if cfg == nil {
+		return nil
+	}
+	orchCfg := cfg.GetOrchestratorConfig()
+	if orchCfg == nil || !orchCfg.Compaction.LeafEnabled {
+		return nil
+	}
+
+	// The compaction reminder tells the leaf to read the archive back; if
+	// the leaf has no file-read tool that instruction cannot be followed,
+	// so say so up front. The archive still serves the user directly.
+	if !hasFileReadTool(filteredTools) {
+		log.WithString("component", "delegatetask").
+			Warn("leaf compaction is enabled but the leaf toolset has no file-read tool; the leaf cannot read compaction archives back")
+	}
+
+	identity := newLeafIdentity(chatID)
+	return sessioncompact.New(orchCfg.Compaction, llm, contextLength, identity, chatID, log).Hook()
+}
+
+// hasFileReadTool reports whether any tool name matches a known file-read
+// tool (substring match, so MCP-prefixed filesystem tools also qualify).
+func hasFileReadTool(tools []llms.Tool) bool {
+	for _, tool := range tools {
+		if tool.Function == nil {
+			continue
+		}
+		for _, reader := range knownFileReadTools {
+			if strings.Contains(tool.Function.Name, reader) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// fallbackTimeout is used when no configuration is present or the
+// configured value fails to parse. It matches the configuration default
+// ("35m"); the 30m floor for valid-but-low values is enforced inside the
+// config accessor, so this fallback is the only duplicated constant.
+const fallbackTimeout = 35 * time.Minute
+
+// knownFileReadTools lists tool names that give a leaf read-back access to
+// a compaction archive. Duplicated from the orchestrator's list rather than
+// exported across packages: it backs a heuristic warning, not a gate, and
+// keeping the copy local avoids a new shared dependency for five strings.
+var knownFileReadTools = []string{
+	"read_text_file",
+	"read_multiple_text_files",
+	"head_file",
+	"tail_file",
+	"read_file_lines",
+}
+
+// Package-level configuration variables for the delegate_task tool.
 var (
-	// DefaultTimeout is the maximum duration for subagent execution.
-	// Can be overridden at package initialization.
-	defaultTimeout = 20 * time.Minute
-
 	// ExcludedTools is the list of tool names excluded from subagents
 	// to prevent infinite recursion and resource-intensive operations.
-	excludedTools = []string{"Agent", "aletheia_solve", "image_generation", "context_compaction"}
+	// The control tools (delegate_task, agent, orchestrator_status,
+	// orchestrator_stop) are excluded so a leaf subagent cannot spawn
+	// sub-subagents or stop its own orchestration: delegation depth stays 1.
+	// attach_files is excluded because a subagent shares the parent request
+	// identity: an attachment made by a subagent would silently ride the
+	// parent's response instead of the subagent's own output.
+	excludedTools = []string{
+		"delegate_task",
+		"agent",
+		"orchestrator_status",
+		"orchestrator_stop",
+		"aletheia_solve",
+		"image_generation",
+		"context_compaction",
+		"attach_files",
+	}
 
 	// defaultSystemPrompt is the system instruction for subtask agents.
 	// Used when no subagent_type is specified or agent is not found.
@@ -84,29 +194,31 @@ You DO NOT have access to the user or the main conversation history; you only kn
 	maxIterations = 25
 )
 
-// agentTool implements a tool for creating and managing subagents.
+// delegateTaskTool implements a tool for creating and managing subagents.
 // It holds a reference to a toolSchemaProvider for executing tool calls within subagents.
-type agentTool struct {
+type delegateTaskTool struct {
 	executor toolSchemaProvider
 }
 
-// NewAgentTool creates a new agent tool instance with the given executor.
+// NewDelegateTaskTool creates a new delegate_task tool instance with the given executor.
 // The executor must implement both toolSchemaProvider and lightweight.ToolExecutor.
 // The ToolExecutor from internal/ai/tools satisfies these requirements.
-func NewAgentTool(executor toolSchemaProvider) *agentTool {
-	return &agentTool{
+func NewDelegateTaskTool(executor toolSchemaProvider) *delegateTaskTool {
+	return &delegateTaskTool{
 		executor: executor,
 	}
 }
 
 // Name returns the tool name for LangChain integration.
-func (t *agentTool) Name() string {
-	return "Agent"
+func (t *delegateTaskTool) Name() string {
+	return "delegate_task"
 }
 
 // Description returns the tool description for AI understanding.
-func (t *agentTool) Description() string {
-	return `Launch an autonomous sub-agent to handle complex, multi-step, or time-consuming tasks.
+func (t *delegateTaskTool) Description() string {
+	return `Delegate a single quick subtask to a specialized sub-agent and WAIT for its result synchronously.
+This call blocks the conversation until the sub-agent finishes, so use it for short, well-scoped work where you need the result before continuing (a lookup, a focused analysis, a single conversion).
+For complex, multi-step, or long-running work that does not need an immediate answer, prefer an asynchronous orchestration tool if one is available, and let the result be delivered later.
 By default, the sub-agent is entirely isolated and DOES NOT have access to our conversation history.
 If 'fork_context' is set to true, the sub-agent WILL receive the full conversation history (compacted context, pinned memory, and message history).
 CRITICAL RULE: The 'prompt' you provide must be completely self-contained and highly detailed when fork_context is false or not set.
@@ -116,12 +228,14 @@ You MUST include:
 2. The exact objective and specific steps you want the sub-agent to take.
 3. Precisely what information or format it should return to you.
 Optionally specify 'subagent_type' to use a specialized agent (e.g., 'agent-critic', 'go-expert-developer').
-The sub-agent has access to most tools (except Agent, aletheia_solve, image_generation, context_compaction). Delegate heavy workloads or extensive tool-calling to it.`
+The sub-agent has access to most tools (except delegate_task, agent, orchestrator_status, orchestrator_stop, aletheia_solve, image_generation, context_compaction, attach_files).`
 }
 
-// AgentInput defines the parameters for creating a subagent.
-// Note: Tools and Timeout are configured via package-level variables.
-type AgentInput struct {
+// DelegateTaskInput defines the parameters for creating a subagent.
+// Note: the toolset and execution timeout are not input fields - tools come
+// from the registry minus the package-level exclusion list, and the timeout
+// is resolved from the delegate_task config.
+type DelegateTaskInput struct {
 	// Prompt describes what the subagent should accomplish.
 	Prompt string `json:"prompt"`
 
@@ -138,7 +252,7 @@ type AgentInput struct {
 }
 
 // GetOpenAISchema returns the OpenAI function calling schema for this tool.
-func (t *agentTool) GetOpenAISchema() llms.Tool {
+func (t *delegateTaskTool) GetOpenAISchema() llms.Tool {
 	return llms.Tool{
 		Type: "function",
 		Function: &llms.FunctionDefinition{
@@ -166,8 +280,8 @@ func (t *agentTool) GetOpenAISchema() llms.Tool {
 	}
 }
 
-// ValidateParameters validates the input parameters for the agent tool.
-func (t *agentTool) ValidateParameters(params map[string]any) error {
+// ValidateParameters validates the input parameters for the delegate_task tool.
+func (t *delegateTaskTool) ValidateParameters(params map[string]any) error {
 	prompt, ok := params["prompt"].(string)
 	if !ok || prompt == "" {
 		return fmt.Errorf("prompt is required and must be a non-empty string")
@@ -176,15 +290,15 @@ func (t *agentTool) ValidateParameters(params map[string]any) error {
 }
 
 // HasRequestScopedState returns false as this tool does not maintain request-scoped state.
-func (t *agentTool) HasRequestScopedState() bool {
+func (t *delegateTaskTool) HasRequestScopedState() bool {
 	return false
 }
 
 // Call executes the subagent with the given prompt.
 // It launches a lightweight agent via agentpool with filtered tools
 // and returns the response or error as plain text.
-func (t *agentTool) Call(ctx context.Context, input string) (string, error) {
-	log := logging.GetLogger().WithString("tool", "Agent")
+func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, error) {
+	log := logging.GetLogger().WithString("tool", "delegate_task")
 
 	// 1. Parse JSON input
 	var params map[string]interface{}
@@ -201,7 +315,13 @@ func (t *agentTool) Call(ctx context.Context, input string) (string, error) {
 
 	prompt := params["prompt"].(string)
 	subagentType, _ := params["subagent_type"].(string) // Optional, empty string if not provided
-	forkContext, _ := params["fork_context"].(bool)      // Optional, false if not provided
+	forkContext, _ := params["fork_context"].(bool)     // Optional, false if not provided
+
+	// The leaf timeout is read lazily here (never at package init) and
+	// feeds BOTH deadline wraps: the tool cap below and the pool's
+	// per-task timeout on the submitted task, so neither can bind below
+	// the other.
+	timeout := resolveTimeout(log)
 
 	// 3. Determine system prompt and skills to load
 	var systemPromptToUse string
@@ -238,15 +358,23 @@ func (t *agentTool) Call(ctx context.Context, input string) (string, error) {
 	}
 	llm := backend.GetLLM()
 
-	// 5. Get filtered tools (exclude Agent, aletheia, image_generation)
+	// 5. Get filtered tools (exclude delegate_task, aletheia_solve, image_generation, context_compaction)
 	filteredTools := t.executor.GetFilteredToolSchemas(excludedTools...)
 
-	// 6. Create lightweight agent
+	// 6. Create lightweight agent. The compaction hook is wired only when
+	// leaf compaction is enabled in the configuration; when disabled the
+	// option is omitted entirely, so the leaf loop runs byte-identically to
+	// a hook-free agent.
 	agentLogger := log.WithString("component", "lightweight-agent")
-	agent := lightweight.New(llm, t.executor,
+	chatID, _ := requeststate.GetChatIDFromContext(ctx)
+	agentOpts := []lightweight.Option{
 		lightweight.WithMaxIterations(maxIterations),
 		lightweight.WithLogger(agentLogger),
-	)
+	}
+	if hook := leafCompactionHook(llm, backend.GetContextLength(), chatID, filteredTools, agentLogger); hook != nil {
+		agentOpts = append(agentOpts, lightweight.WithCompactionHook(hook))
+	}
+	agent := lightweight.New(llm, t.executor, agentOpts...)
 
 	// 7. Build history - use forked context or standard agent history.
 	// One Manager per Call, merkle change detection off: the fork Build is
@@ -277,15 +405,12 @@ func (t *agentTool) Call(ctx context.Context, input string) (string, error) {
 		return "", fmt.Errorf("agent pool not initialized")
 	}
 
-	// 10. Create task
-	task := &agentpool.AgentTask{
-		Agent:      agent,
-		History:    &history,
-		LLMOptions: llmOpts,
-	}
+	// 10. Create task (the pool-side per-task timeout carries the same
+	// value as the tool cap above)
+	task := buildAgentTask(agent, &history, llmOpts, timeout)
 
 	// 11. Submit to pool with configured timeout
-	ctx, cancel := context.WithTimeout(ctx, defaultTimeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	result, err := pool.SubmitSync(ctx, task)
@@ -366,8 +491,8 @@ func observeSubagentDuration(result *agentpool.AgentResult, backendName, agentNa
 // in the request state, or when Build fails, returns the isolated-mode
 // construction. Call does not fail because of context-building problems; a
 // subagent run on minimal context is always preferable to a failed tool call.
-func (t *agentTool) buildForkContext(ctx context.Context, mgr ctxbuild.Manager, agentContent string, skillsToLoad []string, prompt string) []llms.MessageContent {
-	log := logging.GetLogger().WithString("component", "agenttool-fork")
+func (t *delegateTaskTool) buildForkContext(ctx context.Context, mgr ctxbuild.Manager, agentContent string, skillsToLoad []string, prompt string) []llms.MessageContent {
+	log := logging.GetLogger().WithString("component", "delegatetask-fork")
 
 	// Every fork fallback reuses the isolated construction: a subagent run on
 	// minimal context is always preferable to a failed tool call, and the
@@ -404,7 +529,7 @@ func (t *agentTool) buildForkContext(ctx context.Context, mgr ctxbuild.Manager, 
 // (skipped with a warning on load failure), and the task prompt as the final
 // human message, verbatim.
 func appendSubagentSuffix(prefix []llms.MessageContent, agentContent string, skillsToLoad []string, prompt string) []llms.MessageContent {
-	log := logging.GetLogger().WithString("component", "agenttool-fork")
+	log := logging.GetLogger().WithString("component", "delegatetask-fork")
 
 	if agentContent != "" {
 		prefix = append(prefix, llms.MessageContent{
@@ -443,7 +568,7 @@ func appendSubagentSuffix(prefix []llms.MessageContent, agentContent string, ski
 // separate second system message from the Manager's wired reminder option, so
 // that text exists in exactly one place.
 func buildIsolatedContext(mgr ctxbuild.Manager, systemPrompt string, skillsToLoad []string, prompt string) []llms.MessageContent {
-	log := logging.GetLogger().WithString("component", "agenttool-isolated")
+	log := logging.GetLogger().WithString("component", "delegatetask-isolated")
 
 	var sb strings.Builder
 	sb.WriteString(systemPrompt)

@@ -275,7 +275,10 @@ func spawnQueryAgent(
 	// Excluded tools list mirrors toolprovider.DefaultExcludedTools.
 	// Kept local because query cannot import toolprovider (import cycle: tools -> query).
 	excludedTools := []string{
-		"Agent",
+		"delegate_task",
+		"agent",
+		"orchestrator_status",
+		"orchestrator_stop",
 		"aletheia_solve",
 		"mcp_rust-mcp-filesystem_search_files",
 		"mcp_rust-mcp-filesystem_zip_files",

@@ -276,6 +276,13 @@ type Config struct {
 
 	ImagesDir string `yaml:"imagesDir"`
 
+	// AttachFilesAllowedDirs lists directories whose files the attach_files
+	// tool may send to the chat. Optional; when empty the read site applies
+	// the default ["./images"]. Entries are relative to the bot process
+	// working directory or absolute, and resolve once at startup. Widening
+	// this list widens what the model can upload out of the host.
+	AttachFilesAllowedDirs []string `yaml:"attachFilesAllowedDirs"`
+
 	// VisionFetchUserAgent is the User-Agent header the vision_analyze tool
 	// sends when downloading an image from an http(s) URL. Optional; a
 	// fallback default is applied at the tool-construction read site when
@@ -304,6 +311,12 @@ type Config struct {
 
 	// ChatWiki configuration
 	ChatWiki ChatWikiConfig `yaml:"chat_wiki" mapstructure:"chat_wiki"`
+
+	// Orchestrator configuration
+	Orchestrator OrchestratorConfig `yaml:"orchestrator" mapstructure:"orchestrator"`
+
+	// DelegateTask tool configuration
+	DelegateTask DelegateTaskConfig `yaml:"delegate_task" mapstructure:"delegate_task"`
 
 	// Metrics endpoint configuration (Prometheus /metrics).
 	// Disabled by default; when enabled, requires network-layer protection.
@@ -356,12 +369,14 @@ var (
 			Enabled: false,
 			Servers: make(map[string]*MCPServerConfig),
 		},
-		AgentsDir: "./agents",
-		Aletheia:  DefaultAletheiaConfig(),
-		AgentPool: DefaultAgentPoolConfig(),
-		CronTasks: DefaultCronTasksConfig(),
-		ChatWiki:  DefaultChatWikiConfig(),
-		Metrics:   DefaultMetricsConfig(),
+		AgentsDir:    "./agents",
+		Aletheia:     DefaultAletheiaConfig(),
+		AgentPool:    DefaultAgentPoolConfig(),
+		CronTasks:    DefaultCronTasksConfig(),
+		ChatWiki:     DefaultChatWikiConfig(),
+		Orchestrator: DefaultOrchestratorConfig(),
+		DelegateTask: DefaultDelegateTaskConfig(),
+		Metrics:      DefaultMetricsConfig(),
 	}
 
 	// Global config instance with thread-safe access
@@ -522,6 +537,22 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("agentPool.queueSize", defaultConfig.AgentPool.QueueSize)
 	v.SetDefault("agentPool.nonBlocking", defaultConfig.AgentPool.NonBlocking)
 	v.SetDefault("agentPool.taskTimeout", defaultConfig.AgentPool.TaskTimeout)
+
+	// Orchestrator defaults
+	v.SetDefault("orchestrator.system_prompt_file", defaultConfig.Orchestrator.SystemPromptFile)
+	v.SetDefault("orchestrator.rules_dir", defaultConfig.Orchestrator.RulesDir)
+	v.SetDefault("orchestrator.max_subagents", defaultConfig.Orchestrator.MaxSubagents)
+	v.SetDefault("orchestrator.max_iterations", defaultConfig.Orchestrator.MaxIterations)
+	v.SetDefault("orchestrator.compaction.enabled", defaultConfig.Orchestrator.Compaction.Enabled)
+	v.SetDefault("orchestrator.compaction.trigger_ratio", defaultConfig.Orchestrator.Compaction.TriggerRatio)
+	v.SetDefault("orchestrator.compaction.char_fallback_ceiling", defaultConfig.Orchestrator.Compaction.CharFallbackCeiling)
+	v.SetDefault("orchestrator.compaction.compact_ratio", defaultConfig.Orchestrator.Compaction.CompactRatio)
+	v.SetDefault("orchestrator.compaction.archive_dir", defaultConfig.Orchestrator.Compaction.ArchiveDir)
+	v.SetDefault("orchestrator.compaction.cleanup_prompt", defaultConfig.Orchestrator.Compaction.CleanupPrompt)
+	v.SetDefault("orchestrator.compaction.leaf_enabled", defaultConfig.Orchestrator.Compaction.LeafEnabled)
+
+	// DelegateTask defaults
+	v.SetDefault("delegate_task.timeout", defaultConfig.DelegateTask.Timeout)
 
 	// CronTasks defaults
 	v.SetDefault("cron_tasks.enabled", defaultConfig.CronTasks.Enabled)

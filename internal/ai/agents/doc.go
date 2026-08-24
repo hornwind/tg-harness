@@ -59,7 +59,7 @@
 // # Integration Points
 //
 // The agents package integrates with:
-//   - internal/ai/tools/agenttool - Agent tool uses GetAgent() for subagent behavior
+//   - internal/ai/tools/delegatetask - delegate_task tool uses GetAgent() for subagent behavior
 //   - internal/ai/core/fillregistry - Calls Scan() at startup
 //   - internal/ai/msghandler - Calls Scan() during context compaction
 //

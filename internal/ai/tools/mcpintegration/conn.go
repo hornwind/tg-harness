@@ -78,8 +78,8 @@ func (s *stdioConn) Close(_ context.Context) error {
 //
 // The real implementation performs the full connect sequence that
 // MCPClient.Connect performs today:
-//   1. NewStdioMCPClient (spawn subprocess + Start transport).
-//   2. Initialize (protocol handshake).
+//  1. NewStdioMCPClient (spawn subprocess + Start transport).
+//  2. Initialize (protocol handshake).
 //
 // It returns a connection that is ready for CallTool/ListTools. Tests
 // inject a fake factory (see tests/unit/mocks/mcp_mock.go).
@@ -149,9 +149,9 @@ func NewStdioConnFactory() ConnFactory {
 // Centralized here so adding a signature is a one-line change: add the
 // substring and its plain-language translation.
 var downSignalSubstrings = map[string]string{
-	"broken pipe":             "broken pipe to MCP server process",
-	"file already closed":     "MCP server process pipe was already closed",
-	"use of closed file":      "MCP server process file handle was closed",
+	"broken pipe":              "broken pipe to MCP server process",
+	"file already closed":      "MCP server process pipe was already closed",
+	"use of closed file":       "MCP server process file handle was closed",
 	"use of closed connection": "MCP server process connection was closed",
 }
 

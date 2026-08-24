@@ -56,3 +56,12 @@ func TestConfigToOptions(t *testing.T) {
 func TestDefaultTaskTimeoutIs30m(t *testing.T) {
 	assert.Equal(t, 30*time.Minute, defaultOptions().TaskTimeout)
 }
+
+// TestDefaultOptionsCapacity pins the library capacity defaults: 32 workers
+// as headroom for wide fan-out, queue depth unchanged, blocking by default.
+func TestDefaultOptionsCapacity(t *testing.T) {
+	o := defaultOptions()
+	assert.Equal(t, 32, o.MaxWorkers)
+	assert.Equal(t, 100, o.QueueSize)
+	assert.False(t, o.NonBlocking)
+}

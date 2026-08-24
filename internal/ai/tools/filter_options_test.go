@@ -15,9 +15,9 @@ type mockTool struct {
 	name string
 }
 
-func (t *mockTool) Name() string                                                { return t.name }
-func (t *mockTool) Description() string                                         { return "mock tool" }
-func (t *mockTool) Call(ctx context.Context, input string) (string, error)      { return "", nil }
+func (t *mockTool) Name() string                                           { return t.name }
+func (t *mockTool) Description() string                                    { return "mock tool" }
+func (t *mockTool) Call(ctx context.Context, input string) (string, error) { return "", nil }
 func (t *mockTool) GetOpenAISchema() llms.Tool {
 	return llms.Tool{
 		Type: "function",
@@ -28,7 +28,7 @@ func (t *mockTool) GetOpenAISchema() llms.Tool {
 	}
 }
 func (t *mockTool) ValidateParameters(params map[string]any) error { return nil }
-func (t *mockTool) HasRequestScopedState() bool                           { return false }
+func (t *mockTool) HasRequestScopedState() bool                    { return false }
 
 // createTestRegistry creates a registry with mock tools for testing
 func createTestRegistry(toolNames ...string) *LangChainToolRegistry {
