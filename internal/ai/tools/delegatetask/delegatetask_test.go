@@ -19,6 +19,7 @@ import (
 	"github.com/hornwind/tg-harness/pkg/agentpool"
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/ctxbuild"
+	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
@@ -258,12 +259,12 @@ func TestPackageDefaults(t *testing.T) {
 	// Verify package-level defaults are reasonable
 	assert.Equal(t, 35*time.Minute, fallbackTimeout)
 	assert.Equal(t, 25, maxIterations)
-	assert.Contains(t, excludedTools, "delegate_task")
-	assert.Contains(t, excludedTools, "aletheia_solve")
-	assert.Contains(t, excludedTools, "agent")
-	assert.Contains(t, excludedTools, "orchestrator_status")
-	assert.Contains(t, excludedTools, "orchestrator_stop")
-	assert.Contains(t, excludedTools, "attach_files")
+	assert.Contains(t, lightweight.SubagentExcludedTools, "delegate_task")
+	assert.Contains(t, lightweight.SubagentExcludedTools, "aletheia_solve")
+	assert.Contains(t, lightweight.SubagentExcludedTools, "agent")
+	assert.Contains(t, lightweight.SubagentExcludedTools, "orchestrator_status")
+	assert.Contains(t, lightweight.SubagentExcludedTools, "orchestrator_stop")
+	assert.Contains(t, lightweight.SubagentExcludedTools, "attach_files")
 	assert.Contains(t, NewDelegateTaskTool(&mockSchemaProvider{}).Description(), "attach_files")
 	assert.NotEmpty(t, defaultSystemPrompt)
 }
@@ -273,6 +274,11 @@ func TestDelegateTaskTool_InterfaceCompliance(t *testing.T) {
 	// This test ensures delegateTaskTool implements the expected interfaces
 	// The compile-time check at the top of delegatetask.go handles this,
 	// but we add this test for documentation purposes.
+
+	// Call resolves the request context through ctxwiring.NewManager before
+	// anything else can fail, and that constructor reads the global config;
+	// without an installed config it panics on the nil pointer.
+	setupForkConfig(t)
 
 	tool := NewDelegateTaskTool(&mockSchemaProvider{})
 
@@ -562,7 +568,7 @@ func TestForkContext_PrefixIdentity(t *testing.T) {
 	// Unknown agent + no skills => suffix is a single human message.
 	tool := NewDelegateTaskTool(&mockSchemaProvider{repo: repo})
 	forkMgr := ctxwiring.NewManager(repo, false)
-	full := tool.buildForkContext(ctx, forkMgr, "", nil, "FORK-TASK-PROMPT")
+	_, full := tool.buildForkContext(ctx, forkMgr, "", nil, "FORK-TASK-PROMPT")
 	require.NotEmpty(t, full)
 
 	prefix := full[:len(full)-1] // drop the trailing human message
@@ -591,7 +597,7 @@ func TestForkContext_NoBucketWrites(t *testing.T) {
 	tool := NewDelegateTaskTool(&mockSchemaProvider{repo: repo})
 	forkMgr := ctxwiring.NewManager(repo, false)
 
-	hist := tool.buildForkContext(contextWithChatID(5050), forkMgr, "", nil, "prompt")
+	_, hist := tool.buildForkContext(contextWithChatID(5050), forkMgr, "", nil, "prompt")
 	require.NotEmpty(t, hist)
 
 	assert.Equal(t, 0, bkt.setCalls, "fork Build must not call Set")
@@ -649,7 +655,7 @@ func TestForkContext_BuildErrorFallback(t *testing.T) {
 	forkMgr := ctxwiring.NewManager(repo, false)
 
 	obs := captureLogs(t)
-	hist := tool.buildForkContext(contextWithChatID(6060), forkMgr, "AGENT-CONTENT", nil, "prompt")
+	_, hist := tool.buildForkContext(contextWithChatID(6060), forkMgr, "AGENT-CONTENT", nil, "prompt")
 	require.NotEmpty(t, hist)
 
 	// Fallback shape (isolated construction via buildIsolatedContext): leading system, trailing human.
@@ -691,7 +697,7 @@ func TestForkContext_MissingChatIDFallback(t *testing.T) {
 
 	obs := captureLogs(t)
 	// context.Background() carries no request ID -> GetChatIDFromContext false.
-	hist := tool.buildForkContext(context.Background(), forkMgr, "", nil, "prompt")
+	_, hist := tool.buildForkContext(context.Background(), forkMgr, "", nil, "prompt")
 	require.NotEmpty(t, hist)
 	require.GreaterOrEqual(t, len(hist), 2)
 	assert.Equal(t, llms.ChatMessageTypeSystem, hist[0].Role)
@@ -799,7 +805,7 @@ func TestForkContext_SanitizesMalformedToolCallArgs(t *testing.T) {
 	tool := NewDelegateTaskTool(&mockSchemaProvider{repo: repo})
 	forkMgr := ctxwiring.NewManager(repo, false)
 
-	hist := tool.buildForkContext(contextWithChatID(7070), forkMgr, "", nil, "prompt")
+	_, hist := tool.buildForkContext(contextWithChatID(7070), forkMgr, "", nil, "prompt")
 	require.NotEmpty(t, hist)
 
 	var sanitized *llms.ToolCall
@@ -1050,4 +1056,139 @@ func TestObserveSubagentDuration_FailurePathStillObserves(t *testing.T) {
 
 	assert.Equal(t, uint64(1), after-before,
 		"failed runs with positive duration must still be observed")
+}
+
+// nonReadyManager is a Manager stub whose Build succeeds with a non-Ready
+// status, so the fork builder takes the not-Ready fallback arm. Only the two
+// methods the fork path calls are implemented; the rest come from the
+// embedded interface and are never reached.
+type nonReadyManager struct {
+	ctxbuild.Manager
+}
+
+func (nonReadyManager) Build(ctx context.Context, chatID int64) (*ctxbuild.BuildResult, error) {
+	return &ctxbuild.BuildResult{Status: ctxbuild.BuildStatusPendingCompaction}, nil
+}
+
+func (nonReadyManager) BuildMinimal(systemPrompt, userPrompt string) []llms.MessageContent {
+	return []llms.MessageContent{
+		{Role: llms.ChatMessageTypeSystem, Parts: []llms.ContentPart{llms.TextContent{Text: systemPrompt}}},
+		{Role: llms.ChatMessageTypeHuman, Parts: []llms.ContentPart{llms.TextContent{Text: userPrompt}}},
+	}
+}
+
+// TestBuildForkContext_ReportsForkOnReadyBuild: a Ready Build reports the
+// fork mode and produces the fork shape (shared prefix plus the task prompt
+// as the trailing human message).
+func TestBuildForkContext_ReportsForkOnReadyBuild(t *testing.T) {
+	setupForkConfig(t)
+	seedForkSkills(t, map[string]string{})
+
+	bkt := newForkBucket()
+	bkt.messages = []*models.Message{{Role: "user", Text: "hello from main chat"}}
+	repo := &mockRepo{bucket: bkt}
+
+	tool := NewDelegateTaskTool(&mockSchemaProvider{repo: repo})
+	forkMgr := ctxwiring.NewManager(repo, false)
+
+	mode, msgs := tool.buildForkContext(contextWithChatID(4242), forkMgr, "", nil, "FORK-TASK-PROMPT")
+	assert.Equal(t, constructionFork, mode)
+	require.NotEmpty(t, msgs)
+	last := msgs[len(msgs)-1]
+	assert.Equal(t, llms.ChatMessageTypeHuman, last.Role)
+	assert.Equal(t, "FORK-TASK-PROMPT", msgText(last))
+}
+
+// TestBuildForkContext_ReportsIsolatedOnNilRepository: an unavailable
+// repository reports the isolated mode.
+func TestBuildForkContext_ReportsIsolatedOnNilRepository(t *testing.T) {
+	setupForkConfig(t)
+	seedForkSkills(t, map[string]string{})
+
+	tool := NewDelegateTaskTool(&mockSchemaProvider{})
+	mgr := ctxwiring.NewManager(nil, false)
+
+	mode, msgs := tool.buildForkContext(contextWithChatID(8080), mgr, "", nil, "prompt")
+	assert.Equal(t, constructionIsolated, mode)
+	require.NotEmpty(t, msgs)
+}
+
+// TestBuildForkContext_ReportsIsolatedOnMissingChatID: a request context
+// without a chat ID reports the isolated mode.
+func TestBuildForkContext_ReportsIsolatedOnMissingChatID(t *testing.T) {
+	setupForkConfig(t)
+	seedForkSkills(t, map[string]string{})
+
+	repo := &mockRepo{bucket: newForkBucket()}
+	tool := NewDelegateTaskTool(&mockSchemaProvider{repo: repo})
+	forkMgr := ctxwiring.NewManager(repo, false)
+
+	mode, msgs := tool.buildForkContext(context.Background(), forkMgr, "", nil, "prompt")
+	assert.Equal(t, constructionIsolated, mode)
+	require.NotEmpty(t, msgs)
+}
+
+// TestBuildForkContext_ReportsIsolatedOnBuildError: a Build error reports
+// the isolated mode.
+func TestBuildForkContext_ReportsIsolatedOnBuildError(t *testing.T) {
+	setupForkConfig(t)
+	seedForkSkills(t, map[string]string{})
+
+	repo := &mockRepo{
+		bucket:    newForkBucket(),
+		getBktErr: fmt.Errorf("bucket unreadable: disk on fire"),
+	}
+	tool := NewDelegateTaskTool(&mockSchemaProvider{repo: repo})
+	forkMgr := ctxwiring.NewManager(repo, false)
+
+	mode, msgs := tool.buildForkContext(contextWithChatID(9090), forkMgr, "", nil, "prompt")
+	assert.Equal(t, constructionIsolated, mode)
+	require.NotEmpty(t, msgs)
+}
+
+// TestBuildForkContext_ReportsIsolatedOnNonReadyStatus: a Build that
+// succeeds with a non-Ready status (pending compaction) reports the isolated
+// mode — a distinct trigger from a Build error.
+func TestBuildForkContext_ReportsIsolatedOnNonReadyStatus(t *testing.T) {
+	setupForkConfig(t)
+	seedForkSkills(t, map[string]string{})
+
+	repo := &mockRepo{bucket: newForkBucket()}
+	tool := NewDelegateTaskTool(&mockSchemaProvider{repo: repo})
+
+	mode, msgs := tool.buildForkContext(contextWithChatID(9191), nonReadyManager{}, "", nil, "prompt")
+	assert.Equal(t, constructionIsolated, mode)
+	require.NotEmpty(t, msgs)
+}
+
+// TestSubagentExcludedTools_SingleSourceAcrossConsumers: filtering by the
+// shared exclusion list removes exactly that list and nothing else, so wire
+// visibility and the list can never drift apart.
+func TestSubagentExcludedTools_SingleSourceAcrossConsumers(t *testing.T) {
+	names := []string{"agent", "delegate_task", "orchestrator_status", "web_search", "zz_custom_tool"}
+	tools := make([]llms.Tool, 0, len(names))
+	for _, name := range names {
+		tools = append(tools, llms.Tool{Type: "function", Function: &llms.FunctionDefinition{Name: name}})
+	}
+	schemas := &mockSchemaProvider{tools: tools}
+
+	got := schemas.GetFilteredToolSchemas(lightweight.SubagentExcludedTools...)
+
+	gotNames := toolNames(got)
+	for _, excluded := range lightweight.SubagentExcludedTools {
+		assert.NotContains(t, gotNames, excluded)
+	}
+	assert.ElementsMatch(t, []string{"web_search", "zz_custom_tool"}, gotNames)
+}
+
+// TestDelegateTaskTool_DescriptionListsExcludedTools: the description prose
+// is derived from the shared exclusion list, so every excluded name appears
+// and the rendered enumeration matches the list exactly.
+func TestDelegateTaskTool_DescriptionListsExcludedTools(t *testing.T) {
+	desc := NewDelegateTaskTool(&mockSchemaProvider{}).Description()
+	for _, name := range lightweight.SubagentExcludedTools {
+		assert.Contains(t, desc, name)
+	}
+	expectedSentence := fmt.Sprintf("The sub-agent has access to most tools (except %s).", strings.Join(lightweight.SubagentExcludedTools, ", "))
+	assert.Contains(t, desc, expectedSentence)
 }

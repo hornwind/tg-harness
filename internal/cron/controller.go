@@ -558,8 +558,16 @@ func (c *Controller) processSubagentFlow(run *models.Run, runBucket models.RunBu
 		history = mgr.BuildMinimal(c.resolveIsolatedSystemPrompt(run), run.Prompt)
 	}
 
-	// Create lightweight-agent with tool access
-	ag := agent.New(llm, c.toolExecutor)
+	// Create lightweight-agent with tool access. The executor is guard-wrapped
+	// so tools excluded from subagent sessions are rejected at execution time;
+	// the wrap covers both the fork and isolated branches because both share
+	// this single construction site.
+	guardedExecutor := agent.NewSubagentGuard(
+		c.toolExecutor,
+		agent.SubagentExcludedTools,
+		fmt.Sprintf("cron run %s", run.ID),
+	)
+	ag := agent.New(llm, guardedExecutor)
 
 	// Build LLM options with tools
 	tools := c.toolExecutor.GetToolSchemas()

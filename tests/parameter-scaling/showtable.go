@@ -10,8 +10,8 @@ import (
 // Configuration: adjust these values to experiment with different scenarios
 var (
 	// Value range for scaling
-	startVal = 0.0 // Starting value (at 0% utilization)
-	endVal   = 1.2 // Ending value (at 100% utilization)
+	startVal = 1.0 // Starting value (at 0% utilization)
+	endVal   = 1.5 // Ending value (at 100% utilization)
 
 	// ThresholdScaler parameters
 	thresholdLow  = 0.60 // Below this: use startVal
@@ -22,7 +22,7 @@ var (
 	sigmoidMidpoint  = 0.5  // Utilization point where transition happens
 
 	// PowerScaler parameters
-	powerDegree = 2.0 // 2.0 = quadratic, 3.0 = cubic
+	powerDegree = 3.0 // 2.0 = quadratic, 3.0 = cubic
 
 	// Table step size
 	stepPercent = 0.02 // 2% increments
