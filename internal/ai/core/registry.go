@@ -324,7 +324,7 @@ func (r *BackendRegistry) RegisterBackend(name string, model config.ModelConfig,
 		scaling = model.Scaling
 		tempScaler = &parameterscaling.LinearScaler{}
 		topPScaler = &parameterscaling.LinearScaler{}
-		freqScaler, _ = parameterscaling.NewPowerScaler(2.0) //nolint:errcheck // degree=2.0 always valid
+		freqScaler, _ = parameterscaling.NewPowerScaler(3.0) //nolint:errcheck // degree=2.0 always valid
 		presScaler, _ = parameterscaling.NewPowerScaler(3.0) //nolint:errcheck // degree=3.0 always valid
 		log.Debugf("parameter scaling enabled for backend %s", name)
 	}

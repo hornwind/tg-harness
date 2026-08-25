@@ -178,9 +178,14 @@ func (m *mockControllerRunBucket) getRun(id string) *models.Run {
 type mockBackendRegistry struct {
 	backend *mockLLMBackend
 	err     error
+	// requested records every name passed to GetBackend; the mock serves
+	// the same backend for ANY name, so without the record the requested
+	// name is unassertable.
+	requested []string
 }
 
 func (m *mockBackendRegistry) GetBackend(name string) (LLMBackend, error) {
+	m.requested = append(m.requested, name)
 	if m.err != nil {
 		return nil, m.err
 	}
@@ -200,11 +205,30 @@ func (m *mockLLMBackend) GetLLM() LLM {
 type mockLLM struct {
 	resp *llms.ContentResponse
 	err  error
+	// responses is a script consumed in order by GenerateContent when set;
+	// the last entry repeats once the script is exhausted. When empty the
+	// fixed resp above is returned as before.
+	responses []*llms.ContentResponse
+	next      int
+	// capturedOpts records the option set of every GenerateContent call so
+	// request-level assertions can materialize what the leaf actually sent.
+	capturedOpts [][]llms.CallOption
+	calls        int
 }
 
 func (m *mockLLM) GenerateContent(ctx context.Context, messages []llms.MessageContent, opts ...llms.CallOption) (*llms.ContentResponse, error) {
+	m.calls++
+	m.capturedOpts = append(m.capturedOpts, opts)
 	if m.err != nil {
 		return nil, m.err
+	}
+	if len(m.responses) > 0 {
+		if m.next >= len(m.responses) {
+			m.next = len(m.responses) - 1
+		}
+		scripted := m.responses[m.next]
+		m.next++
+		return scripted, nil
 	}
 	return m.resp, nil
 }
@@ -222,6 +246,7 @@ func (m *mockLLM) Call(ctx context.Context, prompt string, opts ...llms.CallOpti
 // mockToolExecutor implements ToolExecutor
 type mockToolExecutor struct {
 	tools []llms.Tool
+	calls []llms.ToolCall
 }
 
 func (m *mockToolExecutor) GetToolSchemas() []llms.Tool {
@@ -229,6 +254,7 @@ func (m *mockToolExecutor) GetToolSchemas() []llms.Tool {
 }
 
 func (m *mockToolExecutor) ProcessToolCall(ctx context.Context, tc llms.ToolCall) (any, error) {
+	m.calls = append(m.calls, tc)
 	return nil, nil
 }
 
@@ -841,6 +867,343 @@ func TestController_SubagentFlow(t *testing.T) {
 	// Verify run status is running (submitted to pool)
 	updatedRun := bucket.getRun("run-subagent-1")
 	assert.Equal(t, StatusRunning, updatedRun.Status)
+}
+
+// TestProcessSubagentFlow_GuardedExecutor verifies through the real
+// controller construction path that a leaf tool call to an excluded tool
+// name is rejected by the guard: the rejection arrives as tool-role error
+// content and never reaches the executor.
+func TestProcessSubagentFlow_GuardedExecutor(t *testing.T) {
+	// Arrange
+	setupTestConfig(t)
+	seedSkills(t, map[string]string{})
+
+	cfg := DefaultControllerConfig()
+	cfg.ControllerInterval = 10 * time.Second
+
+	repo := newMockControllerRepo()
+	runBucket, _ := repo.GetRunBucket("chat-456")
+	bucket := runBucket.(*mockControllerRunBucket)
+
+	run := &Run{
+		ID:            "run-guarded-1",
+		ChatID:        456,
+		JobName:       "subagent-job",
+		Status:        StatusPending,
+		Prompt:        "Try delegating the work",
+		RunAsSubagent: true,
+		ScheduledFor:  time.Now().Add(-1 * time.Hour),
+		CreatedAt:     time.Now().Add(-1 * time.Hour),
+	}
+	bucket.addRun(run)
+
+	agentExecutor := newMockAgentExecutor()
+	scripted := &mockLLM{responses: []*llms.ContentResponse{
+		{
+			Choices: []*llms.ContentChoice{
+				{
+					ToolCalls: []llms.ToolCall{
+						{
+							ID:           "call-guard-1",
+							FunctionCall: &llms.FunctionCall{Name: "delegate_task", Arguments: "{}"},
+						},
+					},
+				},
+			},
+		},
+		{
+			Choices: []*llms.ContentChoice{
+				{Content: "done without delegation"},
+			},
+		},
+	}}
+	backend := &mockLLMBackend{llm: scripted}
+	executor := &mockToolExecutor{tools: []llms.Tool{}}
+
+	ctrl, err := NewController(
+		cfg,
+		repo,
+		make(chan struct{}, 1),
+		&mockBackendRegistry{backend: backend},
+		executor,
+		newMockResponseSender(),
+		newMockPromptSubmitter(),
+		agentExecutor,
+		newMockAgentResolver(),
+	)
+	require.NoError(t, err)
+
+	err = ctrl.Start(context.Background())
+	require.NoError(t, err)
+	defer ctrl.Stop()
+
+	ctrl.reconcile()
+	time.Sleep(100 * time.Millisecond)
+
+	tasks := agentExecutor.getSubmittedTasks()
+	require.Len(t, tasks, 1)
+
+	// Act: run the leaf the same way the agent pool would.
+	finalResp, err := tasks[0].Agent.Execute(context.Background(), tasks[0].History, tasks[0].LLMOptions...)
+	require.NoError(t, err)
+	require.NotNil(t, finalResp)
+	require.Len(t, finalResp.Choices, 1)
+	assert.Equal(t, "done without delegation", finalResp.Choices[0].Content)
+
+	// Assert: the guard's rejection is present as tool-role content.
+	var rejection string
+	for _, msg := range *tasks[0].History {
+		if msg.Role != llms.ChatMessageTypeTool {
+			continue
+		}
+		for _, part := range msg.Parts {
+			if toolResp, ok := part.(llms.ToolCallResponse); ok {
+				rejection = toolResp.Content
+			}
+		}
+	}
+	assert.Contains(t, rejection, "delegate_task")
+	assert.Contains(t, rejection, "not available inside a subagent session")
+	assert.Contains(t, rejection, "continue")
+	assert.Empty(t, executor.calls, "guarded call must never reach the tool executor")
+}
+
+// finalTextResponse builds a single-choice plain-text response for mock
+// scripts.
+func finalTextResponse(text string) *llms.ContentResponse {
+	return &llms.ContentResponse{
+		Choices: []*llms.ContentChoice{{Content: text}},
+	}
+}
+
+// seededCronTools is the deterministic tool fixture: a fixed set in
+// ascending Function.Name order mixing excluded and allowed names,
+// mirroring the registry's name-sorted emission. Cron sends the full array
+// on both branches; enforcement is execution-level.
+func seededCronTools() []llms.Tool {
+	names := []string{
+		"agent",
+		"aletheia_solve",
+		"attach_files",
+		"context_compaction",
+		"delegate_task",
+		"get_weather",
+		"image_generation",
+		"orchestrator_status",
+		"orchestrator_stop",
+		"read_file",
+	}
+	tools := make([]llms.Tool, 0, len(names))
+	for _, name := range names {
+		tools = append(tools, llms.Tool{Type: "function", Function: &llms.FunctionDefinition{Name: name}})
+	}
+	return tools
+}
+
+// materializeCronOptions applies an option set to a fresh holder so opaque
+// CallOption functions become comparable fields.
+func materializeCronOptions(opts []llms.CallOption) *llms.CallOptions {
+	holder := &llms.CallOptions{}
+	for _, opt := range opts {
+		opt(holder)
+	}
+	return holder
+}
+
+// cronToolNames maps a tools array to its function names, preserving order.
+func cronToolNames(tools []llms.Tool) []string {
+	names := make([]string, 0, len(tools))
+	for _, tool := range tools {
+		names = append(names, tool.Function.Name)
+	}
+	return names
+}
+
+// TestProcessSubagentFlow_ForkRequestMatchesMainPath pins the fork run's
+// outgoing request as it leaves the controller: the full tools array
+// (names, count, order), the backend resolved by name "default", and the
+// field-level option set. The recorded task carries the production-built
+// agent and options, so driving its Execute exercises the real construction
+// wiring end to end against the capturing mock LLM. Interleave thinking is
+// deliberately not compared: the openai provider never reads it.
+func TestProcessSubagentFlow_ForkRequestMatchesMainPath(t *testing.T) {
+	// Arrange
+	setupTestConfig(t)
+	seedSkills(t, map[string]string{})
+
+	repo := newMockControllerRepo()
+	seedHistory(t, repo, "123", &models.Message{Role: "user", Text: "history-marker"})
+
+	runBucket, _ := repo.GetRunBucket("chat-123")
+	bucket := runBucket.(*mockControllerRunBucket)
+	bucket.addRun(&Run{
+		ID:            "run-parity",
+		ChatID:        123,
+		JobName:       "parity-job",
+		Status:        StatusPending,
+		Prompt:        "do it",
+		RunAsSubagent: true,
+		ForkContext:   true,
+		ScheduledFor:  time.Now().Add(-1 * time.Hour),
+		CreatedAt:     time.Now().Add(-1 * time.Hour),
+	})
+
+	tools := seededCronTools()
+	executor := &mockToolExecutor{tools: tools}
+	llm := &mockLLM{resp: finalTextResponse("done")}
+	backend := &mockLLMBackend{llm: llm}
+	registry := &mockBackendRegistry{backend: backend}
+
+	cfg := DefaultControllerConfig()
+	cfg.ControllerInterval = 10 * time.Second
+
+	agentExecutor := newMockAgentExecutor()
+	ctrl, err := NewController(
+		cfg,
+		repo,
+		make(chan struct{}, 1),
+		registry,
+		executor,
+		newMockResponseSender(),
+		newMockPromptSubmitter(),
+		agentExecutor,
+		newMockAgentResolver(),
+	)
+	require.NoError(t, err)
+
+	err = ctrl.Start(context.Background())
+	require.NoError(t, err)
+	defer ctrl.Stop()
+
+	ctrl.reconcile()
+
+	var tasks []*AgentTask
+	for range 20 {
+		time.Sleep(50 * time.Millisecond)
+		tasks = agentExecutor.getSubmittedTasks()
+		if len(tasks) == 1 {
+			break
+		}
+	}
+	require.Len(t, tasks, 1)
+
+	// Act: drive the leaf the way the agent pool would.
+	_, err = tasks[0].Agent.Execute(context.Background(), tasks[0].History, tasks[0].LLMOptions...)
+	require.NoError(t, err)
+	require.NotEmpty(t, llm.capturedOpts)
+
+	// (a) tools: names, count, order against the seeded executor array —
+	// the same production accessor shape the main handler uses.
+	holder := materializeCronOptions(llm.capturedOpts[0])
+	assert.Equal(t, cronToolNames(tools), cronToolNames(holder.Tools))
+
+	// (b) backend name, discriminating: the registry mock recorded exactly
+	// one lookup named "default". Identity is a secondary check — GetBackend
+	// serves any name, so identity alone could never fail.
+	require.Len(t, registry.requested, 1)
+	assert.Equal(t, "default", registry.requested[0])
+	assert.Same(t, llm, backend.GetLLM())
+
+	// (c) options field-level.
+	gotCfg := llms.GetThinkingConfig(holder)
+	require.NotNil(t, gotCfg, "options must construct thinking explicitly")
+	assert.Equal(t, llms.ThinkingModeHigh, gotCfg.Mode)
+	assert.Equal(t, 16384, gotCfg.BudgetTokens)
+	assert.True(t, gotCfg.ReturnThinking)
+}
+
+// TestProcessSubagentFlow_GuardAllowsNonExcludedTool proves the guard's
+// passthrough half through the same production wiring: a leaf call to an
+// allowed name reaches the executor and the run completes without any
+// rejection content.
+func TestProcessSubagentFlow_GuardAllowsNonExcludedTool(t *testing.T) {
+	// Arrange
+	setupTestConfig(t)
+	seedSkills(t, map[string]string{})
+
+	repo := newMockControllerRepo()
+	runBucket, _ := repo.GetRunBucket("chat-123")
+	bucket := runBucket.(*mockControllerRunBucket)
+	bucket.addRun(&Run{
+		ID:            "run-allowed-1",
+		ChatID:        123,
+		JobName:       "subagent-job",
+		Status:        StatusPending,
+		Prompt:        "use the allowed tool",
+		RunAsSubagent: true,
+		ScheduledFor:  time.Now().Add(-1 * time.Hour),
+		CreatedAt:     time.Now().Add(-1 * time.Hour),
+	})
+
+	scripted := &mockLLM{responses: []*llms.ContentResponse{
+		{
+			Choices: []*llms.ContentChoice{
+				{
+					ToolCalls: []llms.ToolCall{
+						{
+							ID:           "call-allowed-1",
+							FunctionCall: &llms.FunctionCall{Name: "read_file", Arguments: "{}"},
+						},
+					},
+				},
+			},
+		},
+		finalTextResponse("done with the allowed tool"),
+	}}
+	backend := &mockLLMBackend{llm: scripted}
+	executor := &mockToolExecutor{tools: seededCronTools()}
+
+	cfg := DefaultControllerConfig()
+	cfg.ControllerInterval = 10 * time.Second
+
+	agentExecutor := newMockAgentExecutor()
+	ctrl, err := NewController(
+		cfg,
+		repo,
+		make(chan struct{}, 1),
+		&mockBackendRegistry{backend: backend},
+		executor,
+		newMockResponseSender(),
+		newMockPromptSubmitter(),
+		agentExecutor,
+		newMockAgentResolver(),
+	)
+	require.NoError(t, err)
+
+	err = ctrl.Start(context.Background())
+	require.NoError(t, err)
+	defer ctrl.Stop()
+
+	ctrl.reconcile()
+
+	var tasks []*AgentTask
+	for range 20 {
+		time.Sleep(50 * time.Millisecond)
+		tasks = agentExecutor.getSubmittedTasks()
+		if len(tasks) == 1 {
+			break
+		}
+	}
+	require.Len(t, tasks, 1)
+
+	// Act
+	finalResp, err := tasks[0].Agent.Execute(context.Background(), tasks[0].History, tasks[0].LLMOptions...)
+	require.NoError(t, err)
+	require.NotNil(t, finalResp)
+	require.Len(t, finalResp.Choices, 1)
+	assert.Equal(t, "done with the allowed tool", finalResp.Choices[0].Content)
+
+	// Assert: the allowed call reached the executor, and no rejection
+	// content appears anywhere in the produced history.
+	require.Len(t, executor.calls, 1)
+	assert.Equal(t, "read_file", executor.calls[0].FunctionCall.Name)
+	for _, msg := range *tasks[0].History {
+		for _, part := range msg.Parts {
+			if toolResp, ok := part.(llms.ToolCallResponse); ok {
+				assert.NotContains(t, toolResp.Content, "not available inside a subagent session")
+			}
+		}
+	}
 }
 
 // TestController_DirectMessageFlow_PromptSubmitError tests error handling in direct flow
