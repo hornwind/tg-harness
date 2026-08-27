@@ -88,6 +88,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/tools/orchestrator"
 	"github.com/hornwind/tg-harness/internal/ai/tools/scheduler"
 	"github.com/hornwind/tg-harness/internal/ai/tools/sequentialthinking"
+	"github.com/hornwind/tg-harness/internal/ai/tools/tasktool"
 	"github.com/hornwind/tg-harness/internal/ai/tools/vision"
 	"github.com/hornwind/tg-harness/internal/ai/tools/websearch"
 	"github.com/hornwind/tg-harness/internal/cron"
@@ -689,6 +690,16 @@ func (te *ToolExecutor) initializeTools() error {
 		return fmt.Errorf("failed to register tool %s: %w", delegateTaskTool.Name(), err)
 	}
 	log.Infof("registered delegate_task tool: %s", delegateTaskTool.Name())
+
+	// Register the task tool group: one shared task list per chat, backed by
+	// the chat's context bucket. Global singletons; per-chat behavior is
+	// resolved from the request context inside each Call.
+	for _, taskTool := range tasktool.NewTools(te.repo) {
+		if err := te.registry.RegisterTool(taskTool); err != nil {
+			return fmt.Errorf("failed to register tool %s: %w", taskTool.Name(), err)
+		}
+	}
+	log.Infof("registered %d task tools in LangChainToolRegistry", len(tasktool.ToolNames))
 
 	// Register the orchestrator surface: the agent tool spawns async
 	// orchestration sessions; the two control tools share its state (the

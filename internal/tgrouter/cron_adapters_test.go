@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/hornwind/tg-harness/internal/ai/agents"
+	"github.com/hornwind/tg-harness/internal/ai/tools/tasktool"
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -55,4 +56,14 @@ Agent body content.
 
 	_, err = adapter.GetAgentSkills("no-such-agent")
 	assert.Error(t, err)
+}
+
+// TestCronAdapter_ExcludesTaskTools pins the cron schema filter: cron agent
+// prompts must not see the shared chat task list, so all four task tool
+// names are in the adapter's exclusion input.
+func TestCronAdapter_ExcludesTaskTools(t *testing.T) {
+	for _, name := range tasktool.ToolNames {
+		assert.Contains(t, cronSchemaExcludedTools, name)
+	}
+	assert.ElementsMatch(t, cronSchemaExcludedTools, tasktool.ToolNames)
 }

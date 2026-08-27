@@ -111,6 +111,14 @@ func buildAgentTask(agent agentpool.Agent, history *[]llms.MessageContent, llmOp
 	}
 }
 
+// withLeafActor labels the leaf context with this run's subagent type so
+// the leaf's tool calls attribute to it, overwriting any actor inherited
+// from the caller (e.g. an orchestrator session); nested spawns always
+// report the innermost agent.
+func withLeafActor(ctx context.Context, subagentType string) context.Context {
+	return requeststate.WithActor(ctx, cmp.Or(subagentType, "general_purpose"))
+}
+
 // leafExecutorFor picks the executor handed to the leaf agent: runs on a
 // real fork construction get the guard that rejects subagent-excluded tool
 // names at execution time, isolated runs (requested or fallback) get the
@@ -505,6 +513,7 @@ func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, erro
 	task := buildAgentTask(agent, &history, req.Options, timeout)
 
 	// 10. Submit to pool with configured timeout
+	ctx = withLeafActor(ctx, subagentType)
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
