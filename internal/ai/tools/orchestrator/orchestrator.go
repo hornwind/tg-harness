@@ -215,6 +215,8 @@ func (t *Tool) Call(ctx context.Context, input string) (string, error) {
 		WithString("session_id", s.Key).
 		Info("orchestration session started")
 
+	sessionCtx = withSessionActor(sessionCtx, s.Key)
+
 	// The session registers and spawns before the ack returns; an instantly
 	// failing session may deliver its failure envelope before the main
 	// model relays the ack. The ordering of the two user-visible messages
@@ -225,6 +227,14 @@ func (t *Tool) Call(ctx context.Context, input string) (string, error) {
 
 	// 7. Acknowledge.
 	return fmt.Sprintf("orchestration %s started; the result will be delivered to this chat when the session completes", s.Key), nil
+}
+
+// withSessionActor labels the session context with the session key so the
+// session's tool calls attribute to it; delegate_task dispatches inside
+// the session overwrite this with their own subagent type at the
+// delegatetask injection site.
+func withSessionActor(ctx context.Context, key string) context.Context {
+	return requeststate.WithActor(ctx, key)
 }
 
 // orchestratorConfig reads the orchestrator config lazily. With no global

@@ -262,6 +262,45 @@ type toolProvider interface {
 	lightweight.ToolExecutor
 }
 
+// queryExcludedTools mirrors toolprovider.DefaultExcludedTools; kept local
+// (not imported) because the tools package imports query.
+var queryExcludedTools = []string{
+	"delegate_task",
+	"agent",
+	"orchestrator_status",
+	"orchestrator_stop",
+	"aletheia_solve",
+	"mcp_rust-mcp-filesystem_search_files",
+	"mcp_rust-mcp-filesystem_zip_files",
+	"mcp_shell_execute_command",
+	"mcp_shell_list_allowed_commands",
+	"mcp_shell_list_recent_commands",
+	"mcp_lightpanda_goto",
+	"mcp_lightpanda_navigate",
+	"mcp_lightpanda_markdown",
+	"mcp_lightpanda_links",
+	"mcp_lightpanda_evaluate",
+	"mcp_lightpanda_eval",
+	"mcp_lightpanda_semantic_tree",
+	"mcp_lightpanda_nodeDetails",
+	"mcp_lightpanda_interactiveElements",
+	"mcp_lightpanda_structuredData",
+	"mcp_lightpanda_detectForms",
+	"mcp_lightpanda_click",
+	"mcp_lightpanda_fill",
+	"mcp_lightpanda_scroll",
+	"mcp_lightpanda_waitForSelector",
+	"mcp_lightpanda_hover",
+	"mcp_lightpanda_press",
+	"mcp_lightpanda_selectOption",
+	"mcp_lightpanda_setChecked",
+	"mcp_lightpanda_findElement",
+	"TaskCreate",
+	"TaskGet",
+	"TaskList",
+	"TaskUpdate",
+}
+
 // spawnQueryAgent creates and runs a lightweight agent for wiki query answering.
 // It follows the same pattern as the compiler's spawnCompilerAgent.
 func spawnQueryAgent(
@@ -274,39 +313,7 @@ func spawnQueryAgent(
 ) (*llms.ContentResponse, error) {
 	// Excluded tools list mirrors toolprovider.DefaultExcludedTools.
 	// Kept local because query cannot import toolprovider (import cycle: tools -> query).
-	excludedTools := []string{
-		"delegate_task",
-		"agent",
-		"orchestrator_status",
-		"orchestrator_stop",
-		"aletheia_solve",
-		"mcp_rust-mcp-filesystem_search_files",
-		"mcp_rust-mcp-filesystem_zip_files",
-		"mcp_shell_execute_command",
-		"mcp_shell_list_allowed_commands",
-		"mcp_shell_list_recent_commands",
-		"mcp_lightpanda_goto",
-		"mcp_lightpanda_navigate",
-		"mcp_lightpanda_markdown",
-		"mcp_lightpanda_links",
-		"mcp_lightpanda_evaluate",
-		"mcp_lightpanda_eval",
-		"mcp_lightpanda_semantic_tree",
-		"mcp_lightpanda_nodeDetails",
-		"mcp_lightpanda_interactiveElements",
-		"mcp_lightpanda_structuredData",
-		"mcp_lightpanda_detectForms",
-		"mcp_lightpanda_click",
-		"mcp_lightpanda_fill",
-		"mcp_lightpanda_scroll",
-		"mcp_lightpanda_waitForSelector",
-		"mcp_lightpanda_hover",
-		"mcp_lightpanda_press",
-		"mcp_lightpanda_selectOption",
-		"mcp_lightpanda_setChecked",
-		"mcp_lightpanda_findElement",
-	}
-	filteredTools := prov.GetFilteredToolSchemas(excludedTools...)
+	filteredTools := prov.GetFilteredToolSchemas(queryExcludedTools...)
 
 	// Create lightweight agent
 	logger := logging.GetLogger()

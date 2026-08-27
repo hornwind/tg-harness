@@ -133,3 +133,14 @@ func TestRegistryProvider_Singleton(t *testing.T) {
 		t.Fatal("RegistryProviderInst should be the same instance")
 	}
 }
+
+// TestDefaultExcludedTools_ContainsTaskTools pins the wiki surface filter:
+// wiki agent sessions must not see the shared chat task list, so all four
+// task tool names are excluded.
+func TestDefaultExcludedTools_ContainsTaskTools(t *testing.T) {
+	for _, name := range []string{"TaskCreate", "TaskGet", "TaskList", "TaskUpdate"} {
+		if !slices.Contains(DefaultExcludedTools, name) {
+			t.Errorf("DefaultExcludedTools must contain %q", name)
+		}
+	}
+}
