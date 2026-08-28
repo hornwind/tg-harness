@@ -10,6 +10,7 @@ import (
 	"strconv"
 
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/tmc/langchaingo/llms"
 )
@@ -24,6 +25,13 @@ var (
 
 	// ErrBranchNotFound is returned when a branch ID is not found
 	ErrBranchNotFound = fmt.Errorf("branch not found")
+)
+
+// sequentialthinking result vocabulary for metrics.ToolCallsTotal. The
+// universal error value comes from metrics; the single success value is
+// local to this package. Every successful Call is one processed thought.
+const (
+	resultThought metrics.ToolResult = "thought"
 )
 
 // ThoughtData represents a single thought step in the sequential thinking process.
@@ -505,6 +513,15 @@ func (t *requestScopedSequentialThinkingTool) logThought(thought *ThoughtData) {
 
 // Call implements the tools.Tool interface for LangChain compatibility
 func (t *requestScopedSequentialThinkingTool) Call(ctx context.Context, input string) (string, error) {
+	callResult := metrics.ToolResultError
+	defer func() {
+		chatID, exists := requeststate.GetChatIDFromContext(ctx)
+		if !exists {
+			chatID = 0
+		}
+		metrics.RecordToolCall(chatID, t.Name(), callResult)
+	}()
+
 	// 1. Extract request-scoped state BEFORE JSON unmarshaling
 	requestID, exists := requeststate.GetRequestIDFromContext(ctx)
 	if !exists {
@@ -563,6 +580,7 @@ func (t *requestScopedSequentialThinkingTool) Call(ctx context.Context, input st
 		return "", fmt.Errorf("failed to marshal result: %w", err)
 	}
 
+	callResult = resultThought
 	return string(resultJSON), nil
 }
 
