@@ -1,8 +1,10 @@
 package metrics
 
 import (
+	"fmt"
 	"math"
 
+	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
@@ -80,6 +82,61 @@ var SubagentDurationSeconds = promauto.NewHistogramVec(
 	},
 	[]string{"backend", "agent_name", "cron", "job_name"},
 )
+
+// ToolCallsTotal counts tool invocations partitioned by tool name, call
+// result, and chat. Tools join this shared vector by passing their own
+// registered tool name as the "tool" label value instead of declaring new
+// metrics. The "result" vocabulary is a small bounded set per tool;
+// "error" is the universal value for any path returning an error.
+// Record through RecordToolCall, which owns label application and the
+// fault guard.
+var ToolCallsTotal = promauto.NewCounterVec(
+	prometheus.CounterOpts{
+		Name: "tool_calls_total",
+		Help: "Tool invocations per tool, result, and chat.",
+	},
+	[]string{"chat_id", "tool", "result"},
+)
+
+// ToolResult is the label type for the "result" dimension of ToolCallsTotal.
+// Values are typed constants so ad-hoc or misspelled strings fail to compile.
+// The universal error value lives here; each tool declares its own success
+// vocabulary constants of this type in its own package.
+type ToolResult string
+
+// ToolResultError is the universal result value for every tool path that
+// returns a non-nil error.
+const ToolResultError ToolResult = "error"
+
+// RecordToolCall increments ToolCallsTotal for one tool invocation. A chatID
+// of 0 is the reserved value for a chat that could not be resolved from the
+// request context; it labels the series "unknown". All other values format
+// as their decimal string. A fault inside the recording path is suppressed:
+// the increment is dropped and nothing propagates to the caller.
+func RecordToolCall(chatID int64, tool string, result ToolResult) {
+	recordToolCall(ToolCallsTotal, chatID, tool, result)
+}
+
+// recordToolCall is the recording step. It takes the vector so tests can
+// inject a fault without touching the package collector or exporting a
+// seam. The recover guard lives here so a metrics fault cannot break a
+// tool result, and it cannot mask panics from the caller.
+func recordToolCall(vec *prometheus.CounterVec, chatID int64, tool string, result ToolResult) {
+	defer func() {
+		if r := recover(); r != nil {
+			logging.GetLogger().
+				WithString("component", "metrics").
+				WithString("metric", "tool_calls_total").
+				WithError(fmt.Errorf("%v", r)).
+				Warn("tool call recording panicked; increment dropped")
+		}
+	}()
+	chatIDStr := fmt.Sprintf("%d", chatID)
+	if chatID == 0 {
+		chatIDStr = "unknown"
+	}
+	vec.WithLabelValues(chatIDStr, tool, string(result)).Inc()
+}
 
 // GenerationInfoKind maps the langchaingo fork's capitalized generationInfo
 // map keys to the lowercase "kind" label value used by LLMTokensTotal.

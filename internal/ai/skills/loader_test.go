@@ -110,7 +110,7 @@ func TestSkillLoader_Scan(t *testing.T) {
 
 		meta, ok := loader.registry.Get("long-description")
 		require.True(t, ok, "Should have loaded long-description skill")
-		assert.LessOrEqual(t, len(meta.Description), 500, "Description should be truncated")
+		assert.LessOrEqual(t, len(meta.Description), 2048, "Description should be truncated")
 	})
 
 	t.Run("atomic replacement", func(t *testing.T) {

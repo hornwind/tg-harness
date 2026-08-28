@@ -19,6 +19,7 @@ var (
 	_ *prometheus.CounterVec   = ContextObservationsTotal
 	_ *prometheus.HistogramVec = LLMResponseDurationSeconds
 	_ *prometheus.HistogramVec = SubagentDurationSeconds
+	_ *prometheus.CounterVec   = ToolCallsTotal
 )
 
 // TestCollectors_NonNil verifies that promauto initialized every exported
@@ -31,6 +32,7 @@ func TestCollectors_NonNil(t *testing.T) {
 	assert.NotNil(t, ContextObservationsTotal, "ContextObservationsTotal must be initialized by promauto")
 	assert.NotNil(t, LLMResponseDurationSeconds, "LLMResponseDurationSeconds must be initialized by promauto")
 	assert.NotNil(t, SubagentDurationSeconds, "SubagentDurationSeconds must be initialized by promauto")
+	assert.NotNil(t, ToolCallsTotal, "ToolCallsTotal must be initialized by promauto")
 }
 
 // TestGenerationInfoKind_Mapping verifies the kind map has exactly seven
@@ -129,5 +131,41 @@ func TestCollectors_WithLabelValues_Functional(t *testing.T) {
 		ContextObservationsTotal.WithLabelValues("facade_series_obs").Inc()
 		assert.Greater(t, testutil.CollectAndCount(ContextObservationsTotal), before,
 			"WithLabelValues must register a new label series")
+	})
+}
+
+// TestRecordToolCall drives the exported helper through its recording path
+// with the file's mandatory before/after delta pattern; unique label values
+// isolate each subtest from global-registry noise.
+func TestRecordToolCall(t *testing.T) {
+	t.Run("increments the exact label tuple", func(t *testing.T) {
+		c := ToolCallsTotal.WithLabelValues("900001", "facade_helper", string(ToolResultError))
+		before := testutil.ToFloat64(c)
+		RecordToolCall(900001, "facade_helper", ToolResultError)
+		assert.Equal(t, before+1, testutil.ToFloat64(c),
+			"one RecordToolCall must be exactly one increment on the tuple")
+	})
+
+	t.Run("chat ID zero maps to unknown", func(t *testing.T) {
+		c := ToolCallsTotal.WithLabelValues("unknown", "facade_helper", string(ToolResultError))
+		before := testutil.ToFloat64(c)
+		RecordToolCall(0, "facade_helper", ToolResultError)
+		assert.Equal(t, before+1, testutil.ToFloat64(c),
+			"reserved zero chat ID must label the series unknown, not 0")
+	})
+
+	t.Run("decimal chat ID is formatted by the helper", func(t *testing.T) {
+		c := ToolCallsTotal.WithLabelValues("900002", "facade_helper", string(ToolResultError))
+		before := testutil.ToFloat64(c)
+		RecordToolCall(900002, "facade_helper", ToolResultError)
+		assert.Equal(t, before+1, testutil.ToFloat64(c))
+	})
+}
+
+func TestRecordToolCall_FaultSuppressed(t *testing.T) {
+	t.Run("nil vector through the seam does not panic", func(t *testing.T) {
+		assert.NotPanics(t, func() {
+			recordToolCall(nil, 1, "facade_helper", ToolResultError)
+		}, "a recording fault must be swallowed, never propagated")
 	})
 }
