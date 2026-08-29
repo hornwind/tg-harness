@@ -15,6 +15,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/ctxwiring"
 	"github.com/hornwind/tg-harness/internal/ai/parallel"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/queuepool"
 	"github.com/hornwind/tg-harness/pkg/config"
@@ -226,6 +227,9 @@ func (t *Tool) finishRun(ctx context.Context, s *Session, resp *llms.ContentResp
 // when both are full the outcome is logged and dropped (accepted residual).
 func (t *Tool) deliverTerminal(ctx context.Context, s *Session, kind outcomeKind, text string) {
 	s.deliverOnce.Do(func() {
+		// outcomeKind and the metrics SessionOutcome constants carry the
+		// same string values, so the conversion is exact.
+		metrics.RecordOrchestratorSession(s.ChatID, metrics.SessionOutcome(kind))
 		c := &models.Carriage{
 			ChatID: s.ChatID,
 			Msg: &models.Message{

@@ -15,6 +15,7 @@ import (
 	"sync"
 
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/pkg/logging"
 
 	"github.com/tmc/langchaingo/llms"
@@ -30,6 +31,16 @@ var defaultAllowedDirs = []string{"./images"}
 // maxFileSizeBytes is the Telegram bot upload cap (50 MiB). Files of this
 // size or larger are rejected before they can fail at send time.
 const maxFileSizeBytes = 50 << 20
+
+// attach_files result vocabulary for metrics.ToolCallsTotal. The universal
+// error value comes from metrics. Mixed outcomes (some paths attached, some
+// rejected) count as attached; the classification is derived from the
+// per-file outcomes Call already computed.
+const (
+	resultAttached    metrics.ToolResult = "attached"
+	resultRejectedAll metrics.ToolResult = "rejected_all"
+	resultEmpty       metrics.ToolResult = "empty"
+)
 
 // FileList is the request-scoped attachment accumulator. The state
 // manager's mutex protects individual Get/Set calls only, so concurrent
@@ -209,6 +220,15 @@ type rejection struct {
 // state, and returns a confirmation string for LLM history. Only validated
 // paths ever enter state; the confirmation text never does.
 func (t *AttachFilesTool) Call(ctx context.Context, input string) (string, error) {
+	callResult := metrics.ToolResultError
+	defer func() {
+		chatID, exists := requeststate.GetChatIDFromContext(ctx)
+		if !exists {
+			chatID = 0
+		}
+		metrics.RecordToolCall(chatID, t.Name(), callResult)
+	}()
+
 	requestID, ok := requeststate.GetRequestIDFromContext(ctx)
 	if !ok {
 		return "", fmt.Errorf("attach_files is unavailable in this execution context because no request ID is present. The tool records attachments per request and needs a request-scoped context to store them. Retry the tool call from within the request handling pipeline; if the error persists, tell the user that file attachments are currently unavailable")
@@ -243,6 +263,14 @@ func (t *AttachFilesTool) Call(ctx context.Context, input string) (string, error
 		t.log.WithString("requestID", requestID).Debug("attach_files attached no files")
 	}
 
+	switch {
+	case len(attached) == 0 && len(rejections) == 0:
+		callResult = resultEmpty
+	case len(attached) == 0:
+		callResult = resultRejectedAll
+	default:
+		callResult = resultAttached
+	}
 	return t.buildConfirmation(attached, rejections), nil
 }
 

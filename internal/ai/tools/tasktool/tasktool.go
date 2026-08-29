@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/tmc/langchaingo/llms"
 )
@@ -119,6 +120,16 @@ type taskDeleteConfirmation struct {
 	Status string `json:"status"`
 }
 
+// Result vocabularies for tool_calls_total. Every non-nil-error exit keeps
+// the universal error value; these refine the nil-error exits only.
+const (
+	resultCreated  metrics.ToolResult = "created"
+	resultReturned metrics.ToolResult = "returned"
+	resultListed   metrics.ToolResult = "listed"
+	resultUpdated  metrics.ToolResult = "updated"
+	resultDeleted  metrics.ToolResult = "deleted"
+)
+
 type taskCreateTool struct {
 	store *Store
 }
@@ -128,6 +139,15 @@ func (t *taskCreateTool) Description() string         { return taskCreateDescrip
 func (t *taskCreateTool) HasRequestScopedState() bool { return false }
 
 func (t *taskCreateTool) Call(ctx context.Context, input string) (string, error) {
+	callResult := metrics.ToolResultError
+	defer func() {
+		chatID, exists := requeststate.GetChatIDFromContext(ctx)
+		if !exists {
+			chatID = 0
+		}
+		metrics.RecordToolCall(chatID, t.Name(), callResult)
+	}()
+
 	params, err := parseToolInput(t.Name(), input)
 	if err != nil {
 		return "", err
@@ -151,7 +171,12 @@ func (t *taskCreateTool) Call(ctx context.Context, input string) (string, error)
 	if err != nil {
 		return "", err
 	}
-	return marshalTask(task)
+	out, err := marshalTask(task)
+	if err != nil {
+		return "", err
+	}
+	callResult = resultCreated
+	return out, nil
 }
 
 type taskGetTool struct {
@@ -163,6 +188,15 @@ func (t *taskGetTool) Description() string         { return taskGetDescription }
 func (t *taskGetTool) HasRequestScopedState() bool { return false }
 
 func (t *taskGetTool) Call(ctx context.Context, input string) (string, error) {
+	callResult := metrics.ToolResultError
+	defer func() {
+		chatID, exists := requeststate.GetChatIDFromContext(ctx)
+		if !exists {
+			chatID = 0
+		}
+		metrics.RecordToolCall(chatID, t.Name(), callResult)
+	}()
+
 	params, err := parseToolInput(t.Name(), input)
 	if err != nil {
 		return "", err
@@ -178,7 +212,12 @@ func (t *taskGetTool) Call(ctx context.Context, input string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return marshalTask(task)
+	out, err := marshalTask(task)
+	if err != nil {
+		return "", err
+	}
+	callResult = resultReturned
+	return out, nil
 }
 
 type taskListTool struct {
@@ -190,6 +229,15 @@ func (t *taskListTool) Description() string         { return taskListDescription
 func (t *taskListTool) HasRequestScopedState() bool { return false }
 
 func (t *taskListTool) Call(ctx context.Context, input string) (string, error) {
+	callResult := metrics.ToolResultError
+	defer func() {
+		chatID, exists := requeststate.GetChatIDFromContext(ctx)
+		if !exists {
+			chatID = 0
+		}
+		metrics.RecordToolCall(chatID, t.Name(), callResult)
+	}()
+
 	params, err := parseToolInput(t.Name(), input)
 	if err != nil {
 		return "", err
@@ -222,6 +270,7 @@ func (t *taskListTool) Call(ctx context.Context, input string) (string, error) {
 			err,
 		)
 	}
+	callResult = resultListed
 	return string(data), nil
 }
 
@@ -248,6 +297,15 @@ type taskUpdateParams struct {
 }
 
 func (t *taskUpdateTool) Call(ctx context.Context, input string) (string, error) {
+	callResult := metrics.ToolResultError
+	defer func() {
+		chatID, exists := requeststate.GetChatIDFromContext(ctx)
+		if !exists {
+			chatID = 0
+		}
+		metrics.RecordToolCall(chatID, t.Name(), callResult)
+	}()
+
 	params, err := parseToolInput(t.Name(), input)
 	if err != nil {
 		return "", err
@@ -288,7 +346,13 @@ func (t *taskUpdateTool) Call(ctx context.Context, input string) (string, error)
 				err,
 			)
 		}
+		callResult = resultDeleted
 		return string(confirmation), nil
 	}
-	return marshalTask(task)
+	out, err := marshalTask(task)
+	if err != nil {
+		return "", err
+	}
+	callResult = resultUpdated
+	return out, nil
 }

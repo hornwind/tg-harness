@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/ai/ctxwiring"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/ai/skills"
@@ -22,10 +25,12 @@ import (
 	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tmc/langchaingo/llms"
+	openai "github.com/tmc/langchaingo/llms/openai"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
@@ -1191,4 +1196,127 @@ func TestDelegateTaskTool_DescriptionListsExcludedTools(t *testing.T) {
 	}
 	expectedSentence := fmt.Sprintf("The sub-agent has access to most tools (except %s).", strings.Join(lightweight.SubagentExcludedTools, ", "))
 	assert.Contains(t, desc, expectedSentence)
+}
+
+// --- metrics assertion matrix -----------------------------------------------
+
+// tupleValue returns the current counter value for one exact label tuple.
+// Calling WithLabelValues lazily creates the series at 0, which keeps the
+// before/after delta pattern valid.
+func tupleValue(chatID, tool, result string) float64 {
+	return testutil.ToFloat64(metrics.ToolCallsTotal.WithLabelValues(chatID, tool, result))
+}
+
+// sumDelegateTaskCalls sums every tool_calls_total sample whose tool label
+// is delegate_task, across all chat_id and result values.
+func sumDelegateTaskCalls(t *testing.T) float64 {
+	t.Helper()
+	mfs, err := prometheus.DefaultGatherer.Gather()
+	require.NoError(t, err)
+	var sum float64
+	for _, mf := range mfs {
+		if mf.GetName() != "tool_calls_total" {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			for _, lp := range m.GetLabel() {
+				if lp.GetName() == "tool" && lp.GetValue() == "delegate_task" {
+					sum += m.GetCounter().GetValue()
+				}
+			}
+		}
+	}
+	return sum
+}
+
+// TestDelegateTaskTool_MetricIncrements drives the instrumented Call through
+// the completed leaf path and the early-error paths, asserting each
+// invocation increments metrics.ToolCallsTotal exactly once with the exact
+// expected label tuple. The completed path runs the real leaf pipeline
+// against an in-process fake OpenAI server (no external LLM): the pool
+// singleton executes the lightweight agent, whose single GenerateContent is
+// served by the local server. Every subtest uses before/after deltas because
+// all subtests share the process-global registry; the per-tool whole-vector
+// sum guards against double counting.
+func TestDelegateTaskTool_MetricIncrements(t *testing.T) {
+	setupForkConfig(t)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{
+			"id": "chatcmpl-metric-matrix",
+			"object": "chat.completion",
+			"created": 1700000000,
+			"model": "test-model",
+			"choices": [
+				{
+					"index": 0,
+					"message": {"role": "assistant", "content": "matrix leaf answer"},
+					"finish_reason": "stop"
+				}
+			],
+			"usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+		}`)
+	}))
+	t.Cleanup(server.Close)
+
+	fakeLLM, err := openai.New(
+		openai.WithModel("test-model"),
+		openai.WithBaseURL(server.URL),
+		openai.WithToken("test-key"),
+	)
+	require.NoError(t, err)
+
+	registry := core.GetBackendRegistry()
+	modelCfg := config.ModelConfig{
+		Name:   "test-model",
+		Model:  "test-model",
+		Url:    server.URL,
+		ApiKey: "test-key",
+	}
+	require.NoError(t, registry.RegisterBackend("metric-matrix-agent", modelCfg, true, models.ModelPurposeAgent, fakeLLM))
+	t.Cleanup(func() { _ = registry.RemoveBackend("metric-matrix-agent") })
+
+	tool := NewDelegateTaskTool(&mockSchemaProvider{})
+
+	requestID := requeststate.GenerateRequestID(123456)
+	ctx := requeststate.SetRequestIDInContext(context.Background(), requestID)
+
+	t.Run("leaf answer completes", func(t *testing.T) {
+		beforeTuple := tupleValue("123456", "delegate_task", "completed")
+		beforeAll := sumDelegateTaskCalls(t)
+
+		out, err := tool.Call(ctx, `{"prompt": "answer the matrix question"}`)
+
+		require.NoError(t, err)
+		assert.Equal(t, "matrix leaf answer", out)
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "delegate_task", "completed"))
+		assert.Equal(t, beforeAll+1, sumDelegateTaskCalls(t), "exactly one increment per invocation")
+	})
+
+	t.Run("empty prompt", func(t *testing.T) {
+		beforeTuple := tupleValue("123456", "delegate_task", "error")
+		beforeAll := sumDelegateTaskCalls(t)
+
+		_, err := tool.Call(ctx, `{"tools": ["tool1"]}`)
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "prompt is required")
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "delegate_task", "error"))
+		assert.Equal(t, beforeAll+1, sumDelegateTaskCalls(t), "exactly one increment per invocation")
+	})
+
+	// A chat-less isolated run succeeds and lands on the reserved "unknown"
+	// chat label: the isolated construction and the leaf run never need a
+	// chat ID, so the exit classifies to completed.
+	t.Run("sentinel: chat-less isolated context", func(t *testing.T) {
+		beforeTuple := tupleValue("unknown", "delegate_task", "completed")
+		beforeAll := sumDelegateTaskCalls(t)
+
+		_, err := tool.Call(context.Background(), `{"prompt": "chatless matrix run"}`)
+
+		require.NoError(t, err)
+		assert.Equal(t, beforeTuple+1, tupleValue("unknown", "delegate_task", "completed"))
+		assert.Equal(t, beforeAll+1, sumDelegateTaskCalls(t), "exactly one increment per invocation")
+	})
 }

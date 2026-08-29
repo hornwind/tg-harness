@@ -15,6 +15,7 @@ import (
 	"github.com/tmc/langchaingo/llms"
 
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/logging"
@@ -161,10 +162,30 @@ type orchestratorInput struct {
 	Prompt string `json:"prompt"`
 }
 
+// Result vocabularies for tool_calls_total. Every non-nil-error exit keeps
+// the universal error value; these refine the nil-error exits only.
+// resultNoSession is shared by both control tools.
+const (
+	resultStarted   metrics.ToolResult = "started"
+	resultDeclined  metrics.ToolResult = "declined"
+	resultRunning   metrics.ToolResult = "running"
+	resultNoSession metrics.ToolResult = "no_session"
+	resultRequested metrics.ToolResult = "requested"
+)
+
 // Call validates the request, takes the chat's session slot, spawns the
 // session goroutine, and returns the acknowledgment. Everything after the
 // ack happens asynchronously.
 func (t *Tool) Call(ctx context.Context, input string) (string, error) {
+	callResult := metrics.ToolResultError
+	defer func() {
+		chatID, exists := requeststate.GetChatIDFromContext(ctx)
+		if !exists {
+			chatID = 0
+		}
+		metrics.RecordToolCall(chatID, t.Name(), callResult)
+	}()
+
 	// 1. Parse and validate input.
 	var params orchestratorInput
 	if err := json.Unmarshal([]byte(input), &params); err != nil {
@@ -192,6 +213,7 @@ func (t *Tool) Call(ctx context.Context, input string) (string, error) {
 		if active, found := t.get(chatID); found {
 			activeKey = active.Key
 		}
+		callResult = resultDeclined
 		return fmt.Sprintf(
 			"an orchestration session (%s) is already active in this chat. Wait for it to complete, or stop it with orchestrator_stop before starting another",
 			activeKey,
@@ -226,6 +248,7 @@ func (t *Tool) Call(ctx context.Context, input string) (string, error) {
 	})
 
 	// 7. Acknowledge.
+	callResult = resultStarted
 	return fmt.Sprintf("orchestration %s started; the result will be delivered to this chat when the session completes", s.Key), nil
 }
 
