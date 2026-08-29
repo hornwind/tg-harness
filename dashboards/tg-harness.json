@@ -1849,6 +1849,124 @@
       "title": "Top 5 chats by tool calls (range)",
       "description": "Chats with the most tool calls over the selected range (tool_calls_total, selected tools, all results). chat_id=\"unknown\" groups calls whose chat could not be resolved from the request context.",
       "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "decimals": 2,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": []
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 0,
+        "y": 102
+      },
+      "id": 34,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "expr": "sum(rate(orchestrator_sessions_total{job=~\"$job\"}[$__rate_interval]))",
+          "legendFormat": "",
+          "refId": "A"
+        }
+      ],
+      "title": "Orchestrator sessions / sec",
+      "description": "Rate of settled orchestration sessions (rate over $__rate_interval of orchestrator_sessions_total). Counts session outcomes, not the agent tool's synchronous started/declined acks on tool_calls_total; the two series measure different events and must never be summed.",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 60,
+            "gradientMode": "none",
+            "spanNulls": false,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            },
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "tooltip": false,
+              "viz": false,
+              "legend": false
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": []
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 18,
+        "x": 6,
+        "y": 102
+      },
+      "id": 35,
+      "options": {
+        "legend": {
+          "calcs": [
+            "last"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (outcome) (increase(orchestrator_sessions_total{job=~\"$job\"}[5m]))",
+          "interval": "5m",
+          "legendFormat": "{{outcome}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Orchestrator sessions per 5 min by outcome",
+      "description": "Settled orchestration sessions per 5-minute bucket, stacked by terminal outcome (success / stopped / failed). Series appear lazily once an outcome has occurred at least once; chat_id=\"unknown\" groups sessions whose chat could not be resolved. Never sum with tool_calls_total: that counter measures synchronous Call acks, this one measures asynchronous session outcomes.",
+      "type": "timeseries"
     }
   ],
   "refresh": "30s",

@@ -11,13 +11,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/pkg/logging"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // mockSearcher implements the Searcher interface for testing.
 type mockSearcher struct {
 	results    []SearchResult
 	err        error
+	panicMsg   string
 	calledWith struct {
 		query      string
 		maxResults int
@@ -25,6 +32,9 @@ type mockSearcher struct {
 }
 
 func (m *mockSearcher) Search(ctx context.Context, query string, maxResults int) ([]SearchResult, error) {
+	if m.panicMsg != "" {
+		panic(m.panicMsg)
+	}
 	m.calledWith.query = query
 	m.calledWith.maxResults = maxResults
 	return m.results, m.err
@@ -573,4 +583,124 @@ func TestNewDDGClient_WithOptions(t *testing.T) {
 	if client.baseURL != "http://test.example.com" {
 		t.Errorf("WithBaseURL did not set URL, got %q", client.baseURL)
 	}
+}
+
+// --- metrics assertion matrix -----------------------------------------------
+
+// chatCtx builds a context whose request ID embeds chatID, so metric tuples
+// land on the numeric chat label instead of "unknown".
+func chatCtx(t *testing.T, chatID int64) context.Context {
+	t.Helper()
+	requestID := requeststate.GenerateRequestID(chatID)
+	return requeststate.SetRequestIDInContext(context.Background(), requestID)
+}
+
+// tupleValue returns the current counter value for one exact label tuple.
+// Calling WithLabelValues lazily creates the series at 0, which keeps the
+// before/after delta pattern valid.
+func tupleValue(chatID, tool, result string) float64 {
+	return testutil.ToFloat64(metrics.ToolCallsTotal.WithLabelValues(chatID, tool, result))
+}
+
+// sumWebSearchCalls sums every tool_calls_total sample whose tool label is
+// websearch, across all chat_id and result values.
+func sumWebSearchCalls(t *testing.T) float64 {
+	t.Helper()
+	mfs, err := prometheus.DefaultGatherer.Gather()
+	require.NoError(t, err)
+	var sum float64
+	for _, mf := range mfs {
+		if mf.GetName() != "tool_calls_total" {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			for _, lp := range m.GetLabel() {
+				if lp.GetName() == "tool" && lp.GetValue() == "websearch" {
+					sum += m.GetCounter().GetValue()
+				}
+			}
+		}
+	}
+	return sum
+}
+
+// TestWebSearchTool_MetricIncrements drives every exit of the instrumented
+// Call and asserts each invocation increments metrics.ToolCallsTotal exactly
+// once with the exact expected label tuple. Every subtest uses before/after
+// deltas because all subtests share the process-global registry; the
+// per-tool whole-vector sum guards against double counting.
+func TestWebSearchTool_MetricIncrements(t *testing.T) {
+	ctx := chatCtx(t, 123456)
+	resultsInput := `{"query": "metric matrix query"}`
+	withResults := []SearchResult{
+		{Title: "Matrix Result", Description: "A result", URL: "https://example.com/matrix"},
+	}
+
+	t.Run("results", func(t *testing.T) {
+		tool := newTestTool(&mockSearcher{results: withResults})
+
+		beforeTuple := tupleValue("123456", "websearch", "results")
+		beforeAll := sumWebSearchCalls(t)
+
+		out, err := tool.Call(ctx, resultsInput)
+
+		require.NoError(t, err)
+		assert.Contains(t, out, "Matrix Result")
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "websearch", "results"))
+		assert.Equal(t, beforeAll+1, sumWebSearchCalls(t), "exactly one increment per invocation")
+	})
+
+	t.Run("no results", func(t *testing.T) {
+		tool := newTestTool(&mockSearcher{results: []SearchResult{}})
+
+		beforeTuple := tupleValue("123456", "websearch", "no_results")
+		beforeAll := sumWebSearchCalls(t)
+
+		_, err := tool.Call(ctx, resultsInput)
+
+		require.NoError(t, err)
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "websearch", "no_results"))
+		assert.Equal(t, beforeAll+1, sumWebSearchCalls(t), "exactly one increment per invocation")
+	})
+
+	t.Run("malformed JSON", func(t *testing.T) {
+		tool := newTestTool(&mockSearcher{})
+
+		beforeTuple := tupleValue("123456", "websearch", "error")
+		beforeAll := sumWebSearchCalls(t)
+
+		_, err := tool.Call(ctx, `{invalid json`)
+
+		require.Error(t, err)
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "websearch", "error"))
+		assert.Equal(t, beforeAll+1, sumWebSearchCalls(t), "exactly one increment per invocation")
+	})
+
+	t.Run("sentinel: bare-context malformed JSON", func(t *testing.T) {
+		tool := newTestTool(&mockSearcher{})
+
+		beforeTuple := tupleValue("unknown", "websearch", "error")
+		beforeAll := sumWebSearchCalls(t)
+
+		_, err := tool.Call(context.Background(), `{invalid json`)
+
+		require.Error(t, err)
+		assert.Equal(t, beforeTuple+1, tupleValue("unknown", "websearch", "error"))
+		assert.Equal(t, beforeAll+1, sumWebSearchCalls(t), "exactly one increment per invocation")
+	})
+
+	t.Run("panicking searcher records error and surfaces the panic", func(t *testing.T) {
+		tool := newTestTool(&mockSearcher{panicMsg: "matrix fault injection"})
+
+		beforeTuple := tupleValue("123456", "websearch", "error")
+		beforeAll := sumWebSearchCalls(t)
+
+		// The metric defer must NOT recover the panic: assert.Panics proves
+		// the panic surfaces while the deferred record still lands.
+		assert.Panics(t, func() {
+			_, _ = tool.Call(ctx, resultsInput)
+		})
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "websearch", "error"))
+		assert.Equal(t, beforeAll+1, sumWebSearchCalls(t), "exactly one increment per invocation")
+	})
 }

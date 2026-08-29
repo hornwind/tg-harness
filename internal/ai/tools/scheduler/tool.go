@@ -11,6 +11,7 @@ import (
 
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/cron"
+	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/tmc/langchaingo/llms"
 )
@@ -33,6 +34,13 @@ Examples:
 - "Remind me in 3 days to review the report" → delay="3d"`
 
 	maxDuration = 8760 * time.Hour // 1 year maximum
+)
+
+// schedule_reminder result vocabulary for metrics.ToolCallsTotal. The
+// universal error value comes from metrics; the single success value marks
+// a reminder run persisted and the controller notified.
+const (
+	resultScheduled metrics.ToolResult = "scheduled"
 )
 
 // scheduleReminderTool implements a tool for scheduling one-shot reminders.
@@ -156,6 +164,15 @@ func validateDuration(d time.Duration) error {
 // Call executes the tool with input string and returns result.
 // This is the LangChain tool interface method that parses JSON input.
 func (t *scheduleReminderTool) Call(ctx context.Context, input string) (string, error) {
+	callResult := metrics.ToolResultError
+	defer func() {
+		chatID, exists := requeststate.GetChatIDFromContext(ctx)
+		if !exists {
+			chatID = 0
+		}
+		metrics.RecordToolCall(chatID, t.Name(), callResult)
+	}()
+
 	// 1. Unmarshal JSON input
 	var params map[string]any
 	if input != "" && input != "{}" {
@@ -286,6 +303,7 @@ func (t *scheduleReminderTool) Call(ctx context.Context, input string) (string, 
 		Info("reminder scheduled successfully")
 
 	// 11. Return success message
+	callResult = resultScheduled
 	return fmt.Sprintf(
 		"Reminder scheduled for %s (run ID: %s)",
 		scheduledFor.Format("2006-01-02 15:04:05 MST"),

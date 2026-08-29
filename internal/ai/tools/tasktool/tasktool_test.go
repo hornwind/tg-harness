@@ -8,7 +8,10 @@ import (
 	"testing"
 
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -291,4 +294,147 @@ func TestOutputCasing_ToolOutputs(t *testing.T) {
 
 	deleted := callTool(t, tools, ctx, "TaskUpdate", `{"taskId":"2","status":"deleted"}`)
 	assert.JSONEq(t, `{"taskId":"2","status":"deleted"}`, deleted)
+}
+
+// --- metrics assertion matrix -----------------------------------------------
+
+// tupleValue returns the current counter value for one exact label tuple.
+// Calling WithLabelValues lazily creates the series at 0, which keeps the
+// before/after delta pattern valid.
+func tupleValue(chatID, tool, result string) float64 {
+	return testutil.ToFloat64(metrics.ToolCallsTotal.WithLabelValues(chatID, tool, result))
+}
+
+// sumToolCalls sums every tool_calls_total sample whose tool label equals
+// the given name, across all chat_id and result values. The package holds
+// four tool names, so the filter is parameterized; the per-tool filter is
+// what keeps the delta assertions free of cross-tool noise.
+func sumToolCalls(t *testing.T, tool string) float64 {
+	t.Helper()
+	mfs, err := prometheus.DefaultGatherer.Gather()
+	require.NoError(t, err)
+	var sum float64
+	for _, mf := range mfs {
+		if mf.GetName() != "tool_calls_total" {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			for _, lp := range m.GetLabel() {
+				if lp.GetName() == "tool" && lp.GetValue() == tool {
+					sum += m.GetCounter().GetValue()
+				}
+			}
+		}
+	}
+	return sum
+}
+
+// TestTaskTools_MetricIncrements drives every exit of the four instrumented
+// Calls and asserts each invocation increments metrics.ToolCallsTotal exactly
+// once with the exact expected label tuple. Every subtest uses before/after
+// deltas because all subtests share the process-global registry; the
+// per-tool whole-vector sum guards against double counting. Subtests that
+// need a task create their own first; the per-tool filter keeps those
+// TaskCreate increments out of every other tool's assertions.
+func TestTaskTools_MetricIncrements(t *testing.T) {
+	tools, _ := newTestTools(t)
+	ctx := chatCtx(t, 123456)
+
+	t.Run("TaskCreate valid input", func(t *testing.T) {
+		beforeTuple := tupleValue("123456", "TaskCreate", "created")
+		beforeAll := sumToolCalls(t, "TaskCreate")
+
+		callTool(t, tools, ctx, "TaskCreate", `{"subject":"Matrix","description":"metric matrix"}`)
+
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "TaskCreate", "created"))
+		assert.Equal(t, beforeAll+1, sumToolCalls(t, "TaskCreate"), "exactly one increment per invocation")
+	})
+
+	t.Run("TaskGet existing task", func(t *testing.T) {
+		callTool(t, tools, ctx, "TaskCreate", `{"subject":"Fetchable","description":"d"}`)
+
+		beforeTuple := tupleValue("123456", "TaskGet", "returned")
+		beforeAll := sumToolCalls(t, "TaskGet")
+
+		callTool(t, tools, ctx, "TaskGet", `{"taskId":"2"}`)
+
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "TaskGet", "returned"))
+		assert.Equal(t, beforeAll+1, sumToolCalls(t, "TaskGet"), "exactly one increment per invocation")
+	})
+
+	t.Run("TaskGet not-found stays error", func(t *testing.T) {
+		beforeTuple := tupleValue("123456", "TaskGet", "error")
+		beforeAll := sumToolCalls(t, "TaskGet")
+
+		_, err := callToolErr(t, tools, ctx, "TaskGet", `{"taskId":"99"}`)
+
+		require.Error(t, err)
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "TaskGet", "error"))
+		assert.Equal(t, beforeAll+1, sumToolCalls(t, "TaskGet"), "exactly one increment per invocation")
+	})
+
+	t.Run("TaskList", func(t *testing.T) {
+		beforeTuple := tupleValue("123456", "TaskList", "listed")
+		beforeAll := sumToolCalls(t, "TaskList")
+
+		callTool(t, tools, ctx, "TaskList", `{}`)
+
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "TaskList", "listed"))
+		assert.Equal(t, beforeAll+1, sumToolCalls(t, "TaskList"), "exactly one increment per invocation")
+	})
+
+	t.Run("TaskUpdate status change", func(t *testing.T) {
+		callTool(t, tools, ctx, "TaskCreate", `{"subject":"Updatable","description":"d"}`)
+
+		beforeTuple := tupleValue("123456", "TaskUpdate", "updated")
+		beforeAll := sumToolCalls(t, "TaskUpdate")
+
+		callTool(t, tools, ctx, "TaskUpdate", `{"taskId":"3","status":"in_progress"}`)
+
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "TaskUpdate", "updated"))
+		assert.Equal(t, beforeAll+1, sumToolCalls(t, "TaskUpdate"), "exactly one increment per invocation")
+	})
+
+	t.Run("TaskUpdate status deleted", func(t *testing.T) {
+		callTool(t, tools, ctx, "TaskCreate", `{"subject":"Doomed","description":"d"}`)
+
+		beforeTuple := tupleValue("123456", "TaskUpdate", "deleted")
+		beforeAll := sumToolCalls(t, "TaskUpdate")
+
+		callTool(t, tools, ctx, "TaskUpdate", `{"taskId":"4","status":"deleted"}`)
+
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "TaskUpdate", "deleted"))
+		assert.Equal(t, beforeAll+1, sumToolCalls(t, "TaskUpdate"), "exactly one increment per invocation")
+	})
+
+	malformed := map[string]string{
+		"TaskCreate": `{"subject":`,
+		"TaskGet":    `{"taskId":`,
+		"TaskList":   `{`,
+		"TaskUpdate": `{"taskId":`,
+	}
+	for _, name := range ToolNames {
+		t.Run(fmt.Sprintf("%s malformed JSON", name), func(t *testing.T) {
+			beforeTuple := tupleValue("123456", name, "error")
+			beforeAll := sumToolCalls(t, name)
+
+			_, err := callToolErr(t, tools, ctx, name, malformed[name])
+
+			require.Error(t, err)
+			assert.Equal(t, beforeTuple+1, tupleValue("123456", name, "error"))
+			assert.Equal(t, beforeAll+1, sumToolCalls(t, name), "exactly one increment per invocation")
+		})
+	}
+
+	t.Run("sentinel: chat-less TaskList", func(t *testing.T) {
+		beforeTuple := tupleValue("unknown", "TaskList", "error")
+		beforeAll := sumToolCalls(t, "TaskList")
+
+		_, err := callToolErr(t, tools, t.Context(), "TaskList", `{}`)
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "task tools require a chat context")
+		assert.Equal(t, beforeTuple+1, tupleValue("unknown", "TaskList", "error"))
+		assert.Equal(t, beforeAll+1, sumToolCalls(t, "TaskList"), "exactly one increment per invocation")
+	})
 }

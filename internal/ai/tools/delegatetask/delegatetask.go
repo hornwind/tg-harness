@@ -79,6 +79,16 @@ const (
 	constructionIsolated
 )
 
+// delegate_task result vocabulary for metrics.ToolCallsTotal. The universal
+// error value comes from metrics; the single success value marks a Call that
+// returned a leaf answer. The counter's defer registers at Call entry, before
+// the JSON parse, so pre-submission failures are observed too - unlike the
+// subagent_duration_seconds histogram, whose defer registers after the pool
+// submission.
+const (
+	resultCompleted metrics.ToolResult = "completed"
+)
+
 // resolveTimeout reads the configured delegate_task timeout lazily. Valid
 // values pass through (the config accessor already enforces the 30m floor
 // with a warning); a parse failure or missing configuration falls back to
@@ -396,6 +406,15 @@ func (t *delegateTaskTool) HasRequestScopedState() bool {
 // It launches a lightweight agent via agentpool with filtered tools
 // and returns the response or error as plain text.
 func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, error) {
+	callResult := metrics.ToolResultError
+	defer func() {
+		chatID, exists := requeststate.GetChatIDFromContext(ctx)
+		if !exists {
+			chatID = 0
+		}
+		metrics.RecordToolCall(chatID, t.Name(), callResult)
+	}()
+
 	log := logging.GetLogger().WithString("tool", "delegate_task")
 
 	// 1. Parse JSON input
@@ -553,6 +572,7 @@ func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, erro
 		WithString("subagent_type", subagentType).
 		Info("subagent completed successfully")
 
+	callResult = resultCompleted
 	return response, nil
 }
 

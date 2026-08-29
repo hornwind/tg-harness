@@ -9,6 +9,7 @@ import (
 	"github.com/tmc/langchaingo/llms"
 
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/internal/metrics"
 )
 
 // noSessionText is the non-error outcome when the chat has no active
@@ -74,6 +75,15 @@ func (s *statusTool) ValidateParameters(_ map[string]any) error { return nil }
 func (s *statusTool) HasRequestScopedState() bool { return false }
 
 func (s *statusTool) Call(ctx context.Context, _ string) (string, error) {
+	callResult := metrics.ToolResultError
+	defer func() {
+		chatID, exists := requeststate.GetChatIDFromContext(ctx)
+		if !exists {
+			chatID = 0
+		}
+		metrics.RecordToolCall(chatID, s.Name(), callResult)
+	}()
+
 	chatID, err := chatIDFromRequest(ctx, s.Name())
 	if err != nil {
 		return "", err
@@ -81,6 +91,7 @@ func (s *statusTool) Call(ctx context.Context, _ string) (string, error) {
 
 	session, found := s.orch.get(chatID)
 	if !found {
+		callResult = resultNoSession
 		return noSessionText, nil
 	}
 
@@ -90,6 +101,7 @@ func (s *statusTool) Call(ctx context.Context, _ string) (string, error) {
 		WithString("tool", s.Name()).
 		Info("status reported")
 
+	callResult = resultRunning
 	return formatStatus(snap), nil
 }
 
@@ -162,6 +174,15 @@ func (s *stopTool) ValidateParameters(_ map[string]any) error { return nil }
 func (s *stopTool) HasRequestScopedState() bool { return false }
 
 func (s *stopTool) Call(ctx context.Context, _ string) (string, error) {
+	callResult := metrics.ToolResultError
+	defer func() {
+		chatID, exists := requeststate.GetChatIDFromContext(ctx)
+		if !exists {
+			chatID = 0
+		}
+		metrics.RecordToolCall(chatID, s.Name(), callResult)
+	}()
+
 	chatID, err := chatIDFromRequest(ctx, s.Name())
 	if err != nil {
 		return "", err
@@ -169,6 +190,7 @@ func (s *stopTool) Call(ctx context.Context, _ string) (string, error) {
 
 	session, found := s.orch.get(chatID)
 	if !found {
+		callResult = resultNoSession
 		return noSessionText, nil
 	}
 
@@ -183,5 +205,6 @@ func (s *stopTool) Call(ctx context.Context, _ string) (string, error) {
 		WithString("tool", s.Name()).
 		Info("stop requested")
 
+	callResult = resultRequested
 	return fmt.Sprintf("stop requested for session %s; the stopped confirmation will be delivered when the session terminates", session.Key), nil
 }

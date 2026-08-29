@@ -20,6 +20,7 @@ var (
 	_ *prometheus.HistogramVec = LLMResponseDurationSeconds
 	_ *prometheus.HistogramVec = SubagentDurationSeconds
 	_ *prometheus.CounterVec   = ToolCallsTotal
+	_ *prometheus.CounterVec   = OrchestratorSessionsTotal
 )
 
 // TestCollectors_NonNil verifies that promauto initialized every exported
@@ -33,6 +34,7 @@ func TestCollectors_NonNil(t *testing.T) {
 	assert.NotNil(t, LLMResponseDurationSeconds, "LLMResponseDurationSeconds must be initialized by promauto")
 	assert.NotNil(t, SubagentDurationSeconds, "SubagentDurationSeconds must be initialized by promauto")
 	assert.NotNil(t, ToolCallsTotal, "ToolCallsTotal must be initialized by promauto")
+	assert.NotNil(t, OrchestratorSessionsTotal, "OrchestratorSessionsTotal must be initialized by promauto")
 }
 
 // TestGenerationInfoKind_Mapping verifies the kind map has exactly seven
@@ -166,6 +168,47 @@ func TestRecordToolCall_FaultSuppressed(t *testing.T) {
 	t.Run("nil vector through the seam does not panic", func(t *testing.T) {
 		assert.NotPanics(t, func() {
 			recordToolCall(nil, 1, "facade_helper", ToolResultError)
+		}, "a recording fault must be swallowed, never propagated")
+	})
+}
+
+// TestRecordOrchestratorSession drives the exported helper through its
+// recording path with the file's mandatory before/after delta pattern.
+func TestRecordOrchestratorSession(t *testing.T) {
+	t.Run("increments the exact label tuple", func(t *testing.T) {
+		c := OrchestratorSessionsTotal.WithLabelValues("910001", string(SessionOutcomeFailed))
+		before := testutil.ToFloat64(c)
+		RecordOrchestratorSession(910001, SessionOutcomeFailed)
+		assert.Equal(t, before+1, testutil.ToFloat64(c),
+			"one RecordOrchestratorSession must be exactly one increment on the tuple")
+	})
+
+	t.Run("chat ID zero maps to unknown", func(t *testing.T) {
+		c := OrchestratorSessionsTotal.WithLabelValues("unknown", string(SessionOutcomeSuccess))
+		before := testutil.ToFloat64(c)
+		RecordOrchestratorSession(0, SessionOutcomeSuccess)
+		assert.Equal(t, before+1, testutil.ToFloat64(c),
+			"reserved zero chat ID must label the series unknown, not 0")
+	})
+
+	t.Run("decimal chat ID is formatted by the helper", func(t *testing.T) {
+		c := OrchestratorSessionsTotal.WithLabelValues("910002", string(SessionOutcomeStopped))
+		before := testutil.ToFloat64(c)
+		RecordOrchestratorSession(910002, SessionOutcomeStopped)
+		assert.Equal(t, before+1, testutil.ToFloat64(c))
+	})
+
+	t.Run("outcome constants pin their values", func(t *testing.T) {
+		assert.Equal(t, SessionOutcome("success"), SessionOutcomeSuccess)
+		assert.Equal(t, SessionOutcome("stopped"), SessionOutcomeStopped)
+		assert.Equal(t, SessionOutcome("failed"), SessionOutcomeFailed)
+	})
+}
+
+func TestRecordOrchestratorSession_FaultSuppressed(t *testing.T) {
+	t.Run("nil vector through the seam does not panic", func(t *testing.T) {
+		assert.NotPanics(t, func() {
+			recordOrchestratorSession(nil, 1, SessionOutcomeFailed)
 		}, "a recording fault must be swallowed, never propagated")
 	})
 }

@@ -14,9 +14,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/agentpool"
 	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	llms "github.com/tmc/langchaingo/llms"
@@ -832,4 +836,100 @@ func TestNewVisionTool_StoresFetchConfig(t *testing.T) {
 	tool := NewVisionTool("TestAgent/1.0", 5*time.Second)
 	assert.Equal(t, "TestAgent/1.0", tool.fetchUserAgent)
 	assert.Equal(t, 5*time.Second, tool.fetchTimeout)
+}
+
+// --- metrics assertion matrix -----------------------------------------------
+
+// chatCtx builds a context whose request ID embeds chatID, so metric tuples
+// land on the numeric chat label instead of "unknown".
+func chatCtx(t *testing.T, chatID int64) context.Context {
+	t.Helper()
+	requestID := requeststate.GenerateRequestID(chatID)
+	return requeststate.SetRequestIDInContext(context.Background(), requestID)
+}
+
+// tupleValue returns the current counter value for one exact label tuple.
+// Calling WithLabelValues lazily creates the series at 0, which keeps the
+// before/after delta pattern valid.
+func tupleValue(chatID, tool, result string) float64 {
+	return testutil.ToFloat64(metrics.ToolCallsTotal.WithLabelValues(chatID, tool, result))
+}
+
+// sumVisionAnalyzeCalls sums every tool_calls_total sample whose tool label
+// is vision_analyze, across all chat_id and result values.
+func sumVisionAnalyzeCalls(t *testing.T) float64 {
+	t.Helper()
+	mfs, err := prometheus.DefaultGatherer.Gather()
+	require.NoError(t, err)
+	var sum float64
+	for _, mf := range mfs {
+		if mf.GetName() != "tool_calls_total" {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			for _, lp := range m.GetLabel() {
+				if lp.GetName() == "tool" && lp.GetValue() == "vision_analyze" {
+					sum += m.GetCounter().GetValue()
+				}
+			}
+		}
+	}
+	return sum
+}
+
+// TestVisionTool_MetricIncrements drives the instrumented Call through the
+// seam-mocked success path and the parse-failure path, asserting each
+// invocation increments metrics.ToolCallsTotal exactly once with the exact
+// expected label tuple. Every subtest uses before/after deltas because all
+// subtests share the process-global registry; the per-tool whole-vector sum
+// guards against double counting.
+func TestVisionTool_MetricIncrements(t *testing.T) {
+	ctx := chatCtx(t, 123456)
+
+	t.Run("seam-mocked answer", func(t *testing.T) {
+		inside := writeTestImage(t)
+
+		withVisionSeeds(t, fakeVisionBackend{purpose: models.ModelPurposeVision}, nil,
+			func(ctx context.Context, agent *lightweight.Agent, history *[]llms.MessageContent, llmOpts []llms.CallOption) (*agentpool.AgentResult, error) {
+				return &agentpool.AgentResult{
+					Response: &llms.ContentResponse{
+						Choices: []*llms.ContentChoice{{Content: "a matrix cat"}},
+					},
+				}, nil
+			})
+
+		input := fmt.Sprintf(`{"image_path":%q,"question":"describe this image"}`, inside)
+
+		beforeTuple := tupleValue("123456", "vision_analyze", "analyzed")
+		beforeAll := sumVisionAnalyzeCalls(t)
+
+		out, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(ctx, input)
+
+		require.NoError(t, err)
+		assert.Equal(t, "a matrix cat", out)
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "vision_analyze", "analyzed"))
+		assert.Equal(t, beforeAll+1, sumVisionAnalyzeCalls(t), "exactly one increment per invocation")
+	})
+
+	t.Run("malformed JSON", func(t *testing.T) {
+		beforeTuple := tupleValue("123456", "vision_analyze", "error")
+		beforeAll := sumVisionAnalyzeCalls(t)
+
+		_, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(ctx, "not json")
+
+		require.Error(t, err)
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "vision_analyze", "error"))
+		assert.Equal(t, beforeAll+1, sumVisionAnalyzeCalls(t), "exactly one increment per invocation")
+	})
+
+	t.Run("sentinel: bare-context malformed JSON", func(t *testing.T) {
+		beforeTuple := tupleValue("unknown", "vision_analyze", "error")
+		beforeAll := sumVisionAnalyzeCalls(t)
+
+		_, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(context.Background(), "not json")
+
+		require.Error(t, err)
+		assert.Equal(t, beforeTuple+1, tupleValue("unknown", "vision_analyze", "error"))
+		assert.Equal(t, beforeAll+1, sumVisionAnalyzeCalls(t), "exactly one increment per invocation")
+	})
 }

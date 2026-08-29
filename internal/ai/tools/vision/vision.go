@@ -14,6 +14,8 @@ import (
 
 	"github.com/h2non/bimg"
 	"github.com/hornwind/tg-harness/internal/ai/core"
+	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/agentpool"
 	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
@@ -25,6 +27,13 @@ import (
 // (FR-5/SEC-1). Package var per spec Decision 7 (no config; auditable in one
 // place). It is a var so scoping unit tests can override it with a t.TempDir().
 var imagesDir = "./images"
+
+// vision_analyze result vocabulary for metrics.ToolCallsTotal. The universal
+// error value comes from metrics; the single success value marks a Call that
+// returned the vision model's text answer.
+const (
+	resultAnalyzed metrics.ToolResult = "analyzed"
+)
 
 // langChainTool is the local compile-time mirror of the tools.LangChainTool
 // interface (internal/ai/tools/langchain_integration.go:189). Defined locally
@@ -298,6 +307,15 @@ func validateImage(imgBytes []byte) (mime string, err error) {
 // GetBackendByPurpose(ModelPurposeVision), call the vision subagent, and return
 // the text answer.
 func (t *visionTool) Call(ctx context.Context, input string) (string, error) {
+	callResult := metrics.ToolResultError
+	defer func() {
+		chatID, exists := requeststate.GetChatIDFromContext(ctx)
+		if !exists {
+			chatID = 0
+		}
+		metrics.RecordToolCall(chatID, t.Name(), callResult)
+	}()
+
 	log := logging.GetLogger().WithString("component", "vision_analyze")
 
 	// Step 1: parse and validate parameters.
@@ -472,6 +490,7 @@ func (t *visionTool) Call(ctx context.Context, input string) (string, error) {
 
 	// Step 9: return the text answer (no image bytes enter conversation history).
 	log.WithInt("answerLength", len(answer)).Info("vision analysis completed")
+	callResult = resultAnalyzed
 	return answer, nil
 }
 

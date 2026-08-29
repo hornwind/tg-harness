@@ -268,3 +268,111 @@ func TestControlToolNames(t *testing.T) {
 	assert.NotEmpty(t, strings.TrimSpace(st.Description()))
 	assert.NotEmpty(t, strings.TrimSpace(sp.Description()))
 }
+
+// TestControlTools_MetricIncrements drives every exit of both control Calls
+// and asserts each invocation increments metrics.ToolCallsTotal exactly once
+// with the exact expected label tuple. Every subtest uses before/after
+// deltas because all subtests share the process-global registry; the
+// per-tool whole-vector sum guards against double counting. The chat-less
+// subtests double as the package's chat_id="unknown" sentinel: no-chat is
+// these tools' only error exit.
+func TestControlTools_MetricIncrements(t *testing.T) {
+	t.Run("status on active session reports running", func(t *testing.T) {
+		tool := NewTool(nil)
+		defer tool.Stop()
+
+		const chatID int64 = 121
+		s := seedSession(t, tool, chatID, []dispatchSpec{
+			{id: "a", subagent: "r", prompt: "p", status: ""},
+		})
+
+		beforeTuple := tupleValue("121", "orchestrator_status", "running")
+		beforeAll := sumToolCalls(t, "orchestrator_status")
+
+		out, err := NewStatusTool(tool).Call(controlCtx(t, chatID), "{}")
+
+		require.NoError(t, err)
+		assert.Contains(t, out, s.Key)
+		assert.Equal(t, beforeTuple+1, tupleValue("121", "orchestrator_status", "running"))
+		assert.Equal(t, beforeAll+1, sumToolCalls(t, "orchestrator_status"), "exactly one increment per invocation")
+	})
+
+	t.Run("status on idle chat reports no_session", func(t *testing.T) {
+		tool := NewTool(nil)
+		defer tool.Stop()
+
+		beforeTuple := tupleValue("122", "orchestrator_status", "no_session")
+		beforeAll := sumToolCalls(t, "orchestrator_status")
+
+		out, err := NewStatusTool(tool).Call(controlCtx(t, 122), "{}")
+
+		require.NoError(t, err)
+		assert.Equal(t, noSessionText, out)
+		assert.Equal(t, beforeTuple+1, tupleValue("122", "orchestrator_status", "no_session"))
+		assert.Equal(t, beforeAll+1, sumToolCalls(t, "orchestrator_status"), "exactly one increment per invocation")
+	})
+
+	t.Run("sentinel: chat-less status", func(t *testing.T) {
+		tool := NewTool(nil)
+		defer tool.Stop()
+
+		beforeTuple := tupleValue("unknown", "orchestrator_status", "error")
+		beforeAll := sumToolCalls(t, "orchestrator_status")
+
+		_, err := NewStatusTool(tool).Call(t.Context(), "{}")
+
+		require.Error(t, err)
+		assert.Equal(t, beforeTuple+1, tupleValue("unknown", "orchestrator_status", "error"))
+		assert.Equal(t, beforeAll+1, sumToolCalls(t, "orchestrator_status"), "exactly one increment per invocation")
+	})
+
+	t.Run("stop on active session requests", func(t *testing.T) {
+		tool := NewTool(nil)
+		defer tool.Stop()
+
+		const chatID int64 = 123
+		s := seedSession(t, tool, chatID, []dispatchSpec{
+			{id: "a", subagent: "r", prompt: "p", status: ""},
+		})
+
+		beforeTuple := tupleValue("123", "orchestrator_stop", "requested")
+		beforeAll := sumToolCalls(t, "orchestrator_stop")
+
+		out, err := NewStopTool(tool).Call(controlCtx(t, chatID), "{}")
+
+		require.NoError(t, err)
+		assert.Contains(t, out, "stop requested")
+		assert.Contains(t, out, s.Key)
+		assert.Equal(t, beforeTuple+1, tupleValue("123", "orchestrator_stop", "requested"))
+		assert.Equal(t, beforeAll+1, sumToolCalls(t, "orchestrator_stop"), "exactly one increment per invocation")
+	})
+
+	t.Run("stop on idle chat reports no_session", func(t *testing.T) {
+		tool := NewTool(nil)
+		defer tool.Stop()
+
+		beforeTuple := tupleValue("124", "orchestrator_stop", "no_session")
+		beforeAll := sumToolCalls(t, "orchestrator_stop")
+
+		out, err := NewStopTool(tool).Call(controlCtx(t, 124), "{}")
+
+		require.NoError(t, err)
+		assert.Equal(t, noSessionText, out)
+		assert.Equal(t, beforeTuple+1, tupleValue("124", "orchestrator_stop", "no_session"))
+		assert.Equal(t, beforeAll+1, sumToolCalls(t, "orchestrator_stop"), "exactly one increment per invocation")
+	})
+
+	t.Run("sentinel: chat-less stop", func(t *testing.T) {
+		tool := NewTool(nil)
+		defer tool.Stop()
+
+		beforeTuple := tupleValue("unknown", "orchestrator_stop", "error")
+		beforeAll := sumToolCalls(t, "orchestrator_stop")
+
+		_, err := NewStopTool(tool).Call(t.Context(), "{}")
+
+		require.Error(t, err)
+		assert.Equal(t, beforeTuple+1, tupleValue("unknown", "orchestrator_stop", "error"))
+		assert.Equal(t, beforeAll+1, sumToolCalls(t, "orchestrator_stop"), "exactly one increment per invocation")
+	})
+}

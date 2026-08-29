@@ -11,6 +11,9 @@ import (
 
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/cron"
+	"github.com/hornwind/tg-harness/internal/metrics"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.bryk.io/pkg/ulid"
@@ -547,4 +550,80 @@ func TestTool_DayParsing(t *testing.T) {
 	// Verify scheduled time is approximately 7 days from now
 	expectedScheduled := beforeCall.Add(7 * 24 * time.Hour)
 	assert.WithinDuration(t, expectedScheduled, run.ScheduledFor, time.Second)
+}
+
+// --- metrics assertion matrix -----------------------------------------------
+
+// tupleValue returns the current counter value for one exact label tuple.
+// Calling WithLabelValues lazily creates the series at 0, which keeps the
+// before/after delta pattern valid.
+func tupleValue(chatID, tool, result string) float64 {
+	return testutil.ToFloat64(metrics.ToolCallsTotal.WithLabelValues(chatID, tool, result))
+}
+
+// sumScheduleReminderCalls sums every tool_calls_total sample whose tool
+// label is schedule_reminder, across all chat_id and result values.
+func sumScheduleReminderCalls(t *testing.T) float64 {
+	t.Helper()
+	mfs, err := prometheus.DefaultGatherer.Gather()
+	require.NoError(t, err)
+	var sum float64
+	for _, mf := range mfs {
+		if mf.GetName() != "tool_calls_total" {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			for _, lp := range m.GetLabel() {
+				if lp.GetName() == "tool" && lp.GetValue() == "schedule_reminder" {
+					sum += m.GetCounter().GetValue()
+				}
+			}
+		}
+	}
+	return sum
+}
+
+// TestScheduleReminderTool_MetricIncrements drives every exit of the
+// instrumented Call and asserts each invocation increments
+// metrics.ToolCallsTotal exactly once with the exact expected label tuple.
+// Every subtest uses before/after deltas because all subtests share the
+// process-global registry; the per-tool whole-vector sum guards against
+// double counting.
+func TestScheduleReminderTool_MetricIncrements(t *testing.T) {
+	tool := NewTool(newMockRepository(), nil)
+	ctx := contextWithChatID(123456)
+
+	t.Run("valid input schedules", func(t *testing.T) {
+		beforeTuple := tupleValue("123456", "schedule_reminder", "scheduled")
+		beforeAll := sumScheduleReminderCalls(t)
+
+		_, err := tool.Call(ctx, `{"delay": "1h", "message": "metric matrix reminder"}`)
+
+		require.NoError(t, err)
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "schedule_reminder", "scheduled"))
+		assert.Equal(t, beforeAll+1, sumScheduleReminderCalls(t), "exactly one increment per invocation")
+	})
+
+	t.Run("malformed JSON", func(t *testing.T) {
+		beforeTuple := tupleValue("123456", "schedule_reminder", "error")
+		beforeAll := sumScheduleReminderCalls(t)
+
+		_, err := tool.Call(ctx, `{invalid json`)
+
+		require.Error(t, err)
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "schedule_reminder", "error"))
+		assert.Equal(t, beforeAll+1, sumScheduleReminderCalls(t), "exactly one increment per invocation")
+	})
+
+	t.Run("sentinel: chat-less context", func(t *testing.T) {
+		beforeTuple := tupleValue("unknown", "schedule_reminder", "error")
+		beforeAll := sumScheduleReminderCalls(t)
+
+		_, err := tool.Call(context.Background(), `{"delay": "1h", "message": "metric matrix reminder"}`)
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "chat ID not found in context")
+		assert.Equal(t, beforeTuple+1, tupleValue("unknown", "schedule_reminder", "error"))
+		assert.Equal(t, beforeAll+1, sumScheduleReminderCalls(t), "exactly one increment per invocation")
+	})
 }

@@ -5,6 +5,10 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/internal/metrics"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -407,4 +411,121 @@ func BenchmarkCriticizeToolCall(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		_, _ = tool.Call(ctx, input)
 	}
+}
+
+// --- metrics assertion matrix -----------------------------------------------
+
+// chatCtx builds a context whose request ID embeds chatID, so metric tuples
+// land on the numeric chat label instead of "unknown".
+func chatCtx(t *testing.T, chatID int64) context.Context {
+	t.Helper()
+	requestID := requeststate.GenerateRequestID(chatID)
+	return requeststate.SetRequestIDInContext(context.Background(), requestID)
+}
+
+// tupleValue returns the current counter value for one exact label tuple.
+// Calling WithLabelValues lazily creates the series at 0, which keeps the
+// before/after delta pattern valid.
+func tupleValue(chatID, tool, result string) float64 {
+	return testutil.ToFloat64(metrics.ToolCallsTotal.WithLabelValues(chatID, tool, result))
+}
+
+// sumThinkingPlanCalls sums every tool_calls_total sample whose tool label
+// is thinking_plan, across all chat_id and result values.
+func sumThinkingPlanCalls(t *testing.T) float64 {
+	return sumToolCallsFiltered(t, "thinking_plan")
+}
+
+// sumThinkingCriticizeCalls sums every tool_calls_total sample whose tool
+// label is thinking_criticize, across all chat_id and result values.
+func sumThinkingCriticizeCalls(t *testing.T) float64 {
+	return sumToolCallsFiltered(t, "thinking_criticize")
+}
+
+func sumToolCallsFiltered(t *testing.T, toolName string) float64 {
+	t.Helper()
+	mfs, err := prometheus.DefaultGatherer.Gather()
+	require.NoError(t, err)
+	var sum float64
+	for _, mf := range mfs {
+		if mf.GetName() != "tool_calls_total" {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			for _, lp := range m.GetLabel() {
+				if lp.GetName() == "tool" && lp.GetValue() == toolName {
+					sum += m.GetCounter().GetValue()
+				}
+			}
+		}
+	}
+	return sum
+}
+
+// TestThinkingTools_MetricIncrements drives every exit of both instrumented
+// Calls and asserts each invocation increments metrics.ToolCallsTotal exactly
+// once with the exact expected label tuple. Every subtest uses before/after
+// deltas because all subtests share the process-global registry; the
+// per-tool whole-vector sum guards against double counting. These tests are
+// the tools' only increment path today (the constructors are not registered
+// in the production toolset), so they verify behavior, not liveness.
+func TestThinkingTools_MetricIncrements(t *testing.T) {
+	plan := NewPlanTool()
+	criticize := NewCriticizeTool()
+	ctx := chatCtx(t, 123456)
+
+	t.Run("thinking_plan echo", func(t *testing.T) {
+		beforeTuple := tupleValue("123456", "thinking_plan", "processed")
+		beforeAll := sumThinkingPlanCalls(t)
+
+		_, err := plan.Call(ctx, `{"plan": "matrix step"}`)
+
+		require.NoError(t, err)
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "thinking_plan", "processed"))
+		assert.Equal(t, beforeAll+1, sumThinkingPlanCalls(t), "exactly one increment per invocation")
+	})
+
+	t.Run("thinking_criticize echo", func(t *testing.T) {
+		beforeTuple := tupleValue("123456", "thinking_criticize", "processed")
+		beforeAll := sumThinkingCriticizeCalls(t)
+
+		_, err := criticize.Call(ctx, `{"criticism": "matrix critique"}`)
+
+		require.NoError(t, err)
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "thinking_criticize", "processed"))
+		assert.Equal(t, beforeAll+1, sumThinkingCriticizeCalls(t), "exactly one increment per invocation")
+	})
+
+	t.Run("thinking_plan malformed JSON", func(t *testing.T) {
+		beforeTuple := tupleValue("123456", "thinking_plan", "error")
+		beforeAll := sumThinkingPlanCalls(t)
+
+		_, err := plan.Call(ctx, `{invalid json`)
+
+		require.Error(t, err)
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "thinking_plan", "error"))
+		assert.Equal(t, beforeAll+1, sumThinkingPlanCalls(t), "exactly one increment per invocation")
+	})
+
+	t.Run("thinking_criticize malformed JSON", func(t *testing.T) {
+		beforeTuple := tupleValue("123456", "thinking_criticize", "error")
+		beforeAll := sumThinkingCriticizeCalls(t)
+
+		_, err := criticize.Call(ctx, `{invalid json`)
+
+		require.Error(t, err)
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "thinking_criticize", "error"))
+		assert.Equal(t, beforeAll+1, sumThinkingCriticizeCalls(t), "exactly one increment per invocation")
+	})
+
+	t.Run("sentinel: bare-context success echo", func(t *testing.T) {
+		beforeTuple := tupleValue("unknown", "thinking_plan", "processed")
+		beforeAll := sumThinkingPlanCalls(t)
+
+		_, err := plan.Call(context.Background(), `{"plan": "chatless step"}`)
+
+		require.NoError(t, err)
+		assert.Equal(t, beforeTuple+1, tupleValue("unknown", "thinking_plan", "processed"))
+		assert.Equal(t, beforeAll+1, sumThinkingPlanCalls(t), "exactly one increment per invocation")
+	})
 }
