@@ -38,9 +38,9 @@ var (
 	// accumulationThresholdDecrement int64         = 32
 
 	maxWordAccumulation            int64         = 896
-	minWordAccumulation            int64         = 256
+	minWordAccumulation            int64         = 192
 	accumulationDebounce           time.Duration = 4 * time.Minute
-	accumulationThresholdDecrement int64         = 16
+	accumulationThresholdDecrement int64         = 24
 	accumulationFlushInterval      time.Duration = 3 * time.Hour
 
 	// silentOutputToken is the wire-protocol sentinel the LLM emits to request

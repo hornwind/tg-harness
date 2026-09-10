@@ -79,6 +79,16 @@ const (
 	constructionIsolated
 )
 
+// delegate_task result vocabulary for metrics.ToolCallsTotal. The universal
+// error value comes from metrics; the single success value marks a Call that
+// returned a leaf answer. The counter's defer registers at Call entry, before
+// the JSON parse, so pre-submission failures are observed too - unlike the
+// subagent_duration_seconds histogram, whose defer registers after the pool
+// submission.
+const (
+	resultCompleted metrics.ToolResult = "completed"
+)
+
 // resolveTimeout reads the configured delegate_task timeout lazily. Valid
 // values pass through (the config accessor already enforces the 30m floor
 // with a warning); a parse failure or missing configuration falls back to
@@ -109,6 +119,14 @@ func buildAgentTask(agent agentpool.Agent, history *[]llms.MessageContent, llmOp
 		LLMOptions: llmOpts,
 		Timeout:    timeout,
 	}
+}
+
+// withLeafActor labels the leaf context with this run's subagent type so
+// the leaf's tool calls attribute to it, overwriting any actor inherited
+// from the caller (e.g. an orchestrator session); nested spawns always
+// report the innermost agent.
+func withLeafActor(ctx context.Context, subagentType string) context.Context {
+	return requeststate.WithActor(ctx, cmp.Or(subagentType, "general_purpose"))
 }
 
 // leafExecutorFor picks the executor handed to the leaf agent: runs on a
@@ -388,6 +406,15 @@ func (t *delegateTaskTool) HasRequestScopedState() bool {
 // It launches a lightweight agent via agentpool with filtered tools
 // and returns the response or error as plain text.
 func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, error) {
+	callResult := metrics.ToolResultError
+	defer func() {
+		chatID, exists := requeststate.GetChatIDFromContext(ctx)
+		if !exists {
+			chatID = 0
+		}
+		metrics.RecordToolCall(chatID, t.Name(), callResult)
+	}()
+
 	log := logging.GetLogger().WithString("tool", "delegate_task")
 
 	// 1. Parse JSON input
@@ -505,6 +532,7 @@ func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, erro
 	task := buildAgentTask(agent, &history, req.Options, timeout)
 
 	// 10. Submit to pool with configured timeout
+	ctx = withLeafActor(ctx, subagentType)
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
@@ -544,6 +572,7 @@ func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, erro
 		WithString("subagent_type", subagentType).
 		Info("subagent completed successfully")
 
+	callResult = resultCompleted
 	return response, nil
 }
 

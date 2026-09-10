@@ -407,3 +407,12 @@ func TestQueryInputParsing_Integration(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "How does authentication work?", q)
 }
+
+// TestWikiQuery_ExcludesTaskTools pins the query-local exclusion mirror:
+// wiki query agents must not see the shared chat task list either, so the
+// local mirror carries the same four names as DefaultExcludedTools.
+func TestWikiQuery_ExcludesTaskTools(t *testing.T) {
+	for _, name := range []string{"TaskCreate", "TaskGet", "TaskList", "TaskUpdate"} {
+		assert.Contains(t, queryExcludedTools, name)
+	}
+}

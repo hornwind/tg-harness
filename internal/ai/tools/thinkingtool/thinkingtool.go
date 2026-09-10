@@ -18,11 +18,20 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/tmc/langchaingo/llms"
 )
 
 var log = logging.GetLogger()
+
+// Shared result vocabulary for metrics.ToolCallsTotal. The universal error
+// value comes from metrics; both thinking tools use the single success value
+// because their Calls are identity functions with one success exit each.
+const (
+	resultProcessed metrics.ToolResult = "processed"
+)
 
 // planTool implements an identity function for planning steps.
 // It returns the input plan unchanged for logging purposes.
@@ -91,6 +100,15 @@ func (t *planTool) ValidateParameters(params map[string]interface{}) error {
 // This is an identity tool - just return the input.
 // Still parse JSON for consistency with other tools.
 func (t *planTool) Call(ctx context.Context, input string) (string, error) {
+	callResult := metrics.ToolResultError
+	defer func() {
+		chatID, exists := requeststate.GetChatIDFromContext(ctx)
+		if !exists {
+			chatID = 0
+		}
+		metrics.RecordToolCall(chatID, t.Name(), callResult)
+	}()
+
 	// Parse JSON for consistency
 	var params map[string]interface{}
 	if err := json.Unmarshal([]byte(input), &params); err != nil {
@@ -99,6 +117,7 @@ func (t *planTool) Call(ctx context.Context, input string) (string, error) {
 
 	log.WithString("Plan text", input)
 	// Identity tool - return the input unchanged
+	callResult = resultProcessed
 	return input, nil
 }
 
@@ -175,6 +194,15 @@ func (t *criticizeTool) ValidateParameters(params map[string]interface{}) error 
 // This is an identity tool - just return the input.
 // Still parse JSON for consistency with other tools.
 func (t *criticizeTool) Call(ctx context.Context, input string) (string, error) {
+	callResult := metrics.ToolResultError
+	defer func() {
+		chatID, exists := requeststate.GetChatIDFromContext(ctx)
+		if !exists {
+			chatID = 0
+		}
+		metrics.RecordToolCall(chatID, t.Name(), callResult)
+	}()
+
 	// Parse JSON for consistency
 	var params map[string]interface{}
 	if err := json.Unmarshal([]byte(input), &params); err != nil {
@@ -183,6 +211,7 @@ func (t *criticizeTool) Call(ctx context.Context, input string) (string, error) 
 
 	log.WithString("Criticise text", input)
 	// Identity tool - return the input unchanged
+	callResult = resultProcessed
 	return input, nil
 }
 

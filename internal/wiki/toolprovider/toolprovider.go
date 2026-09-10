@@ -81,4 +81,10 @@ var DefaultExcludedTools = []string{
 	"mcp_lightpanda_selectOption",
 	"mcp_lightpanda_setChecked",
 	"mcp_lightpanda_findElement",
+	// Task tools: cron and wiki surfaces never see the shared chat task
+	// list; keeping the four names here hides them from wiki agent prompts.
+	"TaskCreate",
+	"TaskGet",
+	"TaskList",
+	"TaskUpdate",
 }

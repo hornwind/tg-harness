@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/tmc/langchaingo/llms"
 )
@@ -24,6 +26,14 @@ func NewWebSearchTool() *WebSearchTool {
 		log:    logging.GetLogger().WithString("component", "websearch"),
 	}
 }
+
+// websearch result vocabulary for metrics.ToolCallsTotal. The universal
+// error value comes from metrics; the two success values distinguish a
+// query that returned results from one that returned none.
+const (
+	resultResults   metrics.ToolResult = "results"
+	resultNoResults metrics.ToolResult = "no_results"
+)
 
 // Name returns the tool name for LangChain integration.
 func (t *WebSearchTool) Name() string {
@@ -100,6 +110,15 @@ func (t *WebSearchTool) ValidateParameters(params map[string]interface{}) error 
 // It parses the input, validates parameters, executes the search,
 // and returns formatted results.
 func (t *WebSearchTool) Call(ctx context.Context, input string) (string, error) {
+	callResult := metrics.ToolResultError
+	defer func() {
+		chatID, exists := requeststate.GetChatIDFromContext(ctx)
+		if !exists {
+			chatID = 0
+		}
+		metrics.RecordToolCall(chatID, t.Name(), callResult)
+	}()
+
 	var params map[string]interface{}
 	if err := json.Unmarshal([]byte(input), &params); err != nil {
 		return "", fmt.Errorf("failed to parse input: %w", err)
@@ -132,6 +151,7 @@ func (t *WebSearchTool) Call(ctx context.Context, input string) (string, error) 
 	}
 
 	if len(results) == 0 {
+		callResult = resultNoResults
 		return fmt.Sprintf("No results found for query: %s", query), nil
 	}
 
@@ -144,6 +164,7 @@ func (t *WebSearchTool) Call(ctx context.Context, input string) (string, error) 
 		WithInt("results", len(results)).
 		Info("web search completed")
 
+	callResult = resultResults
 	return sb.String(), nil
 }
 

@@ -6,6 +6,9 @@ import (
 	"testing"
 
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/internal/metrics"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -670,5 +673,104 @@ func TestSequentialThinkingTool_ToolInterface(t *testing.T) {
 		assert.Contains(t, result, "thoughtNumber")
 		assert.Contains(t, result, "totalThoughts")
 		assert.Contains(t, result, "nextThoughtNeeded")
+	})
+}
+
+// tupleValue returns the current counter value for one exact label tuple.
+// Calling WithLabelValues lazily creates the series at 0, which keeps the
+// before/after delta pattern valid.
+func tupleValue(chatID, tool, result string) float64 {
+	return testutil.ToFloat64(metrics.ToolCallsTotal.WithLabelValues(chatID, tool, result))
+}
+
+// sumSequentialThinkingCalls sums every tool_calls_total sample whose tool
+// label is sequentialthinking, across all chat_id and result values.
+func sumSequentialThinkingCalls(t *testing.T) float64 {
+	t.Helper()
+	mfs, err := prometheus.DefaultGatherer.Gather()
+	require.NoError(t, err)
+	var sum float64
+	for _, mf := range mfs {
+		if mf.GetName() != "tool_calls_total" {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			for _, lp := range m.GetLabel() {
+				if lp.GetName() == "tool" && lp.GetValue() == "sequentialthinking" {
+					sum += m.GetCounter().GetValue()
+				}
+			}
+		}
+	}
+	return sum
+}
+
+// TestSequentialThinkingTool_MetricIncrements drives every exit of the
+// instrumented Call and asserts each invocation increments
+// metrics.ToolCallsTotal exactly once with the exact expected label tuple.
+// Every subtest uses before/after deltas because all subtests share chat_id
+// 123456 in the global default registry; the whole-vector sum guards against
+// double counting.
+func TestSequentialThinkingTool_MetricIncrements(t *testing.T) {
+	tool := NewSequentialThinkingTool()
+
+	ctx := context.Background()
+	requestID := requeststate.GenerateRequestID(123456)
+	ctx = requeststate.SetRequestIDInContext(ctx, requestID)
+
+	t.Run("intermediate thought", func(t *testing.T) {
+		beforeTuple := tupleValue("123456", "sequentialthinking", "thought")
+		beforeAll := sumSequentialThinkingCalls(t)
+
+		_, err := tool.Call(ctx, `{"thought": "Step one", "nextThoughtNeeded": true, "thoughtNumber": 1, "totalThoughts": 2}`)
+
+		require.NoError(t, err)
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "sequentialthinking", "thought"))
+		assert.Equal(t, beforeAll+1, sumSequentialThinkingCalls(t), "exactly one increment per invocation")
+	})
+
+	t.Run("final thought", func(t *testing.T) {
+		beforeTuple := tupleValue("123456", "sequentialthinking", "thought")
+		beforeAll := sumSequentialThinkingCalls(t)
+
+		_, err := tool.Call(ctx, `{"thought": "Step two", "nextThoughtNeeded": false, "thoughtNumber": 2, "totalThoughts": 2}`)
+
+		require.NoError(t, err)
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "sequentialthinking", "thought"))
+		assert.Equal(t, beforeAll+1, sumSequentialThinkingCalls(t), "exactly one increment per invocation")
+	})
+
+	t.Run("missing request ID labels unknown", func(t *testing.T) {
+		beforeTuple := tupleValue("unknown", "sequentialthinking", "error")
+		beforeAll := sumSequentialThinkingCalls(t)
+
+		_, err := tool.Call(context.Background(), `{"thought": "Step one", "nextThoughtNeeded": true, "thoughtNumber": 1, "totalThoughts": 2}`)
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "request ID not found")
+		assert.Equal(t, beforeTuple+1, tupleValue("unknown", "sequentialthinking", "error"))
+		assert.Equal(t, beforeAll+1, sumSequentialThinkingCalls(t), "exactly one increment per invocation")
+	})
+
+	t.Run("invalid JSON", func(t *testing.T) {
+		beforeTuple := tupleValue("123456", "sequentialthinking", "error")
+		beforeAll := sumSequentialThinkingCalls(t)
+
+		_, err := tool.Call(ctx, `{invalid json}`)
+
+		require.Error(t, err)
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "sequentialthinking", "error"))
+		assert.Equal(t, beforeAll+1, sumSequentialThinkingCalls(t), "exactly one increment per invocation")
+	})
+
+	t.Run("validation failure", func(t *testing.T) {
+		beforeTuple := tupleValue("123456", "sequentialthinking", "error")
+		beforeAll := sumSequentialThinkingCalls(t)
+
+		_, err := tool.Call(ctx, `{}`)
+
+		require.Error(t, err)
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "sequentialthinking", "error"))
+		assert.Equal(t, beforeAll+1, sumSequentialThinkingCalls(t), "exactly one increment per invocation")
 	})
 }

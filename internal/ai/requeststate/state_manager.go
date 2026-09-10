@@ -21,6 +21,10 @@ type contextKey string
 const (
 	// RequestIDKey is the context key for storing request IDs
 	RequestIDKey contextKey = "ai_request_id"
+
+	// ActorKey is the context key for the acting agent identity used for
+	// attribution in tool logs. Empty string means "no actor set".
+	ActorKey contextKey = "ai_actor"
 )
 
 // RequestStateManager manages tool state per request with isolation guarantees
@@ -144,6 +148,23 @@ func GetRequestIDFromContext(ctx context.Context) (string, bool) {
 // SetRequestIDInContext sets the request ID in context
 func SetRequestIDInContext(ctx context.Context, requestID string) context.Context {
 	return context.WithValue(ctx, RequestIDKey, requestID)
+}
+
+// WithActor returns a context carrying the acting agent identity. Setting
+// always overwrites any previous actor, so a nested spawn reports the
+// innermost agent.
+func WithActor(ctx context.Context, actor string) context.Context {
+	return context.WithValue(ctx, ActorKey, actor)
+}
+
+// ActorFromContext extracts the acting agent identity; an empty string
+// means no actor is set. An explicitly empty value is indistinguishable
+// from an absent one by design.
+func ActorFromContext(ctx context.Context) string {
+	if v, ok := ctx.Value(ActorKey).(string); ok {
+		return v
+	}
+	return ""
 }
 
 // GetChatIDFromRequestID extracts the chat ID from a request ID string.

@@ -9,6 +9,9 @@ import (
 	"testing"
 
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/internal/metrics"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -463,4 +466,82 @@ func BenchmarkContextCompactionToolGetOpenAISchema(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		_ = tool.GetOpenAISchema()
 	}
+}
+
+// --- metrics assertion matrix -----------------------------------------------
+
+// tupleValue returns the current counter value for one exact label tuple.
+// Calling WithLabelValues lazily creates the series at 0, which keeps the
+// before/after delta pattern valid.
+func tupleValue(chatID, tool, result string) float64 {
+	return testutil.ToFloat64(metrics.ToolCallsTotal.WithLabelValues(chatID, tool, result))
+}
+
+// sumContextCompactionCalls sums every tool_calls_total sample whose tool
+// label is context_compaction, across all chat_id and result values.
+func sumContextCompactionCalls(t *testing.T) float64 {
+	t.Helper()
+	mfs, err := prometheus.DefaultGatherer.Gather()
+	require.NoError(t, err)
+	var sum float64
+	for _, mf := range mfs {
+		if mf.GetName() != "tool_calls_total" {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			for _, lp := range m.GetLabel() {
+				if lp.GetName() == "tool" && lp.GetValue() == "context_compaction" {
+					sum += m.GetCounter().GetValue()
+				}
+			}
+		}
+	}
+	return sum
+}
+
+// TestContextCompactionTool_MetricIncrements drives every exit of the
+// instrumented Call and asserts each invocation increments
+// metrics.ToolCallsTotal exactly once with the exact expected label tuple.
+// Every subtest uses before/after deltas because all subtests share the
+// process-global registry; the per-tool whole-vector sum guards against
+// double counting.
+func TestContextCompactionTool_MetricIncrements(t *testing.T) {
+	tool := NewContextCompactionTool(newMockContextCompactor())
+
+	requestID := requeststate.GenerateRequestID(123456)
+	ctx := requeststate.SetRequestIDInContext(context.Background(), requestID)
+
+	t.Run("successful compaction", func(t *testing.T) {
+		beforeTuple := tupleValue("123456", "context_compaction", "compacted")
+		beforeAll := sumContextCompactionCalls(t)
+
+		_, err := tool.Call(ctx, `{"memoryBlock": "keep recent messages"}`)
+
+		require.NoError(t, err)
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "context_compaction", "compacted"))
+		assert.Equal(t, beforeAll+1, sumContextCompactionCalls(t), "exactly one increment per invocation")
+	})
+
+	t.Run("malformed JSON", func(t *testing.T) {
+		beforeTuple := tupleValue("123456", "context_compaction", "error")
+		beforeAll := sumContextCompactionCalls(t)
+
+		_, err := tool.Call(ctx, `{invalid json`)
+
+		require.Error(t, err)
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "context_compaction", "error"))
+		assert.Equal(t, beforeAll+1, sumContextCompactionCalls(t), "exactly one increment per invocation")
+	})
+
+	t.Run("sentinel: chat-less context", func(t *testing.T) {
+		beforeTuple := tupleValue("unknown", "context_compaction", "error")
+		beforeAll := sumContextCompactionCalls(t)
+
+		_, err := tool.Call(context.Background(), `{"memoryBlock": "keep recent messages"}`)
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "chat ID not found in context")
+		assert.Equal(t, beforeTuple+1, tupleValue("unknown", "context_compaction", "error"))
+		assert.Equal(t, beforeAll+1, sumContextCompactionCalls(t), "exactly one increment per invocation")
+	})
 }

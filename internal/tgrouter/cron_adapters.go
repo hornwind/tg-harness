@@ -8,6 +8,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/agents"
 	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/ai/tools"
+	"github.com/hornwind/tg-harness/internal/ai/tools/tasktool"
 	"github.com/hornwind/tg-harness/internal/cron"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/agentpool"
@@ -108,10 +109,15 @@ func newCronToolExecutorAdapter(executor *tools.ToolExecutor) *cronToolExecutorA
 	return &cronToolExecutorAdapter{executor: executor}
 }
 
-// GetToolSchemas returns all registered tool schemas.
+// cronSchemaExcludedTools hides the shared chat task list from cron agent
+// prompts. The cron controller's execution guard is deliberately NOT
+// extended with these names: that list is shared with isolated
+// delegate_task leafs, which must keep the task tools.
+var cronSchemaExcludedTools = tasktool.ToolNames
+
+// GetToolSchemas returns the tool schemas visible to cron agents.
 func (a *cronToolExecutorAdapter) GetToolSchemas() []llms.Tool {
-	// Call without filter options to get all tools
-	return a.executor.GetToolSchemas()
+	return a.executor.GetFilteredToolSchemas(cronSchemaExcludedTools...)
 }
 
 // ProcessToolCall executes a tool call and returns the result.
