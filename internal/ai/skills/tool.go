@@ -8,6 +8,7 @@ import (
 	"strconv"
 
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/tmc/langchaingo/llms"
 )
@@ -19,6 +20,15 @@ var (
 
 const (
 	maxSkillNameLength = 64
+)
+
+// load_skill result vocabulary for metrics.ToolCallsTotal. The universal
+// error value comes from metrics; the three success values are local to
+// this package.
+const (
+	resultLoaded        metrics.ToolResult = "loaded"
+	resultAlreadyLoaded metrics.ToolResult = "already_loaded"
+	resultEphemeral     metrics.ToolResult = "ephemeral"
 )
 
 // Repository interface for dependency injection.
@@ -115,6 +125,15 @@ func (t *loadSkillTool) GetOpenAISchema() llms.Tool {
 
 // Call executes the tool with JSON input.
 func (t *loadSkillTool) Call(ctx context.Context, input string) (string, error) {
+	result := metrics.ToolResultError
+	defer func() {
+		chatID, exists := requeststate.GetChatIDFromContext(ctx)
+		if !exists {
+			chatID = 0
+		}
+		metrics.RecordToolCall(chatID, t.Name(), result)
+	}()
+
 	// 1. Parse JSON input
 	var params map[string]any
 	if input != "" && input != "{}" {
@@ -158,7 +177,8 @@ func (t *loadSkillTool) Call(ctx context.Context, input string) (string, error) 
 			WithString("skillName", skillName).
 			Info("ephemeral skill loaded (not persisted)")
 
-		return fmt.Sprintf("Skill '%s' loaded. Content:\n\n%s", skillName, skill.Content), nil
+		result = resultEphemeral
+		return fmt.Sprintf("Skill '%s' loaded (ephemeral - not persisted). Content:\n\n%s", skillName, skill.Content), nil
 	}
 
 	alreadyLoaded, err := t.persistLoadedSkill(ctx, chatID, skillName)
@@ -172,6 +192,7 @@ func (t *loadSkillTool) Call(ctx context.Context, input string) (string, error) 
 
 	// 7. Return skill content
 	if alreadyLoaded {
+		result = resultAlreadyLoaded
 		return fmt.Sprintf("Skill '%s' was already loaded. Content:\n\n%s", skillName, skill.Content), nil
 	}
 
@@ -179,6 +200,7 @@ func (t *loadSkillTool) Call(ctx context.Context, input string) (string, error) 
 		WithString("skillName", skillName).
 		Info("skill loaded successfully")
 
+	result = resultLoaded
 	return fmt.Sprintf("Skill '%s' loaded successfully. Content:\n\n%s", skillName, skill.Content), nil
 }
 

@@ -17,6 +17,9 @@ const (
 	// KeyMerkleTree stores the JSON-encoded merkle envelope used for
 	// static-context change detection.
 	KeyMerkleTree = "merkle_tree"
+	// KeyTasks holds the versioned JSON envelope of the shared per-chat
+	// task list; written only by the task tools.
+	KeyTasks = "tasks"
 )
 
 // encodeContextLength encodes a token count as an 8-byte big-endian uint64.

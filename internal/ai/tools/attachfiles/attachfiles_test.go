@@ -9,7 +9,10 @@ import (
 	"testing"
 
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/internal/metrics"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -421,4 +424,118 @@ func TestFileList_ClearAndSnapshotIsolation(t *testing.T) {
 
 	fl.Clear()
 	assert.Empty(t, fl.Snapshot())
+}
+
+// --- metrics assertion matrix -----------------------------------------------
+
+// chatCtx builds a context whose request ID embeds chatID, so metric tuples
+// land on the numeric chat label instead of "unknown". Distinct from testCtx,
+// whose constant request ID is not chat-parseable; existing tests keep it.
+func chatCtx(t *testing.T, chatID int64) context.Context {
+	t.Helper()
+	requestID := requeststate.GenerateRequestID(chatID)
+	return requeststate.SetRequestIDInContext(context.Background(), requestID)
+}
+
+// tupleValue returns the current counter value for one exact label tuple.
+// Calling WithLabelValues lazily creates the series at 0, which keeps the
+// before/after delta pattern valid.
+func tupleValue(chatID, tool, result string) float64 {
+	return testutil.ToFloat64(metrics.ToolCallsTotal.WithLabelValues(chatID, tool, result))
+}
+
+// sumAttachFilesCalls sums every tool_calls_total sample whose tool label is
+// attach_files, across all chat_id and result values.
+func sumAttachFilesCalls(t *testing.T) float64 {
+	t.Helper()
+	mfs, err := prometheus.DefaultGatherer.Gather()
+	require.NoError(t, err)
+	var sum float64
+	for _, mf := range mfs {
+		if mf.GetName() != "tool_calls_total" {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			for _, lp := range m.GetLabel() {
+				if lp.GetName() == "tool" && lp.GetValue() == "attach_files" {
+					sum += m.GetCounter().GetValue()
+				}
+			}
+		}
+	}
+	return sum
+}
+
+// TestAttachFilesTool_MetricIncrements drives every exit of the instrumented
+// Call and asserts each invocation increments metrics.ToolCallsTotal exactly
+// once with the exact expected label tuple. Every subtest uses before/after
+// deltas because all subtests share the process-global registry; the
+// per-tool whole-vector sum guards against double counting.
+func TestAttachFilesTool_MetricIncrements(t *testing.T) {
+	tool, _, dir := newTestTool(t)
+	ctx := chatCtx(t, 123456)
+
+	t.Run("valid file attaches", func(t *testing.T) {
+		file := filepath.Join(dir, "metric-a.png")
+		writeFile(t, file, "png")
+
+		beforeTuple := tupleValue("123456", "attach_files", "attached")
+		beforeAll := sumAttachFilesCalls(t)
+
+		_, err := tool.Call(ctx, filesInput(file))
+
+		require.NoError(t, err)
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "attach_files", "attached"))
+		assert.Equal(t, beforeAll+1, sumAttachFilesCalls(t), "exactly one increment per invocation")
+	})
+
+	t.Run("path outside allowlist", func(t *testing.T) {
+		outside := filepath.Join(filepath.Dir(dir), "metric-secret.txt")
+		writeFile(t, outside, "secret")
+
+		beforeTuple := tupleValue("123456", "attach_files", "rejected_all")
+		beforeAll := sumAttachFilesCalls(t)
+
+		_, err := tool.Call(ctx, filesInput(outside))
+
+		require.NoError(t, err)
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "attach_files", "rejected_all"))
+		assert.Equal(t, beforeAll+1, sumAttachFilesCalls(t), "exactly one increment per invocation")
+	})
+
+	t.Run("empty files array", func(t *testing.T) {
+		beforeTuple := tupleValue("123456", "attach_files", "empty")
+		beforeAll := sumAttachFilesCalls(t)
+
+		_, err := tool.Call(ctx, filesInput())
+
+		require.NoError(t, err)
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "attach_files", "empty"))
+		assert.Equal(t, beforeAll+1, sumAttachFilesCalls(t), "exactly one increment per invocation")
+	})
+
+	t.Run("malformed JSON", func(t *testing.T) {
+		beforeTuple := tupleValue("123456", "attach_files", "error")
+		beforeAll := sumAttachFilesCalls(t)
+
+		_, err := tool.Call(ctx, "not json at all")
+
+		require.Error(t, err)
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "attach_files", "error"))
+		assert.Equal(t, beforeAll+1, sumAttachFilesCalls(t), "exactly one increment per invocation")
+	})
+
+	t.Run("sentinel: context without request ID", func(t *testing.T) {
+		file := filepath.Join(dir, "metric-b.png")
+		writeFile(t, file, "png")
+
+		beforeTuple := tupleValue("unknown", "attach_files", "error")
+		beforeAll := sumAttachFilesCalls(t)
+
+		_, err := tool.Call(context.Background(), filesInput(file))
+
+		require.Error(t, err)
+		assert.Equal(t, beforeTuple+1, tupleValue("unknown", "attach_files", "error"))
+		assert.Equal(t, beforeAll+1, sumAttachFilesCalls(t), "exactly one increment per invocation")
+	})
 }

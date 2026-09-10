@@ -231,6 +231,9 @@ func TestRunLoop_HappyPath(t *testing.T) {
 	}}
 	h := newRunHarness(t, chatID, llm, nil)
 
+	beforeSessions := sumOrchestratorSessions(t)
+	beforeSuccess := sessionTupleValue("201", "success")
+
 	ack, err := h.tool.Call(controlCtx(t, chatID), `{"prompt": "orchestrate the report"}`)
 	require.NoError(t, err)
 	assert.Contains(t, ack, "orch_", "the ack carries the session key")
@@ -258,6 +261,12 @@ func TestRunLoop_HappyPath(t *testing.T) {
 	entry, ok := h.tool.tryAcquire(chatID)
 	require.True(t, ok)
 	h.tool.release(chatID, entry)
+
+	// Natural completion records exactly one success outcome.
+	assert.Equal(t, beforeSuccess+1, sessionTupleValue("201", "success"),
+		"one completed session must be exactly one success increment")
+	assert.Equal(t, beforeSessions+1, sumOrchestratorSessions(t),
+		"exactly one outcome increment per session")
 }
 
 // TestRunLoop_SemaphoreDecline: a second Call while a session is active
@@ -335,6 +344,9 @@ func TestRunLoop_StoppedEnvelope(t *testing.T) {
 	llm := &runLLM{block: true}
 	h := newRunHarness(t, chatID, llm, nil)
 
+	beforeSessions := sumOrchestratorSessions(t)
+	beforeStopped := sessionTupleValue("206", "stopped")
+
 	_, err := h.tool.Call(controlCtx(t, chatID), `{"prompt": "p"}`)
 	require.NoError(t, err)
 
@@ -345,6 +357,12 @@ func TestRunLoop_StoppedEnvelope(t *testing.T) {
 	envs := waitEnvelopes(t, h.rec, 1)
 	require.Len(t, h.rec.all(), 1)
 	assert.Contains(t, envs[0].carriage.Msg.Text, "was stopped")
+
+	// A stopped session records exactly one stopped outcome.
+	assert.Equal(t, beforeStopped+1, sessionTupleValue("206", "stopped"),
+		"one stopped session must be exactly one stopped increment")
+	assert.Equal(t, beforeSessions+1, sumOrchestratorSessions(t),
+		"exactly one outcome increment per session")
 }
 
 // TestRunLoop_StopRacingCompletion: cancel fired concurrently with natural
@@ -474,6 +492,9 @@ func TestDeliver_ExactlyOnce(t *testing.T) {
 		dispatches: newDispatchRegistry(16),
 	}
 
+	beforeSessions := sumOrchestratorSessions(t)
+	beforeSuccess := sessionTupleValue("310", "success")
+
 	h.tool.finishRun(t.Context(), s, finalAnswer("first"), nil)
 	h.tool.finishRun(t.Context(), s, nil, errors.New("second attempt"))
 
@@ -481,6 +502,13 @@ func TestDeliver_ExactlyOnce(t *testing.T) {
 	time.Sleep(20 * time.Millisecond)
 	require.Len(t, h.rec.all(), 1, "exactly one terminal envelope per session")
 	assert.Contains(t, h.rec.all()[0].carriage.Msg.Text, "first")
+
+	// Two terminal attempts, one outcome increment: the once-only guard
+	// makes double recording structurally impossible.
+	assert.Equal(t, beforeSuccess+1, sessionTupleValue("310", "success"),
+		"the second attempt must not record a second outcome")
+	assert.Equal(t, beforeSessions+1, sumOrchestratorSessions(t),
+		"exactly one outcome increment per session despite two delivery attempts")
 }
 
 // TestRunLoop_PanicRecoveredAndCleanup: a panicking session delivers one
@@ -592,6 +620,9 @@ func TestRunLoop_BackendMissing(t *testing.T) {
 		return nil, errors.New("no AI backend available for orchestration: no backends registered")
 	}
 
+	beforeSessions := sumOrchestratorSessions(t)
+	beforeFailed := sessionTupleValue("215", "failed")
+
 	_, err := h.tool.Call(controlCtx(t, chatID), `{"prompt": "p"}`)
 	require.NoError(t, err)
 
@@ -599,6 +630,14 @@ func TestRunLoop_BackendMissing(t *testing.T) {
 	require.Len(t, h.rec.all(), 1)
 	assert.Contains(t, envs[0].carriage.Msg.Text, "failed")
 	assert.Contains(t, envs[0].carriage.Msg.Text, "no AI backend")
+
+	// The backend-resolve early return bypasses the normal finish flow but
+	// still flows through the once-guarded terminal delivery, so it must
+	// record exactly one failed outcome.
+	assert.Equal(t, beforeFailed+1, sessionTupleValue("215", "failed"),
+		"a backend-resolve failure must land exactly one failed increment")
+	assert.Equal(t, beforeSessions+1, sumOrchestratorSessions(t),
+		"exactly one outcome increment per session")
 }
 
 // TestRunLoop_ToolsetExclusion: the session toolset excludes exactly the

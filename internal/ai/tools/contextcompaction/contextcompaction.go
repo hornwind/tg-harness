@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/tmc/langchaingo/llms"
 )
@@ -47,6 +48,14 @@ Compresses the oldest 90% of the current context into a compact summary while ke
 - You will see the new compacted context with the next user message turn.
 - memoryBlock is overwritten entirely on each call. To retain information from a previous memoryBlock, you must include it explicitly in the new one.
 `
+)
+
+// context_compaction result vocabulary for metrics.ToolCallsTotal. The
+// universal error value comes from metrics. The compactor returns nil for
+// empty history by design, so nothing-to-compact and a real compaction
+// share the single success value.
+const (
+	resultCompacted metrics.ToolResult = "compacted"
 )
 
 // contextCompactionTool implements a tool for triggering conversation context compaction.
@@ -110,6 +119,15 @@ func (t *contextCompactionTool) ValidateParameters(params map[string]any) error 
 // Call executes the tool with input string and returns result.
 // This is the LangChain tool interface method that parses JSON input.
 func (t *contextCompactionTool) Call(ctx context.Context, input string) (string, error) {
+	callResult := metrics.ToolResultError
+	defer func() {
+		chatID, exists := requeststate.GetChatIDFromContext(ctx)
+		if !exists {
+			chatID = 0
+		}
+		metrics.RecordToolCall(chatID, t.Name(), callResult)
+	}()
+
 	// 1. Unmarshal JSON input
 	var params map[string]any
 	if input != "" && input != "{}" {
@@ -191,6 +209,7 @@ func (t *contextCompactionTool) Call(ctx context.Context, input string) (string,
 	// 	return "", fmt.Errorf("failed to marshal result: %w", err)
 	// }
 
+	callResult = resultCompacted
 	return "You will see compacted context with the next user message turn.", nil
 }
 

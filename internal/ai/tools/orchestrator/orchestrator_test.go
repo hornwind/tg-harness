@@ -9,8 +9,12 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tmc/langchaingo/llms"
 
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/internal/metrics"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
 // newTestSession builds a minimal session for exercising map and
@@ -212,4 +216,123 @@ func TestStop_CancelsInFlightAndStopsSweeper(t *testing.T) {
 	if _, still := tool.get(chatA); still {
 		t.Fatal("in-flight map must be emptied by Stop")
 	}
+}
+
+// --- metrics assertion helpers (shared across this package's test files) ----
+
+// tupleValue returns the current counter value for one exact label tuple.
+// Calling WithLabelValues lazily creates the series at 0, which keeps the
+// before/after delta pattern valid.
+func tupleValue(chatID, tool, result string) float64 {
+	return testutil.ToFloat64(metrics.ToolCallsTotal.WithLabelValues(chatID, tool, result))
+}
+
+// sessionTupleValue returns the current orchestrator_sessions_total value
+// for one exact (chat_id, outcome) tuple.
+func sessionTupleValue(chatID, outcome string) float64 {
+	return testutil.ToFloat64(metrics.OrchestratorSessionsTotal.WithLabelValues(chatID, outcome))
+}
+
+// sumToolCalls sums every tool_calls_total sample whose tool label equals
+// the given name, across all chat_id and result values. Filtering to the
+// tool under test is required: async session goroutines may concurrently
+// increment other tools' series.
+func sumToolCalls(t *testing.T, tool string) float64 {
+	t.Helper()
+	mfs, err := prometheus.DefaultGatherer.Gather()
+	require.NoError(t, err)
+	var sum float64
+	for _, mf := range mfs {
+		if mf.GetName() != "tool_calls_total" {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			for _, lp := range m.GetLabel() {
+				if lp.GetName() == "tool" && lp.GetValue() == tool {
+					sum += m.GetCounter().GetValue()
+				}
+			}
+		}
+	}
+	return sum
+}
+
+// sumOrchestratorSessions sums every orchestrator_sessions_total sample
+// across all chat_id and outcome label tuples.
+func sumOrchestratorSessions(t *testing.T) float64 {
+	t.Helper()
+	mfs, err := prometheus.DefaultGatherer.Gather()
+	require.NoError(t, err)
+	var sum float64
+	for _, mf := range mfs {
+		if mf.GetName() != "orchestrator_sessions_total" {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			sum += m.GetCounter().GetValue()
+		}
+	}
+	return sum
+}
+
+// TestAgentTool_MetricIncrements drives the agent Call's exits and asserts
+// each invocation increments metrics.ToolCallsTotal exactly once with the
+// exact expected label tuple. Every subtest uses before/after deltas because
+// all subtests share the process-global registry; the per-tool whole-vector
+// sum guards against double counting.
+func TestAgentTool_MetricIncrements(t *testing.T) {
+	t.Run("session start acks started", func(t *testing.T) {
+		const chatID int64 = 221
+		llm := &runLLM{responses: []*llms.ContentResponse{finalAnswer("matrix done")}}
+		h := newRunHarness(t, chatID, llm, nil)
+
+		beforeTuple := tupleValue("221", "agent", "started")
+		beforeAll := sumToolCalls(t, "agent")
+
+		ack, err := h.tool.Call(controlCtx(t, chatID), `{"prompt": "p"}`)
+
+		require.NoError(t, err)
+		assert.Contains(t, ack, "orch_")
+		assert.Equal(t, beforeTuple+1, tupleValue("221", "agent", "started"))
+		assert.Equal(t, beforeAll+1, sumToolCalls(t, "agent"), "exactly one increment per invocation")
+		waitEnvelopes(t, h.rec, 1)
+	})
+
+	t.Run("second concurrent start declines", func(t *testing.T) {
+		const chatID int64 = 222
+		h := newRunHarness(t, chatID, &runLLM{block: true}, nil)
+
+		_, err := h.tool.Call(controlCtx(t, chatID), `{"prompt": "long work"}`)
+		require.NoError(t, err)
+
+		active, found := h.tool.get(chatID)
+		require.True(t, found)
+
+		beforeTuple := tupleValue("222", "agent", "declined")
+		beforeAll := sumToolCalls(t, "agent")
+
+		decline, err := h.tool.Call(controlCtx(t, chatID), `{"prompt": "more work"}`)
+
+		require.NoError(t, err)
+		assert.Contains(t, decline, active.Key)
+		assert.Equal(t, beforeTuple+1, tupleValue("222", "agent", "declined"))
+		assert.Equal(t, beforeAll+1, sumToolCalls(t, "agent"), "exactly one increment per invocation")
+
+		active.cancel()
+		waitEnvelopes(t, h.rec, 1)
+	})
+
+	t.Run("malformed JSON", func(t *testing.T) {
+		h := newRunHarness(t, 223, &runLLM{}, nil)
+
+		beforeTuple := tupleValue("223", "agent", "error")
+		beforeAll := sumToolCalls(t, "agent")
+
+		_, err := h.tool.Call(controlCtx(t, 223), "not json")
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "not valid JSON")
+		assert.Equal(t, beforeTuple+1, tupleValue("223", "agent", "error"))
+		assert.Equal(t, beforeAll+1, sumToolCalls(t, "agent"), "exactly one increment per invocation")
+	})
 }

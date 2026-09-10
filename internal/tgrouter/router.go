@@ -564,10 +564,8 @@ func (o *routerOptions) aiStoreHandler(ctx context.Context, c tele.Context) erro
 	entities := c.Message().Entities
 	if len(entities) > 0 {
 		if o.myMention(tgMsg.Text, entities) {
-			return o.Bot.Trigger(o.aiAnswerByMention(ctx, c), c)
+			return o.aiAnswerByMention(ctx, c)
 		}
-		// o.Bot.Trigger(o.aiAnswerByMention(c), c)
-		// return nil
 	}
 
 	logger.Debugf("Received message from sender %s, chat id %d, chatUsername %s", tgMsg.Sender.Username, chatID, c.Chat().Username)
