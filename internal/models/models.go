@@ -253,6 +253,7 @@ const (
 
 	// System types
 	MsgTypeNotifier MsgType = "notifier"
+	MsgTypeCommand  MsgType = "command"
 	MsgTypeImage    MsgType = "image" // TODO: cleanup it
 	MsgTypeText     MsgType = "text"  // TODO: cleanup it
 
