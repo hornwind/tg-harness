@@ -3,6 +3,7 @@ package msghandler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -391,6 +392,68 @@ func (mh *MessageHandler) CompactContextWithPinnedMemory(
 		Info("context compacted with pinned memory")
 
 	return nil
+}
+
+// ForceCompaction runs the plain percentage-based context compaction for a
+// chat on demand (the Telegram /compact command). No pinned_memory is
+// written, and unlike the automatic size-trigger path it refuses to commit
+// a compaction that would summarize nothing.
+//
+// Returns compacted=false with a nil error when there is nothing worth
+// compacting: the chat history is empty, or the prepared split leaves the
+// to-summarize part empty (history smaller than the split). Both no-op
+// cases leave storage completely untouched. Returns compacted=true after
+// the shared summarize-and-commit tail commits. Errors are self-contained
+// and human-facing: they name the chat, describe the cause, and state that
+// the history was not modified.
+func (mh *MessageHandler) ForceCompaction(ctx context.Context, chatID int64) (bool, error) {
+	ctxBkt, err := mh.storage.GetCtxBucket(strconv.FormatInt(chatID, 10))
+	if err != nil {
+		return false, fmt.Errorf("context compaction failed for chat %d: could not open chat storage: %v. The context is unchanged; retry the command or continue chatting", chatID, err)
+	}
+	contextFromDB, err := ctxBkt.GetCurrentContext("")
+	if err != nil {
+		return false, fmt.Errorf("context compaction failed for chat %d: could not read chat history: %v. The context is unchanged; retry the command or continue chatting", chatID, err)
+	}
+	if len(contextFromDB) == 0 {
+		log.WithInt64("chatID", chatID).
+			Debug("Context from DB is empty, nothing to compact")
+		return false, nil
+	}
+	mgr := mh.newCtxManager()
+	plan, err := mgr.PrepareCompaction(ctx, chatID, autoCompactPercentage)
+	if err != nil {
+		return false, fmt.Errorf("context compaction failed for chat %d: could not prepare the compaction plan: %v. The context is unchanged; retry the command or continue chatting", chatID, err)
+	}
+	// Unlike the automatic path, refuse to commit an empty compaction:
+	// summarizeAndCommit would still rewrite the history keys even when
+	// the split leaves nothing to summarize.
+	if len(plan.Head) == 0 {
+		log.WithInt64("chatID", chatID).
+			Debug("Prepared compaction head is empty, nothing to compact")
+		return false, nil
+	}
+	if err := mh.summarizeAndCommit(ctx, mgr, chatID, plan); err != nil {
+		return false, rewrapForChatUser(chatID, err)
+	}
+	log.WithInt64("chatID", chatID).
+		Info("context compacted on demand")
+
+	return true, nil
+}
+
+// rewrapForChatUser strips the LLM-tool phrasing ("Retry the tool call")
+// from compaction-tail errors and returns a self-contained, human-facing
+// message for a user who typed a slash command. The tail always wraps its
+// root cause with %w exactly once, so Unwrap yields the real cause; if it
+// ever does not, fall back to a cause-less message rather than leak the
+// tool wording.
+func rewrapForChatUser(chatID int64, err error) error {
+	cause := errors.Unwrap(err)
+	if cause == nil {
+		return fmt.Errorf("context compaction failed for chat %d: the compaction step failed. The context is unchanged; retry the command or continue chatting", chatID)
+	}
+	return fmt.Errorf("context compaction failed for chat %d: %v. The context is unchanged; retry the command or continue chatting", chatID, cause)
 }
 
 // LEGACY implementation - kept commented for manual removal after the ctxbuild migration is verified.
