@@ -13,6 +13,7 @@ import (
 	"github.com/cenkalti/backoff/v5"
 	"github.com/hornwind/tg-harness/internal/ai/msghandler"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/internal/commands"
 	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/queuepool"
@@ -265,6 +266,9 @@ func (mr *MessageRuler) msgRuler(ctx context.Context) error {
 				Warn("Handle cron ReplyResponse failed")
 		}
 		return mr.offerCronAnswer(carriage, answerCarriage)
+
+	case models.MsgTypeCommand:
+		return mr.executeCommand(ctx, carriage)
 	}
 
 	// Accumulate message
@@ -455,6 +459,67 @@ func (mr *MessageRuler) offerCronAnswer(inCarriage, answerCarriage *models.Carri
 		return nil
 	}
 	return mr.queue.Outputs.Offer(answerCarriage)
+}
+
+// executeCommand dispatches a command carriage to its registered function,
+// runs it synchronously in the chat's consumer goroutine (serialized with
+// the chat's other traffic by the per-chat queue), and relays the outcome
+// to the user through a reply carriage. The command carriage itself is
+// never stored, and this path deliberately leaves all accumulation state
+// (lastAnswer, accumulationLim, triggerCh) untouched.
+func (mr *MessageRuler) executeCommand(ctx context.Context, carriage *models.Carriage) error {
+	start := time.Now()
+
+	name, username, payload := "", "", ""
+	if carriage.Msg != nil {
+		name = carriage.Msg.Text
+		username = carriage.Msg.Username
+		payload = carriage.Msg.Instructions
+	}
+
+	cmd, ok := commands.Lookup(name)
+	if !ok {
+		// Cannot happen via telebot registration; defends against future
+		// manual enqueue drift. Warn and drop without a reply.
+		log.WithString("command", name).
+			WithInt64("chatID", mr.chatID).
+			Warn("unknown command dropped")
+		return nil
+	}
+
+	replyText, execErr := cmd.Execute(ctx, commands.Request{
+		ChatID:   mr.chatID,
+		Username: username,
+		Payload:  payload,
+	})
+	outcome := "success"
+	if execErr != nil {
+		// The user has been answered with the error text; propagating the
+		// error would re-enter consumer backoff after the fact.
+		outcome = "error"
+		replyText = execErr.Error()
+	}
+
+	reply := &models.Carriage{
+		ChatID:    mr.chatID,
+		MsgType:   models.MsgTypeIntervalResponse,
+		Recipient: carriage.Recipient,
+		// Non-nil Msg is mandatory: the router's response path silently
+		// drops carriages without one. Role "assistant" matches the
+		// existing interval-output convention.
+		Msg: models.NewMessage(true, 0, "", "assistant", replyText, "", ""),
+	}
+
+	offerErr := mr.queue.Outputs.Offer(reply)
+
+	log.WithString("command", name).
+		WithInt64("chatID", mr.chatID).
+		WithString("username", username).
+		WithString("outcome", outcome).
+		WithInt64("durationMs", time.Since(start).Milliseconds()).
+		Info("command executed")
+
+	return offerErr
 }
 
 // sendSummaryAnswer sends a summarization turn's answer to the output queue,

@@ -16,6 +16,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/msghandler"
 	"github.com/hornwind/tg-harness/internal/ai/notifier"
 	"github.com/hornwind/tg-harness/internal/ai/worker"
+	"github.com/hornwind/tg-harness/internal/commands"
 	"github.com/hornwind/tg-harness/internal/cron"
 	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/internal/models"
@@ -356,6 +357,10 @@ func (o *routerOptions) botKeeper(ctx context.Context, supervisor *worker.Superv
 	o.Bot.Handle(tele.OnDocument, func(c tele.Context) error {
 		return o.imageIntakeHandler(ctx, c, true)
 	}, o.ChatWhitelist())
+
+	logger.Debug("Registering slash command endpoints")
+	o.registerCommandEndpoints(ctx)
+	o.registerCommandMenu()
 
 	// o.Bot.Handle("/compactContextPercentage", func(c tele.Context) error {
 	// 	args := c.Args()
@@ -859,6 +864,73 @@ func (o *routerOptions) aiReplyHandler(ctx context.Context, c tele.Context) erro
 	}
 
 	return c.Accept()
+}
+
+// registerCommandEndpoints wires every registry command as a telebot
+// endpoint wrapped in the chat whitelist. Registry names are stored
+// slash-less; the endpoint literal is built here. Must be called before
+// Bot.Start so the poller sees the handlers.
+func (o *routerOptions) registerCommandEndpoints(ctx context.Context) {
+	for _, cmd := range commands.List() {
+		name := cmd.Name()
+		endpoint := fmt.Sprintf("/%s", name)
+		o.Bot.Handle(endpoint, func(c tele.Context) error {
+			return o.commandIntakeHandler(ctx, c, name)
+		}, o.ChatWhitelist())
+	}
+}
+
+// commandIntakeHandler wraps an incoming slash command into a command
+// carriage and enqueues it to the sender's chat queue, serializing it with
+// that chat's normal message processing. Runs inline in the poller
+// goroutine: carriage build plus enqueue only, never any command work.
+// Payload text after the command token is carried in Instructions and
+// ignored by v1 commands.
+func (o *routerOptions) commandIntakeHandler(ctx context.Context, c tele.Context, name string) error {
+	tgMsg := c.Message()
+	if tgMsg == nil {
+		return nil
+	}
+	msg := models.NewMessage(true, tgMsg.ID, tgMsg.Sender.Username, goopenai.ChatMessageRoleUser, name, tgMsg.Payload, "")
+	carriage := &models.Carriage{
+		ChatID:    c.Chat().ID,
+		MsgType:   models.MsgTypeCommand,
+		Recipient: c.Chat().Recipient(),
+		Msg:       msg,
+	}
+	if err := o.queueIntegration.SendMessageToQueue(ctx, carriage); err != nil {
+		logger.WithError(err).
+			WithInt64("chatID", carriage.ChatID).
+			WithString("command", name).
+			Error("failed to enqueue command carriage")
+		return err
+	}
+	return c.Accept()
+}
+
+// buildCommandMenu maps the registry contents to Telegram menu entries.
+// Names are slash-less per the Bot API contract; the charset was already
+// enforced at registration time, so the resulting menu is always
+// acceptable to the atomic setMyCommands call.
+func buildCommandMenu() []tele.Command {
+	list := commands.List()
+	menu := make([]tele.Command, 0, len(list))
+	for _, cmd := range list {
+		menu = append(menu, tele.Command{
+			Text:        cmd.Name(),
+			Description: cmd.Description(),
+		})
+	}
+	return menu
+}
+
+// registerCommandMenu publishes the bot's command menu once at startup.
+// Must run before Bot.Start (code after Start executes only at shutdown).
+// Failure is warn-only: the menu is cosmetic and must never block startup.
+func (o *routerOptions) registerCommandMenu() {
+	if err := o.Bot.SetCommands(buildCommandMenu()); err != nil {
+		logger.WithError(err).Warn("failed to register Telegram command menu; continuing without it")
+	}
 }
 
 // handleQueueResponse handles responses from the queue and sends them to Telegram
