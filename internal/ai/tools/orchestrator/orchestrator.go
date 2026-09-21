@@ -109,7 +109,7 @@ func NewTool(bridge registryBridge) *Tool {
 		stopCleanup:     make(chan struct{}),
 		offerCarriage:   queueOffer,
 		resolveBackend:  defaultResolveBackend,
-		deliveryBackoff: time.Second,
+		deliveryBackoff: 2 * time.Second,
 		log:             logging.GetLogger().WithString("component", "orchestrator"),
 	}
 	t.startCleanup()

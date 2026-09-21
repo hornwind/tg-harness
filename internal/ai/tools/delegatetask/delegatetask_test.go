@@ -262,7 +262,7 @@ func TestDelegateTaskInput_Structure(t *testing.T) {
 
 func TestPackageDefaults(t *testing.T) {
 	// Verify package-level defaults are reasonable
-	assert.Equal(t, 35*time.Minute, fallbackTimeout)
+	assert.Equal(t, 70*time.Minute, fallbackTimeout)
 	assert.Equal(t, 25, maxIterations)
 	assert.Contains(t, lightweight.SubagentExcludedTools, "delegate_task")
 	assert.Contains(t, lightweight.SubagentExcludedTools, "aletheia_solve")

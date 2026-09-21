@@ -90,9 +90,9 @@ const (
 )
 
 // resolveTimeout reads the configured delegate_task timeout lazily. Valid
-// values pass through (the config accessor already enforces the 30m floor
+// values pass through (the config accessor already enforces the 60m floor
 // with a warning); a parse failure or missing configuration falls back to
-// the 35m default so a broken config value never disables delegation.
+// the 70m default so a broken config value never disables delegation.
 func resolveTimeout(log *logging.Logger) time.Duration {
 	cfg := config.GetConfig()
 	if cfg == nil {
@@ -103,7 +103,7 @@ func resolveTimeout(log *logging.Logger) time.Duration {
 		log.WithError(err).
 			WithString("component", "delegatetask").
 			WithString("configured", cfg.GetDelegateTaskConfig().Timeout).
-			Warn("configured delegate_task timeout is invalid; falling back to the 35m default")
+			Warn("configured delegate_task timeout is invalid; falling back to the 70m default")
 		return fallbackTimeout
 	}
 	return timeout
@@ -270,9 +270,9 @@ func hasFileReadTool(tools []llms.Tool) bool {
 
 // fallbackTimeout is used when no configuration is present or the
 // configured value fails to parse. It matches the configuration default
-// ("35m"); the 30m floor for valid-but-low values is enforced inside the
+// ("70m"); the 60m floor for valid-but-low values is enforced inside the
 // config accessor, so this fallback is the only duplicated constant.
-const fallbackTimeout = 35 * time.Minute
+const fallbackTimeout = 70 * time.Minute
 
 // knownFileReadTools lists tool names that give a leaf read-back access to
 // a compaction archive. Duplicated from the orchestrator's list rather than

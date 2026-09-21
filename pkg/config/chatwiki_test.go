@@ -15,7 +15,7 @@ func TestChatWikiConfigDefaults(t *testing.T) {
 	assert.Equal(t, "./wiki", cfg.WikiDir)
 	assert.Equal(t, "Below is the wiki index of knowledge compiled from past conversations. Use it as persistent context.", cfg.IndexPrompt)
 	assert.Equal(t, 50, cfg.SparseThreshold)
-	assert.Equal(t, "30m", cfg.AutoCompileInterval)
+	assert.Equal(t, "60m", cfg.AutoCompileInterval)
 }
 
 // TestChatWikiConfigValidation tests validation of ChatWikiConfig fields.

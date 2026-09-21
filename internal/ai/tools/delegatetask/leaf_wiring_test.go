@@ -49,12 +49,12 @@ func TestResolveTimeout(t *testing.T) {
 		want      time.Duration
 		wantWarn  bool
 	}{
-		{name: "default", timeout: "35m", want: 35 * time.Minute},
-		{name: "valid above floor", timeout: "45m", want: 45 * time.Minute},
-		{name: "below floor falls back", timeout: "20m", want: 35 * time.Minute},
-		{name: "garbage falls back with warn", timeout: "not-a-duration", want: 35 * time.Minute, wantWarn: true},
-		{name: "empty selects default", timeout: "", want: 35 * time.Minute},
-		{name: "nil config falls back", nilConfig: true, want: 35 * time.Minute},
+		{name: "default", timeout: "70m", want: 70 * time.Minute},
+		{name: "valid above floor", timeout: "90m", want: 90 * time.Minute},
+		{name: "below floor falls back", timeout: "20m", want: 70 * time.Minute},
+		{name: "garbage falls back with warn", timeout: "not-a-duration", want: 70 * time.Minute, wantWarn: true},
+		{name: "empty selects default", timeout: "", want: 70 * time.Minute},
+		{name: "nil config falls back", nilConfig: true, want: 70 * time.Minute},
 	}
 
 	for _, tc := range tests {
@@ -75,7 +75,7 @@ func TestResolveTimeout(t *testing.T) {
 
 			warned := false
 			for _, e := range obs.FilterLevelExact(zapcore.WarnLevel).All() {
-				if e.Message == "configured delegate_task timeout is invalid; falling back to the 35m default" {
+				if e.Message == "configured delegate_task timeout is invalid; falling back to the 70m default" {
 					warned = true
 				}
 			}
