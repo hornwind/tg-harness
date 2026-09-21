@@ -9,6 +9,7 @@ import (
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/logging"
 	parameterscaling "github.com/hornwind/tg-harness/pkg/parameter-scaling"
+	"github.com/tmc/langchaingo/llms"
 	"github.com/tmc/langchaingo/llms/openai"
 )
 
@@ -58,6 +59,7 @@ type Backend struct {
 
 	purpose         models.ModelPurpose
 	capabilities    []models.Capability
+	thinkingMode    llms.ThinkingMode // set once at registration; read-only thereafter, safe to read without the mutex
 	healthCheckURL  string
 	apiKey          string // API key for authentication in health checks
 	lastHealthCheck time.Time
@@ -121,6 +123,12 @@ func (b *Backend) GetContextLength() int {
 
 func (b *Backend) GetTriggerCompactionAt() int {
 	return b.triggerCompactionAt
+}
+
+// GetThinkingMode returns the backend's thinking mode. Always concrete:
+// registration replaces an empty config value with the default (xhigh).
+func (b *Backend) GetThinkingMode() llms.ThinkingMode {
+	return b.thinkingMode
 }
 
 func (b *Backend) GetLLM() *openai.LLM {
@@ -334,6 +342,14 @@ func (r *BackendRegistry) RegisterBackend(name string, model config.ModelConfig,
 		model.TriggerCompactionAt = model.ContextLength * autoCompactTriggerPercentage / 100
 	}
 
+	// An unset thinking mode normalizes to the fork default so every
+	// backend carries a concrete mode; an explicit value was already
+	// validated by config load, so the conversion cannot fail.
+	thinkingMode := llms.ThinkingMode(model.ThinkingMode)
+	if model.ThinkingMode == "" {
+		thinkingMode = llms.ThinkingModeXHigh
+	}
+
 	r.backends[name] = &Backend{
 		name:                name,
 		available:           available,
@@ -345,6 +361,7 @@ func (r *BackendRegistry) RegisterBackend(name string, model config.ModelConfig,
 		triggerCompactionAt: model.TriggerCompactionAt,
 		purpose:             purpose,
 		capabilities:        normalizeCapabilities(model.Capabilities),
+		thinkingMode:        thinkingMode,
 		llmBackend:          backend,
 		healthCheckEnabled:  false,       // Default to disabled for backward compatibility
 		lastHealthCheck:     time.Time{}, // Zero value

@@ -145,13 +145,13 @@ func TestQueryParseIndexPaths(t *testing.T) {
 			expected: []string{"concepts/go", "concepts/rust"},
 		},
 		{
-			name:     "deduplicates paths",
+			name: "deduplicates paths",
 			input: `| [[concepts/go]] | Go | 2026-01-01 |
 | [[concepts/go]] | Go again | 2026-01-02 |`,
 			expected: []string{"concepts/go"},
 		},
 		{
-			name:     "no wikilinks",
+			name: "no wikilinks",
 			input: `| Page | Summary | Updated |
 |------|---------|--------|`,
 			expected: []string{},
@@ -373,7 +373,7 @@ func TestQuery_SubagentSpawn_ErrorPaths(t *testing.T) {
 	t.Run("backend unavailable", func(t *testing.T) {
 		// In test environment, the backend registry is empty,
 		// so resolveLLM should fail with a descriptive error.
-		_, err := resolveLLM()
+		_, _, err := resolveLLM()
 		if err == nil {
 			// Backend happened to be registered (unlikely in unit tests).
 			// Just verify no panic occurred.

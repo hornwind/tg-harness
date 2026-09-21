@@ -40,6 +40,18 @@ func NewReviserAgent(backendName string) *ReviserAgent {
 	}
 }
 
+// buildReviserOpts assembles the reviser's call options from the backend's
+// thinking mode and the tool set. Extracted so the option set is testable
+// without a live backend or LLM.
+func buildReviserOpts(mode llms.ThinkingMode, tools []llms.Tool) []llms.CallOption {
+	return []llms.CallOption{
+		llms.WithThinkingBudget(16384),
+		llms.WithReturnThinking(true),
+		llms.WithTools(tools),
+		llms.WithThinkingMode(mode),
+	}
+}
+
 // Revise refines a solution based on verifier feedback and identified issues.
 // It uses the lightweight-agent pattern to enable tool-calling capabilities.
 //
@@ -116,7 +128,7 @@ func (r *ReviserAgent) Revise(ctx context.Context, problem string, solution *Sol
 
 	// Create lightweight agent
 	agent := lightweight.New(llm, executor,
-		lightweight.WithMaxIterations(25),
+		lightweight.WithMaxIterations(96),
 		lightweight.WithLogger(r.logger),
 	)
 
@@ -133,11 +145,7 @@ func (r *ReviserAgent) Revise(ctx context.Context, problem string, solution *Sol
 	llmTools := ToolsToLLMTools(tools)
 
 	// LLM options for DeepSeek
-	llmOpts := []llms.CallOption{
-		llms.WithThinkingBudget(16384),
-		llms.WithReturnThinking(true),
-		llms.WithTools(llmTools),
-	}
+	llmOpts := buildReviserOpts(backend.GetThinkingMode(), llmTools)
 
 	// Submit to pool for execution
 	pool := agentpool.GetManager().Pool()

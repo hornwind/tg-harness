@@ -149,6 +149,7 @@ type leafBackend interface {
 	GetLLM() llms.Model
 	GetContextLength() int
 	GetName() string
+	GetThinkingMode() llms.ThinkingMode
 }
 
 // backendAccessor resolves the backend serving one leaf run; production
@@ -162,9 +163,10 @@ type backendHandle struct {
 	backend *core.Backend
 }
 
-func (h backendHandle) GetLLM() llms.Model    { return h.backend.GetLLM() }
-func (h backendHandle) GetContextLength() int { return h.backend.GetContextLength() }
-func (h backendHandle) GetName() string       { return h.backend.GetName() }
+func (h backendHandle) GetLLM() llms.Model                 { return h.backend.GetLLM() }
+func (h backendHandle) GetContextLength() int              { return h.backend.GetContextLength() }
+func (h backendHandle) GetName() string                    { return h.backend.GetName() }
+func (h backendHandle) GetThinkingMode() llms.ThinkingMode { return h.backend.GetThinkingMode() }
 
 // agentPurposeBackend resolves the backend configured for agent runs. With
 // no agent-purpose model configured the registry falls back to the default
@@ -194,8 +196,8 @@ type leafRequest struct {
 // invalidate the shared token prefix regardless of message equality). Every
 // isolated construction keeps the filtered subset so the model never sees
 // excluded tools there. Both paths resolve the backend by agent purpose and
-// set the thinking mode explicitly so the wire value never depends on a
-// provider-side default.
+// set the thinking mode from that backend's configuration, so the wire
+// value is operator-controlled.
 func buildLeafRequest(mode constructionMode, schemas toolSchemaProvider, resolveBackend backendAccessor) (leafRequest, error) {
 	var tools []llms.Tool
 	if mode == constructionFork {
@@ -213,7 +215,7 @@ func buildLeafRequest(mode constructionMode, schemas toolSchemaProvider, resolve
 		llms.WithTools(tools),
 		llms.WithThinkingBudget(16384),
 		llms.WithReturnThinking(true),
-		llms.WithThinkingMode(llms.ThinkingModeHigh),
+		llms.WithThinkingMode(backend.GetThinkingMode()),
 	}
 
 	return leafRequest{Tools: tools, Options: opts, Backend: backend}, nil
@@ -228,7 +230,7 @@ func newLeafIdentity(chatID int64) string {
 // when leaf compaction is disabled (the default). The hook is built from
 // the leaf's own backend and context length so archive naming and cleanup
 // calls stay leaf-scoped.
-func leafCompactionHook(llm llms.Model, contextLength int, chatID int64, filteredTools []llms.Tool, log *logging.Logger) lightweight.CompactionHook {
+func leafCompactionHook(llm llms.Model, contextLength int, chatID int64, filteredTools []llms.Tool, log *logging.Logger, thinkingMode llms.ThinkingMode) lightweight.CompactionHook {
 	cfg := config.GetConfig()
 	if cfg == nil {
 		return nil
@@ -247,7 +249,7 @@ func leafCompactionHook(llm llms.Model, contextLength int, chatID int64, filtere
 	}
 
 	identity := newLeafIdentity(chatID)
-	return sessioncompact.New(orchCfg.Compaction, llm, contextLength, identity, chatID, log).Hook()
+	return sessioncompact.New(orchCfg.Compaction, llm, contextLength, identity, chatID, log, thinkingMode).Hook()
 }
 
 // hasFileReadTool reports whether any tool name matches a known file-read
@@ -297,7 +299,7 @@ You DO NOT have access to the user or the main conversation history; you only kn
 - Provide all necessary context in your response so the main assistant can use your output effectively.`
 
 	// MaxIterations is the maximum number of tool-calling iterations for subtasks.
-	maxIterations = 25
+	maxIterations = 128
 )
 
 // delegateTaskTool implements a tool for creating and managing subagents.
@@ -515,7 +517,14 @@ func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, erro
 		lightweight.WithMaxIterations(maxIterations),
 		lightweight.WithLogger(agentLogger),
 	}
-	if hook := leafCompactionHook(req.Backend.GetLLM(), req.Backend.GetContextLength(), chatID, req.Tools, agentLogger); hook != nil {
+	if hook := leafCompactionHook(
+		req.Backend.GetLLM(),
+		req.Backend.GetContextLength(),
+		chatID,
+		req.Tools,
+		agentLogger,
+		req.Backend.GetThinkingMode(),
+	); hook != nil {
 		agentOpts = append(agentOpts, lightweight.WithCompactionHook(hook))
 	}
 	agent := lightweight.New(req.Backend.GetLLM(), leafExecutor, agentOpts...)

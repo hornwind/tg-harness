@@ -129,7 +129,7 @@ func Compile(ctx context.Context, chatID int64) error {
 	beforePages, _ := listWikiPages(chatWikiDir)
 
 	// Step 9: Resolve LLM backend
-	llm, err := resolveLLM()
+	llm, mode, err := resolveLLM()
 	if err != nil {
 		return fmt.Errorf("wiki compilation failed: %w", err)
 	}
@@ -159,7 +159,7 @@ func Compile(ctx context.Context, chatID int64) error {
 
 	// Step 13: Spawn agent
 	agentStart := time.Now()
-	result, err := spawnCompilerAgent(ctx, llm, provider, chatID, compilerSystemPrompt, userPrompt)
+	result, err := spawnCompilerAgent(ctx, llm, mode, provider, chatID, compilerSystemPrompt, userPrompt)
 	operationTime := time.Since(agentStart)
 	if err != nil {
 		logging.GetLogger().
@@ -195,17 +195,19 @@ func Compile(ctx context.Context, chatID int64) error {
 	return nil
 }
 
-// resolveLLM gets the configured backend LLM from the backend registry.
-func resolveLLM() (llms.Model, error) {
+// resolveLLM gets the configured backend LLM and its thinking mode from the
+// backend registry. The single purpose lookup per compilation happens here;
+// the option site consumes the delivered values only.
+func resolveLLM() (llms.Model, llms.ThinkingMode, error) {
 	backend, err := core.GetBackendRegistry().GetBackendByPurpose(models.ModelPurposeAgent)
 	if err != nil {
-		return nil, fmt.Errorf("wiki compiler requires 'agent' backend: %w", err)
+		return nil, "", fmt.Errorf("wiki compiler requires 'agent' backend: %w", err)
 	}
 	llm := backend.GetLLM()
 	if llm == nil {
-		return nil, fmt.Errorf("wiki compiler: 'agent' backend returned nil LLM")
+		return nil, "", fmt.Errorf("wiki compiler: 'agent' backend returned nil LLM")
 	}
-	return llm, nil
+	return llm, backend.GetThinkingMode(), nil
 }
 
 // buildUserPrompt constructs the user prompt from archive messages and current wiki state.
@@ -251,6 +253,7 @@ func buildUserPrompt(archiveMessages []models.Message, files []string, wikiDir s
 func spawnCompilerAgent(
 	ctx context.Context,
 	llm llms.Model,
+	mode llms.ThinkingMode,
 	provider toolprovider.Provider,
 	chatID int64,
 	systemPrompt string,
@@ -274,6 +277,7 @@ func spawnCompilerAgent(
 		llms.WithThinkingBudget(16384),
 		llms.WithTools(filteredTools),
 		llms.WithReturnThinking(true),
+		llms.WithThinkingMode(mode),
 	}
 
 	// Submit via agentpool

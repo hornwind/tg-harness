@@ -213,7 +213,7 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 			llms.WithFrequencyPenalty(params.FrequencyPenalty),
 			llms.WithTopP(params.TopP),
 			llms.WithReturnThinking(true),
-			llms.WithThinkingMode(llms.ThinkingModeHigh),
+			llms.WithThinkingMode(backend.GetThinkingMode()),
 			llms.WithInterleaveThinking(true),
 		)
 	})
@@ -392,7 +392,7 @@ func (mh *MessageHandler) toolCallHandler(ctx context.Context, chatID int64, bac
 			llms.WithFrequencyPenalty(params.FrequencyPenalty),
 			llms.WithTopP(params.TopP),
 			llms.WithReturnThinking(true),
-			llms.WithThinkingMode(llms.ThinkingModeHigh),
+			llms.WithThinkingMode(backend.GetThinkingMode()),
 			llms.WithInterleaveThinking(true),
 		)
 	})
