@@ -26,6 +26,9 @@ import (
 
 var (
 	autoCompactPercentage = 75
+	// fullCompactPercentage is the 100% split behind /cleanup_context: the
+	// whole history is summarized, leaving an empty live tail.
+	fullCompactPercentage = 100
 	// autoCompactTriggerPercentage = 75
 	persistedSkills = []string{
 		"improved-thinking",

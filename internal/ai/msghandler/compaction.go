@@ -394,7 +394,7 @@ func (mh *MessageHandler) CompactContextWithPinnedMemory(
 	return nil
 }
 
-// ForceCompaction runs the plain percentage-based context compaction for a
+// ForceCompaction runs the plain 75/25 head/tail context compaction for a
 // chat on demand (the Telegram /compact command). No pinned_memory is
 // written, and unlike the automatic size-trigger path it refuses to commit
 // a compaction that would summarize nothing.
@@ -407,6 +407,30 @@ func (mh *MessageHandler) CompactContextWithPinnedMemory(
 // and human-facing: they name the chat, describe the cause, and state that
 // the history was not modified.
 func (mh *MessageHandler) ForceCompaction(ctx context.Context, chatID int64) (bool, error) {
+	return mh.forceCompaction(ctx, chatID, autoCompactPercentage)
+}
+
+// ForceFullCompaction runs the 100% variant of the on-demand context
+// compaction (the Telegram /cleanup_context command). No pinned_memory is
+// written. The whole history plus the previous compacted_context summary
+// is summarized into a fresh compacted_context and the live history is
+// cleared.
+//
+// With a non-empty history the prepared split never leaves the
+// to-summarize part empty, so the only no-op is an empty chat history
+// (compacted=false, storage completely untouched). Returns compacted=true
+// after the shared summarize-and-commit tail commits. Errors are
+// self-contained and human-facing, identical to ForceCompaction.
+func (mh *MessageHandler) ForceFullCompaction(ctx context.Context, chatID int64) (bool, error) {
+	return mh.forceCompaction(ctx, chatID, fullCompactPercentage)
+}
+
+// forceCompaction is the shared body of the on-demand compaction commands:
+// it prepares the percentage head/tail split of the chat history and runs
+// the shared summarize-and-commit tail with the result. The empty-history
+// and empty-Head gates and the error wording are identical for every
+// percentage.
+func (mh *MessageHandler) forceCompaction(ctx context.Context, chatID int64, percentage int) (bool, error) {
 	ctxBkt, err := mh.storage.GetCtxBucket(strconv.FormatInt(chatID, 10))
 	if err != nil {
 		return false, fmt.Errorf("context compaction failed for chat %d: could not open chat storage: %v. The context is unchanged; retry the command or continue chatting", chatID, err)
@@ -421,7 +445,7 @@ func (mh *MessageHandler) ForceCompaction(ctx context.Context, chatID int64) (bo
 		return false, nil
 	}
 	mgr := mh.newCtxManager()
-	plan, err := mgr.PrepareCompaction(ctx, chatID, autoCompactPercentage)
+	plan, err := mgr.PrepareCompaction(ctx, chatID, percentage)
 	if err != nil {
 		return false, fmt.Errorf("context compaction failed for chat %d: could not prepare the compaction plan: %v. The context is unchanged; retry the command or continue chatting", chatID, err)
 	}
