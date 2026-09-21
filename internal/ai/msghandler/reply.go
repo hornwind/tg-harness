@@ -16,7 +16,7 @@ import (
 
 var (
 	// replyMessageTimeout is the maximum duration for AI operations.
-	replyMessageTimeout = 50 * time.Minute
+	replyMessageTimeout = 100 * time.Minute
 )
 
 // HandleReplyResponse processes reply messages with AI-powered context injection and summarization.

@@ -35,8 +35,8 @@ func DefaultChatWikiConfig() ChatWikiConfig {
 
 		Enabled:             false,
 		AutoCompile:         false,
-		AutoCompileInterval: "30m",
-		Timeout:             "600s",
+		AutoCompileInterval: "60m",
+		Timeout:             "1200s",
 		MaxFilesPerRun:      8,
 		ContextWindow:       200000,
 	}

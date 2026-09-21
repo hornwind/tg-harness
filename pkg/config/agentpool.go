@@ -19,14 +19,14 @@ type AgentPoolConfig struct {
 
 	// TaskTimeout is the per-task execution timeout.
 	// Format: "30m", "1h", etc.
-	// Default: 30 minutes
+	// Default: 60 minutes
 	TaskTimeout string `yaml:"taskTimeout" mapstructure:"taskTimeout"`
 }
 
 // GetTaskTimeout returns the parsed task timeout duration.
 func (a *AgentPoolConfig) GetTaskTimeout() (time.Duration, error) {
 	if a.TaskTimeout == "" {
-		return 30 * time.Minute, nil
+		return 60 * time.Minute, nil
 	}
 	return time.ParseDuration(a.TaskTimeout)
 }
@@ -37,7 +37,7 @@ func DefaultAgentPoolConfig() AgentPoolConfig {
 		MaxWorkers:  32,
 		QueueSize:   32,
 		NonBlocking: true,
-		TaskTimeout: "30m",
+		TaskTimeout: "60m",
 	}
 }
 

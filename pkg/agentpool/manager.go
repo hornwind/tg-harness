@@ -150,9 +150,9 @@ func configToOptions(cfg *config.AgentPoolConfig) []Option {
 	}
 	taskTimeout, err := cfg.GetTaskTimeout()
 	if err != nil {
-		logging.GetLogger().WithError(err).WithString("default", "30m").
+		logging.GetLogger().WithError(err).WithString("default", "60m").
 			Warn("failed to parse agentPool.taskTimeout, using default")
-		taskTimeout = 30 * time.Minute
+		taskTimeout = 60 * time.Minute
 	}
 	return []Option{
 		WithMaxWorkers(cfg.MaxWorkers),

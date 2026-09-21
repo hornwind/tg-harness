@@ -41,20 +41,20 @@ func TestConfigToOptions(t *testing.T) {
 		assert.True(t, o.NonBlocking)
 	})
 
-	t.Run("empty taskTimeout falls back to 30m", func(t *testing.T) {
+	t.Run("empty taskTimeout falls back to 60m", func(t *testing.T) {
 		o := resolveOpts(configToOptions(&config.AgentPoolConfig{TaskTimeout: ""}))
-		assert.Equal(t, 30*time.Minute, o.TaskTimeout)
+		assert.Equal(t, 60*time.Minute, o.TaskTimeout)
 	})
 
-	t.Run("invalid taskTimeout falls back to 30m", func(t *testing.T) {
+	t.Run("invalid taskTimeout falls back to 60m", func(t *testing.T) {
 		o := resolveOpts(configToOptions(&config.AgentPoolConfig{TaskTimeout: "not-a-duration"}))
-		assert.Equal(t, 30*time.Minute, o.TaskTimeout)
+		assert.Equal(t, 60*time.Minute, o.TaskTimeout)
 	})
 }
 
-// TestDefaultTaskTimeoutIs30m prevents the 5m default from regressing.
-func TestDefaultTaskTimeoutIs30m(t *testing.T) {
-	assert.Equal(t, 30*time.Minute, defaultOptions().TaskTimeout)
+// TestDefaultTaskTimeoutIs60m prevents the 5m default from regressing.
+func TestDefaultTaskTimeoutIs60m(t *testing.T) {
+	assert.Equal(t, 60*time.Minute, defaultOptions().TaskTimeout)
 }
 
 // TestDefaultOptionsCapacity pins the library capacity defaults: 32 workers
