@@ -129,7 +129,7 @@ func RunSemanticCheck(ctx context.Context, wikiDir string) []LintFinding {
 	}
 
 	registry := core.GetBackendRegistry()
-	backend, err := registry.GetBackend("agent")
+	backend, err := registry.GetBackendByPurpose("agent")
 	if err != nil || !backend.IsAvailable() {
 		logging.GetLogger().
 			WithError(err).
