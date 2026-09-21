@@ -59,13 +59,15 @@ type Session struct {
 	compactionSeq int
 }
 
-// sessionBackend is the backend surface a session needs. The registry's
-// concrete backend satisfies it; the narrow local interface keeps the run
-// loop testable without the global registry.
+// sessionBackend is the backend surface a session needs; the narrow local
+// interface keeps the run loop testable without the global registry. The
+// registry's concrete backend reaches it through the registryBackend
+// wrapper below, whose comment explains why the indirection exists.
 type sessionBackend interface {
 	GetLLM() llms.Model
 	GetContextLength() int
 	GetName() string
+	GetThinkingMode() llms.ThinkingMode
 }
 
 // registryBackend adapts the registry's concrete backend to the session
@@ -75,9 +77,10 @@ type registryBackend struct {
 	b *core.Backend
 }
 
-func (r registryBackend) GetLLM() llms.Model    { return r.b.GetLLM() }
-func (r registryBackend) GetContextLength() int { return r.b.GetContextLength() }
-func (r registryBackend) GetName() string       { return r.b.GetName() }
+func (r registryBackend) GetLLM() llms.Model                 { return r.b.GetLLM() }
+func (r registryBackend) GetContextLength() int              { return r.b.GetContextLength() }
+func (r registryBackend) GetName() string                    { return r.b.GetName() }
+func (r registryBackend) GetThinkingMode() llms.ThinkingMode { return r.b.GetThinkingMode() }
 
 // defaultResolveBackend picks the agent-purpose backend. When none is
 // registered the registry falls back to the default backend with a
@@ -179,7 +182,15 @@ func (t *Tool) runSession(ctx context.Context, s *Session, taskPrompt string, cf
 		// Session-scoped compaction instrument; the archive identity is the
 		// session key and stop-cancel reaches the cleanup call through the
 		// session ctx the hook receives.
-		compactor := sessioncompact.New(cfg.Compaction, backend.GetLLM(), backend.GetContextLength(), s.Key, s.ChatID, agentLogger)
+		compactor := sessioncompact.New(
+			cfg.Compaction,
+			backend.GetLLM(),
+			backend.GetContextLength(),
+			s.Key,
+			s.ChatID,
+			agentLogger,
+			backend.GetThinkingMode(),
+		)
 		agentOpts = append(agentOpts, lightweight.WithCompactionHook(compactor.Hook()))
 	}
 
@@ -189,6 +200,7 @@ func (t *Tool) runSession(ctx context.Context, s *Session, taskPrompt string, cf
 		// Reasoning models require reasoning_content in assistant messages
 		// carrying tool calls.
 		llms.WithReturnThinking(true),
+		llms.WithThinkingMode(backend.GetThinkingMode()),
 	}
 
 	agent := lightweight.New(backend.GetLLM(), newSessionExecutor(s, t.bridge), agentOpts...)

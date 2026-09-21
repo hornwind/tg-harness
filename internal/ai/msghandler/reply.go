@@ -399,7 +399,7 @@ func (mh *MessageHandler) summarizeMessages(ctx context.Context, chatID int64, p
 			llms.WithTools(toolsList),
 			llms.WithThinkingBudget(65536),
 			llms.WithReturnThinking(true),
-			llms.WithThinkingMode(llms.ThinkingModeHigh),
+			llms.WithThinkingMode(backend.GetThinkingMode()),
 		)
 	})
 	if err != nil {

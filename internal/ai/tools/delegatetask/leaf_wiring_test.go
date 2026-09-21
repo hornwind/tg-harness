@@ -132,7 +132,7 @@ func TestLeafCompactionHook_DisabledByDefault(t *testing.T) {
 	setLeafEnabled(t, false)
 	logger := &logging.Logger{}
 
-	hook := leafCompactionHook(&leafWiringMockLLM{}, 1000, 7, nil, logger)
+	hook := leafCompactionHook(&leafWiringMockLLM{}, 1000, 7, nil, logger, llms.ThinkingModeXHigh)
 	assert.Nil(t, hook, "leaf compaction off must yield a nil hook - no compactor is built")
 }
 
@@ -143,7 +143,7 @@ func TestLeafCompactionHook_Enabled(t *testing.T) {
 	tools := []llms.Tool{
 		{Type: "function", Function: &llms.FunctionDefinition{Name: "read_text_file"}},
 	}
-	hook := leafCompactionHook(&leafWiringMockLLM{}, 1000, 7, tools, logger)
+	hook := leafCompactionHook(&leafWiringMockLLM{}, 1000, 7, tools, logger, llms.ThinkingModeXHigh)
 	assert.NotNil(t, hook, "leaf compaction on must wire the hook")
 }
 
@@ -158,7 +158,7 @@ func TestLeafCompactionHook_FileReadWarning(t *testing.T) {
 		tools := []llms.Tool{
 			{Type: "function", Function: &llms.FunctionDefinition{Name: "websearch"}},
 		}
-		hook := leafCompactionHook(&leafWiringMockLLM{}, 1000, 7, tools, logging.GetLogger())
+		hook := leafCompactionHook(&leafWiringMockLLM{}, 1000, 7, tools, logging.GetLogger(), llms.ThinkingModeXHigh)
 		require.NotNil(t, hook)
 
 		warned := false
@@ -177,7 +177,7 @@ func TestLeafCompactionHook_FileReadWarning(t *testing.T) {
 		tools := []llms.Tool{
 			{Type: "function", Function: &llms.FunctionDefinition{Name: "mcp_filesystem_read_text_file"}},
 		}
-		hook := leafCompactionHook(&leafWiringMockLLM{}, 1000, 7, tools, logging.GetLogger())
+		hook := leafCompactionHook(&leafWiringMockLLM{}, 1000, 7, tools, logging.GetLogger(), llms.ThinkingModeXHigh)
 		require.NotNil(t, hook)
 
 		for _, e := range obs.FilterLevelExact(zapcore.WarnLevel).All() {

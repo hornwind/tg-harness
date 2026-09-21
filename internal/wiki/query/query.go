@@ -159,7 +159,7 @@ func (q *Query) Call(ctx context.Context, input string) (string, error) {
 	}
 
 	// 9. Resolve LLM backend
-	llm, err := resolveLLM()
+	llm, mode, err := resolveLLM()
 	if err != nil {
 		return "", fmt.Errorf(
 			"wiki_query failed: AI backend unavailable. %s. Try again later.",
@@ -177,7 +177,7 @@ func (q *Query) Call(ctx context.Context, input string) (string, error) {
 
 	// 11. Build prompts and spawn query agent
 	userPrompt := fmt.Sprintf("## Question\n\n%s\n\n## Wiki Pages\n\n%s", question, pagesContent.String())
-	result, err := spawnQueryAgent(ctx, llm, p, chatID, querySystemPrompt, userPrompt)
+	result, err := spawnQueryAgent(ctx, llm, mode, p, chatID, querySystemPrompt, userPrompt)
 	if err != nil {
 		return "", fmt.Errorf(
 			"wiki_query failed: could not generate answer from the LLM. %s. Try again later.",
@@ -241,17 +241,19 @@ func parseIndexPaths(indexContent string) []string {
 	return paths
 }
 
-// resolveLLM gets the configured backend LLM from the backend registry.
-func resolveLLM() (llms.Model, error) {
+// resolveLLM gets the configured backend LLM and its thinking mode from the
+// backend registry. The single purpose lookup per query happens here; the
+// option site consumes the delivered values only.
+func resolveLLM() (llms.Model, llms.ThinkingMode, error) {
 	backend, err := core.GetBackendRegistry().GetBackendByPurpose(models.ModelPurposeAgent)
 	if err != nil {
-		return nil, fmt.Errorf("wiki query requires 'agent' backend: %w", err)
+		return nil, "", fmt.Errorf("wiki query requires 'agent' backend: %w", err)
 	}
 	llm := backend.GetLLM()
 	if llm == nil {
-		return nil, fmt.Errorf("wiki query: 'agent' backend returned nil LLM")
+		return nil, "", fmt.Errorf("wiki query: 'agent' backend returned nil LLM")
 	}
-	return llm, nil
+	return llm, backend.GetThinkingMode(), nil
 }
 
 // toolProvider mirrors toolprovider.Provider (see internal/wiki/toolprovider/toolprovider.go
@@ -306,6 +308,7 @@ var queryExcludedTools = []string{
 func spawnQueryAgent(
 	ctx context.Context,
 	llm llms.Model,
+	mode llms.ThinkingMode,
 	prov toolProvider,
 	chatID int64,
 	systemPrompt string,
@@ -329,6 +332,7 @@ func spawnQueryAgent(
 		llms.WithThinkingBudget(16384),
 		llms.WithTools(filteredTools),
 		llms.WithReturnThinking(true),
+		llms.WithThinkingMode(mode),
 	}
 
 	// Submit via agentpool

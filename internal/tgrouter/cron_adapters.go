@@ -78,6 +78,11 @@ func (a *cronLLMBackendAdapter) GetLLM() cron.LLM {
 	return &cronLLMAdapter{llm: a.backend.GetLLM()}
 }
 
+// GetThinkingMode returns the wrapped backend's configured thinking mode.
+func (a *cronLLMBackendAdapter) GetThinkingMode() llms.ThinkingMode {
+	return a.backend.GetThinkingMode()
+}
+
 // cronLLMAdapter adapts openai.LLM to cron.LLM interface.
 type cronLLMAdapter struct {
 	llm interface {

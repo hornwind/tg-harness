@@ -447,6 +447,7 @@ func (t *visionTool) Call(ctx context.Context, input string) (string, error) {
 	llmOpts := []llms.CallOption{
 		llms.WithThinkingBudget(8000),
 		llms.WithReturnThinking(true),
+		llms.WithThinkingMode(backend.GetThinkingMode()),
 	}
 
 	// Create the lightweight agent. The vision subagent carries no tools, so a nil
@@ -455,7 +456,7 @@ func (t *visionTool) Call(ctx context.Context, input string) (string, error) {
 	// executor==nil (pkg/lightweight-agent/history.go). NewVisionTool takes no executor arg.
 	agentLogger := logging.GetLogger().WithString("component", "vision-subagent")
 	agent := lightweight.New(llm, nil,
-		lightweight.WithMaxIterations(1),
+		lightweight.WithMaxIterations(10),
 		lightweight.WithLogger(agentLogger),
 	)
 
@@ -511,6 +512,7 @@ var visionImageDetail = "auto"
 type visionBackend interface {
 	GetLLM() llms.Model
 	GetPurpose() models.ModelPurpose
+	GetThinkingMode() llms.ThinkingMode
 }
 
 // visionBackendAdapter wraps a *core.Backend so it satisfies visionBackend
@@ -519,8 +521,9 @@ type visionBackend interface {
 // satisfied; the adapter is a one-line indirection that makes the seam mockable.
 type visionBackendAdapter struct{ b *core.Backend }
 
-func (a visionBackendAdapter) GetLLM() llms.Model              { return a.b.GetLLM() }
-func (a visionBackendAdapter) GetPurpose() models.ModelPurpose { return a.b.GetPurpose() }
+func (a visionBackendAdapter) GetLLM() llms.Model                 { return a.b.GetLLM() }
+func (a visionBackendAdapter) GetPurpose() models.ModelPurpose    { return a.b.GetPurpose() }
+func (a visionBackendAdapter) GetThinkingMode() llms.ThinkingMode { return a.b.GetThinkingMode() }
 
 // resolveVisionBackend resolves the vision-purpose backend via the standard
 // registry. It is a package-level seam (var) so tests can inject a fake backend

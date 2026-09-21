@@ -373,11 +373,18 @@ func TestCall_MissingFile_Rejected(t *testing.T) {
 // stub LLM must be non-nil even though the submission seam is mocked and the
 // LLM is never actually called.
 type fakeVisionBackend struct {
-	purpose models.ModelPurpose
+	purpose      models.ModelPurpose
+	thinkingMode llms.ThinkingMode
 }
 
 func (f fakeVisionBackend) GetLLM() llms.Model              { return stubLLM{} }
 func (f fakeVisionBackend) GetPurpose() models.ModelPurpose { return f.purpose }
+func (f fakeVisionBackend) GetThinkingMode() llms.ThinkingMode {
+	if f.thinkingMode == "" {
+		return llms.ThinkingModeLow
+	}
+	return f.thinkingMode
+}
 
 // stubLLM is a non-nil llms.Model stub; its methods are never invoked because
 // submitVisionTask is mocked in every test. It exists solely to satisfy
@@ -484,7 +491,8 @@ func TestCall_LLMOpts_HasReturnThinking_NoTools(t *testing.T) {
 	inside := writeTestImage(t)
 
 	var capturedOpts []llms.CallOption
-	withVisionSeeds(t, fakeVisionBackend{purpose: models.ModelPurposeVision}, nil,
+	backend := fakeVisionBackend{purpose: models.ModelPurposeVision}
+	withVisionSeeds(t, backend, nil,
 		func(ctx context.Context, agent *lightweight.Agent, history *[]llms.MessageContent, llmOpts []llms.CallOption) (*agentpool.AgentResult, error) {
 			capturedOpts = llmOpts
 			return &agentpool.AgentResult{
@@ -498,11 +506,19 @@ func TestCall_LLMOpts_HasReturnThinking_NoTools(t *testing.T) {
 	_, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(context.Background(), input)
 	require.NoError(t, err)
 
-	// The vision call carries exactly two options (WithThinkingBudget +
-	// WithReturnThinking) and NO WithTools (the contract: pure description,
-	// no tool loop). CallOption is an opaque func, so the durable assertion is
-	// the count: delegatetask.Call uses 3 (adds WithTools); vision uses 2.
-	require.Len(t, capturedOpts, 2, "vision llmOpts must be exactly [budget, return-thinking] (no WithTools)")
+	// The vision call carries exactly three options (WithThinkingBudget +
+	// WithReturnThinking + WithThinkingMode) and NO WithTools (the contract:
+	// pure description, no tool loop). CallOption is an opaque func, so the
+	// durable assertion is the count: delegatetask.Call uses 4 (adds
+	// WithTools); vision uses 3.
+	require.Len(t, capturedOpts, 3, "vision llmOpts must be exactly [budget, return-thinking, mode] (no WithTools)")
+
+	// The third option is the mode option and carries the backend's mode.
+	third := &llms.CallOptions{}
+	capturedOpts[2](third)
+	cfg := llms.GetThinkingConfig(third)
+	require.NotNil(t, cfg, "third option must be the thinking-mode option")
+	assert.Equal(t, backend.GetThinkingMode(), cfg.Mode)
 }
 
 func TestCall_NoVisionBackend_Error(t *testing.T) {
@@ -551,8 +567,9 @@ func TestCall_NilLLM_Error(t *testing.T) {
 // exercises.
 type nilLLMVisionBackend struct{}
 
-func (nilLLMVisionBackend) GetLLM() llms.Model              { return nil }
-func (nilLLMVisionBackend) GetPurpose() models.ModelPurpose { return models.ModelPurposeVision }
+func (nilLLMVisionBackend) GetLLM() llms.Model                 { return nil }
+func (nilLLMVisionBackend) GetPurpose() models.ModelPurpose    { return models.ModelPurposeVision }
+func (nilLLMVisionBackend) GetThinkingMode() llms.ThinkingMode { return llms.ThinkingModeLow }
 
 func TestCall_EmptyAnswer_Error(t *testing.T) {
 	inside := writeTestImage(t)
