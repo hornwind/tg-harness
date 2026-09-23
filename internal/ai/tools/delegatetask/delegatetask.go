@@ -299,7 +299,7 @@ You DO NOT have access to the user or the main conversation history; you only kn
 - Provide all necessary context in your response so the main assistant can use your output effectively.`
 
 	// MaxIterations is the maximum number of tool-calling iterations for subtasks.
-	maxIterations = 128
+	maxIterations = 180
 )
 
 // delegateTaskTool implements a tool for creating and managing subagents.
