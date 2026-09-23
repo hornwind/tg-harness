@@ -65,7 +65,7 @@ func DefaultOrchestratorConfig() OrchestratorConfig {
 	return OrchestratorConfig{
 		SystemPromptFile: "",
 		RulesDir:         "",
-		MaxSubagents:     32,
+		MaxSubagents:     48,
 		MaxIterations:    256,
 		Compaction: CompactionConfig{
 			Enabled:             true,
