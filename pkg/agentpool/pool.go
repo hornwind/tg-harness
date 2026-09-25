@@ -487,8 +487,8 @@ func (p *AgentPool) SubmitGroup(ctx context.Context, tasks []*AgentTask) error {
 //
 // After Stop() is called:
 //   - No new tasks are accepted (Submit returns ErrPoolStopped)
-//   - In-flight tasks continue to completion
-//   - Queued tasks are not started (callbacks may not fire)
+//   - In-flight and queued accepted tasks run to completion, firing their
+//     callbacks, before the parent context is cancelled
 //
 // Stop() is idempotent and thread-safe. Multiple calls are safe.
 //
@@ -497,12 +497,19 @@ func (p *AgentPool) SubmitGroup(ctx context.Context, tasks []*AgentTask) error {
 //	pool := agentpool.New()
 //	// ... submit tasks ...
 //	pool.Stop()  // Stop accepting new tasks
-//	// In-flight tasks continue running
+//	// Accepted tasks drain to completion
 func (p *AgentPool) Stop() {
 	p.stopOnce.Do(func() {
-		p.stopped.Store(true) // Reject new submissions before cancelling
-		p.cancel()            // Cancel context (signals all tasks)
-		p.pool.Stop()         // Stop accepting new tasks in pond
+		p.stopped.Store(true) // Reject new submissions before stopping
+		// Drain before cancel: pond skips the submitted closure (and its
+		// wg.Done) when its context is already cancelled, which would leak
+		// WaitGroup slots and hang StopAndWait. pool.Stop is non-blocking,
+		// so wait for the drain in the background.
+		stop := p.pool.Stop()
+		go func() {
+			_ = stop.Wait()
+			p.cancel()
+		}()
 	})
 }
 

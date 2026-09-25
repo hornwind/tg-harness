@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/mark3labs/mcp-go/client"
+	"github.com/mark3labs/mcp-go/client/transport"
 )
 
 // TestStdioConnSatisfiesClientConn is the interface-contract test: the
@@ -48,7 +49,8 @@ func TestNewStdioConnFactoryValidates(t *testing.T) {
 
 // TestClassifyDownSignal is a table-driven test for the down-signal
 // classifier. It exercises every positive category (io.EOF, io.ErrClosedPipe,
-// *os.PathError, substring matches) and the negative categories
+// transport.ErrTransportClosed, *os.PathError, substring matches) and the
+// negative categories
 // (context.DeadlineExceeded, context.Canceled, arbitrary errors, nil).
 //
 // For positive cases it also asserts the returned Error() message is
@@ -81,6 +83,8 @@ func TestClassifyDownSignal(t *testing.T) {
 		{"bare *os.PathError (broken pipe from stdin.Write)", posPathErr, true},
 		{"wrapped io.EOF (errors.Is unwraps)", wrappedEOF, true},
 		{"wrapped *os.PathError (errors.AsType unwraps)", wrappedPathErr, true},
+		{"bare transport.ErrTransportClosed (v0.57.0 dead-child sentinel)", transport.ErrTransportClosed, true},
+		{"wrapped transport.ErrTransportClosed (real client wrapper shape)", transport.NewError(transport.ErrTransportClosed), true},
 
 		// --- Positive: substring heuristic ---
 		{"substring 'broken pipe'", errors.New("write |1: broken pipe"), true},
