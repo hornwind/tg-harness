@@ -303,7 +303,7 @@ func TestEstimateTokens(t *testing.T) {
 
 	t.Run("with existing page sizes", func(t *testing.T) {
 		msgs := []models.Message{{Text: "1234"}} // 4 chars = 1 token
-		sizes := []int64{8}                       // 8 chars = 2 tokens
+		sizes := []int64{8}                      // 8 chars = 2 tokens
 		tokens := estimateTokens(msgs, sizes)
 		if tokens != 3 {
 			t.Fatalf("expected 3 tokens, got %d", tokens)
@@ -350,9 +350,9 @@ func TestListWikiPages(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	expected := map[string]bool{
-		filepath.Join("concepts", "go.md"): true,
+		filepath.Join("concepts", "go.md"):   true,
 		filepath.Join("memories", "chat.md"): true,
-		"index.md": true,
+		"index.md":                           true,
 	}
 	if len(pages) != len(expected) {
 		t.Fatalf("expected %d pages, got %d: %v", len(expected), len(pages), pages)
@@ -506,7 +506,7 @@ func TestCompileMetaWriteOnlyOnNewPages(t *testing.T) {
 
 func TestResolveLLM_MissingInTestEnv(t *testing.T) {
 	config.SetConfig(&config.Config{ChatWiki: config.ChatWikiConfig{}})
-	llm, err := resolveLLM()
+	llm, _, err := resolveLLM()
 	if err == nil {
 		if llm == nil {
 			t.Fatal("resolveLLM returned nil LLM without error")
@@ -597,8 +597,8 @@ type mockLangChainTool struct {
 	callFunc    func(ctx context.Context, input string) (string, error)
 }
 
-func (m *mockLangChainTool) Name() string                        { return m.name }
-func (m *mockLangChainTool) Description() string                 { return m.description }
+func (m *mockLangChainTool) Name() string        { return m.name }
+func (m *mockLangChainTool) Description() string { return m.description }
 func (m *mockLangChainTool) Call(ctx context.Context, input string) (string, error) {
 	if m.callFunc != nil {
 		return m.callFunc(ctx, input)
@@ -620,10 +620,9 @@ func (m *mockLangChainTool) GetOpenAISchema() llms.Tool {
 	}
 }
 func (m *mockLangChainTool) ValidateParameters(params map[string]any) error { return nil }
-func (m *mockLangChainTool) HasRequestScopedState() bool                     { return false }
+func (m *mockLangChainTool) HasRequestScopedState() bool                    { return false }
 
 // joinLines joins lines with newlines and a trailing newline.
 func joinLines(lines []string) string {
 	return strings.Join(lines, "\n") + "\n"
 }
-

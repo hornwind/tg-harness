@@ -11,6 +11,7 @@ import (
 	parameterscaling "github.com/hornwind/tg-harness/pkg/parameter-scaling"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tmc/langchaingo/llms"
 )
 
 // TestBackendHealthFieldsInitialization verifies that health check fields
@@ -907,4 +908,47 @@ func TestBackend_GetName_ReturnsRegistryKey(t *testing.T) {
 	bp, err := r.GetBackendByPurpose(models.ModelPurposeDefault)
 	require.NoError(t, err)
 	assert.Equal(t, "default", bp.GetName())
+}
+
+// TestRegisterBackend_ThinkingMode_Empty_DefaultsToXHigh verifies that an
+// omitted thinking mode normalizes to the fork default (xhigh) at
+// registration, so every backend carries a concrete mode.
+func TestRegisterBackend_ThinkingMode_Empty_DefaultsToXHigh(t *testing.T) {
+	r := newTestRegistry()
+	cfg := config.ModelConfig{Name: "m1"}
+	require.NoError(t, r.RegisterBackend("m1", cfg, true, models.ModelPurposeDefault, nil))
+
+	b, err := r.GetBackend("m1")
+	require.NoError(t, err)
+	assert.Equal(t, llms.ThinkingModeXHigh, b.GetThinkingMode())
+}
+
+// TestRegisterBackend_ThinkingMode_ExplicitValue_StoredConverted verifies
+// that an explicit config value is stored as the fork type, both through
+// GetBackend and the GetBackendByPurpose routing path.
+func TestRegisterBackend_ThinkingMode_ExplicitValue_StoredConverted(t *testing.T) {
+	r := newTestRegistry()
+	cfg := config.ModelConfig{Name: "m1", ThinkingMode: "low"}
+	require.NoError(t, r.RegisterBackend("m1", cfg, true, models.ModelPurposeDefault, nil))
+
+	b, err := r.GetBackend("m1")
+	require.NoError(t, err)
+	assert.Equal(t, llms.ThinkingModeLow, b.GetThinkingMode())
+
+	bp, err := r.GetBackendByPurpose(models.ModelPurposeDefault)
+	require.NoError(t, err)
+	assert.Equal(t, llms.ThinkingModeLow, bp.GetThinkingMode())
+}
+
+// TestRegisterBackend_ThinkingMode_ExplicitNone_NotReDefaulted verifies
+// that an explicit "none" survives registration and reads back as
+// ThinkingModeNone: the accessor never re-defaults an unset-looking value.
+func TestRegisterBackend_ThinkingMode_ExplicitNone_NotReDefaulted(t *testing.T) {
+	r := newTestRegistry()
+	cfg := config.ModelConfig{Name: "m1", ThinkingMode: "none"}
+	require.NoError(t, r.RegisterBackend("m1", cfg, true, models.ModelPurposeDefault, nil))
+
+	b, err := r.GetBackend("m1")
+	require.NoError(t, err)
+	assert.Equal(t, llms.ThinkingModeNone, b.GetThinkingMode())
 }

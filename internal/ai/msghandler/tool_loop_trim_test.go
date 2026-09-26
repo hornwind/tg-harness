@@ -7,11 +7,12 @@ import (
 	"github.com/tmc/langchaingo/llms"
 )
 
-// A tool-loop assistant message is appended to the outgoing history by the
-// send side and later persisted through the storage converter, which trims
-// the joined text parts. The send-side entry must carry the already-trimmed
-// text so the stored replay is byte-identical to what the model saw.
-func TestUpdateMessageHistoryPtr_TrimsToolLoopAssistantText(t *testing.T) {
+// Storage fidelity policy: LLM answers are stored and replayed verbatim; only
+// user/system messages may be augmented. The tool-loop assistant message
+// appended to the outgoing history must carry the raw model text, and the
+// storage converter must persist it unchanged, so the replayed request prefix
+// stays byte-identical to what the model saw live.
+func TestUpdateMessageHistoryPtr_ToolLoopAssistantTextStoredVerbatim(t *testing.T) {
 	resp := &llms.ContentResponse{
 		Choices: []*llms.ContentChoice{{
 			Content: "\n  padded answer  \n",
@@ -30,12 +31,11 @@ func TestUpdateMessageHistoryPtr_TrimsToolLoopAssistantText(t *testing.T) {
 	}
 	entry := history[0]
 
-	// The stored form is the byte-exact oracle: the storage converter trims
-	// the joined text parts, so the send-side entry must already carry that
-	// value.
+	// The save path must not mutate assistant text: whitespace and all, the
+	// stored form equals what the model produced.
 	stored := bboltstor.MessageContentToModel(entry, "TestBot")
-	if stored.Text != "padded answer" {
-		t.Fatalf("storage converter trim produced %q; send side must match it exactly", stored.Text)
+	if stored.Text != "\n  padded answer  \n" {
+		t.Fatalf("storage converter must store assistant text verbatim; got %q", stored.Text)
 	}
 
 	var textPart string
@@ -45,6 +45,6 @@ func TestUpdateMessageHistoryPtr_TrimsToolLoopAssistantText(t *testing.T) {
 		}
 	}
 	if textPart != stored.Text {
-		t.Fatalf("send-side tool-loop text %q must be byte-equal to the stored (trimmed) text %q", textPart, stored.Text)
+		t.Fatalf("send-side tool-loop text %q must be byte-equal to the stored text %q", textPart, stored.Text)
 	}
 }

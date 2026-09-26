@@ -65,6 +65,18 @@ func NewVerifierAgent(backendName string, threshold float64) *VerifierAgent {
 	}
 }
 
+// buildVerifierOpts assembles the verifier's call options from the
+// backend's thinking mode and the tool set. Extracted so the option set is
+// testable without a live backend or LLM.
+func buildVerifierOpts(mode llms.ThinkingMode, tools []llms.Tool) []llms.CallOption {
+	return []llms.CallOption{
+		llms.WithThinkingBudget(16384),
+		llms.WithReturnThinking(true),
+		llms.WithTools(tools),
+		llms.WithThinkingMode(mode),
+	}
+}
+
 // Verify evaluates a solution and returns a routing decision.
 //
 // Parameters:
@@ -125,7 +137,7 @@ func (v *VerifierAgent) Verify(ctx context.Context, problem string, solution *So
 
 	// Create lightweight agent
 	agent := lightweight.New(llm, executor,
-		lightweight.WithMaxIterations(25),
+		lightweight.WithMaxIterations(96),
 		lightweight.WithLogger(v.logger),
 	)
 
@@ -143,11 +155,7 @@ func (v *VerifierAgent) Verify(ctx context.Context, problem string, solution *So
 	llmTools := ToolsToLLMTools(tools)
 
 	// LLM options for DeepSeek
-	llmOpts := []llms.CallOption{
-		llms.WithThinkingBudget(16384),
-		llms.WithReturnThinking(true),
-		llms.WithTools(llmTools),
-	}
+	llmOpts := buildVerifierOpts(backend.GetThinkingMode(), llmTools)
 
 	// Submit to pool for execution
 	pool := agentpool.GetManager().Pool()

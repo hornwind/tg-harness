@@ -78,6 +78,8 @@ type BackendRegistry interface {
 type LLMBackend interface {
 	// GetLLM returns the underlying LLM instance.
 	GetLLM() LLM
+	// GetThinkingMode returns the backend's configured thinking mode.
+	GetThinkingMode() llms.ThinkingMode
 }
 
 // LLM is the interface for LLM content generation.
@@ -575,7 +577,7 @@ func (c *Controller) processSubagentFlow(run *models.Run, runBucket models.RunBu
 		llms.WithTools(tools),
 		llms.WithThinkingBudget(16384),
 		llms.WithReturnThinking(true),
-		llms.WithThinkingMode(llms.ThinkingModeHigh),
+		llms.WithThinkingMode(backend.GetThinkingMode()),
 	}
 
 	// Create AgentTask with OnComplete callback using local types
@@ -693,8 +695,8 @@ func (c *Controller) observeSubagentDuration(run *models.Run, result *AgentResul
 
 	// The cron path always resolves the "default" backend in
 	// processSubagentFlow. The controller's BackendRegistry returns the local
-	// LLMBackend interface, which exposes only GetLLM() (it abstracts
-	// core.Backend to avoid an import cycle), so the backend name is not
+	// LLMBackend interface, which abstracts core.Backend to avoid an import
+	// cycle and exposes no backend-name accessor, so the backend name is not
 	// reachable here; the literal matches what the registry resolves.
 	metrics.SubagentDurationSeconds.
 		WithLabelValues("default", cmp.Or(run.Agent, "general_purpose"), "true", cmp.Or(run.JobName, "none")).

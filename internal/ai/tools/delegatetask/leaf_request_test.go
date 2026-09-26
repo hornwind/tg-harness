@@ -13,15 +13,23 @@ import (
 )
 
 // mockLeafBackend implements leafBackend; GetLLM may be nil in helper tests
-// (the helper never calls it).
+// (the helper never calls it). An unset thinkingMode reports the effective
+// default so pins against default-configured backends stay meaningful.
 type mockLeafBackend struct {
 	name          string
 	contextLength int
+	thinkingMode  llms.ThinkingMode
 }
 
 func (m mockLeafBackend) GetLLM() llms.Model    { return nil }
 func (m mockLeafBackend) GetContextLength() int { return m.contextLength }
 func (m mockLeafBackend) GetName() string       { return m.name }
+func (m mockLeafBackend) GetThinkingMode() llms.ThinkingMode {
+	if m.thinkingMode == "" {
+		return llms.ThinkingModeXHigh
+	}
+	return m.thinkingMode
+}
 
 // okBackendAccessor resolves to a named backend; swap the name per test.
 func okBackendAccessor(name string) backendAccessor {
@@ -104,16 +112,18 @@ func TestBuildLeafRequest_IsolatedModeSendsFilteredToolArray(t *testing.T) {
 	}
 }
 
-func TestBuildLeafRequest_SetsExplicitHighThinkingMode(t *testing.T) {
+func TestBuildLeafRequest_SetsBackendThinkingMode(t *testing.T) {
 	schemas := &mockSchemaProvider{tools: seededSortedTools()}
+	backend := mockLeafBackend{name: "default", contextLength: 128000, thinkingMode: llms.ThinkingModeLow}
+	resolve := func() (leafBackend, error) { return backend, nil }
 
-	req, err := buildLeafRequest(constructionFork, schemas, okBackendAccessor("default"))
+	req, err := buildLeafRequest(constructionFork, schemas, resolve)
 
 	require.NoError(t, err)
 	holder := materializeOptions(req.Options)
 	cfg := llms.GetThinkingConfig(holder)
 	require.NotNil(t, cfg, "options must carry a thinking config")
-	assert.Equal(t, llms.ThinkingModeHigh, cfg.Mode)
+	assert.Equal(t, backend.GetThinkingMode(), cfg.Mode)
 	assert.Equal(t, 16384, cfg.BudgetTokens)
 	assert.True(t, cfg.ReturnThinking)
 	// The tools carried by the options must be exactly the selected array;
@@ -200,7 +210,7 @@ func TestBuildLeafRequest_ForkModeMatchesMainPath(t *testing.T) {
 		llms.WithTools(mainTools),
 		llms.WithThinkingBudget(16384),
 		llms.WithReturnThinking(true),
-		llms.WithThinkingMode(llms.ThinkingModeHigh),
+		llms.WithThinkingMode(defaultBackend.GetThinkingMode()),
 	}
 
 	// (a) tools: names, count, order. Order is pinned because the tools
@@ -246,7 +256,7 @@ func TestBuildLeafRequest_IsolatedModeRegressionPin(t *testing.T) {
 	assert.Equal(t, "default", req.Backend.GetName())
 	cfg := llms.GetThinkingConfig(materializeOptions(req.Options))
 	require.NotNil(t, cfg)
-	assert.Equal(t, llms.ThinkingModeHigh, cfg.Mode)
+	assert.Equal(t, llms.ThinkingModeXHigh, cfg.Mode)
 
 	// Executor parity for the isolated mode: the plain executor is
 	// returned unwrapped.

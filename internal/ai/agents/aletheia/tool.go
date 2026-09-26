@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	DefaultSolveTimeout = 20 * time.Minute
+	DefaultSolveTimeout = 40 * time.Minute
 	cleanupInterval     = 10 * time.Minute
 	cleanupAge          = 1 * time.Hour // Only cleanup semaphores older than this
 )

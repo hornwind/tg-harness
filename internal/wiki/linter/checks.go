@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/tmc/langchaingo/llms"
@@ -115,9 +114,18 @@ func RunStructuralChecks(wikiDir string) []LintFinding {
 	return findings
 }
 
-// RunSemanticCheck performs contradiction detection via the "agent" backend.
-// Skips gracefully if the backend is unavailable.
-func RunSemanticCheck(ctx context.Context, wikiDir string) []LintFinding {
+// semanticBackend is the backend surface the semantic check needs: an LLM
+// handle plus its thinking mode. *core.Backend does not satisfy it directly
+// (its GetLLM returns the provider client type), so production wraps it.
+type semanticBackend interface {
+	GetLLM() llms.Model
+	GetThinkingMode() llms.ThinkingMode
+}
+
+// RunSemanticCheck performs contradiction detection via the supplied
+// backend. The caller resolves the backend and handles its unavailability;
+// this check consumes the injected surface only.
+func RunSemanticCheck(ctx context.Context, wikiDir string, backend semanticBackend) []LintFinding {
 	pages := ParseWikiPages(wikiDir)
 
 	var sb strings.Builder
@@ -126,20 +134,6 @@ func RunSemanticCheck(ctx context.Context, wikiDir string) []LintFinding {
 	}
 	if sb.Len() == 0 {
 		return nil
-	}
-
-	registry := core.GetBackendRegistry()
-	backend, err := registry.GetBackendByPurpose("agent")
-	if err != nil || !backend.IsAvailable() {
-		logging.GetLogger().
-			WithError(err).
-			Info("Semantic check skipped: agent backend unavailable")
-		return []LintFinding{{
-			Severity: SeverityWarning,
-			Code:     "W04",
-			File:     "",
-			Message:  "Semantic contradiction check skipped: agent backend not available. Structural checks still ran.",
-		}}
 	}
 
 	history := []llms.MessageContent{
@@ -151,8 +145,7 @@ func RunSemanticCheck(ctx context.Context, wikiDir string) []LintFinding {
 		}},
 	}
 
-	llmBackend := backend.GetLLM()
-	resp, err := llmBackend.GenerateContent(ctx, history)
+	resp, err := backend.GetLLM().GenerateContent(ctx, history, llms.WithThinkingMode(backend.GetThinkingMode()))
 	if err != nil {
 		logging.GetLogger().WithError(err).Warn("Semantic check LLM call failed")
 		return nil
