@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 
+	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/logging"
@@ -109,8 +110,24 @@ func (l *Linter) Call(ctx context.Context, _ string) (string, error) {
 	// 4. Run structural checks
 	findings := RunStructuralChecks(chatWikiDir)
 
-	// 5. Run semantic check (skipped gracefully if backend unavailable)
-	semanticFindings := RunSemanticCheck(ctx, chatWikiDir)
+	// 5. Run semantic check (skipped gracefully if backend unavailable).
+	// The agent-purpose backend is resolved here so the check itself
+	// consumes an injectable surface.
+	backend, err := core.GetBackendRegistry().GetBackendByPurpose("agent")
+	var semanticFindings []LintFinding
+	if err != nil || !backend.IsAvailable() {
+		logging.GetLogger().
+			WithError(err).
+			Info("Semantic check skipped: agent backend unavailable")
+		semanticFindings = []LintFinding{{
+			Severity: SeverityWarning,
+			Code:     "W04",
+			File:     "",
+			Message:  "Semantic contradiction check skipped: agent backend not available. Structural checks still ran.",
+		}}
+	} else {
+		semanticFindings = RunSemanticCheck(ctx, chatWikiDir, semanticCheckBackend{b: backend})
+	}
 	findings = append(findings, semanticFindings...)
 
 	// 6. Format report
@@ -126,3 +143,11 @@ func (l *Linter) Call(ctx context.Context, _ string) (string, error) {
 
 	return report, nil
 }
+
+// semanticCheckBackend adapts the registry's concrete backend to the
+// semantic check's narrow surface; the concrete GetLLM returns the provider
+// client type, so the interface needs this thin wrapper.
+type semanticCheckBackend struct{ b *core.Backend }
+
+func (a semanticCheckBackend) GetLLM() llms.Model                 { return a.b.GetLLM() }
+func (a semanticCheckBackend) GetThinkingMode() llms.ThinkingMode { return a.b.GetThinkingMode() }

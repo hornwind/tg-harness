@@ -201,6 +201,12 @@ func (m *mockLLMBackend) GetLLM() LLM {
 	return m.llm
 }
 
+// GetThinkingMode reports a fixed non-default mode so option pins can tell
+// a backend-derived value from any hardcoded literal.
+func (m *mockLLMBackend) GetThinkingMode() llms.ThinkingMode {
+	return llms.ThinkingModeLow
+}
+
 // mockLLM implements LLM
 type mockLLM struct {
 	resp *llms.ContentResponse
@@ -1107,7 +1113,7 @@ func TestProcessSubagentFlow_ForkRequestMatchesMainPath(t *testing.T) {
 	// (c) options field-level.
 	gotCfg := llms.GetThinkingConfig(holder)
 	require.NotNil(t, gotCfg, "options must construct thinking explicitly")
-	assert.Equal(t, llms.ThinkingModeHigh, gotCfg.Mode)
+	assert.Equal(t, llms.ThinkingModeLow, gotCfg.Mode)
 	assert.Equal(t, 16384, gotCfg.BudgetTokens)
 	assert.True(t, gotCfg.ReturnThinking)
 }

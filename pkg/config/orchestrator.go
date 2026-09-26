@@ -59,13 +59,13 @@ type OrchestratorConfig struct {
 }
 
 // DefaultOrchestratorConfig returns the default orchestrator configuration:
-// 16-way subagent dispatch, a 256-iteration loop cap, compaction enabled at
+// 48-way subagent dispatch, a 256-iteration loop cap, compaction enabled at
 // 75% context usage with a 50% archive ratio, and leaf compaction off.
 func DefaultOrchestratorConfig() OrchestratorConfig {
 	return OrchestratorConfig{
 		SystemPromptFile: "",
 		RulesDir:         "",
-		MaxSubagents:     32,
+		MaxSubagents:     48,
 		MaxIterations:    256,
 		Compaction: CompactionConfig{
 			Enabled:             true,

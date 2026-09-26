@@ -49,12 +49,12 @@ func TestResolveTimeout(t *testing.T) {
 		want      time.Duration
 		wantWarn  bool
 	}{
-		{name: "default", timeout: "35m", want: 35 * time.Minute},
-		{name: "valid above floor", timeout: "45m", want: 45 * time.Minute},
-		{name: "below floor falls back", timeout: "20m", want: 35 * time.Minute},
-		{name: "garbage falls back with warn", timeout: "not-a-duration", want: 35 * time.Minute, wantWarn: true},
-		{name: "empty selects default", timeout: "", want: 35 * time.Minute},
-		{name: "nil config falls back", nilConfig: true, want: 35 * time.Minute},
+		{name: "default", timeout: "70m", want: 70 * time.Minute},
+		{name: "valid above floor", timeout: "90m", want: 90 * time.Minute},
+		{name: "below floor falls back", timeout: "20m", want: 70 * time.Minute},
+		{name: "garbage falls back with warn", timeout: "not-a-duration", want: 70 * time.Minute, wantWarn: true},
+		{name: "empty selects default", timeout: "", want: 70 * time.Minute},
+		{name: "nil config falls back", nilConfig: true, want: 70 * time.Minute},
 	}
 
 	for _, tc := range tests {
@@ -75,7 +75,7 @@ func TestResolveTimeout(t *testing.T) {
 
 			warned := false
 			for _, e := range obs.FilterLevelExact(zapcore.WarnLevel).All() {
-				if e.Message == "configured delegate_task timeout is invalid; falling back to the 35m default" {
+				if e.Message == "configured delegate_task timeout is invalid; falling back to the 70m default" {
 					warned = true
 				}
 			}
@@ -132,7 +132,7 @@ func TestLeafCompactionHook_DisabledByDefault(t *testing.T) {
 	setLeafEnabled(t, false)
 	logger := &logging.Logger{}
 
-	hook := leafCompactionHook(&leafWiringMockLLM{}, 1000, 7, nil, logger)
+	hook := leafCompactionHook(&leafWiringMockLLM{}, 1000, 7, nil, logger, llms.ThinkingModeXHigh)
 	assert.Nil(t, hook, "leaf compaction off must yield a nil hook - no compactor is built")
 }
 
@@ -143,7 +143,7 @@ func TestLeafCompactionHook_Enabled(t *testing.T) {
 	tools := []llms.Tool{
 		{Type: "function", Function: &llms.FunctionDefinition{Name: "read_text_file"}},
 	}
-	hook := leafCompactionHook(&leafWiringMockLLM{}, 1000, 7, tools, logger)
+	hook := leafCompactionHook(&leafWiringMockLLM{}, 1000, 7, tools, logger, llms.ThinkingModeXHigh)
 	assert.NotNil(t, hook, "leaf compaction on must wire the hook")
 }
 
@@ -158,7 +158,7 @@ func TestLeafCompactionHook_FileReadWarning(t *testing.T) {
 		tools := []llms.Tool{
 			{Type: "function", Function: &llms.FunctionDefinition{Name: "websearch"}},
 		}
-		hook := leafCompactionHook(&leafWiringMockLLM{}, 1000, 7, tools, logging.GetLogger())
+		hook := leafCompactionHook(&leafWiringMockLLM{}, 1000, 7, tools, logging.GetLogger(), llms.ThinkingModeXHigh)
 		require.NotNil(t, hook)
 
 		warned := false
@@ -177,7 +177,7 @@ func TestLeafCompactionHook_FileReadWarning(t *testing.T) {
 		tools := []llms.Tool{
 			{Type: "function", Function: &llms.FunctionDefinition{Name: "mcp_filesystem_read_text_file"}},
 		}
-		hook := leafCompactionHook(&leafWiringMockLLM{}, 1000, 7, tools, logging.GetLogger())
+		hook := leafCompactionHook(&leafWiringMockLLM{}, 1000, 7, tools, logging.GetLogger(), llms.ThinkingModeXHigh)
 		require.NotNil(t, hook)
 
 		for _, e := range obs.FilterLevelExact(zapcore.WarnLevel).All() {

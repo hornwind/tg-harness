@@ -117,8 +117,10 @@ func TestHandleReplyResponse_BasicErrorHandling(t *testing.T) {
 	// Test HandleReplyResponse - should handle repository errors gracefully
 	result, err := testCtx.Handler.HandleReplyResponse(testCtx.Ctx, chatID, carriage)
 
-	// Should handle repository errors gracefully without panicking
+	// The bucket error triggers the documented fallback to immediate
+	// response; the harness registers no backend, so the fallback fails
+	// at backend resolution.
 	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "failed to get context bucket")
+	assert.Contains(t, err.Error(), "backend default not found")
 	assert.Nil(t, result)
 }

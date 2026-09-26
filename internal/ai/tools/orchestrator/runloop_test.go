@@ -36,14 +36,16 @@ func observeLogs(t *testing.T) (*zap.Logger, *observer.ObservedLogs) {
 }
 
 // runLLM is a scripted session LLM: sequential responses, optional error,
-// panic, or a block-until-cancelled mode.
+// panic, or a block-until-cancelled mode. It records the option set of every
+// GenerateContent call so option pins can materialize them.
 type runLLM struct {
-	mu        sync.Mutex
-	responses []*llms.ContentResponse
-	calls     int
-	err       error
-	panicOn   bool
-	block     bool
+	mu           sync.Mutex
+	responses    []*llms.ContentResponse
+	calls        int
+	err          error
+	panicOn      bool
+	block        bool
+	capturedOpts [][]llms.CallOption
 }
 
 func (m *runLLM) GenerateContent(ctx context.Context, messages []llms.MessageContent, options ...llms.CallOption) (*llms.ContentResponse, error) {
@@ -52,6 +54,7 @@ func (m *runLLM) GenerateContent(ctx context.Context, messages []llms.MessageCon
 	call := m.calls
 	responses := m.responses
 	err, panicOn, block := m.err, m.panicOn, m.block
+	m.capturedOpts = append(m.capturedOpts, options)
 	m.mu.Unlock()
 
 	if panicOn && call == 1 {
@@ -81,16 +84,32 @@ func (m *runLLM) Call(ctx context.Context, prompt string, options ...llms.CallOp
 	return resp.Choices[0].Content, nil
 }
 
-// runBackend is a fake session backend.
+// optSets returns a copy of the recorded per-call option sets.
+func (m *runLLM) optSets() [][]llms.CallOption {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([][]llms.CallOption(nil), m.capturedOpts...)
+}
+
+// runBackend is a fake session backend. An unset thinkingMode reports a
+// fixed non-default mode so option pins can tell a backend-derived value
+// from any hardcoded literal.
 type runBackend struct {
-	llm    llms.Model
-	ctxLen int
-	name   string
+	llm          llms.Model
+	ctxLen       int
+	name         string
+	thinkingMode llms.ThinkingMode
 }
 
 func (b runBackend) GetLLM() llms.Model    { return b.llm }
 func (b runBackend) GetContextLength() int { return b.ctxLen }
 func (b runBackend) GetName() string       { return b.name }
+func (b runBackend) GetThinkingMode() llms.ThinkingMode {
+	if b.thinkingMode == "" {
+		return llms.ThinkingModeMedium
+	}
+	return b.thinkingMode
+}
 
 // envelope is one captured terminal delivery.
 type envelope struct {
@@ -267,6 +286,41 @@ func TestRunLoop_HappyPath(t *testing.T) {
 		"one completed session must be exactly one success increment")
 	assert.Equal(t, beforeSessions+1, sumOrchestratorSessions(t),
 		"exactly one outcome increment per session")
+}
+
+// TestRunLoop_LLMOpts_CarryBackendThinkingMode pins the session option set:
+// every GenerateContent call the session makes carries exactly one
+// thinking-mode option, equal to the resolved backend's configured mode.
+// Options are opaque functions, so each one is applied to a fresh holder in
+// isolation; only the mode option materializes the backend's non-default
+// mode (budget and return-thinking options seed the provider-default mode
+// instead, and tools options carry no thinking config at all).
+func TestRunLoop_LLMOpts_CarryBackendThinkingMode(t *testing.T) {
+	const chatID int64 = 222
+	llm := &runLLM{responses: []*llms.ContentResponse{
+		delegateRound(
+			llms.ToolCall{ID: "d1", FunctionCall: &llms.FunctionCall{Name: "delegate_task", Arguments: `{"prompt": "a"}`}},
+		),
+		finalAnswer("FINAL-ANSWER"),
+	}}
+	h := newRunHarness(t, chatID, llm, nil)
+
+	_, err := h.tool.Call(controlCtx(t, chatID), `{"prompt": "orchestrate the report"}`)
+	require.NoError(t, err)
+	waitEnvelopes(t, h.rec, 1)
+
+	want := runBackend{}.GetThinkingMode()
+	for i, opts := range llm.optSets() {
+		modeOpts := 0
+		for _, opt := range opts {
+			holder := &llms.CallOptions{}
+			opt(holder)
+			if cfg := llms.GetThinkingConfig(holder); cfg != nil && cfg.Mode == want {
+				modeOpts++
+			}
+		}
+		assert.Equal(t, 1, modeOpts, "call %d must carry exactly one mode option equal to the backend's mode", i)
+	}
 }
 
 // TestRunLoop_SemaphoreDecline: a second Call while a session is active

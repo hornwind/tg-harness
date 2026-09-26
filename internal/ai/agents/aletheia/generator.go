@@ -44,6 +44,18 @@ func NewGeneratorAgent(backendName string) *GeneratorAgent {
 	}
 }
 
+// buildGeneratorOpts assembles the generator's call options from the
+// backend's thinking mode and the tool set. Extracted so the option set is
+// testable without a live backend or LLM.
+func buildGeneratorOpts(mode llms.ThinkingMode, tools []llms.Tool) []llms.CallOption {
+	return []llms.CallOption{
+		llms.WithThinkingBudget(16384),
+		llms.WithTools(tools),
+		llms.WithReturnThinking(true),
+		llms.WithThinkingMode(mode),
+	}
+}
+
 // generate is the internal implementation shared by Generate and GenerateWithFeedback.
 // It uses lightweight-agent pattern for tool-calling capabilities.
 func (g *GeneratorAgent) generate(ctx context.Context, problem, contextStr, feedback string, attempt int, requestID string, chatID int64) (*Solution, error) {
@@ -78,7 +90,7 @@ func (g *GeneratorAgent) generate(ctx context.Context, problem, contextStr, feed
 
 	// Create lightweight agent
 	agent := lightweight.New(llm, executor,
-		lightweight.WithMaxIterations(25),
+		lightweight.WithMaxIterations(96),
 		lightweight.WithLogger(g.logger),
 	)
 
@@ -92,11 +104,7 @@ func (g *GeneratorAgent) generate(ctx context.Context, problem, contextStr, feed
 	llmTools := ToolsToLLMTools(tools)
 
 	// LLM options for DeepSeek
-	llmOpts := []llms.CallOption{
-		llms.WithThinkingBudget(16384),
-		llms.WithTools(llmTools),
-		llms.WithReturnThinking(true),
-	}
+	llmOpts := buildGeneratorOpts(backend.GetThinkingMode(), llmTools)
 
 	// Submit to pool for execution
 	pool := agentpool.GetManager().Pool()

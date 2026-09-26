@@ -40,12 +40,13 @@ Do not editorialize and do not omit concrete details; the summary fully replaces
 // agent's single-goroutine tool loop, so no locking is needed - but a
 // Compactor must never be shared across sessions.
 type Compactor struct {
-	cfg        config.CompactionConfig
-	backend    llms.Model
-	contextLen int
-	identity   string
-	chatID     int64
-	logger     *logging.Logger
+	cfg          config.CompactionConfig
+	backend      llms.Model
+	contextLen   int
+	identity     string
+	chatID       int64
+	logger       *logging.Logger
+	thinkingMode llms.ThinkingMode // supplied by the constructing site; drives the cleanup call's mode option
 
 	// seq numbers archive files within the session.
 	seq int
@@ -64,8 +65,9 @@ type Compactor struct {
 }
 
 // New creates a Compactor for one session. Ratios are clamped into (0, 1];
-// the identity is sanitized for use as a file-name prefix.
-func New(cfg config.CompactionConfig, backend llms.Model, contextLength int, identity string, chatID int64, logger *logging.Logger) *Compactor {
+// the identity is sanitized for use as a file-name prefix. The thinking
+// mode must be supplied by the constructing site; there is no default here.
+func New(cfg config.CompactionConfig, backend llms.Model, contextLength int, identity string, chatID int64, logger *logging.Logger, thinkingMode llms.ThinkingMode) *Compactor {
 	if cfg.TriggerRatio <= 0 || cfg.TriggerRatio > 1 {
 		cfg.TriggerRatio = 0.75
 	}
@@ -79,13 +81,14 @@ func New(cfg config.CompactionConfig, backend llms.Model, contextLength int, ide
 		cfg.ArchiveDir = "./orchestrator_archive"
 	}
 	return &Compactor{
-		cfg:        cfg,
-		backend:    backend,
-		contextLen: contextLength,
-		identity:   sanitizeIdentity(identity),
-		chatID:     chatID,
-		logger:     logger,
-		writeFile:  writeFileAtomically,
+		cfg:          cfg,
+		backend:      backend,
+		contextLen:   contextLength,
+		identity:     sanitizeIdentity(identity),
+		chatID:       chatID,
+		logger:       logger,
+		thinkingMode: thinkingMode,
+		writeFile:    writeFileAtomically,
 	}
 }
 
@@ -164,9 +167,10 @@ func (c *Compactor) attempt(ctx context.Context, history *[]llms.MessageContent,
 		return c.stormError()
 	}
 
-	// Cleanup pass: bare call - no tools, no thinking budget. Errors or
-	// empty output degrade to a reminder-only system message; the archive
-	// file remains the source of truth for the removed content.
+	// Cleanup pass: no tools and no thinking budget; only the
+	// construction-supplied thinking mode. Errors or empty output degrade
+	// to a reminder-only system message; the archive file remains the
+	// source of truth for the removed content.
 	cleanup := c.cleanupHead(ctx, head)
 
 	// Rebuild: pinned prefix + one system message + trimmed tail. The tail
@@ -262,7 +266,7 @@ func (c *Compactor) cleanupHead(ctx context.Context, head []llms.MessageContent)
 		llms.TextParts(llms.ChatMessageTypeSystem, prompt),
 		llms.TextParts(llms.ChatMessageTypeHuman, renderTranscript(head)),
 	}
-	resp, err := c.backend.GenerateContent(ctx, msgs)
+	resp, err := c.backend.GenerateContent(ctx, msgs, llms.WithThinkingMode(c.thinkingMode))
 	if err != nil {
 		c.log().WithError(err).Warn("cleanup pass failed; degrading to reminder-only compaction message")
 		return ""

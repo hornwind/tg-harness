@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/mark3labs/mcp-go/client"
+	"github.com/mark3labs/mcp-go/client/transport"
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
@@ -142,9 +143,13 @@ func NewStdioConnFactory() ConnFactory {
 // appears in err.Error(), the classifier surfaces the mapped cause instead of
 // the raw Go-internal text. The substrings cover shapes produced by Go's
 // os/exec pipe layer when the peer has exited (confirmed against
-// mark3labs/mcp-go@v0.43.2 client/transport/stdio.go):
+// mark3labs/mcp-go@v0.57.0 client/transport/stdio.go):
 //   - stdin.Write on a closed pipe surfaces as *os.PathError "write |1: broken pipe"
 //   - double-close surfaces as "file already closed"
+//
+// Since v0.57.0 the stdio transport no longer writes to the dead child's
+// pipe: it returns the transport.ErrTransportClosed sentinel instead, which
+// is matched structurally in classifyDownSignal and never reaches this map.
 //
 // Centralized here so adding a signature is a one-line change: add the
 // substring and its plain-language translation.
@@ -164,6 +169,7 @@ var downSignalSubstrings = map[string]string{
 // Down-signals are, after unwrapping:
 //   - io.EOF
 //   - io.ErrClosedPipe
+//   - transport.ErrTransportClosed (mcp-go stdio sentinel for a dead child)
 //   - errors wrapping *os.PathError
 //   - errors whose message contains one of downSignalSubstrings
 //
@@ -187,6 +193,16 @@ func classifyDownSignal(err error) (*ErrConnectionFailed, bool) {
 	if errors.Is(err, io.ErrClosedPipe) {
 		return &ErrConnectionFailed{
 			Cause: "stdio pipe closed",
+			Err:   err,
+		}, true
+	}
+	// Since mcp-go v0.57.0 the stdio transport stops writing to the dead
+	// child's pipe: once the done channel closes, SendRequest returns this
+	// sentinel instead of a pipe-write error, so it must be matched
+	// structurally, not by message.
+	if errors.Is(err, transport.ErrTransportClosed) {
+		return &ErrConnectionFailed{
+			Cause: "stdio transport closed (MCP server process exited)",
 			Err:   err,
 		}, true
 	}

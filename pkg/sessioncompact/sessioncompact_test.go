@@ -49,6 +49,16 @@ func (m *mockModel) Call(ctx context.Context, prompt string, options ...llms.Cal
 	return resp.Choices[0].Content, nil
 }
 
+// materializeOpts applies an option set to a fresh holder so opaque
+// CallOption functions become comparable fields.
+func materializeOpts(opts []llms.CallOption) *llms.CallOptions {
+	holder := &llms.CallOptions{}
+	for _, opt := range opts {
+		opt(holder)
+	}
+	return holder
+}
+
 // ---- history builders ----
 
 func sys(text string) llms.MessageContent {
@@ -131,7 +141,7 @@ func TestTrigger_TokenRatioBoundary(t *testing.T) {
 	// At exactly 750/1000 = 0.75: fires.
 	cfg := testConfig(t)
 	cfg.CharFallbackCeiling = 1 << 30 // keep the char signal out
-	c := New(cfg, &mockModel{}, 1000, "orch_1_1", 1, nil)
+	c := New(cfg, &mockModel{}, 1000, "orch_1_1", 1, nil, llms.ThinkingModeXHigh)
 	history := prefixHistory(10, 50)
 	require.NoError(t, c.Hook()(ctx, &history, map[string]any{"TotalTokens": 750}))
 	archive := findArchive(t, cfg.ArchiveDir)
@@ -140,7 +150,7 @@ func TestTrigger_TokenRatioBoundary(t *testing.T) {
 	// One token below: does not fire.
 	cfg2 := testConfig(t)
 	cfg2.CharFallbackCeiling = 1 << 30
-	c2 := New(cfg2, &mockModel{}, 1000, "orch_2_1", 1, nil)
+	c2 := New(cfg2, &mockModel{}, 1000, "orch_2_1", 1, nil, llms.ThinkingModeXHigh)
 	history2 := prefixHistory(10, 50)
 	require.NoError(t, c2.Hook()(ctx, &history2, map[string]any{"TotalTokens": 749}))
 	entries, err := os.ReadDir(cfg2.ArchiveDir)
@@ -169,7 +179,7 @@ func TestTrigger_TokenUnavailableFallsBackToChars(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			// Over the (tiny) char ceiling: compacts via chars.
 			cfg := testConfig(t)
-			c := New(cfg, &mockModel{}, tc.ctxLen, "orch_f_1", 1, nil)
+			c := New(cfg, &mockModel{}, tc.ctxLen, "orch_f_1", 1, nil, llms.ThinkingModeXHigh)
 			history := prefixHistory(10, 100)
 			require.NoError(t, c.Hook()(ctx, &history, tc.genInfo))
 			_ = findArchive(t, cfg.ArchiveDir) // asserts one archive exists
@@ -177,7 +187,7 @@ func TestTrigger_TokenUnavailableFallsBackToChars(t *testing.T) {
 			// Under the char ceiling: no compaction.
 			cfg2 := testConfig(t)
 			cfg2.CharFallbackCeiling = 1 << 30
-			c2 := New(cfg2, &mockModel{}, tc.ctxLen, "orch_f_2", 2, nil)
+			c2 := New(cfg2, &mockModel{}, tc.ctxLen, "orch_f_2", 2, nil, llms.ThinkingModeXHigh)
 			history2 := prefixHistory(2, 10)
 			require.NoError(t, c2.Hook()(ctx, &history2, tc.genInfo))
 			entries, err := os.ReadDir(cfg2.ArchiveDir)
@@ -194,7 +204,7 @@ func TestSplit_PinnedPrefixAndHeadRatio(t *testing.T) {
 	ctx := t.Context()
 	cfg := testConfig(t)
 	model := &mockModel{cleanupText: "CLEANED-UP"}
-	c := New(cfg, model, 1000, "orch_s_1", 7, nil)
+	c := New(cfg, model, 1000, "orch_s_1", 7, nil, llms.ThinkingModeXHigh)
 
 	history := prefixHistory(10, 100) // 3 pinned + 20 unpinned
 	require.NoError(t, c.Hook()(ctx, &history, map[string]any{"TotalTokens": 900}))
@@ -230,7 +240,7 @@ func TestTailTrim_ParallelGroupIntact(t *testing.T) {
 	// AFTER the AI message and the cut lands INSIDE the tool-response run.
 	cfg.CompactRatio = 0.6
 	model := &mockModel{cleanupText: "CLEANED"}
-	c := New(cfg, model, 1000, "orch_t_1", 7, nil)
+	c := New(cfg, model, 1000, "orch_t_1", 7, nil, llms.ThinkingModeXHigh)
 
 	history := []llms.MessageContent{sys("S"), human("TASK")}
 	for i := range 6 {
@@ -261,7 +271,7 @@ func TestTailTrim_ParallelGroupIntact(t *testing.T) {
 func TestArchiveWriteFailure_HistoryUntouched(t *testing.T) {
 	ctx := t.Context()
 	cfg := testConfig(t)
-	c := New(cfg, &mockModel{}, 1000, "orch_w_1", 7, nil)
+	c := New(cfg, &mockModel{}, 1000, "orch_w_1", 7, nil, llms.ThinkingModeXHigh)
 	c.writeFile = func(path string, data []byte) error {
 		return errors.New("disk on fire")
 	}
@@ -293,7 +303,7 @@ func TestCleanupFailOpen(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			cfg := testConfig(t)
-			c := New(cfg, tc.model, 1000, "orch_c_1", 7, nil)
+			c := New(cfg, tc.model, 1000, "orch_c_1", 7, nil, llms.ThinkingModeXHigh)
 
 			history := prefixHistory(10, 100)
 			require.NoError(t, c.Hook()(ctx, &history, map[string]any{"TotalTokens": 900}))
@@ -315,12 +325,13 @@ func TestCleanupFailOpen(t *testing.T) {
 }
 
 // TestCleanupCallIsBare: the cleanup pass carries no tools and no thinking
-// budget - exactly two messages and zero call options.
+// budget - exactly two messages and exactly one call option, the
+// construction-supplied thinking mode.
 func TestCleanupCallIsBare(t *testing.T) {
 	ctx := t.Context()
 	cfg := testConfig(t)
 	model := &mockModel{cleanupText: "CLEANED"}
-	c := New(cfg, model, 1000, "orch_b_1", 7, nil)
+	c := New(cfg, model, 1000, "orch_b_1", 7, nil, llms.ThinkingModeLow)
 
 	history := prefixHistory(10, 100)
 	require.NoError(t, c.Hook()(ctx, &history, map[string]any{"TotalTokens": 900}))
@@ -329,7 +340,29 @@ func TestCleanupCallIsBare(t *testing.T) {
 	require.Len(t, model.lastMsgs, 2)
 	assert.Equal(t, llms.ChatMessageTypeSystem, model.lastMsgs[0].Role)
 	assert.Equal(t, llms.ChatMessageTypeHuman, model.lastMsgs[1].Role)
-	assert.Empty(t, model.lastOpts, "cleanup call must pass no call options")
+	require.Len(t, model.lastOpts, 1, "cleanup call must pass exactly one call option (the thinking mode)")
+	think := llms.GetThinkingConfig(materializeOpts(model.lastOpts))
+	require.NotNil(t, think)
+	assert.Equal(t, llms.ThinkingModeLow, think.Mode)
+	assert.Empty(t, materializeOpts(model.lastOpts).Tools, "cleanup call must carry no tools")
+}
+
+// TestCleanup_UsesConstructionSuppliedThinkingMode drives the compactor to
+// its cleanup call and asserts the mode option equals the value handed to
+// New, proving the mode is construction-supplied rather than a constant.
+func TestCleanup_UsesConstructionSuppliedThinkingMode(t *testing.T) {
+	ctx := t.Context()
+	cfg := testConfig(t)
+	model := &mockModel{cleanupText: "CLEANED"}
+	c := New(cfg, model, 1000, "orch_m_1", 7, nil, llms.ThinkingModeMedium)
+
+	history := prefixHistory(10, 100)
+	require.NoError(t, c.Hook()(ctx, &history, map[string]any{"TotalTokens": 900}))
+
+	require.Equal(t, 1, model.calls)
+	think := llms.GetThinkingConfig(materializeOpts(model.lastOpts))
+	require.NotNil(t, think, "cleanup call must carry a thinking config")
+	assert.Equal(t, llms.ThinkingModeMedium, think.Mode)
 }
 
 // TestStormGuard_TriggerStillFires: a rebuild that leaves the session over
@@ -342,7 +375,7 @@ func TestStormGuard_TriggerStillFires(t *testing.T) {
 	// get below it - every rebuild is ineffective by evaluation.
 	cfg.CharFallbackCeiling = 1
 	model := &mockModel{cleanupText: "CLEANED"}
-	c := New(cfg, model, 0, "orch_g_1", 7, nil)
+	c := New(cfg, model, 0, "orch_g_1", 7, nil, llms.ThinkingModeXHigh)
 
 	history := prefixHistory(10, 100)
 
@@ -366,7 +399,7 @@ func TestStormGuard_ResetByEffectiveCompaction(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.CharFallbackCeiling = 1 // first phase: always fires
 	model := &mockModel{cleanupText: "CLEANED"}
-	c := New(cfg, model, 0, "orch_r_1", 7, nil)
+	c := New(cfg, model, 0, "orch_r_1", 7, nil, llms.ThinkingModeXHigh)
 
 	history := prefixHistory(10, 100)
 
@@ -392,7 +425,7 @@ func TestArchive_MarkdownAndFilename(t *testing.T) {
 	ctx := t.Context()
 	cfg := testConfig(t)
 	model := &mockModel{cleanupText: "CLEANED"}
-	c := New(cfg, model, 1000, "orch/mki..", 7, nil) // hostile identity on purpose
+	c := New(cfg, model, 1000, "orch/mki..", 7, nil, llms.ThinkingModeXHigh) // hostile identity on purpose
 
 	history := prefixHistory(10, 100)
 	require.NoError(t, c.Hook()(ctx, &history, map[string]any{"TotalTokens": 900}))
@@ -528,7 +561,7 @@ func TestEndToEnd_ParallelBatchThenCompaction(t *testing.T) {
 		"delegate_task_c": "rc",
 	}}
 
-	compactor := New(cfg, model, 1000, "orch_e2e_1", 7, nil)
+	compactor := New(cfg, model, 1000, "orch_e2e_1", 7, nil, llms.ThinkingModeXHigh)
 
 	// Wrap the hook to record the history length at invocation time.
 	var hookLens []int

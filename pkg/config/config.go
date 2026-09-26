@@ -61,6 +61,13 @@ type ModelConfig struct {
 	ContextLength       int     `yaml:"contextLength"`
 	TriggerCompactionAt int     `yaml:"triggerCompactionAt"`
 
+	// ThinkingMode is the reasoning-effort mode requests to this model use.
+	// Optional; empty defaults to xhigh at backend registration. Accepted
+	// values: none, minimal, low, medium, high, xhigh, max, auto. On the
+	// OpenAI-compatible wire none and auto fall through to xhigh (fork
+	// behavior, documented in config-template.yaml).
+	ThinkingMode string `yaml:"thinkingMode,omitempty" validate:"omitempty,oneof=none minimal low medium high xhigh max auto"`
+
 	// HealthCheck configuration for this model (optional)
 	HealthCheck *HealthCheckConfig `yaml:"healthCheck,omitempty"`
 
@@ -799,8 +806,8 @@ func validateCapability(fl validator.FieldLevel) bool {
 
 // formatModelValidationError turns a validator/v10 failure on a ModelConfig
 // into a plain-language error naming the model (or its position in the
-// models list) and the offending capability value, so the message is
-// actionable without knowledge of the validator library.
+// models list) and the offending value, so the message is actionable
+// without knowledge of the validator library.
 func formatModelValidationError(m *ModelConfig, index int, err error) error {
 	name := m.Name
 	if name == "" {
@@ -817,6 +824,13 @@ func formatModelValidationError(m *ModelConfig, index int, err error) error {
 					models.CapabilityImageUnderstanding,
 					models.CapabilityVideoUnderstanding,
 					models.CapabilityAudioUnderstanding,
+				)
+			}
+			if fe.Field() == "ThinkingMode" {
+				return fmt.Errorf(
+					"model %q has invalid thinkingMode %q; valid values are none, minimal, low, medium, high, xhigh, max, auto",
+					name,
+					fe.Value(),
 				)
 			}
 		}

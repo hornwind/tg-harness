@@ -66,8 +66,9 @@ func LangchainToModel(msg llms.ChatMessage, chatID int64) *models.Message {
 }
 
 // MessageContentToModel converts a langchaingo MessageContent to internal Message format.
-// Text parts are concatenated into the Text field; non-text parts (ToolCall, ToolCallResponse)
-// are serialized as JSON into ToolCalls. ReasoningContent is copied directly.
+// Text parts are concatenated verbatim into the Text field (no trimming) so the stored
+// message replays byte-identical to what the model saw; non-text parts (ToolCall,
+// ToolCallResponse) are serialized as JSON into ToolCalls. ReasoningContent is copied directly.
 func MessageContentToModel(mc llms.MessageContent, username string) *models.Message {
 	var role string
 	switch mc.Role {
@@ -110,7 +111,7 @@ func MessageContentToModel(mc llms.MessageContent, username string) *models.Mess
 
 	msg := &models.Message{
 		Role:             role,
-		Text:             strings.TrimSpace(strings.Join(textParts, "")),
+		Text:             strings.Join(textParts, ""),
 		Username:         username,
 		Timestamp:        time.Now().Format(time.RFC1123Z),
 		ReasoningContent: mc.ReasoningContent,

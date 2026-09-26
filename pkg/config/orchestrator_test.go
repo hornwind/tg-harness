@@ -13,7 +13,7 @@ func TestDefaultOrchestratorConfig(t *testing.T) {
 
 	assert.Empty(t, cfg.SystemPromptFile, "empty file path selects the built-in default prompt")
 	assert.Empty(t, cfg.RulesDir)
-	assert.Equal(t, 16, cfg.MaxSubagents)
+	assert.Equal(t, 48, cfg.MaxSubagents)
 	assert.Equal(t, 256, cfg.MaxIterations)
 
 	assert.True(t, cfg.Compaction.Enabled)
@@ -30,5 +30,5 @@ func TestDefaultOrchestratorConfig(t *testing.T) {
 func TestGetOrchestratorConfig(t *testing.T) {
 	acc := defaultConfig.GetOrchestratorConfig()
 	assert.Equal(t, defaultConfig.Orchestrator, *acc)
-	assert.Equal(t, 16, acc.MaxSubagents)
+	assert.Equal(t, 48, acc.MaxSubagents)
 }

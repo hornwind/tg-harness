@@ -19,8 +19,8 @@ import (
 )
 
 // Cooldown duration between auto-trigger runs for the same chat.
-// Spec says 30 minutes.
-const defaultCooldown = 30 * time.Minute
+// Spec says 60 minutes.
+const defaultCooldown = 60 * time.Minute
 
 // Pipeline orchestrates the lint-then-compile wiki workflow with per-chat cooldown.
 type Pipeline struct {
@@ -108,8 +108,8 @@ func (p *Pipeline) TriggerWikiPipeline(chatID int64) {
 		logging.GetLogger().
 			WithString("component", "wiki-pipeline").
 			WithError(err).
-			Error("Wiki pipeline: invalid timeout config, using default 600s")
-		timeout = 600 * time.Second
+			Error("Wiki pipeline: invalid timeout config, using default 1200s")
+		timeout = 1200 * time.Second
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -147,7 +147,7 @@ func (p *Pipeline) TriggerWikiPipeline(chatID int64) {
 func (p *Pipeline) startPeriodicTimer() {
 	cfg := config.GetConfig()
 
-	interval := 30 * time.Minute
+	interval := 60 * time.Minute
 	if cfg != nil && cfg.ChatWiki.AutoCompileInterval != "" {
 		if parsed, err := time.ParseDuration(cfg.ChatWiki.AutoCompileInterval); err == nil {
 			interval = parsed
@@ -156,7 +156,7 @@ func (p *Pipeline) startPeriodicTimer() {
 				WithString("component", "wiki-pipeline").
 				WithString("auto_compile_interval", cfg.ChatWiki.AutoCompileInterval).
 				WithError(err).
-				Warn("Wiki pipeline: invalid auto_compile_interval, defaulting to 30m")
+				Warn("Wiki pipeline: invalid auto_compile_interval, defaulting to 60m")
 		}
 	}
 

@@ -38,7 +38,7 @@ type Options struct {
 	NonBlocking bool
 
 	// TaskTimeout is the per-task execution timeout.
-	// Default: 30 minutes
+	// Default: 60 minutes
 	//
 	// 0 = no timeout (not recommended).
 	// Agents that exceed timeout receive context.DeadlineExceeded error.
@@ -57,7 +57,7 @@ func defaultOptions() Options {
 	return Options{
 		MaxWorkers:  32,
 		QueueSize:   100,
-		TaskTimeout: 30 * time.Minute,
+		TaskTimeout: 60 * time.Minute,
 		NonBlocking: false,
 	}
 }
@@ -95,7 +95,7 @@ func WithNonBlocking(nonBlocking bool) Option {
 }
 
 // WithTaskTimeout sets the per-task execution timeout.
-// Default: 30 minutes
+// Default: 60 minutes
 //
 // d must be > 0, otherwise default is used.
 func WithTaskTimeout(d time.Duration) Option {

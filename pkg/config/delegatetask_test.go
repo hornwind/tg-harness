@@ -29,11 +29,11 @@ func captureConfigLogs(t *testing.T) *observer.ObservedLogs {
 // TestDefaultDelegateTaskConfig pins the delegate_task defaults.
 func TestDefaultDelegateTaskConfig(t *testing.T) {
 	cfg := DefaultDelegateTaskConfig()
-	assert.Equal(t, "35m", cfg.Timeout)
+	assert.Equal(t, "70m", cfg.Timeout)
 
 	acc := defaultConfig.GetDelegateTaskConfig()
 	assert.Equal(t, defaultConfig.DelegateTask, *acc)
-	assert.Equal(t, "35m", acc.Timeout)
+	assert.Equal(t, "70m", acc.Timeout)
 }
 
 func TestDelegateTaskConfig_GetTimeout(t *testing.T) {
@@ -44,10 +44,10 @@ func TestDelegateTaskConfig_GetTimeout(t *testing.T) {
 		wantErr    bool
 		wantWarn   bool
 	}{
-		{name: "empty selects default", configured: "", want: 35 * time.Minute},
-		{name: "valid above floor", configured: "45m", want: 45 * time.Minute},
-		{name: "exactly at floor is accepted", configured: "30m", want: 30 * time.Minute},
-		{name: "below floor falls back to default", configured: "20m", want: 35 * time.Minute, wantWarn: true},
+		{name: "empty selects default", configured: "", want: 70 * time.Minute},
+		{name: "valid above floor", configured: "90m", want: 90 * time.Minute},
+		{name: "exactly at floor is accepted", configured: "60m", want: 60 * time.Minute},
+		{name: "below floor falls back to default", configured: "20m", want: 70 * time.Minute, wantWarn: true},
 		{name: "garbage returns error", configured: "not-a-duration", wantErr: true},
 	}
 
@@ -67,7 +67,7 @@ func TestDelegateTaskConfig_GetTimeout(t *testing.T) {
 
 			warned := false
 			for _, e := range obs.FilterLevelExact(zapcore.WarnLevel).All() {
-				if e.Message == "delegate_task timeout is below the 30m floor; falling back to the default" {
+				if e.Message == "delegate_task timeout is below the 60m floor; falling back to the default" {
 					warned = true
 				}
 			}

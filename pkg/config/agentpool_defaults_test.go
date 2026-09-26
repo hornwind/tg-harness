@@ -14,5 +14,5 @@ func TestDefaultAgentPoolConfig(t *testing.T) {
 	assert.Equal(t, 32, cfg.MaxWorkers)
 	assert.Equal(t, 32, cfg.QueueSize)
 	assert.True(t, cfg.NonBlocking)
-	assert.Equal(t, "30m", cfg.TaskTimeout)
+	assert.Equal(t, "60m", cfg.TaskTimeout)
 }
