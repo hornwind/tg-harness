@@ -71,7 +71,7 @@ func TestSpawnCompilerAgent_CarriesResolvedMode(t *testing.T) {
 	llm := &spawnLLm{}
 	mode := llms.ThinkingModeLow
 
-	_, err := spawnCompilerAgent(t.Context(), llm, mode, spawnProvider{}, int64(4311), "system", "user")
+	_, err := spawnCompilerAgent(t.Context(), llm, mode, 0, spawnProvider{}, int64(4311), "system", "user")
 	require.NoError(t, err)
 
 	sets := llm.optSets()

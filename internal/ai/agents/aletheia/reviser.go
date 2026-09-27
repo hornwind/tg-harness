@@ -130,6 +130,9 @@ func (r *ReviserAgent) Revise(ctx context.Context, problem string, solution *Sol
 	agent := lightweight.New(llm, executor,
 		lightweight.WithMaxIterations(96),
 		lightweight.WithLogger(r.logger),
+		// This reviser's own named backend capacity, so its executions
+		// report their own utilization.
+		lightweight.WithContextCapacity(int64(backend.GetContextLength())),
 	)
 
 	// Join issues for the prompt

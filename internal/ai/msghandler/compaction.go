@@ -17,6 +17,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/wiki/pipeline"
 	"github.com/hornwind/tg-harness/pkg/config"
+	"github.com/hornwind/tg-harness/pkg/contextstatus"
 	"github.com/hornwind/tg-harness/pkg/ctxbuild"
 	"github.com/tmc/langchaingo/llms"
 )
@@ -577,6 +578,13 @@ func (mh *MessageHandler) summarizeMessagesWithInstructions(
 			Error("AI backend is nil")
 		return "", fmt.Errorf("AI backend is nil")
 	}
+
+	// This helper runs while the outer conversation's tracker binding is
+	// live: bind a fresh helper tracker from this backend's capacity so the
+	// helper's usage, capacity, and watermark stay separate from the outer
+	// conversation's. The fresh binding shadows the outer one for this
+	// helper's scope only.
+	ctx = contextstatus.Bind(ctx, contextstatus.New(int64(backend.GetContextLength()), contextstatus.InjectOn))
 
 	// Build modified system prompt with instructions
 	baseSummarizationPrompt := config.GetConfig().SummarizationPrompt

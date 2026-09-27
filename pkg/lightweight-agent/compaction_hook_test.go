@@ -129,7 +129,12 @@ func TestCompactionHook_FiresPerRoundWithPassthrough(t *testing.T) {
 	agent := New(llm, executor, WithCompactionHook(recordingHook(&calls, nil)))
 
 	history := BuildHistory("You are helpful.", "run two rounds", nil)
-	ctx := t.Context()
+	// The hook must receive a context derived from the caller's context
+	// (never a fresh background context). A marker value proves the
+	// lineage; exact identity is not asserted because Execute wraps the
+	// context with per-execution values, which the hook must see.
+	type ctxMarker struct{}
+	ctx := context.WithValue(t.Context(), ctxMarker{}, "caller")
 	resp, err := agent.Execute(ctx, &history, nil)
 
 	require.NoError(t, err)
@@ -140,9 +145,10 @@ func TestCompactionHook_FiresPerRoundWithPassthrough(t *testing.T) {
 	// must NOT be hooked.
 	require.Len(t, calls, 2)
 
-	// Same ctx, same history pointer, per-round GenerationInfo passthrough.
-	assert.Equal(t, ctx, calls[0].ctx)
-	assert.Equal(t, ctx, calls[1].ctx)
+	// Caller-derived ctx, same history pointer, per-round GenerationInfo
+	// passthrough.
+	assert.Equal(t, "caller", calls[0].ctx.Value(ctxMarker{}))
+	assert.Equal(t, "caller", calls[1].ctx.Value(ctxMarker{}))
 	assert.Same(t, &history, calls[0].historyPtr)
 	assert.Same(t, &history, calls[1].historyPtr)
 	assert.Equal(t, map[string]any{"TotalTokens": 1111}, calls[0].generation)
