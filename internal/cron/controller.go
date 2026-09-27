@@ -80,6 +80,10 @@ type LLMBackend interface {
 	GetLLM() LLM
 	// GetThinkingMode returns the backend's configured thinking mode.
 	GetThinkingMode() llms.ThinkingMode
+	// ContextLength reports the resolved generation backend's context
+	// length so cron-built agents can compute their own utilization. It
+	// mirrors the registry backend's context length accessor.
+	ContextLength() int
 }
 
 // LLM is the interface for LLM content generation.
@@ -569,7 +573,11 @@ func (c *Controller) processSubagentFlow(run *models.Run, runBucket models.RunBu
 		agent.SubagentExcludedTools,
 		fmt.Sprintf("cron run %s", run.ID),
 	)
-	ag := agent.New(llm, guardedExecutor)
+	ag := agent.New(llm, guardedExecutor,
+		// The cron run's own resolved backend capacity, so the run
+		// reports its own utilization.
+		agent.WithContextCapacity(int64(backend.ContextLength())),
+	)
 
 	// Build LLM options with tools
 	tools := c.toolExecutor.GetToolSchemas()

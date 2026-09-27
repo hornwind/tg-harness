@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/hornwind/tg-harness/pkg/contextstatus"
 	"github.com/tmc/langchaingo/llms"
 )
 
@@ -43,7 +44,12 @@ func (a *Agent) Execute(
 	history *[]llms.MessageContent,
 	llmOpts ...llms.CallOption,
 ) (*llms.ContentResponse, error) {
-	// Build options with tools
+	// One fresh context-status tracker per execution. Recursive tool-loop
+	// frames inherit this binding; rebinding inside a frame would reset the
+	// notification watermark every iteration and flood the conversation
+	// with synthetic status calls. The bound context flows into every
+	// generation, tool execution, and child execution below.
+	ctx = contextstatus.Bind(ctx, contextstatus.New(a.options.ContextCapacity, contextstatus.InjectOn))
 
 	// Initial LLM call
 	firstResp, err := a.llm.GenerateContent(ctx, *history, llmOpts...)

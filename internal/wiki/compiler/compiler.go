@@ -129,7 +129,7 @@ func Compile(ctx context.Context, chatID int64) error {
 	beforePages, _ := listWikiPages(chatWikiDir)
 
 	// Step 9: Resolve LLM backend
-	llm, mode, err := resolveLLM()
+	llm, mode, capacity, err := resolveLLM()
 	if err != nil {
 		return fmt.Errorf("wiki compilation failed: %w", err)
 	}
@@ -159,7 +159,7 @@ func Compile(ctx context.Context, chatID int64) error {
 
 	// Step 13: Spawn agent
 	agentStart := time.Now()
-	result, err := spawnCompilerAgent(ctx, llm, mode, provider, chatID, compilerSystemPrompt, userPrompt)
+	result, err := spawnCompilerAgent(ctx, llm, mode, capacity, provider, chatID, compilerSystemPrompt, userPrompt)
 	operationTime := time.Since(agentStart)
 	if err != nil {
 		logging.GetLogger().
@@ -195,19 +195,20 @@ func Compile(ctx context.Context, chatID int64) error {
 	return nil
 }
 
-// resolveLLM gets the configured backend LLM and its thinking mode from the
-// backend registry. The single purpose lookup per compilation happens here;
-// the option site consumes the delivered values only.
-func resolveLLM() (llms.Model, llms.ThinkingMode, error) {
+// resolveLLM gets the configured backend LLM, its thinking mode, and its
+// context capacity from the backend registry. The single purpose lookup per
+// compilation happens here; the option site consumes the delivered values
+// only.
+func resolveLLM() (llms.Model, llms.ThinkingMode, int64, error) {
 	backend, err := core.GetBackendRegistry().GetBackendByPurpose(models.ModelPurposeAgent)
 	if err != nil {
-		return nil, "", fmt.Errorf("wiki compiler requires 'agent' backend: %w", err)
+		return nil, "", 0, fmt.Errorf("wiki compiler requires 'agent' backend: %w", err)
 	}
 	llm := backend.GetLLM()
 	if llm == nil {
-		return nil, "", fmt.Errorf("wiki compiler: 'agent' backend returned nil LLM")
+		return nil, "", 0, fmt.Errorf("wiki compiler: 'agent' backend returned nil LLM")
 	}
-	return llm, backend.GetThinkingMode(), nil
+	return llm, backend.GetThinkingMode(), int64(backend.GetContextLength()), nil
 }
 
 // buildUserPrompt constructs the user prompt from archive messages and current wiki state.
@@ -254,6 +255,7 @@ func spawnCompilerAgent(
 	ctx context.Context,
 	llm llms.Model,
 	mode llms.ThinkingMode,
+	capacity int64,
 	provider toolprovider.Provider,
 	chatID int64,
 	systemPrompt string,
@@ -267,6 +269,9 @@ func spawnCompilerAgent(
 	logger := logging.GetLogger()
 	agent := lightweight.New(llm, provider,
 		lightweight.WithLogger(logger),
+		// The compilation's own resolved backend capacity, so the
+		// compiler agent reports its own utilization.
+		lightweight.WithContextCapacity(capacity),
 	)
 
 	// Build history

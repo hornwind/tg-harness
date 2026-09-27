@@ -506,7 +506,7 @@ func TestCompileMetaWriteOnlyOnNewPages(t *testing.T) {
 
 func TestResolveLLM_MissingInTestEnv(t *testing.T) {
 	config.SetConfig(&config.Config{ChatWiki: config.ChatWikiConfig{}})
-	llm, _, err := resolveLLM()
+	llm, _, _, err := resolveLLM()
 	if err == nil {
 		if llm == nil {
 			t.Fatal("resolveLLM returned nil LLM without error")

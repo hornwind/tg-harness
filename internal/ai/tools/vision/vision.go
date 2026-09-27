@@ -15,9 +15,11 @@ import (
 	"github.com/h2non/bimg"
 	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	cstool "github.com/hornwind/tg-harness/internal/ai/tools/contextstatus"
 	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/agentpool"
+	"github.com/hornwind/tg-harness/pkg/contextstatus"
 	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/hornwind/tg-harness/pkg/logging"
 	llms "github.com/tmc/langchaingo/llms"
@@ -442,22 +444,29 @@ func (t *visionTool) Call(ctx context.Context, input string) (string, error) {
 		},
 	}
 
-	// llmOpts: NO tools (pure description). WithReturnThinking(true) is REQUIRED for
-	// reasoning-model safety (DeepSeek/o1 reject without it); see .claude/rules/tool-calls-history.md.
+	// The vision request carries exactly one tool: the status schema from the
+	// registered adapter. Long vision loops need context-utilization warnings,
+	// but vision must not gain general tool capabilities. WithReturnThinking(true)
+	// is REQUIRED for reasoning-model safety (DeepSeek/o1 reject without it); see
+	// .claude/rules/tool-calls-history.md.
+	statusTool := cstool.New()
 	llmOpts := []llms.CallOption{
 		llms.WithThinkingBudget(8000),
 		llms.WithReturnThinking(true),
 		llms.WithThinkingMode(backend.GetThinkingMode()),
+		llms.WithTools([]llms.Tool{statusTool.GetOpenAISchema()}),
 	}
 
-	// Create the lightweight agent. The vision subagent carries no tools, so a nil
-	// executor is safe: the tool-loop early return (pkg/lightweight-agent/tool_loop.go,
-	// len(ToolCalls)==0 -> return) fires before executeToolCalls, which also guards
-	// executor==nil (pkg/lightweight-agent/history.go). NewVisionTool takes no executor arg.
+	// Create the lightweight agent with a minimal executor that runs only the
+	// status tool by delegating to the stateless adapter; any other tool name
+	// is rejected with an actionable error. The shared loop binds a fresh
+	// tracker per Execute using the capacity below, so each vision execution
+	// reports its own utilization and never inherits caller state.
 	agentLogger := logging.GetLogger().WithString("component", "vision-subagent")
-	agent := lightweight.New(llm, nil,
+	agent := lightweight.New(llm, &statusOnlyExecutor{adapter: statusTool},
 		lightweight.WithMaxIterations(10),
 		lightweight.WithLogger(agentLogger),
+		lightweight.WithContextCapacity(int64(backend.GetContextLength())),
 	)
 
 	// Step 8: extract the answer via the standard agent pool.
@@ -513,6 +522,32 @@ type visionBackend interface {
 	GetLLM() llms.Model
 	GetPurpose() models.ModelPurpose
 	GetThinkingMode() llms.ThinkingMode
+	GetContextLength() int
+}
+
+// statusOnlyExecutor is the vision subagent's entire tool surface: it
+// executes only the status tool, delegating to the stateless adapter's Call
+// with the execution-bound context (the adapter reports the execution's own
+// tracker and advances its watermark on success). Any other tool name is
+// rejected with a self-contained, actionable error.
+type statusOnlyExecutor struct {
+	adapter *cstool.Tool
+}
+
+func (e *statusOnlyExecutor) ProcessToolCall(ctx context.Context, tc llms.ToolCall) (interface{}, error) {
+	if tc.FunctionCall == nil {
+		return nil, fmt.Errorf(
+			"vision executor supports only the %s tool; the call carries no function. Retry with a valid function call",
+			contextstatus.ToolName,
+		)
+	}
+	if tc.FunctionCall.Name != contextstatus.ToolName {
+		return nil, fmt.Errorf(
+			"vision executor supports only the %s tool; %q is not available in this execution. Ask the user instead or answer from the image directly",
+			contextstatus.ToolName, tc.FunctionCall.Name,
+		)
+	}
+	return e.adapter.Call(ctx, tc.FunctionCall.Arguments)
 }
 
 // visionBackendAdapter wraps a *core.Backend so it satisfies visionBackend
@@ -524,6 +559,7 @@ type visionBackendAdapter struct{ b *core.Backend }
 func (a visionBackendAdapter) GetLLM() llms.Model                 { return a.b.GetLLM() }
 func (a visionBackendAdapter) GetPurpose() models.ModelPurpose    { return a.b.GetPurpose() }
 func (a visionBackendAdapter) GetThinkingMode() llms.ThinkingMode { return a.b.GetThinkingMode() }
+func (a visionBackendAdapter) GetContextLength() int              { return a.b.GetContextLength() }
 
 // resolveVisionBackend resolves the vision-purpose backend via the standard
 // registry. It is a package-level seam (var) so tests can inject a fake backend

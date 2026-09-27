@@ -83,6 +83,12 @@ func (a *cronLLMBackendAdapter) GetThinkingMode() llms.ThinkingMode {
 	return a.backend.GetThinkingMode()
 }
 
+// ContextLength returns the wrapped backend's context length so cron-built
+// agents can compute their own utilization.
+func (a *cronLLMBackendAdapter) ContextLength() int {
+	return a.backend.GetContextLength()
+}
+
 // cronLLMAdapter adapts openai.LLM to cron.LLM interface.
 type cronLLMAdapter struct {
 	llm interface {
