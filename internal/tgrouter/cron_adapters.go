@@ -12,6 +12,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/cron"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/agentpool"
+	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/tmc/langchaingo/llms"
 )
 
@@ -245,8 +246,17 @@ type cronAgentResolverAdapter struct {
 	loader *agents.AgentLoader
 }
 
-func newCronAgentResolverAdapter() *cronAgentResolverAdapter {
-	return &cronAgentResolverAdapter{loader: agents.GetLoader()}
+// newCronAgentResolverAdapter binds the resolver to the given loader. A nil
+// loader falls back to the process-global singleton; passing an explicit
+// instance lets tests use an isolated loader instead.
+func newCronAgentResolverAdapter(loader *agents.AgentLoader) *cronAgentResolverAdapter {
+	if loader == nil {
+		logging.GetLogger().
+			WithString("component", "cron-adapter").
+			Debug("agent loader not provided, defaulting to singleton")
+		loader = agents.GetLoader()
+	}
+	return &cronAgentResolverAdapter{loader: loader}
 }
 
 func (a *cronAgentResolverAdapter) GetAgentContent(name string) (string, error) {

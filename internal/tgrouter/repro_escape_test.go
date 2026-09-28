@@ -6,7 +6,7 @@ import (
 
 	tgmd "github.com/hornwind/tg-harness/pkg/goldmark-tgmd"
 	"github.com/hornwind/tg-harness/pkg/utils"
-	"github.com/tmc/langchaingo/textsplitter"
+	tele "gopkg.in/telebot.v4"
 )
 
 // countUnescapedHyphen counts '-' characters that are NOT preceded by a '\'.
@@ -26,7 +26,7 @@ func countUnescapedHyphen(s string) int {
 // must be escaped with the preceding '\'" (router.go handleQueueResponse Send).
 //
 // It runs the same production stages the Send call depends on (CleanupMessage
-// -> tgmd.Convert -> MarkdownTextSplitter) on a message containing a horizontal
+// -> tgmd.Convert -> splitForTransport) on a message containing a horizontal
 // rule ('---') and asserts that no chunk reaches the Send step with an
 // unescaped '-'. (teleCtx.Send just transmits these chunks verbatim with the
 // bot's MarkdownV2 parse mode, so chunk validity == send success precondition.)
@@ -39,20 +39,15 @@ func TestPipeline_ThematicBreakValidMarkdownV2(t *testing.T) {
 		t.Fatalf("tgmd convert: %v", err)
 	}
 
-	splitter := textsplitter.NewMarkdownTextSplitter(
-		textsplitter.WithChunkSize(3800),
-		textsplitter.WithKeepSeparator(true),
-		textsplitter.WithCodeBlocks(true),
-	)
-	chunks, err := splitter.SplitText(buf.String())
+	chunks, err := splitForTransport(buf.String(), tele.ModeMarkdownV2, transportChunkLimit)
 	if err != nil {
 		t.Fatalf("split: %v", err)
 	}
 
 	for i, ch := range chunks {
-		if n := countUnescapedHyphen(ch); n != 0 {
+		if n := countUnescapedHyphen(ch.Text); n != 0 {
 			t.Errorf("chunk %d/%d has %d unescaped '-' — Telegram MarkdownV2 will reject it (400):\nchunk=%q",
-				i, len(chunks), n, ch)
+				i, len(chunks), n, ch.Text)
 		}
 	}
 }

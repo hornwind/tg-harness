@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hornwind/tg-harness/internal/models"
@@ -36,6 +37,15 @@ type albumFile struct {
 	msgID     int
 }
 
+// albumGeneration sequences debounce-timer armings across ALL albums from
+// one atomic counter. A per-batch counter would restart at the same values
+// for a replacement batch created under a reused AlbumID after a flush, and
+// a stale callback carrying the old batch's first generation would then
+// match the replacement batch and flush it prematurely. Global sequencing
+// makes every arming's generation unique, so a callback can only ever match
+// the exact arming it came from.
+var albumGeneration atomic.Uint64
+
 // albumBatch is the buffered state for one Telegram media group, keyed by
 // AlbumID. The chat fields are captured from the leader (first) photo; they are
 // identical across an album sent from one chat, so capturing once is correct.
@@ -51,6 +61,9 @@ type albumBatch struct {
 	replyToText     string // leader's ReplyTo.Text, empty if no reply (parity with aiReplyHandler)
 	captionEntities tele.Entities
 	timer           *time.Timer
+	// generation is the sequencing value of the most recent timer arming;
+	// timerFired flushes only when its captured generation still matches.
+	generation uint64
 }
 
 // albumBuffer collects Telegram album (media-group) photos and flushes each
@@ -58,17 +71,27 @@ type albumBatch struct {
 // updates for different albums (and even the same album) may arrive on
 // different worker goroutines.
 //
-// Lifecycle: the per-album debounce timer is a one-shot time.AfterFunc. On
-// fire it calls flushAlbum, which deletes the map entry before enqueuing, so a
-// late-arriving photo (rare; telebot delivers albums in order) starts a fresh
-// batch instead of appending to a flushed one. Pending batches are abandoned
+// Lifecycle: the per-album debounce timer is a one-shot time.AfterFunc armed
+// FRESH on every arriving photo (the previous timer is stopped, never Reset).
+// Reset cannot recall a callback that already fired and is parked on the
+// mutex, and the Reset/expiry race can leave the timer dead, so the renewed
+// batch would flush early or never. Instead every arming carries a unique
+// generation: on fire, timerFired flushes only when the batch still exists
+// and its generation matches the arming (checked atomically with the
+// extraction), which neutralizes stale callbacks.
+// flushAlbum deletes the map entry before enqueuing, so a late-arriving photo
+// (rare; telebot delivers albums in order) starts a fresh batch instead of
+// appending to a flushed one. Pending batches are abandoned
 // on shutdown via Stop (never enqueued, so no orphan carriages) - documented v1
 // behavior. Stop stops every armed timer and drops the buffered batches without
-// calling flushAlbum / without enqueuing.
+// calling flushAlbum / without enqueuing, then waits out any flush already past
+// batch extraction, so Stop returning guarantees no further enqueue.
 type albumBuffer struct {
-	mu      sync.Mutex
-	batches map[string]*albumBatch
-	router  *routerOptions // reaches queueIntegration at flush time
+	mu       sync.Mutex
+	batches  map[string]*albumBatch
+	router   *routerOptions // reaches queueIntegration at flush time
+	stopped  bool           // set by Stop; add and flushAlbum reject once set
+	inFlight sync.WaitGroup // flushes between batch extraction and enqueue
 }
 
 func newAlbumBuffer(router *routerOptions) *albumBuffer {
@@ -82,15 +105,24 @@ func newAlbumBuffer(router *routerOptions) *albumBuffer {
 // and drops the buffered photos without enqueuing them. This implements the
 // documented v1 shutdown behavior ("pending batches are abandoned on shutdown,
 // never enqueued, so no orphan carriages"): a tearing-down queue must not
-// receive carriages whose downloads already succeeded. Stop is idempotent
-// (time.Timer.Stop on an already-fired one-shot timer is a safe no-op, and a
-// cleared map makes a second call a no-op).
+// receive carriages whose downloads already succeeded. Stop is idempotent.
+// A flush already past batch extraction is waited out before Stop returns, so
+// callers may tear the queue down as soon as Stop returns.
 //
 // Call EARLY in the router shutdown sequence, before the worker supervisor and
 // queue tear down, so no in-flight AfterFunc callback races the queue teardown.
 func (b *albumBuffer) Stop() {
 	log := logging.GetLogger().WithString("component", "vision-album")
 	b.mu.Lock()
+	if b.stopped {
+		b.mu.Unlock()
+		// A concurrent Stop already drained the batches; it may still be
+		// parked in inFlight.Wait below. Wait here too so every Stop caller
+		// observes the same guarantee (no enqueue after return).
+		b.inFlight.Wait()
+		return
+	}
+	b.stopped = true
 	abandoned := len(b.batches)
 	for albumID, batch := range b.batches {
 		if batch.timer != nil {
@@ -99,18 +131,27 @@ func (b *albumBuffer) Stop() {
 		delete(b.batches, albumID)
 	}
 	b.mu.Unlock()
+	b.inFlight.Wait()
 	log.WithInt("abandoned", abandoned).Info("album buffer stopped; pending album batches abandoned (not enqueued)")
 }
 
 // add appends a downloaded album photo to its batch and (re)starts the
 // debounce timer. The photo is NOT enqueued here; flushAlbum does that once
-// the burst completes. Mirrors imageIntakeHandler: errors are logged (not
-// propagated) and the update is accepted.
+// the burst completes. Mirrors imageIntakeHandler: errors are logged, not
+// propagated.
 func (b *albumBuffer) add(c tele.Context, localPath, caption string) error {
 	tgMsg := c.Message()
 	albumID := tgMsg.AlbumID
 
 	b.mu.Lock()
+	if b.stopped {
+		b.mu.Unlock()
+		logging.GetLogger().
+			WithString("component", "vision-album").
+			WithString("albumID", albumID).
+			Debug("album photo dropped during shutdown")
+		return nil
+	}
 	batch, ok := b.batches[albumID]
 	if !ok {
 		// Leader photo: capture the chat fields needed to build the carriage
@@ -121,9 +162,7 @@ func (b *albumBuffer) add(c tele.Context, localPath, caption string) error {
 		if tgMsg.Sender != nil {
 			sender = tgMsg.Sender.Username
 		}
-		replyToBot := tgMsg.ReplyTo != nil &&
-			tgMsg.ReplyTo.Sender != nil &&
-			tgMsg.ReplyTo.Sender.Username == b.router.Bot.Me.Username
+		replyToBot := b.router.isReplyToBot(tgMsg)
 		replyToText := ""
 		if tgMsg.ReplyTo != nil {
 			replyToText = tgMsg.ReplyTo.Text
@@ -148,33 +187,63 @@ func (b *albumBuffer) add(c tele.Context, localPath, caption string) error {
 		batch.caption = caption
 		batch.captionEntities = tgMsg.CaptionEntities
 	}
-	// (Re)start the debounce timer. Reset on each arrival so the whole burst
-	// is collected; a one-shot AfterFunc fires once when the window expires.
+	// Restart the debounce window by arming a FRESH one-shot timer per
+	// arrival instead of Resetting the old one: a Reset cannot recall a
+	// callback that already fired and is waiting on the mutex (it would
+	// flush the just-renewed batch immediately), and a Reset racing the
+	// expiry can leave the timer dead (the batch would never flush). The
+	// stopped predecessor's callback, if it does run, is neutralized by the
+	// generation check in timerFired.
+	gen := albumGeneration.Add(1)
+	batch.generation = gen
 	if batch.timer != nil {
-		batch.timer.Reset(albumFlushDelay)
-	} else {
-		batch.timer = time.AfterFunc(albumFlushDelay, func() { b.flushAlbum(albumID) })
+		batch.timer.Stop()
 	}
+	batch.timer = time.AfterFunc(albumFlushDelay, func() { b.timerFired(albumID, gen) })
 	b.mu.Unlock()
 
-	return c.Accept()
+	return nil
+}
+
+// timerFired is the debounce expiry callback. It flushes only when the batch
+// still exists, the buffer is not stopped, and the batch's current
+// generation equals the arming this callback came from. The generation
+// mismatch drops every stale callback: one superseded by a later photo's
+// re-arming, and one whose batch was flushed and replaced under the same
+// AlbumID.
+func (b *albumBuffer) timerFired(albumID string, gen uint64) {
+	b.extractAndEnqueue(albumID, gen, true)
 }
 
 // flushAlbum builds and enqueues ONE carriage for the album, then drops the
-// batch. It is both the timer callback and the test seam: tests call it
-// directly to bypass the real timer (deterministic, no sleeps).
+// batch. It is the direct test seam: tests call it directly to bypass the
+// real timer (deterministic, no sleeps). The timer path goes through
+// timerFired, which adds the generation guard.
 //
 // The map entry is deleted under the lock BEFORE building/enqueuing, so (a) a
 // late-arriving photo starts a fresh batch and (b) the potentially blocking
 // SendMessageToQueue call does not hold the mutex (other albums can keep
 // arriving concurrently).
 func (b *albumBuffer) flushAlbum(albumID string) {
+	b.extractAndEnqueue(albumID, 0, false)
+}
+
+// extractAndEnqueue removes the buffered album and enqueues it as one
+// carriage. requireGen gates the removal on the batch's generation still
+// matching gen (the timer path): the generation check and the extraction
+// happen under ONE lock hold, so a renewal can never land between the check
+// and the extraction. A stale callback is thereby rejected atomically -
+// checking in one critical section and flushing in a second would let a
+// renewal slip in between and still be flushed early.
+func (b *albumBuffer) extractAndEnqueue(albumID string, gen uint64, requireGen bool) {
 	log := logging.GetLogger().WithString("component", "vision-album")
 
 	b.mu.Lock()
 	batch, ok := b.batches[albumID]
-	if !ok {
-		// Already flushed (e.g. a duplicate timer fire) or never buffered.
+	if !ok || b.stopped || (requireGen && batch.generation != gen) {
+		// Already flushed (e.g. a duplicate timer fire), never buffered,
+		// buffer already stopped, or the arming this callback came from has
+		// been superseded by a later arrival.
 		b.mu.Unlock()
 		return
 	}
@@ -185,7 +254,13 @@ func (b *albumBuffer) flushAlbum(albumID string) {
 		batch.timer.Stop()
 	}
 	delete(b.batches, albumID)
+	// Register as in flight WHILE STILL HOLDING the lock: the lock is the
+	// happens-before edge that guarantees Stop's inFlight.Wait cannot miss
+	// this flush. Stop either sees stopped set and this function returns
+	// above, or it waits out the enqueue below.
+	b.inFlight.Add(1)
 	b.mu.Unlock()
+	defer b.inFlight.Done()
 
 	paths := make([]string, 0, len(batch.files))
 	for _, f := range batch.files {
@@ -207,9 +282,10 @@ func (b *albumBuffer) flushAlbum(albumID string) {
 		Msg:       models.NewMessage(true, batch.leaderMsgID, batch.sender, goopenai.ChatMessageRoleUser, text, "", batch.replyToText),
 		Images:    paths,
 	}
-	// The per-update ctx is gone by timer-fire time; the downloads already
-	// succeeded in the handler. Use a background ctx so only the queue send
-	// is cancellable, not the (already-done) intake.
+	// The per-update ctx is gone by timer-fire time. The queue Offer is an
+	// immediate, non-blocking operation and cannot be cancelled mid-flight;
+	// shutdown safety comes from the stopped flag and the inFlight wait, not
+	// from this context, so a background ctx is correct here.
 	if err := b.router.queueIntegration.SendMessageToQueue(context.Background(), &carriage); err != nil {
 		log.WithError(err).
 			WithString("albumID", albumID).

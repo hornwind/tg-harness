@@ -7,7 +7,6 @@ import (
 
 	"github.com/hornwind/tg-harness/internal/ai/agents"
 	"github.com/hornwind/tg-harness/internal/ai/tools/tasktool"
-	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -16,9 +15,10 @@ import (
 // frontmatter skill names in declaration order for a resolvable agent, and an
 // error for an unknown agent name.
 //
-// The agents loader is a sync.Once singleton that captures config.AgentsDir on
-// the first GetLoader() call. The config must be seeded BEFORE that call.
-// Do not run in parallel: the config and agents-loader singletons are global.
+// The adapter gets a dedicated AgentLoader bound to the test's temp directory,
+// so no config or singleton state is touched and the test is repeat-safe
+// under -count>1 (the process-global loader captures its directory once and
+// cannot be re-pointed by later config changes).
 func TestCronAgentResolverAdapter_GetAgentSkills(t *testing.T) {
 	dir := t.TempDir()
 	agentBody := `---
@@ -35,20 +35,12 @@ Agent body content.
 		t.Fatalf("write agent: %v", err)
 	}
 
-	prev := config.GetConfig()
-	config.SetConfig(&config.Config{AgentsDir: dir})
-	t.Cleanup(func() {
-		config.SetConfig(prev)
-		if err := agents.GetLoader().Scan(); err != nil {
-			t.Errorf("restore agent scan: %v", err)
-		}
-	})
-
-	if err := agents.GetLoader().Scan(); err != nil {
+	loader := agents.NewAgentLoader(dir)
+	if err := loader.Scan(); err != nil {
 		t.Fatalf("agent scan: %v", err)
 	}
 
-	adapter := newCronAgentResolverAdapter()
+	adapter := newCronAgentResolverAdapter(loader)
 
 	names, err := adapter.GetAgentSkills("skill-agent")
 	require.NoError(t, err)

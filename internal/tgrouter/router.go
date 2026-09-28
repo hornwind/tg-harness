@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hornwind/tg-harness/internal/ai/agents"
 	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/ai/msghandler"
 	"github.com/hornwind/tg-harness/internal/ai/notifier"
@@ -26,7 +27,6 @@ import (
 	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/hornwind/tg-harness/pkg/utils"
 	goopenai "github.com/sashabaranov/go-openai"
-	"github.com/tmc/langchaingo/textsplitter"
 	"golang.org/x/sync/errgroup"
 	tele "gopkg.in/telebot.v4"
 )
@@ -93,7 +93,7 @@ func (o *routerOptions) ChatWhitelist() tele.MiddlewareFunc {
 
 				// User not in allow list, skip processing
 				o.mu.RUnlock()
-				return c.Accept()
+				return nil
 			}
 
 			// For group chats, check if chat is in allowChatList
@@ -105,7 +105,7 @@ func (o *routerOptions) ChatWhitelist() tele.MiddlewareFunc {
 
 			// Chat not in allow list, skip processing
 			o.mu.RUnlock()
-			return c.Accept()
+			return nil
 		}
 	}
 }
@@ -134,6 +134,11 @@ type routerOptions struct {
 	// Cron system components (nil if disabled)
 	cronScheduler  *cron.Scheduler
 	cronController *cron.Controller
+	// notifyStop ends a chat's typing indicator. nil resolves to the real
+	// notifier singleton inside stopTyping, so every constructor of
+	// routerOptions gets working behavior without explicit wiring; tests
+	// inject a counter to observe stop calls.
+	notifyStop func(int64)
 }
 
 func NewRouterOptions() *routerOptions {
@@ -328,6 +333,85 @@ func (o *routerOptions) botKeeper(ctx context.Context, supervisor *worker.Superv
 	// 818959511   user
 	// o.Bot.Use(middleware.Whitelist(-4954912271))
 
+	o.registerHandlers(ctx)
+
+	// o.Bot.Handle("/compactContextPercentage", func(c tele.Context) error {
+	// 	args := c.Args()
+	// 	percentStr := args[0]
+	// 	percentage, err := strconv.ParseUint(percentStr, 10, 64)
+	// 	if err != nil {
+	// 		return err
+	// 	}
+	// 	// TODO: implement context compaction trigger
+	// 	return nil
+	// }, o.ChatWhitelist())
+
+	logger.Debug("Starting bot")
+	startDone := make(chan struct{})
+	go func() {
+		defer close(startDone)
+		o.Bot.Start()
+	}()
+
+	<-ctx.Done()
+	// Exactly one Stop for the whole lifetime: telebot's Stop blocks on an
+	// unbuffered channel until Start's loop picks it up, and a second Stop
+	// deadlocks. Never call Stop anywhere else.
+	o.Bot.Stop()
+	<-startDone // join: poller confirmed stopped before teardown begins
+	logger.Debug("Bot stopped")
+
+	// Stop the album buffer FIRST, before the supervisor/queue tear down: its
+	// per-album AfterFunc timers call SendMessageToQueue, so they must be
+	// disarmed while the queue is still intact. Abandons pending batches
+	// (documented v1 behavior: never enqueue on shutdown).
+	if o.albumBuffer != nil {
+		logger.Debug("Stopping album buffer")
+		o.albumBuffer.Stop()
+	}
+
+	logger.Debug("Stopping supervisor")
+	supervisor.Stop()
+
+	// Stop cron system (scheduler first, then controller)
+	if o.cronScheduler != nil {
+		logger.Debug("Stopping cron scheduler")
+		o.cronScheduler.Stop()
+	}
+	if o.cronController != nil {
+		logger.Debug("Stopping cron controller")
+		o.cronController.Stop()
+	}
+
+	// Close ToolExecutor and MCP connections. Guarded on the handler being
+	// initialized: only Run constructs it, and a caller driving botKeeper
+	// without Run must not crash teardown (CloseToolExecutor dereferences
+	// the package singleton unconditionally).
+	logger.Debug("Closing tool executor")
+	if msghandler.GetMessageHandler() != nil {
+		if err := msghandler.CloseToolExecutor(); err != nil {
+			logger.WithError(err).Error("Failed to close tool executor")
+		}
+	}
+
+	// Stop the health checker if it's running
+	hc := core.GetHealthChecker()
+	if hc.IsRunning() {
+		logger.Info("Stopping health checker")
+		if err := hc.Stop(); err != nil {
+			logger.WithError(err).Warn("health checker stopped with error")
+		} else {
+			logger.Info("health checker stopped successfully")
+		}
+	}
+
+	return nil
+}
+
+// registerHandlers wires every Telegram endpoint the bot serves. It must run
+// before Bot.Start so the poller sees the handlers; native-dispatch tests
+// call it directly against a bot whose poller never starts.
+func (o *routerOptions) registerHandlers(ctx context.Context) {
 	logger.Debug("Adding ping handler")
 	o.Bot.Handle("/ping", func(c tele.Context) error {
 		return c.Reply("pong")
@@ -361,65 +445,6 @@ func (o *routerOptions) botKeeper(ctx context.Context, supervisor *worker.Superv
 	logger.Debug("Registering slash command endpoints")
 	o.registerCommandEndpoints(ctx)
 	o.registerCommandMenu()
-
-	// o.Bot.Handle("/compactContextPercentage", func(c tele.Context) error {
-	// 	args := c.Args()
-	// 	percentStr := args[0]
-	// 	percentage, err := strconv.ParseUint(percentStr, 10, 64)
-	// 	if err != nil {
-	// 		return err
-	// 	}
-	// 	// TODO: implement context compaction trigger
-	// 	return nil
-	// }, o.ChatWhitelist())
-
-	logger.Debug("Starting bot")
-	o.Bot.Start()
-
-	<-ctx.Done()
-	logger.Debug("Stopping bot")
-	o.Bot.Stop()
-
-	// Stop the album buffer FIRST, before the supervisor/queue tear down: its
-	// per-album AfterFunc timers call SendMessageToQueue, so they must be
-	// disarmed while the queue is still intact. Abandons pending batches
-	// (documented v1 behavior: never enqueue on shutdown).
-	if o.albumBuffer != nil {
-		logger.Debug("Stopping album buffer")
-		o.albumBuffer.Stop()
-	}
-
-	logger.Debug("Stopping supervisor")
-	supervisor.Stop()
-
-	// Stop cron system (scheduler first, then controller)
-	if o.cronScheduler != nil {
-		logger.Debug("Stopping cron scheduler")
-		o.cronScheduler.Stop()
-	}
-	if o.cronController != nil {
-		logger.Debug("Stopping cron controller")
-		o.cronController.Stop()
-	}
-
-	// Close ToolExecutor and MCP connections
-	logger.Debug("Closing tool executor")
-	if err := msghandler.CloseToolExecutor(); err != nil {
-		logger.WithError(err).Error("Failed to close tool executor")
-	}
-
-	// Stop the health checker if it's running
-	hc := core.GetHealthChecker()
-	if hc.IsRunning() {
-		logger.Info("Stopping health checker")
-		if err := hc.Stop(); err != nil {
-			logger.WithError(err).Warn("health checker stopped with error")
-		} else {
-			logger.Info("health checker stopped successfully")
-		}
-	}
-
-	return nil
 }
 
 // initCronSystem initializes the cron scheduler and controller.
@@ -454,7 +479,7 @@ func (o *routerOptions) initCronSystem(ctx context.Context, cfg *config.CronTask
 	backendRegistryAdapter := newCronBackendRegistryAdapter(backendRegistry)
 	toolExecutorAdapter := newCronToolExecutorAdapter(toolExecutor)
 	agentExecutor := newCronAgentExecutorAdapter()
-	agentResolver := newCronAgentResolverAdapter()
+	agentResolver := newCronAgentResolverAdapter(agents.GetLoader())
 	responseSender := newCronResponseSenderAdapter(o.queueIntegration)
 	promptSubmitter := newCronPromptSubmitterAdapter(o.queueIntegration)
 
@@ -530,7 +555,7 @@ func (o *routerOptions) aiNewGroupHandler(ctx context.Context, c tele.Context) e
 		return err
 	}
 
-	return c.Accept()
+	return nil
 }
 
 func (o *routerOptions) aiStoreHandler(ctx context.Context, c tele.Context) error {
@@ -539,12 +564,11 @@ func (o *routerOptions) aiStoreHandler(ctx context.Context, c tele.Context) erro
 		return nil
 	}
 
-	if c.Message().ReplyTo != nil {
-		logger.Debugln("Check replyTo sender:", c.Message().ReplyTo.Sender.Username, "bot username:", o.Bot.Me.Username)
-		if c.Message().ReplyTo.Sender.Username == o.Bot.Me.Username {
-			logger.Debug("Bot self answer")
-			// return nil
-		}
+	if o.isReplyToBot(tgMsg) {
+		// telebot dispatches OnReply before OnText for a text reply; the
+		// reply is already enqueued by aiReplyHandler. Enqueueing here too
+		// would process the same user turn twice.
+		return nil
 	}
 	logger.Debug("triggered aiStoreHandler")
 
@@ -586,8 +610,7 @@ func (o *routerOptions) aiStoreHandler(ctx context.Context, c tele.Context) erro
 		logger.Errorf("Failed to send message to queue: %v", err)
 		return err
 	}
-	//nolint:errcheck // Accept error is not critical for message processing
-	return c.Accept()
+	return nil
 }
 
 // imageIntakeHandler downloads an inbound image to imagesDir/tg_<chatID>_<msgID>,
@@ -607,15 +630,15 @@ func (o *routerOptions) imageIntakeHandler(ctx context.Context, c tele.Context, 
 	// Step 1: (Document only) gate to image/* MIME; (Photo) always an image.
 	if isDocument {
 		if tgMsg.Document == nil {
-			return c.Accept()
+			return nil
 		}
 		if !strings.HasPrefix(tgMsg.Document.MIME, "image/") {
 			log.WithString("mime", tgMsg.Document.MIME).Debug("non-image document ignored")
-			return c.Accept()
+			return nil
 		}
 	} else {
 		if tgMsg.Photo == nil {
-			return c.Accept()
+			return nil
 		}
 	}
 
@@ -635,7 +658,7 @@ func (o *routerOptions) imageIntakeHandler(ctx context.Context, c tele.Context, 
 		fileID = tgMsg.Photo.FileID
 		ext = ".jpg"
 	} else {
-		return c.Accept()
+		return nil
 	}
 
 	// Step 3: compose the unique filename (no sequence suffix - Decision Q13).
@@ -651,13 +674,14 @@ func (o *routerOptions) imageIntakeHandler(ctx context.Context, c tele.Context, 
 	// Step 4: ensure imagesDir exists, check context, then download.
 	if err := os.MkdirAll(imagesDir, 0o755); err != nil {
 		log.WithError(err).WithString("dir", imagesDir).Error("failed to create images directory")
-		return c.Accept()
+		o.notifyIntakeFailure(c)
+		return nil
 	}
 
 	// Context check BEFORE the download (telebot Download is not context-aware).
 	if err := ctx.Err(); err != nil {
 		log.WithError(err).Warn("intake cancelled before download")
-		return c.Accept()
+		return nil
 	}
 
 	// Resolve and download. Telegram's getFile limits downloads to ~20MB;
@@ -665,11 +689,18 @@ func (o *routerOptions) imageIntakeHandler(ctx context.Context, c tele.Context, 
 	file, err := o.downloader.FileByID(fileID)
 	if err != nil {
 		log.WithError(err).WithString("fileID", fileID).Error("failed to resolve Telegram file")
-		return c.Accept()
+		o.notifyIntakeFailure(c)
+		return nil
 	}
 	if err := o.downloader.Download(&file, localPath); err != nil {
 		log.WithError(err).WithString("path", localPath).Error("failed to download image")
-		return c.Accept()
+		// A failed download can leave a truncated file behind; remove it so
+		// the vision tool never analyzes a half-written image.
+		if rmErr := os.Remove(localPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			log.WithError(rmErr).WithString("path", localPath).Debug("failed to remove partial image")
+		}
+		o.notifyIntakeFailure(c)
+		return nil
 	}
 	log.WithString("path", localPath).WithInt("msgID", msgID).Info("image downloaded")
 
@@ -687,10 +718,8 @@ func (o *routerOptions) imageIntakeHandler(ctx context.Context, c tele.Context, 
 	// messages are dispatched in aiStoreHandler/aiReplyHandler/
 	// aiAnswerByMention. Photos only ever fire OnPhoto, so the image intake
 	// must do this dispatch itself. replyToBot mirrors the nil-guarded check
-	// in album.go; relatedMsg mirrors aiReplyHandler:738-741.
-	replyToBot := tgMsg.ReplyTo != nil &&
-		tgMsg.ReplyTo.Sender != nil &&
-		tgMsg.ReplyTo.Sender.Username == o.Bot.Me.Username
+	// in album.go; relatedMsg mirrors aiReplyHandler.
+	replyToBot := o.isReplyToBot(tgMsg)
 	relatedMsg := ""
 	if tgMsg.ReplyTo != nil {
 		relatedMsg = tgMsg.ReplyTo.Text
@@ -731,7 +760,38 @@ func (o *routerOptions) imageIntakeHandler(ctx context.Context, c tele.Context, 
 		log.WithError(err).Error("failed to send image carriage to queue")
 		return err
 	}
-	return c.Accept()
+	return nil
+}
+
+// intakeFailureNotice is the plain-text notice sent to the user when an
+// addressed image request cannot be downloaded. Deliberately static: telebot
+// download errors embed the file URL, which carries the bot token, so the
+// failure cause must never be interpolated into user-visible text (it stays
+// in the error logs at the call sites).
+const intakeFailureNotice = "Could not download the image you sent. It was not analyzed; please resend it, or send your question as plain text."
+
+// notifyIntakeFailure tells the user their image could not be fetched, but
+// only when the message actually addressed the bot: a reply to the bot, a
+// caption, or a private chat. Uncaptioned group photos address nobody, and a
+// notice per photo would flood the chat, so those failures stay log-only.
+// The notice is forced to plain text (ModeDefault) so a configured markup
+// parse mode can never make Telegram reject it; send failures are logged,
+// never propagated.
+func (o *routerOptions) notifyIntakeFailure(c tele.Context) {
+	tgMsg := c.Message()
+	chat := c.Chat()
+	if tgMsg == nil || chat == nil {
+		return
+	}
+	if !o.isReplyToBot(tgMsg) && tgMsg.Caption == "" && chat.Type != tele.ChatPrivate {
+		return
+	}
+	if err := c.Reply(intakeFailureNotice, &tele.SendOptions{ParseMode: tele.ModeDefault}); err != nil {
+		logging.GetLogger().
+			WithString("component", "vision-intake").
+			WithError(err).
+			Warn("failed to send image intake failure notice")
+	}
 }
 
 // classifyImageTurn decides how an inbound image (photo or image document)
@@ -815,7 +875,19 @@ func (o *routerOptions) aiAnswerByMention(ctx context.Context, c tele.Context) e
 		return err
 	}
 
-	return c.Accept()
+	return nil
+}
+
+// isReplyToBot reports whether msg replies to one of this bot's own
+// messages. Nil-safe: a missing ReplyTo or missing Sender (e.g. a
+// channel-origin quoted message) is not a bot reply. Compares immutable
+// user IDs, not usernames.
+func (o *routerOptions) isReplyToBot(msg *tele.Message) bool {
+	if msg == nil || msg.ReplyTo == nil || msg.ReplyTo.Sender == nil ||
+		o.Bot == nil || o.Bot.Me == nil {
+		return false
+	}
+	return msg.ReplyTo.Sender.ID == o.Bot.Me.ID
 }
 
 func (o *routerOptions) aiReplyHandler(ctx context.Context, c tele.Context) error {
@@ -831,7 +903,7 @@ func (o *routerOptions) aiReplyHandler(ctx context.Context, c tele.Context) erro
 		return nil
 	}
 
-	if c.Message().ReplyTo.Sender.Username != o.Bot.Me.Username {
+	if !o.isReplyToBot(msg) {
 		logger.Debug("Skip reply message")
 		return nil
 	}
@@ -863,7 +935,7 @@ func (o *routerOptions) aiReplyHandler(ctx context.Context, c tele.Context) erro
 		return err
 	}
 
-	return c.Accept()
+	return nil
 }
 
 // registerCommandEndpoints wires every registry command as a telebot
@@ -905,7 +977,7 @@ func (o *routerOptions) commandIntakeHandler(ctx context.Context, c tele.Context
 			Error("failed to enqueue command carriage")
 		return err
 	}
-	return c.Accept()
+	return nil
 }
 
 // buildCommandMenu maps the registry contents to Telegram menu entries.
@@ -933,9 +1005,69 @@ func (o *routerOptions) registerCommandMenu() {
 	}
 }
 
-// handleQueueResponse handles responses from the queue and sends them to Telegram
-func (o *routerOptions) handleQueueResponse(carriage *models.Carriage) {
-	if carriage == nil || (carriage.Msg == nil && carriage.MsgType != models.MsgTypeOutputImages) {
+// renderForMode converts text to the markup the configured parse mode
+// requires: the Markdown modes go through the in-repo TGMD renderer (its
+// escaping makes the output valid for Telegram), default and HTML modes
+// pass the text through unchanged.
+func (o *routerOptions) renderForMode(text string) string {
+	if tgParseMode := getTelegramParseMode(); tgParseMode != tele.ModeDefault && tgParseMode != tele.ModeHTML {
+		var buf bytes.Buffer
+		md := tgmd.TGMD()
+		err := md.Convert([]byte(text), &buf)
+		if err != nil {
+			logger.Error(err)
+		}
+		return buf.String()
+	}
+	return text
+}
+
+// isTerminalResponse reports whether handling a carriage of this type
+// completes the chat's response delivery: every exit path of
+// handleQueueResponse for these types ends the typing indicator exactly
+// once. MsgTypeNotifier is deliberately excluded - stopping it would cancel
+// the typing loop it drives.
+func isTerminalResponse(msgType models.MsgType) bool {
+	switch msgType {
+	case models.MsgTypeReply, models.MsgTypeReplyResponse,
+		models.MsgTypeIntervalResponse, models.MsgTypeOutputImages:
+		return true
+	default:
+		return false
+	}
+}
+
+// stopTyping ends the chat's typing indicator. A nil seam resolves to the
+// notifier singleton, so bare routerOptions (tests, non-Run constructors)
+// keep the production behavior without wiring.
+func (o *routerOptions) stopTyping(chatID int64) {
+	if o.notifyStop == nil {
+		notifier.GetNotifier().NotifyStop(chatID)
+		return
+	}
+	o.notifyStop(chatID)
+}
+
+// handleQueueResponse handles responses from the queue and sends them to Telegram.
+// ctx comes from the response monitor and makes the whole delivery
+// shutdown-aware: send retries abort their waits and the pacing between
+// parts stops early, so a tearing-down bot never parks in a flood backoff.
+//
+// Typing-indicator lifecycle: terminal response types stop the chat's
+// indicator exactly once via the deferred stopTyping, which covers every
+// exit path below - early returns on empty or nil messages, attachment-only
+// deliveries, image sends, and full multi-chunk text. MsgTypeNotifier is
+// excluded (isTerminalResponse) because stopping it would cancel the typing
+// loop it drives.
+func (o *routerOptions) handleQueueResponse(ctx context.Context, carriage *models.Carriage) {
+	if carriage == nil {
+		logger.Debug("Skipping empty message send")
+		return
+	}
+	if isTerminalResponse(carriage.MsgType) {
+		defer o.stopTyping(carriage.ChatID)
+	}
+	if carriage.Msg == nil && carriage.MsgType != models.MsgTypeOutputImages {
 		logger.Debug("Skipping empty message send")
 		return
 	}
@@ -944,27 +1076,12 @@ func (o *routerOptions) handleQueueResponse(carriage *models.Carriage) {
 	if carriage.Msg != nil {
 		text = utils.CleanupMessage(carriage.Msg.Text)
 	}
-	notifier := notifier.GetNotifier()
-	if tgParseMode := getTelegramParseMode(); tgParseMode != tele.ModeDefault && tgParseMode != tele.ModeHTML {
-		var buf bytes.Buffer
-		md := tgmd.TGMD()
-		err := md.Convert([]byte(text), &buf)
-		if err != nil {
-			logger.Error(err)
-		}
-		text = buf.String()
-	}
+	text = o.renderForMode(text)
 
-	splitter := textsplitter.NewMarkdownTextSplitter(
-		textsplitter.WithChunkSize(3800),
-		// textsplitter.WithChunkOverlap(0),
-		textsplitter.WithKeepSeparator(true),
-		textsplitter.WithCodeBlocks(true),
-	)
-
-	chunks, err := splitter.SplitText(text)
+	chunks, err := splitForTransport(text, getTelegramParseMode(), transportChunkLimit)
 	if err != nil {
-		logger.Error(err)
+		logger.WithError(err).Warn("transport splitter failed; falling back to plain splitting")
+		chunks = splitPlain(text, transportChunkLimit)
 	}
 
 	commonTeleUpdate := tele.Update{
@@ -983,8 +1100,12 @@ func (o *routerOptions) handleQueueResponse(carriage *models.Carriage) {
 	case models.MsgTypeReply, models.MsgTypeReplyResponse:
 		plan := planAttachments(carriage)
 		hasAttachments := plan.mode != attachmentNone
-		for _, chunk := range chunks {
-			if chunk == "" {
+		deliveryLog := logging.GetLogger().
+			WithString("component", "tgrouter").
+			WithInt64("chatID", carriage.ChatID)
+		sentChunks, failedParts := 0, 0
+		for i, chunk := range chunks {
+			if chunk.Text == "" {
 				logger.Debug("Skipping empty message send")
 				if !hasAttachments {
 					return // historical behavior when nothing follows the text
@@ -993,44 +1114,70 @@ func (o *routerOptions) handleQueueResponse(carriage *models.Carriage) {
 			}
 			logger.Debugf("Sending %s message to chat %d", carriage.MsgType, carriage.ChatID)
 			// Set message text
-			commonTeleUpdate.Message.Text = chunk
-			teleCtx := o.Bot.NewContext(commonTeleUpdate)
+			commonTeleUpdate.Message.Text = chunk.Text
+			part := fmt.Sprintf("text chunk %d of %d", i+1, len(chunks))
 			logger.Debugf("Sending reply message to msg %d", carriage.ReplyTo)
+			var sendErr error
 			if carriage.ReplyTo != 0 {
 				// Add reply message ID
 				commonTeleUpdate.Message.ID = carriage.ReplyTo
 
 				replyCtx := o.Bot.NewContext(commonTeleUpdate)
 
-				if err := replyCtx.Reply(chunk); err != nil {
-					logger.Errorf("Error sending message: %v", err)
-				}
-
+				sendErr = sendWithRetry(ctx, part, func() error {
+					return replyCtx.Reply(chunk.Text, &tele.SendOptions{ParseMode: chunk.Mode})
+				})
 			} else {
-				if err := teleCtx.Send(chunk); err != nil {
-					logger.Errorf("Error sending message: %v", err)
+				teleCtx := o.Bot.NewContext(commonTeleUpdate)
+				sendErr = sendWithRetry(ctx, part, func() error {
+					return teleCtx.Send(chunk.Text, &tele.SendOptions{ParseMode: chunk.Mode})
+				})
+			}
+			if sendErr != nil {
+				failedParts++
+				deliveryLog.WithError(sendErr).
+					WithString("part", part).
+					WithInt("sentChunks", sentChunks).
+					WithInt("totalChunks", len(chunks)).
+					Error("failed to deliver response part; continuing with the remaining parts")
+				if ctx.Err() != nil {
+					// Shutdown: the remaining parts would fail the context
+					// check without reaching Telegram; the summary below
+					// records the sequence gap.
+					break
+				}
+				continue
+			}
+			sentChunks++
+			if i < len(chunks)-1 {
+				if paceOrAbort(ctx, deliveryLog, sentChunks, len(chunks), part) {
+					return
 				}
 			}
-			if !hasAttachments {
-				notifier.NotifyStop(carriage.ChatID) // historical per-chunk stop
-			}
-			time.Sleep(100 * time.Millisecond)
+		}
+		if failedParts > 0 {
+			deliveryLog.WithInt("sentChunks", sentChunks).
+				WithInt("totalChunks", len(chunks)).
+				WithInt("failedParts", failedParts).
+				Warn("response delivery incomplete")
 		}
 		if hasAttachments {
 			switch plan.mode {
 			case attachmentDocuments:
-				o.sendDocuments(carriage, plan.documents)
+				o.sendDocuments(ctx, carriage, plan.documents)
 			case attachmentPhotoAlbum:
-				o.sendPhotos(carriage, plan.photos)
+				o.sendPhotos(ctx, carriage, plan.photos, transportChunk{})
 			}
-			notifier.NotifyStop(carriage.ChatID) // single stop after the final send
 		}
 	case models.MsgTypeIntervalResponse:
 		plan := planAttachments(carriage)
 		hasAttachments := plan.mode != attachmentNone
-		for _, chunk := range chunks {
-			// text := utils.CleanupMessage(carriage.Msg.Text)
-			if chunk == "" {
+		deliveryLog := logging.GetLogger().
+			WithString("component", "tgrouter").
+			WithInt64("chatID", carriage.ChatID)
+		sentChunks, failedParts := 0, 0
+		for i, chunk := range chunks {
+			if chunk.Text == "" {
 				logger.Debug("Skipping empty message send")
 				if !hasAttachments {
 					return // historical behavior when nothing follows the text
@@ -1040,46 +1187,104 @@ func (o *routerOptions) handleQueueResponse(carriage *models.Carriage) {
 			logger.Debugf("Sending %s message to chat %d", carriage.MsgType, carriage.ChatID)
 
 			// Set message text
-			commonTeleUpdate.Message.Text = chunk
+			commonTeleUpdate.Message.Text = chunk.Text
 			teleCtx := o.Bot.NewContext(commonTeleUpdate)
+			part := fmt.Sprintf("text chunk %d of %d", i+1, len(chunks))
 
-			if !hasAttachments {
-				notifier.NotifyStop(carriage.ChatID) // historical per-chunk stop
+			sendErr := sendWithRetry(ctx, part, func() error {
+				return teleCtx.Send(chunk.Text, &tele.SendOptions{ParseMode: chunk.Mode})
+			})
+			if sendErr != nil {
+				failedParts++
+				deliveryLog.WithError(sendErr).
+					WithString("part", part).
+					WithInt("sentChunks", sentChunks).
+					WithInt("totalChunks", len(chunks)).
+					Error("failed to deliver response part; continuing with the remaining parts")
+				if ctx.Err() != nil {
+					// Shutdown: the remaining parts would fail the context
+					// check without reaching Telegram; the summary below
+					// records the sequence gap.
+					break
+				}
+				continue
 			}
-			if err := teleCtx.Send(chunk); err != nil {
-				logger.Errorf("Error sending message: %v", err)
+			sentChunks++
+			if i < len(chunks)-1 {
+				if paceOrAbort(ctx, deliveryLog, sentChunks, len(chunks), part) {
+					return
+				}
 			}
-			time.Sleep(100 * time.Millisecond)
+		}
+		if failedParts > 0 {
+			deliveryLog.WithInt("sentChunks", sentChunks).
+				WithInt("totalChunks", len(chunks)).
+				WithInt("failedParts", failedParts).
+				Warn("response delivery incomplete")
 		}
 		if hasAttachments {
 			switch plan.mode {
 			case attachmentDocuments:
-				o.sendDocuments(carriage, plan.documents)
+				o.sendDocuments(ctx, carriage, plan.documents)
 			case attachmentPhotoAlbum:
-				o.sendPhotos(carriage, plan.photos)
+				o.sendPhotos(ctx, carriage, plan.photos, transportChunk{})
 			}
-			notifier.NotifyStop(carriage.ChatID) // single stop after the final send
 		}
 	case models.MsgTypeOutputImages:
-		text := "generated image"
-		// if carriage.Msg != nil {
-		// 	text = utils.CleanupMessage(carriage.Msg.Text)
-		// }
-		file := tele.FromDisk(carriage.Images[0])
+		// An images carriage without images has nothing to deliver; the
+		// deferred typing stop still fires, and the branch must not index
+		// into an empty list.
+		if len(carriage.Images) == 0 {
+			logger.WithString("component", "tgrouter").
+				WithInt64("chatID", carriage.ChatID).
+				Error("Output images carriage has no images; nothing to send")
+			return
+		}
 
-		logger.WithString("FilePath", file.FileLocal).
-			Debugf("Sending %s message to chat %d", carriage.MsgType, carriage.ChatID)
+		// Telegram caps captions at 1024 characters, far below the text
+		// limit the splitter targets: the first bound chunk of the already
+		// rendered text rides on the photo, the rest is delivered as
+		// follow-up text so no content is lost. Each chunk carries its own
+		// parse mode, so a degraded caption or overflow piece still goes out
+		// plain instead of being rejected.
+		var caption transportChunk
+		var captionOverflow []transportChunk
+		if text != "" {
+			captionChunks, err := splitForTransport(text, getTelegramParseMode(), telegramCaptionLimit)
+			if err != nil {
+				logger.WithError(err).Warn("caption splitter failed; falling back to plain splitting")
+				captionChunks = splitPlain(text, telegramCaptionLimit)
+			}
+			if len(captionChunks) > 0 {
+				caption = captionChunks[0]
+				captionOverflow = captionChunks[1:]
+			}
+		}
 
-		// Set message text
-		commonTeleUpdate.Message.Text = text
-		teleCtx := o.Bot.NewContext(commonTeleUpdate)
+		o.sendPhotos(ctx, carriage, carriage.Images, caption)
 
-		p := &tele.Photo{File: file}
-		album := tele.Album{p}
-		album.SetCaption(chunks[0])
-		notifier.NotifyStop(carriage.ChatID)
-		if err := teleCtx.SendAlbum(album); err != nil {
-			logger.Errorf("Error sending message: %v", err)
+		for i, chunk := range captionOverflow {
+			log := logging.GetLogger().
+				WithString("component", "tgrouter").
+				WithString("msgType", string(carriage.MsgType)).
+				WithInt64("chatID", carriage.ChatID)
+			log.Debug("Sending caption overflow as text message")
+			commonTeleUpdate.Message.Text = chunk.Text
+			teleCtx := o.Bot.NewContext(commonTeleUpdate)
+			part := fmt.Sprintf("caption overflow %d of %d", i+1, len(captionOverflow))
+			if err := sendWithRetry(ctx, part, func() error {
+				return teleCtx.Send(chunk.Text, &tele.SendOptions{ParseMode: chunk.Mode})
+			}); err != nil {
+				log.WithError(err).
+					WithString("part", part).
+					Error("Failed to send caption overflow message")
+				continue
+			}
+			if i < len(captionOverflow)-1 {
+				if paceOrAbort(ctx, log, i+1, len(captionOverflow), part) {
+					return
+				}
+			}
 		}
 
 	case models.MsgTypeNotifier:
