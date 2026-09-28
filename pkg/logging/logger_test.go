@@ -32,7 +32,9 @@ func TestLoggerAPICompatibility(t *testing.T) {
 	})
 	assert.NotNil(t, loggerWithFields)
 
-	// Test SetLogLevel
+	// Test SetLogLevel; restore the shared level so the debug change does
+	// not leak into tests that run after this one
+	restoreLevel(t)
 	assert.NotPanics(t, func() {
 		err := logger.SetLogLevel("debug")
 		assert.NoError(t, err)
