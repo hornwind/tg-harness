@@ -51,6 +51,57 @@ func TestConfigWithFlags(t *testing.T) {
 	t.Skip("Flag binding test skipped - tested through application")
 }
 
+func TestEnvVarBindings(t *testing.T) {
+	// viper state is rebuilt per InitConfig call, but t.Setenv forbids
+	// parallel subtests anyway; they also share the global config singleton.
+	loadCfg := func(t *testing.T) *Config {
+		t.Helper()
+		SetConfig(nil)
+		cmd := &cobra.Command{}
+		SetFlags(cmd)
+		cfg, err := InitConfig(cmd)
+		// Most subtests do not provide a token; validation then fails
+		// after the config is populated, which these tests tolerate.
+		if err != nil && !strings.Contains(err.Error(), "telegram bot token is required") {
+			t.Fatalf("InitConfig failed unexpectedly: %v", err)
+		}
+		if cfg == nil {
+			t.Fatal("InitConfig returned nil config")
+		}
+		return cfg
+	}
+
+	t.Run("documented snake_case log level", func(t *testing.T) {
+		t.Setenv("TG_BOT_LOG_LEVEL", "warn")
+		cfg := loadCfg(t)
+		assert.Equal(t, "warn", cfg.LogLevel)
+	})
+
+	t.Run("automatic camelCase alias still works", func(t *testing.T) {
+		t.Setenv("TG_BOT_LOGLEVEL", "error")
+		cfg := loadCfg(t)
+		assert.Equal(t, "error", cfg.LogLevel)
+	})
+
+	t.Run("documented snake_case token", func(t *testing.T) {
+		t.Setenv("TG_BOT_TG_TOKEN", "token-from-env")
+		cfg := loadCfg(t)
+		assert.Equal(t, "token-from-env", cfg.TgToken)
+	})
+
+	t.Run("documented snake_case db path", func(t *testing.T) {
+		t.Setenv("TG_BOT_DB_PATH", "/tmp/db-from-env.bbolt")
+		cfg := loadCfg(t)
+		assert.Equal(t, "/tmp/db-from-env.bbolt", cfg.DbPath)
+	})
+
+	t.Run("documented snake_case openai key", func(t *testing.T) {
+		t.Setenv("TG_BOT_OPENAI_API_KEY", "key-from-env")
+		cfg := loadCfg(t)
+		assert.Equal(t, "key-from-env", cfg.OpenAIApiKey)
+	})
+}
+
 func TestConfigValidation(t *testing.T) {
 	// Reset global config for testing
 	SetConfig(nil)
