@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/config"
@@ -98,17 +99,23 @@ func GetTagContent(msg, starttag, endtag string) string {
 	return msg
 }
 
-// GetMention returns the mention of the user in the text
-// finds it by the position and length of the mention
+// GetMention returns the mention of the user in the text, found by the
+// position and length reported by Telegram. Those values count UTF-16 code
+// units (Telegram's wire format), not Go runes: an astral emoji before the
+// mention occupies two units, so the text must be sliced in UTF-16 space and
+// converted back.
 func GetMention(text string, position, length int) string {
-	runes := []rune(text)
 	if position < 0 || length < 0 {
 		return ""
 	}
-	if position+length > len(runes) {
+	units := utf16.Encode([]rune(text))
+	// Bounds are checked with subtraction only: a position+length sum can
+	// overflow int and wrap negative, slipping past a naive end check and
+	// slicing out of bounds.
+	if position > len(units) || length > len(units)-position {
 		return ""
 	}
-	return string(runes[position : position+length])
+	return string(utf16.Decode(units[position : position+length]))
 }
 
 func ListToMap[T comparable](list []T) map[T]struct{} {

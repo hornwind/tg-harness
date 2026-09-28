@@ -1,62 +1,59 @@
 package tgrouter
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
 	"testing"
 
+	tgmd "github.com/hornwind/tg-harness/pkg/goldmark-tgmd"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/tmc/langchaingo/textsplitter"
+	tele "gopkg.in/telebot.v4"
 )
 
-// newRouterSplitter creates the exact same splitter configuration used in
-// internal/tgrouter/router.go:888-893.
-func newRouterSplitter() textsplitter.TextSplitter {
-	return textsplitter.NewMarkdownTextSplitter(
-		textsplitter.WithChunkSize(3800),
-		textsplitter.WithKeepSeparator(true),
-		textsplitter.WithCodeBlocks(true),
-	)
+// splitLikeRouter runs the same two stages handleQueueResponse applies in
+// markup modes: TGMD rendering, then mode-aware transport splitting.
+func splitLikeRouter(t *testing.T, raw string) []transportChunk {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := tgmd.TGMD().Convert([]byte(raw), &buf); err != nil {
+		t.Fatalf("tgmd convert: %v", err)
+	}
+	chunks, err := splitForTransport(buf.String(), tele.ModeMarkdownV2, transportChunkLimit)
+	if err != nil {
+		t.Fatalf("split: %v", err)
+	}
+	return chunks
 }
 
 func TestSplitterLineBreak_SoftBreakShortText(t *testing.T) {
-	splitter := newRouterSplitter()
-
 	// Single \n within one paragraph (soft linebreak).
 	// The markdown parser stores this in inline.Content, so it should survive.
 	input := "Line1\nLine2"
 
-	chunks, err := splitter.SplitText(input)
-	require.NoError(t, err)
+	chunks := splitLikeRouter(t, input)
 	require.Len(t, chunks, 1, "short text must produce exactly one chunk")
 
-	assert.Contains(t, chunks[0], "Line1\nLine2",
+	assert.Contains(t, chunks[0].Text, "Line1\nLine2",
 		"soft line break (\\n) must be preserved in the single chunk")
 }
 
 func TestSplitterLineBreak_ParagraphBreakShortText(t *testing.T) {
-	splitter := newRouterSplitter()
-
-	// \n\n between two paragraphs.
-	// BUG: joinSnippet (markdown_splitter.go:632) joins paragraphs with a
-	// single \n, silently reducing \n\n to \n.
+	// \n\n between two paragraphs must survive rendering and splitting.
 	input := "Para1\n\nPara2"
 
-	chunks, err := splitter.SplitText(input)
-	require.NoError(t, err)
+	chunks := splitLikeRouter(t, input)
 	require.Len(t, chunks, 1, "short text must produce exactly one chunk")
 
-	assert.Contains(t, chunks[0], "Para1\n\nPara2",
+	assert.Contains(t, chunks[0].Text, "Para1\n\nPara2",
 		"paragraph break (\\n\\n) must be preserved in the single chunk")
 }
 
 func TestSplitterLineBreak_LongTextMultipleParagraphs(t *testing.T) {
-	splitter := newRouterSplitter()
-
 	// Build text with multiple paragraphs separated by \n\n.
 	// Each paragraph is ~500 chars; 9 paragraphs ~= 4500+ chars total,
-	// which exceeds chunkSize(3800) + chunkOverlap(100) = 3900.
+	// past the transport chunk limit.
 	var parts []string
 	for i := 1; i <= 9; i++ {
 		parts = append(parts, fmt.Sprintf(
@@ -65,13 +62,12 @@ func TestSplitterLineBreak_LongTextMultipleParagraphs(t *testing.T) {
 	}
 	input := strings.Join(parts, "\n\n")
 
-	chunks, err := splitter.SplitText(input)
-	require.NoError(t, err)
+	chunks := splitLikeRouter(t, input)
 	require.GreaterOrEqual(t, len(chunks), 2,
 		"long text must be split into multiple chunks")
 
 	// Count how many \n\n survive across all chunks.
-	totalOutput := strings.Join(chunks, "\n<CHUNK_BOUNDARY>\n")
+	totalOutput := strings.Join(chunkTexts(chunks), "\n<CHUNK_BOUNDARY>\n")
 	paraBreaks := strings.Count(totalOutput, "\n\n")
 
 	assert.Greater(t, paraBreaks, 0,
@@ -80,11 +76,8 @@ func TestSplitterLineBreak_LongTextMultipleParagraphs(t *testing.T) {
 }
 
 func TestSplitterLineBreak_LongTextSoftBreaks(t *testing.T) {
-	splitter := newRouterSplitter()
-
-	// Single long paragraph with soft \n breaks that exceeds 3900 chars.
-	// This triggers the RecursiveCharacter secondSplitter.
-	// The \n separators should survive within chunks.
+	// A single long stretch of lines joined by soft \n breaks that exceeds
+	// the chunk limit; the \n separators must survive within chunks.
 	var lines []string
 	for i := 1; i <= 8; i++ {
 		lines = append(lines, fmt.Sprintf(
@@ -93,15 +86,14 @@ func TestSplitterLineBreak_LongTextSoftBreaks(t *testing.T) {
 	}
 	input := strings.Join(lines, "\n")
 
-	chunks, err := splitter.SplitText(input)
-	require.NoError(t, err)
+	chunks := splitLikeRouter(t, input)
 	require.GreaterOrEqual(t, len(chunks), 2,
 		"long text must be split into multiple chunks")
 
 	// Check that soft \n breaks are preserved within chunks (not just at boundaries).
 	totalNewlines := 0
 	for _, chunk := range chunks {
-		totalNewlines += strings.Count(chunk, "\n")
+		totalNewlines += strings.Count(chunk.Text, "\n")
 	}
 
 	assert.Greater(t, totalNewlines, 0,
@@ -110,24 +102,20 @@ func TestSplitterLineBreak_LongTextSoftBreaks(t *testing.T) {
 }
 
 func TestSplitterLineBreak_LongTextCodeBlocks(t *testing.T) {
-	splitter := newRouterSplitter()
-
-	// Long text with a fenced code block containing \n.
-	// onMDFence (markdown_splitter.go:599) preserves \n inside code:
-	//   fmt.Sprintf("\n```%s\n%s```\n", fence.Params, fence.Content)
-	prefix := strings.Repeat("Intro text here. ", 240) // ~3840 chars
+	// Long text with a fenced code block containing \n: the fence stays
+	// balanced per chunk and the code keeps its internal line breaks.
+	prefix := strings.Repeat("Intro text here. ", 240) // ~4080 chars
 	codeBlock := "```go\nfunc main() {\n\tfmt.Println(\"hello\")\n}\n```"
 	input := prefix + "\n\n" + codeBlock
 
-	chunks, err := splitter.SplitText(input)
-	require.NoError(t, err)
+	chunks := splitLikeRouter(t, input)
 	require.NotEmpty(t, chunks)
 
 	// The code block content should contain internal \n characters.
 	foundCodeNewlines := false
 	for _, chunk := range chunks {
-		if strings.Contains(chunk, "```") && strings.Contains(chunk, "func main()") {
-			if strings.Contains(chunk, "fmt.Println") && strings.Contains(chunk, "\n") {
+		if strings.Contains(chunk.Text, "```") && strings.Contains(chunk.Text, "func main()") {
+			if strings.Contains(chunk.Text, "fmt.Println") && strings.Contains(chunk.Text, "\n") {
 				foundCodeNewlines = true
 			}
 		}
@@ -138,17 +126,14 @@ func TestSplitterLineBreak_LongTextCodeBlocks(t *testing.T) {
 }
 
 func TestSplitterLineBreak_ParagraphBreakCount(t *testing.T) {
-	splitter := newRouterSplitter()
-
-	// Three paragraphs separated by \n\n.
-	// Verify exactly how many \n\n survive.
+	// Three paragraphs separated by \n\n: the number of paragraph breaks
+	// must survive rendering and splitting unchanged.
 	input := "First paragraph here.\n\nSecond paragraph here.\n\nThird paragraph here."
 
-	chunks, err := splitter.SplitText(input)
-	require.NoError(t, err)
-	require.Len(t, chunks, 1, "text under 3800 chars must produce one chunk")
+	chunks := splitLikeRouter(t, input)
+	require.Len(t, chunks, 1, "text under the chunk limit must produce one chunk")
 
-	output := chunks[0]
+	output := chunks[0].Text
 	inputBreaks := strings.Count(input, "\n\n")
 	outputBreaks := strings.Count(output, "\n\n")
 
