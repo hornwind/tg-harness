@@ -39,20 +39,32 @@ type AgentLoader struct {
 	agentsDir string
 }
 
+// NewAgentLoader creates an AgentLoader bound to an explicit agents directory.
+// An empty dir falls back to "./agents". The returned loader is independent of
+// the process-global singleton, so callers (notably tests) can point it at an
+// isolated directory without touching shared state.
+// Note: Scan() must be called separately to populate the registry.
+func NewAgentLoader(agentsDir string) *AgentLoader {
+	if agentsDir == "" {
+		agentsDir = "./agents"
+	}
+	return &AgentLoader{
+		registry:  &AgentRegistry{},
+		agentsDir: agentsDir,
+	}
+}
+
 // GetLoader returns the singleton AgentLoader instance.
 // Creates the instance on first call using sync.Once.
 // Reads agents directory from config.AgentsDir (FR-1).
 // Note: Scan() must be called separately to populate the registry.
 func GetLoader() *AgentLoader {
 	loaderOnce.Do(func() {
-		agentsDir := "./agents" // default fallback
-		if cfg := config.GetConfig(); cfg != nil && cfg.AgentsDir != "" {
+		agentsDir := ""
+		if cfg := config.GetConfig(); cfg != nil {
 			agentsDir = cfg.AgentsDir
 		}
-		defaultLoader = &AgentLoader{
-			registry:  &AgentRegistry{},
-			agentsDir: agentsDir,
-		}
+		defaultLoader = NewAgentLoader(agentsDir)
 	})
 	return defaultLoader
 }

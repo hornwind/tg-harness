@@ -641,6 +641,23 @@ func bindFlags(cmd *cobra.Command, v *viper.Viper) error {
 	// Enable automatic environment variable binding
 	v.AutomaticEnv()
 
+	// Explicit bindings for the documented snake-case names. AutomaticEnv only
+	// resolves the uppercased camelCase keys (TG_BOT_LOGLEVEL etc.), which left
+	// the README-documented names silently dead; the automatic spellings keep
+	// working as compatibility aliases.
+	if err := v.BindEnv("logLevel", "TG_BOT_LOG_LEVEL"); err != nil {
+		return fmt.Errorf("failed to bind TG_BOT_LOG_LEVEL: %w", err)
+	}
+	if err := v.BindEnv("tgToken", "TG_BOT_TG_TOKEN"); err != nil {
+		return fmt.Errorf("failed to bind TG_BOT_TG_TOKEN: %w", err)
+	}
+	if err := v.BindEnv("dbPath", "TG_BOT_DB_PATH"); err != nil {
+		return fmt.Errorf("failed to bind TG_BOT_DB_PATH: %w", err)
+	}
+	if err := v.BindEnv("openAIApiKey", "TG_BOT_OPENAI_API_KEY"); err != nil {
+		return fmt.Errorf("failed to bind TG_BOT_OPENAI_API_KEY: %w", err)
+	}
+
 	// cmd.Flags().VisitAll(func(f *pflag.Flag) {
 	// 	// Determine the naming convention of the flags when represented in the config file
 	// 	configName := f.Name

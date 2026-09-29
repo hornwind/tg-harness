@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
+	"github.com/hornwind/tg-harness/pkg/contextstatus"
 	"github.com/tmc/langchaingo/llms"
 )
 
@@ -34,6 +36,11 @@ func (a *Agent) toolLoop(
 	if len(resp.Choices) == 0 {
 		return nil, fmt.Errorf("%w: LLM returned a response with no choices", ErrNoContent)
 	}
+
+	// Record this response's token usage as the current observation and
+	// possibly append one synthetic status call, before the assistant
+	// message reaches history.
+	a.observeAndInject(ctx, resp)
 
 	// No tool calls - return the response.
 	if len(resp.Choices[0].ToolCalls) == 0 {
@@ -93,6 +100,56 @@ func (a *Agent) toolLoop(
 		return a.toolLoop(ctx, history, nextResp, llmOpts, depth+1)
 	}
 
+	// Terminal response: final answers update the usage view too, but never
+	// receive a synthetic call (the tool-call list is empty).
+	a.observeAndInject(ctx, nextResp)
+
 	// Return final response
 	return nextResp, nil
+}
+
+// observeAndInject runs once per successful response, before the assistant
+// message is appended to history. It records the first choice's token usage
+// as the current observation and, when the automatic policy allows, appends
+// one synthetic context_status call after all model-supplied calls. It never
+// appends history itself and never advances the notification watermark: the
+// watermark moves only when the status tool successfully reports, inside the
+// tool's own Call.
+func (a *Agent) observeAndInject(ctx context.Context, resp *llms.ContentResponse) {
+	if resp == nil || len(resp.Choices) == 0 {
+		return
+	}
+	tracker, ok := contextstatus.FromContext(ctx)
+	if !ok {
+		return
+	}
+	choice := resp.Choices[0]
+	tracker.Observe(choice.GenerationInfo["TotalTokens"])
+	if len(choice.ToolCalls) == 0 {
+		// Terminal answers stay final: no model roundtrip is added solely
+		// to report utilization.
+		return
+	}
+	names := make([]string, 0, len(choice.ToolCalls))
+	for _, tc := range choice.ToolCalls {
+		if tc.FunctionCall != nil {
+			names = append(names, tc.FunctionCall.Name)
+		}
+	}
+	if !tracker.ShouldInject(names) {
+		return
+	}
+	// One synthetic call after all model-supplied calls. The type field is
+	// serialized without omitempty, so an empty type would emit "type":""
+	// and providers would reject the replayed call.
+	// Choices holds pointers, so the choice variable above aliases the
+	// shared struct and this in-place append mutates the response itself.
+	choice.ToolCalls = append(choice.ToolCalls, llms.ToolCall{
+		ID:   fmt.Sprintf("call_ctxstatus_%d", time.Now().UnixNano()),
+		Type: "function",
+		FunctionCall: &llms.FunctionCall{
+			Name:      contextstatus.ToolName,
+			Arguments: "{}",
+		},
+	})
 }

@@ -42,7 +42,7 @@ func TestCallerSkipBehavior(t *testing.T) {
 		zapcore.DebugLevel,
 	)
 
-	// Create a logger with caller skip of 1 (like in our actual implementation)
+	// Caller skip of 1, contrasting TestCallerWithoutSkip below; production uses skip=0 (rationale in logger.go)
 	logger := zap.New(core, zap.AddCaller(), zap.AddCallerSkip(1))
 	sugar := logger.Sugar()
 

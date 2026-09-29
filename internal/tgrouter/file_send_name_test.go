@@ -60,7 +60,7 @@ func TestSendDocuments_SingleKeepsFileName(t *testing.T) {
 		MsgType: models.MsgTypeIntervalResponse,
 	}
 
-	o.sendDocuments(carriage, []string{path})
+	o.sendDocuments(t.Context(), carriage, []string{path})
 
 	mu.Lock()
 	defer mu.Unlock()

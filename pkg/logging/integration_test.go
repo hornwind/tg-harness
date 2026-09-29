@@ -17,6 +17,10 @@ func TestIntegration(t *testing.T) {
 	// Test SetLogLevel functionality
 	log := GetLogger()
 
+	// Snapshot the shared level: the loop below ends at "error", which
+	// must not leak into tests that run later
+	restoreLevel(t)
+
 	// Test setting different log levels
 	levels := []string{"debug", "info", "warn", "error"}
 	for _, level := range levels {

@@ -194,11 +194,18 @@ func (m *mockBackendRegistry) GetBackend(name string) (LLMBackend, error) {
 
 // mockLLMBackend implements LLMBackend
 type mockLLMBackend struct {
-	llm LLM
+	llm           LLM
+	contextLength int
 }
 
 func (m *mockLLMBackend) GetLLM() LLM {
 	return m.llm
+}
+
+// ContextLength reports the configured fake capacity; zero leaves
+// percentage checking disabled.
+func (m *mockLLMBackend) ContextLength() int {
+	return m.contextLength
 }
 
 // GetThinkingMode reports a fixed non-default mode so option pins can tell

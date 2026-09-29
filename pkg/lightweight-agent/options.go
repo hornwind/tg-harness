@@ -24,6 +24,12 @@ type Options struct {
 	// calls of the same round; all other calls run inline in original
 	// order. Empty or nil means every call runs sequentially.
 	ParallelToolSubstrings []string
+
+	// ContextCapacity is the context window of this agent's generation
+	// backend, in tokens. Zero (the default) or negative disables
+	// percentage checking and automatic status injection while the
+	// context_status tool itself stays callable.
+	ContextCapacity int64
 }
 
 // Option is a functional option
@@ -51,6 +57,15 @@ func WithCompactionHook(h CompactionHook) Option {
 func WithParallelToolSubstrings(substrings []string) Option {
 	return func(o *Options) {
 		o.ParallelToolSubstrings = substrings
+	}
+}
+
+// WithContextCapacity sets the resolved context capacity of the generation
+// backend this agent runs on. Zero (the default) keeps percentage checking
+// disabled; the context_status tool remains callable either way.
+func WithContextCapacity(capacity int64) Option {
+	return func(o *Options) {
+		o.ContextCapacity = capacity
 	}
 }
 

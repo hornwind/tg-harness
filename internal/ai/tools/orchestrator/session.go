@@ -177,6 +177,9 @@ func (t *Tool) runSession(ctx context.Context, s *Session, taskPrompt string, cf
 		lightweight.WithLogger(agentLogger),
 		// Fan-out: delegate_task calls of one round run concurrently.
 		lightweight.WithParallelToolSubstrings(parallel.Substrings),
+		// The session's own resolved backend capacity, so the session's
+		// executions report their own utilization.
+		lightweight.WithContextCapacity(int64(backend.GetContextLength())),
 	}
 	if cfg.Compaction.Enabled {
 		// Session-scoped compaction instrument; the archive identity is the
