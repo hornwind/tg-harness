@@ -19,6 +19,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/hornwind/tg-harness/internal/wiki/pipeline"
 	"github.com/hornwind/tg-harness/pkg/config"
+	"github.com/hornwind/tg-harness/pkg/contextstatus"
 	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/tmc/langchaingo/llms"
 )
@@ -167,6 +168,15 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 	if llm == nil {
 		return nil, fmt.Errorf("failed to get default backend")
 	}
+
+	// One fresh context-status tracker per message execution, taking its
+	// capacity from this resolved default backend with no second lookup.
+	// Every reply and accumulation message funnels through this handler, so
+	// the binding happens once per message, not per type dispatch. Helper
+	// sub-generations bind their own fresh trackers and shadow this one
+	// for their scope only. A zero or negative capacity silently disables
+	// percentage checking while the status tool stays callable.
+	ctx = contextstatus.Bind(ctx, contextstatus.New(int64(backend.GetContextLength()), contextstatus.InjectOn))
 
 	log.WithInt("conversationContext length", len(msgs)).Debug()
 	historyptr := &msgs
@@ -347,6 +357,12 @@ func (mh *MessageHandler) drainAttachments(requestID string) []string {
 }
 
 func (mh *MessageHandler) toolCallHandler(ctx context.Context, chatID int64, backend *core.Backend, historyptr *[]llms.MessageContent, toolsList *[]llms.Tool, firstResp *llms.ContentResponse, params core.ScaledParameters, recordTokens bool) (*llms.ContentResponse, error) {
+	// Record this response's token usage as the current observation and
+	// append at most one synthetic status call, before the assistant
+	// message reaches history. Terminal responses and the both-empty
+	// regenerate path fall through this too: observed, never injected.
+	observeAndInjectStatus(ctx, firstResp)
+
 	// If no tool calls and we have content, return immediately
 	if len(firstResp.Choices[0].ToolCalls) == 0 && firstResp.Choices[0].Content != "" {
 		log.Debug("No tool calls found in first response")
@@ -412,8 +428,60 @@ func (mh *MessageHandler) toolCallHandler(ctx context.Context, chatID int64, bac
 		return mh.toolCallHandler(ctx, chatID, backend, historyptr, toolsList, finalResp, params, recordTokens)
 	}
 
+	// Terminal response: final answers update the usage view too, but
+	// never receive a synthetic call (the tool-call list is empty).
+	observeAndInjectStatus(ctx, finalResp)
+
 	log.WithString("finalContent", finalResp.Choices[0].Content).Debug("Generated final response")
 	return finalResp, nil
+}
+
+// observeAndInjectStatus records the first choice's token usage as the
+// current observation for the execution-bound tracker and, when the
+// automatic policy allows, appends one synthetic context_status call after
+// all model-supplied calls. It runs before the assistant message is
+// appended to history and never advances the notification watermark: the
+// watermark moves only when the status tool successfully reports, inside
+// the tool's own Call.
+func observeAndInjectStatus(ctx context.Context, resp *llms.ContentResponse) {
+	if resp == nil || len(resp.Choices) == 0 {
+		// Failed generation or missing choices: keep the caller's
+		// existing handling; no observation, no injection.
+		return
+	}
+	tracker, ok := contextstatus.FromContext(ctx)
+	if !ok {
+		return
+	}
+	// Choices holds pointers, so choice aliases the shared response struct
+	// and the in-place append below mutates the response itself.
+	choice := resp.Choices[0]
+	tracker.Observe(choice.GenerationInfo["TotalTokens"])
+	if len(choice.ToolCalls) == 0 {
+		// Final answers stay final: no model roundtrip is added solely
+		// to report utilization.
+		return
+	}
+	names := make([]string, 0, len(choice.ToolCalls))
+	for _, tc := range choice.ToolCalls {
+		if tc.FunctionCall != nil {
+			names = append(names, tc.FunctionCall.Name)
+		}
+	}
+	if !tracker.ShouldInject(names) {
+		return
+	}
+	// One synthetic call after all model-supplied calls. The type field is
+	// serialized without omitempty, so an empty type would emit "type":""
+	// and providers would reject the replayed call.
+	choice.ToolCalls = append(choice.ToolCalls, llms.ToolCall{
+		ID:   fmt.Sprintf("call_ctxstatus_%d", time.Now().UnixNano()),
+		Type: "function",
+		FunctionCall: &llms.FunctionCall{
+			Name:      contextstatus.ToolName,
+			Arguments: "{}",
+		},
+	})
 }
 
 // executeToolCalls executes a list of tool calls and adds their responses to history

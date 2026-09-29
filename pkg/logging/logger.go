@@ -2,6 +2,7 @@ package logging
 
 import (
 	"fmt"
+	"os"
 
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
@@ -24,6 +25,13 @@ type Logger struct {
 }
 
 var defaultLogger *Logger
+
+// atomicLevel is the single level enabler behind every logger this package
+// builds. Mutated only by SetLogLevel. AtomicLevel shares its internal
+// counter across copies, so the root core and every With*-derived child --
+// including package-level children captured at init -- observe level
+// changes without rebuilding anything.
+var atomicLevel = zap.NewAtomicLevelAt(zapcore.InfoLevel)
 
 func GetLogger() *Logger {
 	return defaultLogger
@@ -80,56 +88,53 @@ func (l *Logger) Write(b []byte) (int, error) {
 	if n > 0 && b[n-1] == '\n' {
 		b = b[:n-1]
 	}
-	l.Info(string(b))
+	// +1 caller skip so records attribute to Write's caller, not this
+	// adapter frame. Std-library adapters (e.g. log.Logger.SetOutput) add
+	// one more frame and will still show the adapter's caller.
+	l.WithOptions(zap.AddCallerSkip(1)).Info(string(b))
 	return n, nil
 }
 
+// SetLogLevel changes the verbosity of every logger this package built.
+// The level lives in one shared zap.AtomicLevel wired into the root core in
+// init; derived children reuse the same enabler, so flipping it re-levels
+// the root, long-lived package-level children, and future loggers alike --
+// no core rebuild, no encoder swap (severity column retained), no pointer
+// write, race-free under concurrent log calls. Kept as a method for API
+// compatibility; the effect is global and the receiver's own fields
+// (including injected SugaredLoggers) are not touched.
 func (l *Logger) SetLogLevel(level string) error {
+	if err := ValidateLogLevel(level); err != nil {
+		return err
+	}
 	var zapLevel zapcore.Level
 	if err := zapLevel.UnmarshalText([]byte(level)); err != nil {
-		return err
+		return fmt.Errorf("invalid log level %q: %w", level, err)
 	}
-
-	// Create new logger configuration with the new level
-	config := zap.NewProductionConfig()
-	config.Level = zap.NewAtomicLevelAt(zapLevel)
-	config.Encoding = "console"
-	config.EncoderConfig.EncodeTime = zapcore.ISO8601TimeEncoder
-	config.EncoderConfig.LevelKey = zapcore.OmitKey
-	config.DisableStacktrace = true
-	config.DisableCaller = false
-
-	// Create new logger.
-	// AddCallerSkip is intentionally omitted (skip=0): *Logger embeds
-	// *zap.SugaredLogger, so promoted methods (Info/Warn/...) add no extra
-	// stack frame. zap already accounts for its own Sugar.* frame, so any
-	// non-zero skip over-reports the caller's caller (verified empirically).
-	newLogger, err := config.Build()
-	if err != nil {
-		return err
-	}
-
-	// Replace the existing logger
-	l.SugaredLogger = newLogger.Sugar()
+	atomicLevel.SetLevel(zapLevel)
 	return nil
 }
 
+// newLogger is the single production construction path: console encoder
+// with ISO8601 timestamps, caller enabled, stacktrace disabled, no sampling,
+// and the shared atomicLevel as the level enabler. init and the capturing
+// tests share it, so a regression to an unshared AtomicLevel anywhere in
+// this path breaks the test suite immediately.
+func newLogger(ws zapcore.WriteSyncer) *Logger {
+	encoderConfig := zap.NewProductionEncoderConfig()
+	encoderConfig.EncodeTime = zapcore.ISO8601TimeEncoder
+	// atomicLevel passes by value but copies share the internal counter,
+	// so SetLogLevel flipping the package var re-levels every logger built
+	// here; an inline NewAtomicLevelAt instead would silently no-op it.
+	core := zapcore.NewCore(zapcore.NewConsoleEncoder(encoderConfig), ws, atomicLevel)
+	// No AddCallerSkip (skip=0): *Logger embeds *zap.SugaredLogger, so
+	// promoted methods (Info/Warn/...) add no extra stack frame. zap already
+	// accounts for its own Sugar.* frame, so any non-zero skip over-reports
+	// the caller's caller (verified empirically). Write compensates its own
+	// adapter frame locally via WithOptions(zap.AddCallerSkip(1)).
+	return &Logger{zap.New(core, zap.AddCaller()).Sugar()}
+}
+
 func init() {
-	// Create the default production configuration
-	config := zap.NewProductionConfig()
-	config.EncoderConfig.EncodeTime = zapcore.ISO8601TimeEncoder
-	config.DisableStacktrace = true
-	config.Level = zap.NewAtomicLevelAt(zap.InfoLevel)
-	config.Encoding = "console"
-	config.DisableCaller = false
-
-	// Build the logger.
-	// No AddCallerSkip: see SetLogLevel for why skip=0 is correct.
-	logger, err := config.Build()
-	if err != nil {
-		panic(err)
-	}
-
-	// Create and set the default logger
-	defaultLogger = &Logger{logger.Sugar()}
+	defaultLogger = newLogger(zapcore.Lock(os.Stderr))
 }

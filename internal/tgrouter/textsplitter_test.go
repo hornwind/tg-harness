@@ -1,3 +1,9 @@
+// This file documents the langchaingo fork's MarkdownTextSplitter behavior.
+// The production router path no longer uses that splitter: handleQueueResponse
+// splits via splitForTransport (transport_split.go), which is mode-aware,
+// zero-overlap, and keeps every chunk independently parseable. These tests
+// stay as a behavioral record of the fork in case it is ever reused; the
+// _PROVES_BUG case below remains skipped because it needs a fork patch.
 package tgrouter
 
 import (

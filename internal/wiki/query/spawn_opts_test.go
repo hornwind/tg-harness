@@ -71,7 +71,7 @@ func TestSpawnQueryAgent_CarriesResolvedMode(t *testing.T) {
 	llm := &spawnLLM{}
 	mode := llms.ThinkingModeLow
 
-	_, err := spawnQueryAgent(t.Context(), llm, mode, spawnProvider{}, int64(4211), "system", "user")
+	_, err := spawnQueryAgent(t.Context(), llm, mode, 0, spawnProvider{}, int64(4211), "system", "user")
 	require.NoError(t, err)
 
 	sets := llm.optSets()

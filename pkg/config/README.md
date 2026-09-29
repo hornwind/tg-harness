@@ -93,6 +93,8 @@ export TG_BOT_DB_PATH="./data"
 export TG_BOT_OPENAI_API_KEY="your-openai-api-key"
 ```
 
+The compact automatic spellings (e.g. `TG_BOT_LOGLEVEL`) also work; when both spellings are set, the compact form takes precedence.
+
 ### Command-Line Flags
 
 ```bash

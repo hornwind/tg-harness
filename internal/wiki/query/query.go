@@ -159,7 +159,7 @@ func (q *Query) Call(ctx context.Context, input string) (string, error) {
 	}
 
 	// 9. Resolve LLM backend
-	llm, mode, err := resolveLLM()
+	llm, mode, capacity, err := resolveLLM()
 	if err != nil {
 		return "", fmt.Errorf(
 			"wiki_query failed: AI backend unavailable. %s. Try again later.",
@@ -177,7 +177,7 @@ func (q *Query) Call(ctx context.Context, input string) (string, error) {
 
 	// 11. Build prompts and spawn query agent
 	userPrompt := fmt.Sprintf("## Question\n\n%s\n\n## Wiki Pages\n\n%s", question, pagesContent.String())
-	result, err := spawnQueryAgent(ctx, llm, mode, p, chatID, querySystemPrompt, userPrompt)
+	result, err := spawnQueryAgent(ctx, llm, mode, capacity, p, chatID, querySystemPrompt, userPrompt)
 	if err != nil {
 		return "", fmt.Errorf(
 			"wiki_query failed: could not generate answer from the LLM. %s. Try again later.",
@@ -241,19 +241,19 @@ func parseIndexPaths(indexContent string) []string {
 	return paths
 }
 
-// resolveLLM gets the configured backend LLM and its thinking mode from the
-// backend registry. The single purpose lookup per query happens here; the
-// option site consumes the delivered values only.
-func resolveLLM() (llms.Model, llms.ThinkingMode, error) {
+// resolveLLM gets the configured backend LLM, its thinking mode, and its
+// context capacity from the backend registry. The single purpose lookup per
+// query happens here; the option site consumes the delivered values only.
+func resolveLLM() (llms.Model, llms.ThinkingMode, int64, error) {
 	backend, err := core.GetBackendRegistry().GetBackendByPurpose(models.ModelPurposeAgent)
 	if err != nil {
-		return nil, "", fmt.Errorf("wiki query requires 'agent' backend: %w", err)
+		return nil, "", 0, fmt.Errorf("wiki query requires 'agent' backend: %w", err)
 	}
 	llm := backend.GetLLM()
 	if llm == nil {
-		return nil, "", fmt.Errorf("wiki query: 'agent' backend returned nil LLM")
+		return nil, "", 0, fmt.Errorf("wiki query: 'agent' backend returned nil LLM")
 	}
-	return llm, backend.GetThinkingMode(), nil
+	return llm, backend.GetThinkingMode(), int64(backend.GetContextLength()), nil
 }
 
 // toolProvider mirrors toolprovider.Provider (see internal/wiki/toolprovider/toolprovider.go
@@ -309,6 +309,7 @@ func spawnQueryAgent(
 	ctx context.Context,
 	llm llms.Model,
 	mode llms.ThinkingMode,
+	capacity int64,
 	prov toolProvider,
 	chatID int64,
 	systemPrompt string,
@@ -322,6 +323,9 @@ func spawnQueryAgent(
 	logger := logging.GetLogger()
 	agent := lightweight.New(llm, prov,
 		lightweight.WithLogger(logger),
+		// The query's own resolved backend capacity, so the query agent
+		// reports its own utilization.
+		lightweight.WithContextCapacity(capacity),
 	)
 
 	// Build history

@@ -81,6 +81,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/ai/skills"
 	"github.com/hornwind/tg-harness/internal/ai/tools/attachfiles"
+	"github.com/hornwind/tg-harness/internal/ai/tools/contextstatus"
 	"github.com/hornwind/tg-harness/internal/ai/tools/delegatetask"
 	"github.com/hornwind/tg-harness/internal/ai/tools/imagegeneration"
 	"github.com/hornwind/tg-harness/internal/ai/tools/mcpintegration"
@@ -661,6 +662,10 @@ func (te *ToolExecutor) initializeTools() error {
 		// thinkingtool.NewCriticizeTool(),
 		imagegeneration.NewImageGenerationTool(imageGenAPIEndpoint, imagesDir),
 		websearch.NewWebSearchTool(),
+		// context_status: reports this execution's context utilization.
+		// Stateless adapter; the mutable observation and watermark live on
+		// the execution-bound tracker read from the call context.
+		contextstatus.New(),
 		// vision_analyze: resolves its backend via GetBackendByPurpose(models.ModelPurposeVision).
 		// A backend with purpose "vision" must be present in config (see internal/ai/core/fillregistry.go)
 		// for the tool to function; otherwise Call returns an actionable "no vision model configured" error.

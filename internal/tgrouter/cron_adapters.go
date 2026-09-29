@@ -12,6 +12,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/cron"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/agentpool"
+	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/tmc/langchaingo/llms"
 )
 
@@ -81,6 +82,12 @@ func (a *cronLLMBackendAdapter) GetLLM() cron.LLM {
 // GetThinkingMode returns the wrapped backend's configured thinking mode.
 func (a *cronLLMBackendAdapter) GetThinkingMode() llms.ThinkingMode {
 	return a.backend.GetThinkingMode()
+}
+
+// ContextLength returns the wrapped backend's context length so cron-built
+// agents can compute their own utilization.
+func (a *cronLLMBackendAdapter) ContextLength() int {
+	return a.backend.GetContextLength()
 }
 
 // cronLLMAdapter adapts openai.LLM to cron.LLM interface.
@@ -239,8 +246,17 @@ type cronAgentResolverAdapter struct {
 	loader *agents.AgentLoader
 }
 
-func newCronAgentResolverAdapter() *cronAgentResolverAdapter {
-	return &cronAgentResolverAdapter{loader: agents.GetLoader()}
+// newCronAgentResolverAdapter binds the resolver to the given loader. A nil
+// loader falls back to the process-global singleton; passing an explicit
+// instance lets tests use an isolated loader instead.
+func newCronAgentResolverAdapter(loader *agents.AgentLoader) *cronAgentResolverAdapter {
+	if loader == nil {
+		logging.GetLogger().
+			WithString("component", "cron-adapter").
+			Debug("agent loader not provided, defaulting to singleton")
+		loader = agents.GetLoader()
+	}
+	return &cronAgentResolverAdapter{loader: loader}
 }
 
 func (a *cronAgentResolverAdapter) GetAgentContent(name string) (string, error) {

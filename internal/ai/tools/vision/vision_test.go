@@ -18,6 +18,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/agentpool"
+	"github.com/hornwind/tg-harness/pkg/contextstatus"
 	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -373,12 +374,14 @@ func TestCall_MissingFile_Rejected(t *testing.T) {
 // stub LLM must be non-nil even though the submission seam is mocked and the
 // LLM is never actually called.
 type fakeVisionBackend struct {
-	purpose      models.ModelPurpose
-	thinkingMode llms.ThinkingMode
+	purpose       models.ModelPurpose
+	thinkingMode  llms.ThinkingMode
+	contextLength int
 }
 
 func (f fakeVisionBackend) GetLLM() llms.Model              { return stubLLM{} }
 func (f fakeVisionBackend) GetPurpose() models.ModelPurpose { return f.purpose }
+func (f fakeVisionBackend) GetContextLength() int           { return f.contextLength }
 func (f fakeVisionBackend) GetThinkingMode() llms.ThinkingMode {
 	if f.thinkingMode == "" {
 		return llms.ThinkingModeLow
@@ -487,7 +490,7 @@ func TestCall_MessageShape(t *testing.T) {
 	assert.NotEmpty(t, decoded)
 }
 
-func TestCall_LLMOpts_HasReturnThinking_NoTools(t *testing.T) {
+func TestVisionModelOptionsPin(t *testing.T) {
 	inside := writeTestImage(t)
 
 	var capturedOpts []llms.CallOption
@@ -506,12 +509,20 @@ func TestCall_LLMOpts_HasReturnThinking_NoTools(t *testing.T) {
 	_, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(context.Background(), input)
 	require.NoError(t, err)
 
-	// The vision call carries exactly three options (WithThinkingBudget +
-	// WithReturnThinking + WithThinkingMode) and NO WithTools (the contract:
-	// pure description, no tool loop). CallOption is an opaque func, so the
-	// durable assertion is the count: delegatetask.Call uses 4 (adds
-	// WithTools); vision uses 3.
-	require.Len(t, capturedOpts, 3, "vision llmOpts must be exactly [budget, return-thinking, mode] (no WithTools)")
+	// The vision call carries exactly four options (WithThinkingBudget +
+	// WithReturnThinking + WithThinkingMode + WithTools) and the tools option
+	// exposes exactly one tool, the status reporter: long vision loops need
+	// context-utilization warnings, but vision must not gain general tool
+	// capabilities. CallOption is an opaque func, so the durable assertion is
+	// the count plus the applied holder's tool list.
+	require.Len(t, capturedOpts, 4, "vision llmOpts must be exactly [budget, return-thinking, mode, tools]")
+
+	applied := &llms.CallOptions{}
+	for _, opt := range capturedOpts {
+		opt(applied)
+	}
+	require.Len(t, applied.Tools, 1, "vision exposes exactly one tool")
+	assert.Equal(t, contextstatus.ToolName, applied.Tools[0].Function.Name)
 
 	// The third option is the mode option and carries the backend's mode.
 	third := &llms.CallOptions{}
@@ -570,6 +581,7 @@ type nilLLMVisionBackend struct{}
 func (nilLLMVisionBackend) GetLLM() llms.Model                 { return nil }
 func (nilLLMVisionBackend) GetPurpose() models.ModelPurpose    { return models.ModelPurposeVision }
 func (nilLLMVisionBackend) GetThinkingMode() llms.ThinkingMode { return llms.ThinkingModeLow }
+func (nilLLMVisionBackend) GetContextLength() int              { return 0 }
 
 func TestCall_EmptyAnswer_Error(t *testing.T) {
 	inside := writeTestImage(t)

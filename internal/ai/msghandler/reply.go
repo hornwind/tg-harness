@@ -11,6 +11,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/notifier"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/config"
+	"github.com/hornwind/tg-harness/pkg/contextstatus"
 	"github.com/tmc/langchaingo/llms"
 )
 
@@ -334,6 +335,17 @@ func (mh *MessageHandler) summarizeMessages(ctx context.Context, chatID int64, p
 			Error("AI backend is nil")
 		return "", fmt.Errorf("AI backend is nil")
 	}
+
+	// The summarization loop is its own execution on its own backend: bind
+	// a fresh tracker from this backend's capacity so helper usage and its
+	// watermark stay separate from every conversation's state. When called
+	// from the reply or accumulation flows no tracker exists yet, so this
+	// is an independent binding; when called from compaction flows an
+	// outer binding is live and this fresh binding shadows it for the
+	// helper's scope only. A backend without a configured capacity
+	// silently disables percentage checking while the status tool stays
+	// callable.
+	ctx = contextstatus.Bind(ctx, contextstatus.New(int64(backend.GetContextLength()), contextstatus.InjectOn))
 
 	// Build temporary history with system prompt from config
 	// summarizationPrompt := config.GetConfig().SummarizationPrompt

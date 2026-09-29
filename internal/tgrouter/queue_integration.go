@@ -7,6 +7,7 @@ import (
 
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/queuepool"
+	"github.com/hornwind/tg-harness/pkg/logging"
 )
 
 // QueueIntegration handles integration between TGRouter and QueuePool
@@ -25,10 +26,16 @@ func NewQueueIntegration() *QueueIntegration {
 	}
 }
 
-// SendMessageToQueue sends a message to the appropriate chat queue
+// SendMessageToQueue sends a message to the appropriate chat queue. The
+// queue Offer is an immediate, non-blocking operation: ctx is checked once up
+// front so an intake crossing a shutdown boundary fails instead of enqueueing
+// into a tearing-down queue; it does not cancel an in-flight offer.
 func (qi *QueueIntegration) SendMessageToQueue(ctx context.Context, carriage *models.Carriage) error {
 	if carriage == nil {
 		return fmt.Errorf("carriage cannot be nil")
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("queue send skipped, context done for chat %d: %w", carriage.ChatID, err)
 	}
 	if qi.sendFunc != nil {
 		return qi.sendFunc(ctx, carriage)
@@ -49,8 +56,15 @@ func (qi *QueueIntegration) SendMessageToQueue(ctx context.Context, carriage *mo
 	return nil
 }
 
-// ReceiveMessageFromQueue receives a message from the appropriate chat queue
+// ReceiveMessageFromQueue receives a message from the appropriate chat
+// queue. The queue Get is an immediate, non-blocking operation: ctx is
+// checked once up front so a cancelled consumer never touches the queue pool;
+// it does not cancel an in-flight get.
 func (qi *QueueIntegration) ReceiveMessageFromQueue(ctx context.Context, chatID int64) (*models.Carriage, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("queue receive skipped, context done for chat %d: %w", chatID, err)
+	}
+
 	// Get chat queue
 	chatQueue := qi.queuePool.GetChatQueue(chatID)
 	if chatQueue == nil {
@@ -66,11 +80,32 @@ func (qi *QueueIntegration) ReceiveMessageFromQueue(ctx context.Context, chatID 
 	return carriage, nil
 }
 
-// StartResponseMonitoring starts monitoring for responses from all chat queues
-func (qi *QueueIntegration) StartResponseMonitoring(ctx context.Context, responseHandler func(*models.Carriage)) error {
+// safeResponseHandler wraps the response handler with a panic guard. The
+// monitor runs without any recovery of its own, so a handler panicking on a
+// malformed carriage would kill the whole process; here the carriage is
+// dropped, logged, and the monitor keeps polling.
+func safeResponseHandler(responseHandler func(context.Context, *models.Carriage)) func(context.Context, *models.Carriage) {
+	return func(ctx context.Context, carriage *models.Carriage) {
+		defer func() {
+			if r := recover(); r != nil {
+				logging.GetLogger().
+					WithString("component", "queue-monitor").
+					WithAny("panic", r).
+					Error("Response handler panic; carriage dropped")
+			}
+		}()
+		responseHandler(ctx, carriage)
+	}
+}
+
+// StartResponseMonitoring starts monitoring for responses from all chat queues.
+// The monitor's ctx is passed through to every handler invocation so the
+// delivery path (send retries, pacing) is shutdown-aware.
+func (qi *QueueIntegration) StartResponseMonitoring(ctx context.Context, responseHandler func(context.Context, *models.Carriage)) error {
 	if responseHandler == nil {
 		return fmt.Errorf("response handler cannot be nil")
 	}
+	handler := safeResponseHandler(responseHandler)
 
 	ticker := time.NewTicker(1 * time.Second)
 	defer ticker.Stop()
@@ -92,7 +127,7 @@ func (qi *QueueIntegration) StartResponseMonitoring(ctx context.Context, respons
 					carriage, err := chatQueue.Outputs.Get()
 					if err == nil && carriage != nil {
 						// Handle the response
-						responseHandler(carriage)
+						handler(ctx, carriage)
 					}
 				}
 			}

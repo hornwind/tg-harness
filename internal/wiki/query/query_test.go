@@ -373,7 +373,7 @@ func TestQuery_SubagentSpawn_ErrorPaths(t *testing.T) {
 	t.Run("backend unavailable", func(t *testing.T) {
 		// In test environment, the backend registry is empty,
 		// so resolveLLM should fail with a descriptive error.
-		_, _, err := resolveLLM()
+		_, _, _, err := resolveLLM()
 		if err == nil {
 			// Backend happened to be registered (unlikely in unit tests).
 			// Just verify no panic occurred.

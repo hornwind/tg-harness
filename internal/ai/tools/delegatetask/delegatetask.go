@@ -516,6 +516,10 @@ func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, erro
 	agentOpts := []lightweight.Option{
 		lightweight.WithMaxIterations(maxIterations),
 		lightweight.WithLogger(agentLogger),
+		// The leaf's own resolved backend capacity, so the leaf reports
+		// its own utilization; fork and isolated paths share this
+		// construction and both receive it.
+		lightweight.WithContextCapacity(int64(req.Backend.GetContextLength())),
 	}
 	if hook := leafCompactionHook(
 		req.Backend.GetLLM(),
