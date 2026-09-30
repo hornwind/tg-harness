@@ -17,6 +17,7 @@ func minimalValidConfig() *Config {
 	return &Config{
 		TgToken:  "token",
 		ChatWiki: DefaultChatWikiConfig(),
+		Worker:   DefaultWorkerConfig(),
 	}
 }
 
@@ -27,6 +28,8 @@ func loadConfigFromYAML(t *testing.T, yamlStr string) *Config {
 	v := viper.New()
 	v.SetConfigType("yaml")
 	require.NoError(t, v.ReadConfig(strings.NewReader(yamlStr)))
+	// Defaults first, like the production loader: file values still win.
+	setDefaults(v)
 	cfg := &Config{}
 	require.NoError(t, loadFromViper(v, cfg))
 	return cfg

@@ -8,8 +8,8 @@ package config
 // responsible for network-layer protection.
 type MetricsConfig struct {
 	Enabled bool   `yaml:"enabled" mapstructure:"enabled"`
-	Addr   string `yaml:"addr" mapstructure:"addr"`
-	Path   string `yaml:"path" mapstructure:"path"`
+	Addr    string `yaml:"addr" mapstructure:"addr"`
+	Path    string `yaml:"path" mapstructure:"path"`
 }
 
 // DefaultMetricsConfig returns the default metrics configuration: disabled,
@@ -17,7 +17,7 @@ type MetricsConfig struct {
 func DefaultMetricsConfig() MetricsConfig {
 	return MetricsConfig{
 		Enabled: false,
-		Addr:   "0.0.0.0:2112",
-		Path:   "/metrics",
+		Addr:    "0.0.0.0:2112",
+		Path:    "/metrics",
 	}
 }

@@ -121,6 +121,7 @@ func TestConfigValidation(t *testing.T) {
 	cfg := &Config{
 		TgToken:  "valid-token",
 		ChatWiki: DefaultChatWikiConfig(),
+		Worker:   DefaultWorkerConfig(),
 	}
 	err = cfg.validate()
 	assert.NoError(t, err) // Should pass with valid token
@@ -399,18 +400,18 @@ func TestHealthCheckConfig_Headers(t *testing.T) {
 // TestModelConfig_WithHealthCheck tests ModelConfig with and without health check configuration
 func TestModelConfig_WithHealthCheck(t *testing.T) {
 	tests := []struct {
-		name         string
-		modelConfig  ModelConfig
-		hasHealthCheck bool
-		expectedEnabled  bool
+		name            string
+		modelConfig     ModelConfig
+		hasHealthCheck  bool
+		expectedEnabled bool
 	}{
 		{
 			name: "model config with health check enabled",
 			modelConfig: ModelConfig{
-				Name:  "gpt-4",
-				Url:   "https://api.openai.com/v1/chat/completions",
-				ApiKey: "sk-test123",
-				Model: "gpt-4",
+				Name:      "gpt-4",
+				Url:       "https://api.openai.com/v1/chat/completions",
+				ApiKey:    "sk-test123",
+				Model:     "gpt-4",
 				MaxTokens: 4096,
 				HealthCheck: &HealthCheckConfig{
 					Enabled:     true,
@@ -422,16 +423,16 @@ func TestModelConfig_WithHealthCheck(t *testing.T) {
 					},
 				},
 			},
-			hasHealthCheck: true,
+			hasHealthCheck:  true,
 			expectedEnabled: true,
 		},
 		{
 			name: "model config with health check disabled",
 			modelConfig: ModelConfig{
-				Name:  "gpt-3.5-turbo",
-				Url:   "https://api.openai.com/v1/chat/completions",
-				ApiKey: "sk-test456",
-				Model: "gpt-3.5-turbo",
+				Name:      "gpt-3.5-turbo",
+				Url:       "https://api.openai.com/v1/chat/completions",
+				ApiKey:    "sk-test456",
+				Model:     "gpt-3.5-turbo",
 				MaxTokens: 2048,
 				HealthCheck: &HealthCheckConfig{
 					Enabled:     false,
@@ -440,35 +441,35 @@ func TestModelConfig_WithHealthCheck(t *testing.T) {
 					MaxFailures: 3,
 				},
 			},
-			hasHealthCheck: true,
+			hasHealthCheck:  true,
 			expectedEnabled: false,
 		},
 		{
 			name: "model config without health check",
 			modelConfig: ModelConfig{
-				Name:  "claude-3",
-				Url:   "https://api.anthropic.com/v1/messages",
-				ApiKey: "sk-claude-key",
-				Model: "claude-3-opus",
-				MaxTokens: 8192,
+				Name:        "claude-3",
+				Url:         "https://api.anthropic.com/v1/messages",
+				ApiKey:      "sk-claude-key",
+				Model:       "claude-3-opus",
+				MaxTokens:   8192,
 				HealthCheck: nil,
 			},
-			hasHealthCheck: false,
+			hasHealthCheck:  false,
 			expectedEnabled: false,
 		},
 		{
 			name: "model config with minimal health check",
 			modelConfig: ModelConfig{
-				Name:  "local-model",
-				Url:   "http://localhost:8080/v1/completions",
-				ApiKey: "",
-				Model: "llama-2",
+				Name:      "local-model",
+				Url:       "http://localhost:8080/v1/completions",
+				ApiKey:    "",
+				Model:     "llama-2",
 				MaxTokens: 1024,
 				HealthCheck: &HealthCheckConfig{
 					Enabled: true,
 				},
 			},
-			hasHealthCheck: true,
+			hasHealthCheck:  true,
 			expectedEnabled: true,
 		},
 	}
@@ -661,8 +662,8 @@ models:
 // TestHealthCheckConfig_Validation tests validation of valid/invalid configurations
 func TestHealthCheckConfig_Validation(t *testing.T) {
 	tests := []struct {
-		name        string
-		config      HealthCheckConfig
+		name         string
+		config       HealthCheckConfig
 		validateFunc func(t *testing.T, cfg HealthCheckConfig)
 	}{
 		{
@@ -723,7 +724,7 @@ func TestHealthCheckConfig_Validation(t *testing.T) {
 		{
 			name: "invalid timeout format",
 			config: HealthCheckConfig{
-				Enabled: true,
+				Enabled:  true,
 				Interval: "30s",
 				Timeout:  "not-a-duration",
 			},
@@ -771,10 +772,10 @@ func TestConfig_StringOutput(t *testing.T) {
 				DbPath:   "/test/path",
 				Models: []ModelConfig{
 					{
-						Name:  "gpt-4",
-						Url:   "https://api.openai.com/v1/chat/completions",
-						ApiKey: "sk-key123",
-						Model: "gpt-4",
+						Name:      "gpt-4",
+						Url:       "https://api.openai.com/v1/chat/completions",
+						ApiKey:    "sk-key123",
+						Model:     "gpt-4",
 						MaxTokens: 4096,
 						HealthCheck: &HealthCheckConfig{
 							Enabled:     true,
@@ -811,8 +812,8 @@ func TestConfig_StringOutput(t *testing.T) {
 				TgToken:  "test-token",
 				Models: []ModelConfig{
 					{
-						Name:  "gpt-4",
-						Model: "gpt-4",
+						Name:      "gpt-4",
+						Model:     "gpt-4",
 						MaxTokens: 4096,
 						HealthCheck: &HealthCheckConfig{
 							Enabled:  true,
@@ -823,8 +824,8 @@ func TestConfig_StringOutput(t *testing.T) {
 						},
 					},
 					{
-						Name:  "gpt-3.5-turbo",
-						Model: "gpt-3.5-turbo",
+						Name:      "gpt-3.5-turbo",
+						Model:     "gpt-3.5-turbo",
 						MaxTokens: 2048,
 						HealthCheck: &HealthCheckConfig{
 							Enabled:     false,
@@ -833,9 +834,9 @@ func TestConfig_StringOutput(t *testing.T) {
 						},
 					},
 					{
-						Name:  "local-model",
-						Model: "llama-2",
-						MaxTokens: 1024,
+						Name:        "local-model",
+						Model:       "llama-2",
+						MaxTokens:   1024,
 						HealthCheck: nil,
 					},
 				},
@@ -857,14 +858,14 @@ func TestConfig_StringOutput(t *testing.T) {
 				TgToken:  "test-token",
 				Models:   []ModelConfig{},
 				HealthCheck: HealthCheckConfig{
-					Enabled:  true,
-					Interval: "45s",
-					Timeout:  "15s",
+					Enabled:     true,
+					Interval:    "45s",
+					Timeout:     "15s",
 					MaxFailures: 7,
 					Headers: map[string]string{
-						"X-API-Key":      "super-secret-key",
-						"Authorization":  "Bearer auth-token",
-						"X-Custom-Id":    "custom-123",
+						"X-API-Key":     "super-secret-key",
+						"Authorization": "Bearer auth-token",
+						"X-Custom-Id":   "custom-123",
 					},
 				},
 			},
@@ -896,9 +897,9 @@ func TestConfig_StringOutput(t *testing.T) {
 // TestHealthCheckConfig_EdgeCases tests edge cases: empty headers, zero values, negative values
 func TestHealthCheckConfig_EdgeCases(t *testing.T) {
 	tests := []struct {
-		name        string
-		config      HealthCheckConfig
-		testFunc    func(t *testing.T, cfg HealthCheckConfig)
+		name     string
+		config   HealthCheckConfig
+		testFunc func(t *testing.T, cfg HealthCheckConfig)
 	}{
 		{
 			name: "empty headers map",
@@ -931,7 +932,7 @@ func TestHealthCheckConfig_EdgeCases(t *testing.T) {
 		{
 			name: "headers with empty values",
 			config: HealthCheckConfig{
-				Enabled:  true,
+				Enabled: true,
 				Headers: map[string]string{
 					"Empty-Header":  "",
 					"Another-Empty": "",
@@ -1036,8 +1037,8 @@ func TestHealthCheckConfig_EdgeCases(t *testing.T) {
 			name: "headers with special characters",
 			config: HealthCheckConfig{
 				Headers: map[string]string{
-					"X-API-Key": "key-with-dashes",
-					"Custom:Header": "value:with:colons",
+					"X-API-Key":          "key-with-dashes",
+					"Custom:Header":      "value:with:colons",
 					"Header With Spaces": "value with spaces",
 				},
 			},
@@ -1241,10 +1242,10 @@ models:
 // TestDeepSeekConfig_ModelNameDetection tests the model name pattern detection
 func TestDeepSeekConfig_ModelNameDetection(t *testing.T) {
 	tests := []struct {
-		name              string
-		modelName         string
-		isReasonerModel   bool
-		isChatModel       bool
+		name            string
+		modelName       string
+		isReasonerModel bool
+		isChatModel     bool
 	}{
 		{
 			name:            "standard reasoner model",
@@ -1308,11 +1309,11 @@ func TestDeepSeekConfig_ModelNameDetection(t *testing.T) {
 // TestDeepSeekConfig_TemperatureValidation validates temperature requirements
 func TestDeepSeekConfig_TemperatureValidation(t *testing.T) {
 	tests := []struct {
-		name              string
-		modelName         string
-		temperature       float32
-		meetsRequirement  bool
-		expectedReason    string
+		name             string
+		modelName        string
+		temperature      float32
+		meetsRequirement bool
+		expectedReason   string
 	}{
 		{
 			name:             "reasoner with required temperature 1.0",
@@ -1468,16 +1469,16 @@ models:
 // TestModelConfig_StringOutput tests ModelConfig's representation in Config.String()
 func TestModelConfig_StringOutput(t *testing.T) {
 	tests := []struct {
-		name         string
-		modelConfig  ModelConfig
-		expectedInString []string
+		name                string
+		modelConfig         ModelConfig
+		expectedInString    []string
 		notExpectedInString []string
 	}{
 		{
 			name: "model config with health check in output",
 			modelConfig: ModelConfig{
-				Name:  "gpt-4",
-				Model: "gpt-4",
+				Name:      "gpt-4",
+				Model:     "gpt-4",
 				MaxTokens: 4096,
 				HealthCheck: &HealthCheckConfig{
 					Enabled:     true,
@@ -1497,9 +1498,9 @@ func TestModelConfig_StringOutput(t *testing.T) {
 		{
 			name: "model config without health check in output",
 			modelConfig: ModelConfig{
-				Name:  "gpt-3.5-turbo",
-				Model: "gpt-3.5-turbo",
-				MaxTokens: 2048,
+				Name:        "gpt-3.5-turbo",
+				Model:       "gpt-3.5-turbo",
+				MaxTokens:   2048,
 				HealthCheck: nil,
 			},
 			expectedInString: []string{

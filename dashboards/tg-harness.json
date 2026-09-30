@@ -15,7 +15,7 @@
       }
     ]
   },
-  "description": "Bot health from the Prometheus /metrics endpoint (default :2112/metrics). Throughput, token cost, LLM latency, context growth, and subagent performance.",
+  "description": "Bot health from the Prometheus /metrics endpoint (default :2112/metrics). Processed message throughput, recorded token usage, wrapper-observed LLM latency, context observations, and subagent performance. Filters apply only to metrics with matching labels; Chat does not scope subagent panels, Agent scopes subagent panels, and Tool scopes tool panels.",
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 1,
@@ -76,13 +76,13 @@
       },
       "targets": [
         {
-          "expr": "sum(rate(bot_messages_total{job=~\"$job\"}[$__rate_interval]))",
+          "expr": "sum(rate(bot_messages_total{job=~\"$job\",chat_id=~\"$chat_id\"}[$__rate_interval]))",
           "legendFormat": "",
           "refId": "A"
         }
       ],
       "title": "Messages / sec",
-      "description": "Current message ingestion rate across all chats (rate over $__rate_interval of bot_messages_total).",
+      "description": "Current rate of messages dequeued and processed for selected chats (rate over $__rate_interval of bot_messages_total).",
       "type": "stat"
     },
     {
@@ -125,7 +125,7 @@
       },
       "targets": [
         {
-          "expr": "sum(increase(bot_messages_total{job=~\"$job\"}[$__range]))",
+          "expr": "sum(increase(bot_messages_total{job=~\"$job\",chat_id=~\"$chat_id\"}[$__range]))",
           "legendFormat": "",
           "refId": "A"
         }
@@ -193,7 +193,7 @@
       },
       "targets": [
         {
-          "expr": "sum by (msg_type) (increase(bot_messages_total{job=~\"$job\"}[5m]))",
+          "expr": "sum by (msg_type) (increase(bot_messages_total{job=~\"$job\",chat_id=~\"$chat_id\"}[5m]))",
           "interval": "5m",
           "legendFormat": "{{msg_type}}",
           "refId": "A"
@@ -262,14 +262,14 @@
       },
       "targets": [
         {
-          "expr": "topk(5, sum by (chat_id) (increase(bot_messages_total{job=~\"$job\"}[5m])))",
+          "expr": "topk(5, sum by (chat_id) (increase(bot_messages_total{job=~\"$job\",chat_id=~\"$chat_id\"}[5m])))",
           "interval": "5m",
           "legendFormat": "{{chat_id}}",
           "refId": "A"
         }
       ],
       "title": "Top 5 chats by messages per 5 min",
-      "description": "The five busiest chats per 5-minute bucket (topk over increase of bot_messages_total). Unstacked for per-chat comparison.",
+      "description": "The five busiest selected chats per 5-minute bucket (topk over increase of bot_messages_total). All chats restores the global ranking. Unstacked for per-chat comparison.",
       "type": "timeseries"
     },
     {
@@ -282,7 +282,7 @@
       },
       "id": 6,
       "panels": [],
-      "title": "LLM token cost",
+      "title": "Recorded LLM token usage",
       "type": "row"
     },
     {
@@ -325,13 +325,13 @@
       },
       "targets": [
         {
-          "expr": "sum(rate(llm_tokens_total{job=~\"$job\",backend=~\"$backend\",kind=\"total\"}[$__rate_interval]))",
+          "expr": "sum(rate(llm_tokens_total{job=~\"$job\",backend=~\"$backend\",kind=\"total\",chat_id=~\"$chat_id\"}[$__rate_interval]))",
           "legendFormat": "",
           "refId": "A"
         }
       ],
-      "title": "Total tokens / sec (cost)",
-      "description": "kind=\"total\" is the authoritative cost figure. The seven token kinds overlap (not a partition); summing them over-counts ~2.5x.",
+      "title": "Recorded total tokens / sec",
+      "description": "Recorded kind=\"total\" tokens, not monetary cost or a complete count of all LLM activity. Recording requires enabled token tracking and generation information; summarization, compaction, and direct unwrapped calls can be omitted. Token kinds overlap and must not be summed.",
       "type": "stat"
     },
     {
@@ -393,14 +393,14 @@
       },
       "targets": [
         {
-          "expr": "sum by (backend) (increase(llm_tokens_total{job=~\"$job\",backend=~\"$backend\",kind=\"total\"}[5m]))",
+          "expr": "sum by (backend) (increase(llm_tokens_total{job=~\"$job\",backend=~\"$backend\",kind=\"total\",chat_id=~\"$chat_id\"}[5m]))",
           "interval": "5m",
           "legendFormat": "{{backend}}",
           "refId": "A"
         }
       ],
       "title": "Total tokens per 5 min by backend",
-      "description": "Total tokens handled per 5-minute bucket, split by backend. Sums kind=\"total\", defined by the exporter as prompt + completion; cached tokens are inside prompt, not added on top.",
+      "description": "Recorded total tokens per 5-minute bucket, split by backend. kind=\"total\" is prompt + completion; cached tokens are inside prompt. Token tracking and available generation information determine coverage.",
       "type": "timeseries"
     },
     {
@@ -508,26 +508,26 @@
       },
       "targets": [
         {
-          "expr": "clamp_min(sum(increase(llm_tokens_total{job=~\"$job\",backend=~\"$backend\",kind=\"prompt\"}[5m])) - sum(increase(llm_tokens_total{job=~\"$job\",backend=~\"$backend\",kind=\"cached\"}[5m])), 0)",
+          "expr": "clamp_min(sum(increase(llm_tokens_total{job=~\"$job\",backend=~\"$backend\",kind=\"prompt\",chat_id=~\"$chat_id\"}[5m])) - (sum(increase(llm_tokens_total{job=~\"$job\",backend=~\"$backend\",kind=\"cached\",chat_id=~\"$chat_id\"}[5m])) or vector(0)), 0)",
           "interval": "5m",
           "legendFormat": "prompt (net)",
           "refId": "A"
         },
         {
-          "expr": "sum(increase(llm_tokens_total{job=~\"$job\",backend=~\"$backend\",kind=\"cached\"}[5m]))",
+          "expr": "sum(increase(llm_tokens_total{job=~\"$job\",backend=~\"$backend\",kind=\"cached\",chat_id=~\"$chat_id\"}[5m]))",
           "interval": "5m",
           "legendFormat": "cached",
           "refId": "B"
         },
         {
-          "expr": "sum(increase(llm_tokens_total{job=~\"$job\",backend=~\"$backend\",kind=\"completion\"}[5m]))",
+          "expr": "sum(increase(llm_tokens_total{job=~\"$job\",backend=~\"$backend\",kind=\"completion\",chat_id=~\"$chat_id\"}[5m]))",
           "interval": "5m",
           "legendFormat": "completion",
           "refId": "C"
         }
       ],
       "title": "Token usage (prompt / cached / completion)",
-      "description": "Tokens consumed per 5-minute bucket, stacked in three bands. The kind labels of llm_tokens_total overlap: cached tokens are already counted inside kind=\"prompt\", and kind=\"total\" = prompt + completion. The prompt (net) band subtracts cached so the three bands sum to kind=\"total\" up to window-extrapolation rounding. The fixed [5m] window and interval are deliberate so bar heights stay comparable across time ranges.",
+      "description": "Recorded tokens per 5-minute bucket, stacked as prompt (net), cached, and completion. Cached tokens are already included in prompt; total is prompt + completion. Display policy: an absent cached series is treated as zero only for subtracting from prompt, preserving the prompt bar; it does not establish that cache use was zero. Missing or partial cache telemetry can overstate prompt (net) and understate cached tokens. When telemetry is complete, the bands sum to total up to rounding. The fixed [5m] window and interval keep bar heights comparable.",
       "type": "timeseries"
     },
     {
@@ -556,7 +556,8 @@
               }
             ]
           },
-          "mappings": []
+          "mappings": [],
+          "noValue": "unknown / no cache data"
         },
         "overrides": []
       },
@@ -571,7 +572,6 @@
         "colorMode": "value",
         "graphMode": "area",
         "justifyMode": "auto",
-        "noValue": "no traffic",
         "orientation": "auto",
         "reduceOptions": {
           "calcs": [
@@ -584,13 +584,13 @@
       },
       "targets": [
         {
-          "expr": "100 * sum(increase(llm_tokens_total{job=~\"$job\",backend=~\"$backend\",kind=\"cached\"}[$__range])) / clamp_min(sum(increase(llm_tokens_total{job=~\"$job\",backend=~\"$backend\",kind=\"prompt\"}[$__range])), 1)",
+          "expr": "100 * sum(increase(llm_tokens_total{job=~\"$job\",backend=~\"$backend\",kind=\"cached\",chat_id=~\"$chat_id\"}[$__range])) / clamp_min(sum(increase(llm_tokens_total{job=~\"$job\",backend=~\"$backend\",kind=\"prompt\",chat_id=~\"$chat_id\"}[$__range])), 1)",
           "legendFormat": "",
           "refId": "A"
         }
       ],
       "title": "Cache savings %",
-      "description": "Percentage of prompt tokens served from cache over the selected range: cached / prompt. Cached tokens are a subset of prompt tokens, so the value should stay 0-100. clamp_min keeps the ratio at 0 instead of NaN when no prompt tokens were recorded; shows 'no traffic' when the range has no data.",
+      "description": "Recorded cached / prompt tokens over the selected range, not monetary savings. An absent cached series leaves the ratio unknown; missing or partial cache telemetry can understate the ratio even when a cached series exists. clamp_min guards a zero prompt denominator when series exist. Unknown / no cache data may indicate missing telemetry, insufficient samples, or no recorded traffic; it does not imply zero cache use.",
       "type": "stat"
     },
     {
@@ -652,7 +652,7 @@
       },
       "targets": [
         {
-          "expr": "sum by (kind) (increase(llm_tokens_total{job=~\"$job\",backend=~\"$backend\",kind=~\"reasoning|thinking|completion_reasoning\"}[5m]))",
+          "expr": "sum by (kind) (increase(llm_tokens_total{job=~\"$job\",backend=~\"$backend\",kind=~\"reasoning|thinking|completion_reasoning\",chat_id=~\"$chat_id\"}[5m]))",
           "interval": "5m",
           "legendFormat": "{{kind}}",
           "refId": "A"
@@ -704,7 +704,7 @@
       },
       "targets": [
         {
-          "expr": "topk(5, sum by (chat_id) (increase(llm_tokens_total{job=~\"$job\",backend=~\"$backend\",kind=\"total\"}[$__range])))",
+          "expr": "topk(5, sum by (chat_id) (increase(llm_tokens_total{job=~\"$job\",backend=~\"$backend\",kind=\"total\",chat_id=~\"$chat_id\"}[$__range])))",
           "format": "table",
           "instant": true,
           "legendFormat": "",
@@ -712,7 +712,7 @@
         }
       ],
       "title": "Top 5 token consumers (range)",
-      "description": "Chats that consumed the most tokens over the selected range, ranked on llm_tokens_total kind=\"total\" (prompt + completion).",
+      "description": "Selected chats with the most recorded tokens over the selected range, ranked on llm_tokens_total kind=\"total\" (prompt + completion). All chats restores the global ranking; token tracking and generation information determine coverage.",
       "type": "table"
     },
     {
@@ -768,13 +768,13 @@
       },
       "targets": [
         {
-          "expr": "sum(rate(llm_response_duration_seconds_count{job=~\"$job\",backend=~\"$backend\"}[$__rate_interval]))",
+          "expr": "sum(rate(llm_response_duration_seconds_count{job=~\"$job\",backend=~\"$backend\",chat_id=~\"$chat_id\"}[$__rate_interval]))",
           "legendFormat": "",
           "refId": "A"
         }
       ],
       "title": "LLM calls / sec",
-      "description": "Current LLM request rate across backends (rate of the llm_response_duration_seconds count series).",
+      "description": "Rate of GenerateContent calls observed by the message-handler metrics wrapper for selected chats and backends (llm_response_duration_seconds_count). Direct calls in other features are not included.",
       "type": "stat"
     },
     {
@@ -838,28 +838,28 @@
       },
       "targets": [
         {
-          "expr": "histogram_quantile(0.50, sum by (le) (rate(llm_response_duration_seconds_bucket{job=~\"$job\",backend=~\"$backend\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(llm_response_duration_seconds_bucket{job=~\"$job\",backend=~\"$backend\",chat_id=~\"$chat_id\"}[$__rate_interval])))",
           "legendFormat": "p50",
           "refId": "A"
         },
         {
-          "expr": "histogram_quantile(0.90, sum by (le) (rate(llm_response_duration_seconds_bucket{job=~\"$job\",backend=~\"$backend\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.90, sum by (le) (rate(llm_response_duration_seconds_bucket{job=~\"$job\",backend=~\"$backend\",chat_id=~\"$chat_id\"}[$__rate_interval])))",
           "legendFormat": "p90",
           "refId": "B"
         },
         {
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(llm_response_duration_seconds_bucket{job=~\"$job\",backend=~\"$backend\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(llm_response_duration_seconds_bucket{job=~\"$job\",backend=~\"$backend\",chat_id=~\"$chat_id\"}[$__rate_interval])))",
           "legendFormat": "p99",
           "refId": "C"
         },
         {
-          "expr": "sum(rate(llm_response_duration_seconds_sum{job=~\"$job\",backend=~\"$backend\"}[$__rate_interval])) / sum(rate(llm_response_duration_seconds_count{job=~\"$job\",backend=~\"$backend\"}[$__rate_interval]))",
+          "expr": "sum(rate(llm_response_duration_seconds_sum{job=~\"$job\",backend=~\"$backend\",chat_id=~\"$chat_id\"}[$__rate_interval])) / sum(rate(llm_response_duration_seconds_count{job=~\"$job\",backend=~\"$backend\",chat_id=~\"$chat_id\"}[$__rate_interval]))",
           "legendFormat": "avg",
           "refId": "D"
         }
       ],
       "title": "GenerateContent duration p50/p90/p99/avg",
-      "description": "Quantiles (p50/p90/p99) are flat when few calls land per rate window; the avg line (sum of seconds / sum of calls) is the reliable signal at low volume.",
+      "description": "Durations of GenerateContent calls observed by the message-handler metrics wrapper; direct calls in other features are not included. Quantiles can be flat or absent at low event volume; the average is sum of seconds / sum of observed calls and also requires observations.",
       "type": "timeseries"
     },
     {
@@ -923,13 +923,13 @@
       },
       "targets": [
         {
-          "expr": "histogram_quantile(0.90, sum by (le, backend) (rate(llm_response_duration_seconds_bucket{job=~\"$job\",backend=~\"$backend\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.90, sum by (le, backend) (rate(llm_response_duration_seconds_bucket{job=~\"$job\",backend=~\"$backend\",chat_id=~\"$chat_id\"}[$__rate_interval])))",
           "legendFormat": "{{backend}}",
           "refId": "A"
         }
       ],
       "title": "p90 duration by backend",
-      "description": "90th-percentile LLM response latency per backend (histogram_quantile over $__rate_interval); one line per backend.",
+      "description": "90th-percentile duration per backend for GenerateContent calls observed by the message-handler metrics wrapper (histogram_quantile over $__rate_interval). Direct calls in other features are not included.",
       "type": "timeseries"
     },
     {
@@ -1006,14 +1006,14 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "sum by (le) (increase(llm_response_duration_seconds_bucket{job=~\"$job\",backend=~\"$backend\"}[$__rate_interval]))",
+          "expr": "sum by (le) (increase(llm_response_duration_seconds_bucket{job=~\"$job\",backend=~\"$backend\",chat_id=~\"$chat_id\"}[$__rate_interval]))",
           "format": "heatmap",
           "legendFormat": "{{le}}",
           "refId": "A"
         }
       ],
       "title": "LLM response duration heatmap",
-      "description": "Distribution of LLM call latencies: each cell counts requests whose duration fell under the le bucket bound of llm_response_duration_seconds (increase over $__rate_interval). Darker means more requests. Complements the p50/p90/p99 lines above by showing the full distribution shape, including multi-modal tails.",
+      "description": "Distribution of GenerateContent durations observed by the message-handler metrics wrapper (increase of llm_response_duration_seconds buckets over $__rate_interval). Direct calls in other features are not included. Darker means more observed calls; complements the quantile lines.",
       "type": "heatmap"
     },
     {
@@ -1096,7 +1096,7 @@
         }
       ],
       "title": "Context length (tokens per chat)",
-      "description": "Total tokens of the last completed generation; mirrors the compaction threshold (not input-only).",
+      "description": "Total tokens of the last completed generation, mirroring the compaction threshold (not input-only). The gauge retains its last value during inactivity. Pair with context observations to assess recent updates; multiple scraped instances can show separate series with the same chat legend.",
       "type": "timeseries"
     },
     {
@@ -1165,7 +1165,7 @@
         }
       ],
       "title": "Context observations per 5 min (staleness)",
-      "description": "Pairs with the context gauge. A flatlining series means that chat's gauge is stale (no new generations).",
+      "description": "Context-gauge updates per 5-minute window. A positive increase, even if steady, indicates recent observations; zero indicates no new observations during that window when the series exists. Missing data is not proof of inactivity. The gauge retains its last recorded value.",
       "type": "timeseries"
     },
     {
@@ -1252,7 +1252,7 @@
       },
       "targets": [
         {
-          "expr": "sum by (cron) (increase(subagent_duration_seconds_count{job=~\"$job\",backend=~\"$backend\"}[5m]))",
+          "expr": "sum by (cron) (increase(subagent_duration_seconds_count{job=~\"$job\",backend=~\"$backend\",agent_name=~\"$agent_name\"}[5m]))",
           "interval": "5m",
           "legendFormat": "{{cron}}",
           "refId": "A"
@@ -1323,12 +1323,12 @@
       },
       "targets": [
         {
-          "expr": "histogram_quantile(0.50, sum by (le) (rate(subagent_duration_seconds_bucket{job=~\"$job\",backend=~\"$backend\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(subagent_duration_seconds_bucket{job=~\"$job\",backend=~\"$backend\",agent_name=~\"$agent_name\"}[$__rate_interval])))",
           "legendFormat": "p50",
           "refId": "A"
         },
         {
-          "expr": "histogram_quantile(0.90, sum by (le) (rate(subagent_duration_seconds_bucket{job=~\"$job\",backend=~\"$backend\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.90, sum by (le) (rate(subagent_duration_seconds_bucket{job=~\"$job\",backend=~\"$backend\",agent_name=~\"$agent_name\"}[$__rate_interval])))",
           "legendFormat": "p90",
           "refId": "B"
         }
@@ -1533,7 +1533,7 @@
       },
       "targets": [
         {
-          "expr": "histogram_quantile(0.50, sum by (le, job_name) (rate(subagent_duration_seconds_bucket{job=~\"$job\",cron=\"true\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.50, sum by (le, job_name) (rate(subagent_duration_seconds_bucket{job=~\"$job\",cron=\"true\",backend=~\"$backend\",agent_name=~\"$agent_name\"}[$__rate_interval])))",
           "format": "table",
           "instant": true,
           "legendFormat": "",
@@ -1601,7 +1601,7 @@
       },
       "targets": [
         {
-          "expr": "sum(rate(tool_calls_total{job=~\"$job\",tool=~\"$tool\"}[$__rate_interval]))",
+          "expr": "sum(rate(tool_calls_total{job=~\"$job\",tool=~\"$tool\",chat_id=~\"$chat_id\"}[$__rate_interval]))",
           "legendFormat": "",
           "refId": "A"
         }
@@ -1650,13 +1650,13 @@
       },
       "targets": [
         {
-          "expr": "100 * sum(increase(tool_calls_total{job=~\"$job\",tool=~\"$tool\",result=\"error\"}[$__range])) / clamp_min(sum(increase(tool_calls_total{job=~\"$job\",tool=~\"$tool\"}[$__range])), 1)",
+          "expr": "100 * (sum(increase(tool_calls_total{job=~\"$job\",tool=~\"$tool\",result=\"error\",chat_id=~\"$chat_id\"}[$__range])) or vector(0)) / clamp_min(sum(increase(tool_calls_total{job=~\"$job\",tool=~\"$tool\",chat_id=~\"$chat_id\"}[$__range])), 1)",
           "legendFormat": "",
           "refId": "A"
         }
       ],
       "title": "Tool error rate % (range)",
-      "description": "Share of tool calls that ended in result=\"error\" over the selected range (tool_calls_total). clamp_min guards the empty-range division.",
+      "description": "Share of recorded tool calls with result=\"error\" over the selected range. An absent error series contributes zero when call data exists; an absent denominator remains no data. clamp_min guards division when the recorded call increase is zero.",
       "type": "stat"
     },
     {
@@ -1718,14 +1718,14 @@
       },
       "targets": [
         {
-          "expr": "sum by (result) (increase(tool_calls_total{job=~\"$job\",tool=~\"$tool\"}[5m]))",
+          "expr": "sum by (result) (increase(tool_calls_total{job=~\"$job\",tool=~\"$tool\",chat_id=~\"$chat_id\"}[5m]))",
           "interval": "5m",
           "legendFormat": "{{result}}",
           "refId": "A"
         }
       ],
       "title": "Tool calls per 5 min by result",
-      "description": "Tool calls per 5-minute bucket, split by result (loaded / already_loaded / ephemeral / error). The fixed [5m] window and interval keep bar heights comparable across time ranges.",
+      "description": "Recorded tool calls per 5-minute bucket, split by all emitted result values. The fixed [5m] window and interval keep bar heights comparable across time ranges.",
       "type": "timeseries"
     },
     {
@@ -1787,14 +1787,14 @@
       },
       "targets": [
         {
-          "expr": "sum by (tool) (increase(tool_calls_total{job=~\"$job\",tool=~\"$tool\"}[5m]))",
+          "expr": "sum by (tool) (increase(tool_calls_total{job=~\"$job\",tool=~\"$tool\",chat_id=~\"$chat_id\"}[5m]))",
           "interval": "5m",
           "legendFormat": "{{tool}}",
           "refId": "A"
         }
       ],
       "title": "Tool calls per 5 min by tool",
-      "description": "Tool calls per 5-minute bucket, split by tool name. Tools join the shared tool_calls_total vector by calling metrics.RecordToolCall; load_skill is the first instrumented tool.",
+      "description": "Recorded tool calls per 5-minute bucket, split by tool name. Coverage includes tools that call metrics.RecordToolCall.",
       "type": "timeseries"
     },
     {
@@ -1839,7 +1839,7 @@
       },
       "targets": [
         {
-          "expr": "topk(5, sum by (chat_id) (increase(tool_calls_total{job=~\"$job\",tool=~\"$tool\"}[$__range])))",
+          "expr": "topk(5, sum by (chat_id) (increase(tool_calls_total{job=~\"$job\",tool=~\"$tool\",chat_id=~\"$chat_id\"}[$__range])))",
           "format": "table",
           "instant": true,
           "legendFormat": "",
@@ -1847,7 +1847,7 @@
         }
       ],
       "title": "Top 5 chats by tool calls (range)",
-      "description": "Chats with the most tool calls over the selected range (tool_calls_total, selected tools, all results). chat_id=\"unknown\" groups calls whose chat could not be resolved from the request context.",
+      "description": "Selected chats with the most recorded tool calls over the selected range (selected tools, all results). All chats restores the global ranking. chat_id=\"unknown\" groups calls whose chat could not be resolved from request context.",
       "type": "table"
     },
     {
@@ -1890,7 +1890,7 @@
       },
       "targets": [
         {
-          "expr": "sum(rate(orchestrator_sessions_total{job=~\"$job\"}[$__rate_interval]))",
+          "expr": "sum(rate(orchestrator_sessions_total{job=~\"$job\",chat_id=~\"$chat_id\"}[$__rate_interval]))",
           "legendFormat": "",
           "refId": "A"
         }
@@ -1958,7 +1958,7 @@
       },
       "targets": [
         {
-          "expr": "sum by (outcome) (increase(orchestrator_sessions_total{job=~\"$job\"}[5m]))",
+          "expr": "sum by (outcome) (increase(orchestrator_sessions_total{job=~\"$job\",chat_id=~\"$chat_id\"}[5m]))",
           "interval": "5m",
           "legendFormat": "{{outcome}}",
           "refId": "A"
@@ -2027,14 +2027,14 @@
           "type": "prometheus",
           "uid": "${DS_PROMETHEUS}"
         },
-        "definition": "label_values(bot_messages_total{job=~\"$job\"}, chat_id)",
+        "definition": "label_values({__name__=~\"bot_messages_total|llm_context_length_tokens|llm_context_observations_total|llm_tokens_total|llm_response_duration_seconds_count|tool_calls_total|orchestrator_sessions_total\",job=~\"$job\"}, chat_id)",
         "hide": 0,
         "includeAll": true,
         "label": "Chat ID",
         "multi": true,
         "name": "chat_id",
         "options": [],
-        "query": "label_values(bot_messages_total{job=~\"$job\"}, chat_id)",
+        "query": "label_values({__name__=~\"bot_messages_total|llm_context_length_tokens|llm_context_observations_total|llm_tokens_total|llm_response_duration_seconds_count|tool_calls_total|orchestrator_sessions_total\",job=~\"$job\"}, chat_id)",
         "refresh": 1,
         "regex": "",
         "skipUrlSync": false,
@@ -2052,14 +2052,14 @@
           "type": "prometheus",
           "uid": "${DS_PROMETHEUS}"
         },
-        "definition": "label_values(llm_tokens_total{job=~\"$job\"}, backend)",
+        "definition": "label_values({__name__=~\"llm_tokens_total|llm_response_duration_seconds_count|subagent_duration_seconds_count\",job=~\"$job\"}, backend)",
         "hide": 0,
         "includeAll": true,
         "label": "Backend",
         "multi": true,
         "name": "backend",
         "options": [],
-        "query": "label_values(llm_tokens_total{job=~\"$job\"}, backend)",
+        "query": "label_values({__name__=~\"llm_tokens_total|llm_response_duration_seconds_count|subagent_duration_seconds_count\",job=~\"$job\"}, backend)",
         "refresh": 1,
         "regex": "",
         "skipUrlSync": false,
@@ -2077,14 +2077,14 @@
           "type": "prometheus",
           "uid": "${DS_PROMETHEUS}"
         },
-        "definition": "label_values(subagent_duration_seconds_bucket{job=~\"$job\"}, agent_name)",
+        "definition": "label_values(subagent_duration_seconds_bucket{job=~\"$job\",backend=~\"$backend\"}, agent_name)",
         "hide": 0,
         "includeAll": true,
         "label": "Agent",
         "multi": true,
         "name": "agent_name",
         "options": [],
-        "query": "label_values(subagent_duration_seconds_bucket{job=~\"$job\"}, agent_name)",
+        "query": "label_values(subagent_duration_seconds_bucket{job=~\"$job\",backend=~\"$backend\"}, agent_name)",
         "refresh": 1,
         "regex": "",
         "skipUrlSync": false,
@@ -2102,14 +2102,14 @@
           "type": "prometheus",
           "uid": "${DS_PROMETHEUS}"
         },
-        "definition": "label_values(tool_calls_total{job=~\"$job\"}, tool)",
+        "definition": "label_values(tool_calls_total{job=~\"$job\",chat_id=~\"$chat_id\"}, tool)",
         "hide": 0,
         "includeAll": true,
         "label": "Tool",
         "multi": true,
         "name": "tool",
         "options": [],
-        "query": "label_values(tool_calls_total{job=~\"$job\"}, tool)",
+        "query": "label_values(tool_calls_total{job=~\"$job\",chat_id=~\"$chat_id\"}, tool)",
         "refresh": 1,
         "regex": "",
         "skipUrlSync": false,

@@ -2,6 +2,7 @@ package msghandler
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math/rand"
 	"strconv"
@@ -20,6 +21,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/wiki/pipeline"
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/contextstatus"
+	"github.com/hornwind/tg-harness/pkg/ctxbuild"
 	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/tmc/langchaingo/llms"
 )
@@ -135,6 +137,15 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 	}
 
 	msgs, err := mh.ctxBuild(ctx, chatID, injectAdditionalSkills)
+	if err != nil {
+		// Fail closed: without the built rules and history a turn must never
+		// look normal. Skip enrichment, backend lookup, generation, tools,
+		// and persistence entirely; the next request retries the build.
+		return nil, fmt.Errorf(
+			"skipping answer generation for chat %d: context build failed: %w",
+			chatID, err,
+		)
+	}
 
 	// conversationContext, err := mh.buildContext(ctx, chatID, injectAdditionalSkills)
 	// if err != nil {
@@ -595,4 +606,241 @@ func updateMessageHistoryPtr(addReasonong bool, messageHistory *[]llms.MessageCo
 	}
 
 	*messageHistory = append(*messageHistory, assistantResponse)
+}
+
+// -------------------- Durable two-phase accumulation acknowledgment --------------------
+
+// ackIntentKey is the raw chat-bucket key (beside tasks and
+// compacted_context) holding the consuming turn's acknowledgment intent;
+// the value is the shared storage contract, also read by the worker.
+const ackIntentKey = ctxbuild.KeyAccumulationAckIntent
+
+// Stages of the two-phase commit: generating is written before any
+// summarization or generation; committed is written after the replacement
+// history has been persisted.
+const (
+	ackStageGenerating = "generating"
+	ackStageCommitted  = "committed"
+)
+
+// ackRetryInterval spaces the bounded acknowledgment retries; it is a
+// variable so tests can shorten it.
+var ackRetryInterval = 500 * time.Millisecond
+
+// ackRetryLimit bounds the retries of one acknowledgment step within a turn.
+const ackRetryLimit = 10
+
+// accumulationAckStorage is the structural storage capability the two-phase
+// acknowledgment needs: identity-bearing reads, identity-based removal, and
+// raw root-key access for the intent record itself. The check is
+// structural, not concrete: any bucket providing these operations can serve
+// the protocol, including transient-failure test adapters.
+type accumulationAckStorage interface {
+	GetCurrentContextWithKeys(string) ([]bboltstor.KeyedMessage, error)
+	GetCurrentContextWithNormalizedTimestamps(string, time.Time) ([]bboltstor.KeyedMessage, error)
+	RemoveRecordsByIdentities(string, []bboltstor.RecordIdentity) error
+	Set(string, []byte) error
+	Get(string) ([]byte, error)
+}
+
+// ackIntent records which accumulation records a consuming turn has taken
+// and how far the turn progressed.
+type ackIntent struct {
+	Identities []bboltstor.RecordIdentity `json:"identities"`
+	Stage      string                     `json:"stage"`
+}
+
+// accumulationAckCapability resolves the acknowledgment storage capability
+// from a context bucket, refusing to consume records through a bucket that
+// cannot support identity-based acknowledgment.
+func accumulationAckCapability(b models.ContextBucket) (accumulationAckStorage, error) {
+	store, ok := b.(accumulationAckStorage)
+	if !ok {
+		return nil, fmt.Errorf(
+			"context bucket does not support accumulation acknowledgment (identity read and removal); refusing to consume accumulation records",
+		)
+	}
+	return store, nil
+}
+
+// writeAckIntent persists the intent record for the given identities.
+func writeAckIntent(store accumulationAckStorage, identities []bboltstor.RecordIdentity, stage string) error {
+	data, err := json.Marshal(ackIntent{Identities: identities, Stage: stage})
+	if err != nil {
+		return fmt.Errorf("failed to encode accumulation ack intent: %w", err)
+	}
+	return store.Set(ackIntentKey, data)
+}
+
+// clearAckIntent removes the intent record using the store's empty-value
+// deletion semantics.
+func clearAckIntent(store accumulationAckStorage) error {
+	return store.Set(ackIntentKey, nil)
+}
+
+// readAckIntent decodes the stored intent. An empty value means no intent.
+// A corrupt value or unknown stage fails closed with an actionable error
+// naming the key and chat; the intent must be inspected and removed
+// manually before new consuming turns run. No message content is exposed -
+// identities and counts appear in logs only.
+func readAckIntent(chatID int64, store accumulationAckStorage) (*ackIntent, error) {
+	raw, err := store.Get(ackIntentKey)
+	if err != nil {
+		return nil, fmt.Errorf(
+			"failed to read accumulation ack intent key %s for chat %d: %w",
+			ackIntentKey, chatID, err,
+		)
+	}
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var intent ackIntent
+	if err := json.Unmarshal(raw, &intent); err != nil {
+		log.WithInt64("chatID", chatID).
+			WithString("key", ackIntentKey).
+			WithError(err).
+			Error("accumulation ack intent is corrupt")
+		return nil, fmt.Errorf(
+			"accumulation ack intent key %s for chat %d is corrupt: inspect and remove it manually before new accumulation turns run",
+			ackIntentKey, chatID,
+		)
+	}
+	switch intent.Stage {
+	case ackStageGenerating, ackStageCommitted:
+	default:
+		log.WithInt64("chatID", chatID).
+			WithString("key", ackIntentKey).
+			WithString("stage", intent.Stage).
+			WithInt("identityCount", len(intent.Identities)).
+			Error("accumulation ack intent has unknown stage")
+		return nil, fmt.Errorf(
+			"accumulation ack intent key %s for chat %d has unknown stage %q: inspect and remove it manually before new accumulation turns run",
+			ackIntentKey, chatID, intent.Stage,
+		)
+	}
+	return &intent, nil
+}
+
+// ackRetry runs one acknowledgment step with bounded, cancellation-aware
+// retries. Every step is idempotent: removal of already-missing identities
+// and repeated stage or clear writes are all no-ops.
+func ackRetry(ctx context.Context, chatID int64, step string, fn func() error) error {
+	for attempt := 0; ; attempt++ {
+		err := fn()
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return fmt.Errorf("accumulation ack %s aborted for chat %d: %w", step, chatID, ctx.Err())
+		}
+		if attempt >= ackRetryLimit {
+			return fmt.Errorf(
+				"accumulation ack %s failed for chat %d after %d retries: %w",
+				step, chatID, attempt, err,
+			)
+		}
+		log.WithInt64("chatID", chatID).
+			WithString("step", step).
+			WithInt("attempt", attempt).
+			WithError(err).
+			Warn("accumulation ack step failed, retrying")
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("accumulation ack %s aborted for chat %d: %w", step, chatID, ctx.Err())
+		case <-time.After(ackRetryInterval):
+		}
+	}
+}
+
+// acknowledgeAccumulation removes exactly the intent's identities from the
+// active accumulation bucket and then clears the intent. Removal failures
+// and a clear failing after a successful removal both retry idempotently:
+// missing identities are no-ops, so the retry converges without redoing
+// any generation.
+func acknowledgeAccumulation(ctx context.Context, chatID int64, store accumulationAckStorage, identities []bboltstor.RecordIdentity) error {
+	if err := ackRetry(ctx, chatID, "remove consumed records", func() error {
+		return store.RemoveRecordsByIdentities("accumulation", identities)
+	}); err != nil {
+		return err
+	}
+	return ackRetry(ctx, chatID, "clear intent", func() error {
+		return clearAckIntent(store)
+	})
+}
+
+// finalizeAccumulationAck completes a consuming turn whose replacement
+// history has been persisted: advance the intent to committed, then
+// acknowledge and clear. The committed turn is never regenerated; only
+// these idempotent steps retry.
+func finalizeAccumulationAck(ctx context.Context, chatID int64, store accumulationAckStorage, identities []bboltstor.RecordIdentity) error {
+	if err := ackRetry(ctx, chatID, "advance stage", func() error {
+		return writeAckIntent(store, identities, ackStageCommitted)
+	}); err != nil {
+		return err
+	}
+	return acknowledgeAccumulation(ctx, chatID, store, identities)
+}
+
+// recoverAckIntent completes a leftover intent before a new snapshot is
+// taken: a committed intent is acknowledged without regeneration; a
+// generating intent is left for the normal retry when its records still
+// exist; a generating intent whose records no longer exist is cleared as a
+// no-op. Every recovery or storage error blocks the new snapshot.
+func recoverAckIntent(ctx context.Context, chatID int64, store accumulationAckStorage) error {
+	intent, err := readAckIntent(chatID, store)
+	if err != nil || intent == nil {
+		return err
+	}
+
+	log.WithInt64("chatID", chatID).
+		WithString("stage", intent.Stage).
+		WithInt("identityCount", len(intent.Identities)).
+		Info("recovering accumulation ack intent")
+
+	if intent.Stage == ackStageCommitted {
+		return acknowledgeAccumulation(ctx, chatID, store, intent.Identities)
+	}
+
+	// Generating stage: the turn never committed its history, so the records
+	// stay reusable - unless none of them survives, in which case the intent
+	// is stale and clears as a no-op.
+	keyed, err := store.GetCurrentContextWithKeys("accumulation")
+	if err != nil {
+		return fmt.Errorf(
+			"failed to inspect accumulation records for chat %d during ack recovery: %w",
+			chatID, err,
+		)
+	}
+	current := make(map[bboltstor.RecordIdentity]struct{}, len(keyed))
+	for _, km := range keyed {
+		current[km.Identity] = struct{}{}
+	}
+	for _, id := range intent.Identities {
+		if _, ok := current[id]; ok {
+			return nil
+		}
+	}
+	if err := clearAckIntent(store); err != nil {
+		return fmt.Errorf("failed to clear stale accumulation ack intent for chat %d: %w", chatID, err)
+	}
+	return nil
+}
+
+// RecoverAccumulationAck completes a leftover accumulation acknowledgment
+// intent for a chat, for example after an actor or process restart. It runs
+// before any new consuming snapshot; an unresolved error blocks new
+// consuming turns for the chat.
+func RecoverAccumulationAck(ctx context.Context, repository models.Repository, chatID int64) error {
+	ctxBkt, err := repository.GetCtxBucket(strconv.FormatInt(chatID, 10))
+	if err != nil {
+		return fmt.Errorf("failed to get context bucket for chat %d during ack recovery: %w", chatID, err)
+	}
+	if ctxBkt == nil {
+		return fmt.Errorf("context bucket for chat %d is nil during ack recovery", chatID)
+	}
+	store, err := accumulationAckCapability(ctxBkt)
+	if err != nil {
+		return err
+	}
+	return recoverAckIntent(ctx, chatID, store)
 }

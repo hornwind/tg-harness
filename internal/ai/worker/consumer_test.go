@@ -16,8 +16,9 @@ import (
 // Messages with MsgTypeGroup fall through the msgRuler switch to the
 // accumulation path. With consumerConfig set to nil, accumulationMessage
 // returns nil immediately and the msghandler singleton is never called,
-// so no real LLM is needed. The trigger channel must be buffered enough
-// to absorb every send (one per message) without blocking.
+// so no real LLM is needed. Trigger channels use the production shape
+// (capacity one): the wake-up send coalesces by dropping, so a full
+// channel must never block msgRuler.
 
 // withNilConsumerConfig saves the current consumer config, sets it to nil
 // for the duration of the subtest, and restores it on cleanup. A nil
@@ -46,7 +47,7 @@ func TestMsgRuler_MessagesTotalIncrementsPerMessage(t *testing.T) {
 
 	mr := &MessageRuler{
 		chatID:    chatID,
-		triggerCh: make(chan struct{}, numMessages),
+		triggerCh: make(chan struct{}, 1),
 		queue: &queuepool.ChatQueue{
 			Inputs:  queue.NewBlocking(carriages, queue.WithCapacity(numMessages)),
 			Outputs: &fakeQueue{},
@@ -82,7 +83,7 @@ func TestMsgRuler_MessagesTotalDistinctSeriesByMsgType(t *testing.T) {
 
 	mr := &MessageRuler{
 		chatID:    chatID,
-		triggerCh: make(chan struct{}, 2),
+		triggerCh: make(chan struct{}, 1),
 		queue: &queuepool.ChatQueue{
 			Inputs:  queue.NewBlocking([]*models.Carriage{carriageGroup, carriageSuper}, queue.WithCapacity(2)),
 			Outputs: &fakeQueue{},

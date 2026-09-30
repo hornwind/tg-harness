@@ -678,9 +678,9 @@ healthCheck:
 // TestModelConfigYAML_WithHealthCheck tests ModelConfig YAML unmarshaling with health check
 func TestModelConfigYAML_WithHealthCheck(t *testing.T) {
 	tests := []struct {
-		name    string
-		yaml    string
-		verify  func(t *testing.T, cfg *Config)
+		name   string
+		yaml   string
+		verify func(t *testing.T, cfg *Config)
 	}{
 		{
 			name: "model with health check enabled",
@@ -814,7 +814,7 @@ func TestModelConfig_NilHealthCheck(t *testing.T) {
 		{
 			name: "explicit nil health check",
 			model: ModelConfig{
-				Name:       "gpt-4",
+				Name:        "gpt-4",
 				HealthCheck: nil,
 			},
 			verify: func(t *testing.T, model ModelConfig) {
@@ -1052,12 +1052,12 @@ healthCheck:
 func TestEnvironmentVariables_HealthCheck(t *testing.T) {
 	// Set environment variables
 	tests := []struct {
-		name               string
-		envVars            map[string]string
-		expectedEnabled    bool
-		expectedInterval   string
-		expectedTimeout    string
-		expectedMaxFails   int
+		name             string
+		envVars          map[string]string
+		expectedEnabled  bool
+		expectedInterval string
+		expectedTimeout  string
+		expectedMaxFails int
 	}{
 		{
 			name: "env vars override defaults",
@@ -1162,8 +1162,8 @@ func TestString_IncludesHealthCheck(t *testing.T) {
 				TgToken:  "test-token",
 				Models: []ModelConfig{
 					{
-						Name:  "gpt-4",
-						Model: "gpt-4",
+						Name:      "gpt-4",
+						Model:     "gpt-4",
 						MaxTokens: 4096,
 						HealthCheck: &HealthCheckConfig{
 							Enabled:  true,
@@ -1186,8 +1186,8 @@ func TestString_IncludesHealthCheck(t *testing.T) {
 				TgToken:  "test-token",
 				Models: []ModelConfig{
 					{
-						Name:  "gpt-4",
-						Model: "gpt-4",
+						Name:      "gpt-4",
+						Model:     "gpt-4",
 						MaxTokens: 4096,
 						HealthCheck: &HealthCheckConfig{
 							Enabled:  true,
@@ -1226,10 +1226,10 @@ func TestString_IncludesHealthCheck(t *testing.T) {
 // are masked in String() output
 func TestString_MasksSensitiveHeaders(t *testing.T) {
 	tests := []struct {
-		name              string
-		config            *Config
-		maskedHeaders     []string
-		unmaskedPatterns  []string
+		name             string
+		config           *Config
+		maskedHeaders    []string
+		unmaskedPatterns []string
 	}{
 		{
 			name: "global health check with sensitive headers",
@@ -1241,10 +1241,10 @@ func TestString_MasksSensitiveHeaders(t *testing.T) {
 					Enabled:  true,
 					Interval: "60s",
 					Headers: map[string]string{
-						"Authorization":       "Bearer super-secret-token-123456",
-						"X-API-Key":          "secret-api-key-987654",
-						"X-Custom-Header":    "custom-value-xyz",
-						"Cookie":             "session=secret-cookie-value",
+						"Authorization":   "Bearer super-secret-token-123456",
+						"X-API-Key":       "secret-api-key-987654",
+						"X-Custom-Header": "custom-value-xyz",
+						"Cookie":          "session=secret-cookie-value",
 					},
 				},
 			},
@@ -1266,8 +1266,8 @@ func TestString_MasksSensitiveHeaders(t *testing.T) {
 				TgToken:  "test-token",
 				Models: []ModelConfig{
 					{
-						Name:  "gpt-4",
-						Model: "gpt-4",
+						Name:      "gpt-4",
+						Model:     "gpt-4",
 						MaxTokens: 4096,
 						HealthCheck: &HealthCheckConfig{
 							Enabled:  true,
@@ -1314,9 +1314,9 @@ func TestString_MasksSensitiveHeaders(t *testing.T) {
 // omits health check when it's nil
 func TestString_OmitsHealthCheckWhenNil(t *testing.T) {
 	tests := []struct {
-		name            string
-		config          *Config
-		shouldContainHC []string
+		name             string
+		config           *Config
+		shouldContainHC  []string
 		shouldNotContain []string
 	}{
 		{
@@ -1326,9 +1326,9 @@ func TestString_OmitsHealthCheckWhenNil(t *testing.T) {
 				TgToken:  "test-token",
 				Models: []ModelConfig{
 					{
-						Name:       "gpt-4",
-						Model:      "gpt-4",
-						MaxTokens:  4096,
+						Name:        "gpt-4",
+						Model:       "gpt-4",
+						MaxTokens:   4096,
 						HealthCheck: nil,
 					},
 				},
@@ -1345,8 +1345,8 @@ func TestString_OmitsHealthCheckWhenNil(t *testing.T) {
 				TgToken:  "test-token",
 				Models: []ModelConfig{
 					{
-						Name:  "gpt-4",
-						Model: "gpt-4",
+						Name:      "gpt-4",
+						Model:     "gpt-4",
 						MaxTokens: 4096,
 						HealthCheck: &HealthCheckConfig{
 							Enabled:  true,
@@ -1354,14 +1354,14 @@ func TestString_OmitsHealthCheckWhenNil(t *testing.T) {
 						},
 					},
 					{
-						Name:       "gpt-3.5-turbo",
-						Model:      "gpt-3.5-turbo",
-						MaxTokens:  2048,
+						Name:        "gpt-3.5-turbo",
+						Model:       "gpt-3.5-turbo",
+						MaxTokens:   2048,
 						HealthCheck: nil,
 					},
 					{
-						Name:  "claude-3",
-						Model: "claude-3-opus",
+						Name:      "claude-3",
+						Model:     "claude-3-opus",
 						MaxTokens: 8192,
 						HealthCheck: &HealthCheckConfig{
 							Enabled:  false,
