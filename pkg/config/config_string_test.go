@@ -16,9 +16,9 @@ func TestConfigString_WithHealthCheck(t *testing.T) {
 		LogLevel:     "info",
 		Models: []ModelConfig{
 			{
-				Name:       "gpt-4",
-				Model:      "gpt-4",
-				MaxTokens:  4000,
+				Name:      "gpt-4",
+				Model:     "gpt-4",
+				MaxTokens: 4000,
 				HealthCheck: &HealthCheckConfig{
 					Enabled:     true,
 					Interval:    "30s",
@@ -37,7 +37,7 @@ func TestConfigString_WithHealthCheck(t *testing.T) {
 			Timeout:     "10s",
 			MaxFailures: 3,
 			Headers: map[string]string{
-				"Authorization": "Bearer global-secret-abc123",
+				"Authorization":   "Bearer global-secret-abc123",
 				"X-Custom-Header": "custom-value-xyz789",
 			},
 		},
@@ -79,9 +79,9 @@ func TestConfigString_HealthCheckDisabled(t *testing.T) {
 		LogLevel:     "info",
 		Models: []ModelConfig{
 			{
-				Name:       "gpt-4",
-				Model:      "gpt-4",
-				MaxTokens:  4000,
+				Name:      "gpt-4",
+				Model:     "gpt-4",
+				MaxTokens: 4000,
 				// No HealthCheck configured
 			},
 		},

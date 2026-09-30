@@ -46,3 +46,9 @@ func decodeContextLength(b []byte) (int, error) {
 	}
 	return int(binary.BigEndian.Uint64(b)), nil
 }
+
+// KeyAccumulationAckIntent is the raw chat-bucket key holding a consuming
+// turn's accumulation acknowledgment intent (consumed record identities and
+// stage). Shared by the message handler (writer) and the worker's discovery
+// eligibility check (reader) so one storage contract has one definition.
+const KeyAccumulationAckIntent = "accumulation_ack_intent"

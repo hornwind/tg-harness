@@ -557,8 +557,9 @@ func TestCtxBuild_Ready_DoesNotCallSummarizeAndCommit(t *testing.T) {
 	assert.NotEmpty(t, msgs)
 
 	// summarizeAndCommit was NOT called: compacted_context must not exist.
-	_, getErr := bucket.Get(ctxbuild.KeyCompactedContext)
-	assert.Error(t, getErr, "compacted_context should not exist when summarizeAndCommit was not called")
+	compacted, getErr := bucket.Get(ctxbuild.KeyCompactedContext)
+	require.NoError(t, getErr)
+	assert.Empty(t, compacted, "compacted_context should not exist when summarizeAndCommit was not called")
 }
 
 // TestCtxBuild_SummarizeAndCommitError_Propagates verifies that when
@@ -728,8 +729,9 @@ func TestCtxBuild_StatusReady_NoCompaction(t *testing.T) {
 
 	// summarizeAndCommit was NOT called: compacted_context must not exist
 	// (it is only written by CommitCompaction).
-	_, getErr := bucket.Get(ctxbuild.KeyCompactedContext)
-	assert.Error(t, getErr,
+	compacted, getErr := bucket.Get(ctxbuild.KeyCompactedContext)
+	require.NoError(t, getErr)
+	assert.Empty(t, compacted,
 		"compacted_context must not exist when summarizeAndCommit was not called")
 
 	// The seed Build wrote the baseline merkle envelope (this is NOT a

@@ -14,8 +14,8 @@ func TestDefaultMetricsConfig(t *testing.T) {
 	got := DefaultMetricsConfig()
 	assert.Equal(t, MetricsConfig{
 		Enabled: false,
-		Addr:   "0.0.0.0:2112",
-		Path:   "/metrics",
+		Addr:    "0.0.0.0:2112",
+		Path:    "/metrics",
 	}, got)
 }
 
