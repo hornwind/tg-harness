@@ -160,6 +160,10 @@ func getTelegramParseMode() tele.ParseMode {
 }
 
 func (o *routerOptions) Run(ctx context.Context) (err error) {
+	// Queue depth metrics register unconditionally, before any early
+	// return and before the metrics server gate, so series availability
+	// never depends on the server being enabled or on Run failing later.
+	metrics.RegisterQueueMetrics(queueDepthSnapshot)
 	if err := logger.SetLogLevel(o.LogLevel); err != nil {
 		return fmt.Errorf("failed to set log level: %w", err)
 	}
