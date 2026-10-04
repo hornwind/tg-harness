@@ -1967,6 +1967,213 @@
       "title": "Orchestrator sessions per 5 min by outcome",
       "description": "Settled orchestration sessions per 5-minute bucket, stacked by terminal outcome (success / stopped / failed). Series appear lazily once an outcome has occurred at least once; chat_id=\"unknown\" groups sessions whose chat could not be resolved. Never sum with tool_calls_total: that counter measures synchronous Call acks, this one measures asynchronous session outcomes.",
       "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 110
+      },
+      "id": 39,
+      "panels": [],
+      "title": "Queue backlog",
+      "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": []
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 0,
+        "y": 111
+      },
+      "id": 36,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "expr": "count(chat_queue_length{job=~\"$job\",queue=\"inputs\"}) or vector(0)",
+          "instant": true,
+          "range": false,
+          "legendFormat": "",
+          "refId": "A"
+        }
+      ],
+      "title": "Chats with Inputs backlog",
+      "description": "Count of chats with an inputs backlog at the selected range end, based on available scrapes. Series exist only while depth is above zero; absent series means idle and the count is zero when no inputs series are present. Prometheus excludes omitted series after marking them stale on a successful scrape; historical points remain visible in the depth graphs with idle gaps.",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "gradientMode": "none",
+            "spanNulls": false,
+            "showPoints": "never",
+            "pointSize": 5,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "tooltip": false,
+              "viz": false,
+              "legend": false
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": []
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 9,
+        "x": 6,
+        "y": 111
+      },
+      "id": 37,
+      "options": {
+        "legend": {
+          "calcs": [
+            "last"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "chat_queue_length{job=~\"$job\",chat_id=~\"$chat_id\",queue=\"inputs\"}",
+          "legendFormat": "{{chat_id}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Inputs depth by chat",
+      "description": "Inputs-queue depth per chat. The chat's actor drains one carriage per turn on a 500 ms poll, so depth 0-1 is normal; sustained values above 1 indicate real backlog or pool saturation. Absent series means idle.",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "gradientMode": "none",
+            "spanNulls": false,
+            "showPoints": "never",
+            "pointSize": 5,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "tooltip": false,
+              "viz": false,
+              "legend": false
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": []
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 9,
+        "x": 15,
+        "y": 111
+      },
+      "id": 38,
+      "options": {
+        "legend": {
+          "calcs": [
+            "last"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "chat_queue_length{job=~\"$job\",chat_id=~\"$chat_id\",queue=\"outputs\"}",
+          "legendFormat": "{{chat_id}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Outputs depth by chat",
+      "description": "Outputs-queue depth per chat. The notifier offers a typing carriage every 3 s while a chat's typing loop runs, so depth 0-1 is baseline typing noise, not delivery backlog. Absent series means idle.",
+      "type": "timeseries"
     }
   ],
   "refresh": "30s",
@@ -2034,7 +2241,7 @@
         "multi": true,
         "name": "chat_id",
         "options": [],
-        "query": "label_values({__name__=~\"bot_messages_total|llm_context_length_tokens|llm_context_observations_total|llm_tokens_total|llm_response_duration_seconds_count|tool_calls_total|orchestrator_sessions_total\",job=~\"$job\"}, chat_id)",
+        "query": "label_values({__name__=~\"bot_messages_total|llm_context_length_tokens|llm_context_observations_total|llm_tokens_total|llm_response_duration_seconds_count|tool_calls_total|orchestrator_sessions_total|chat_queue_length\",job=~\"$job\"}, chat_id)",
         "refresh": 1,
         "regex": "",
         "skipUrlSync": false,
