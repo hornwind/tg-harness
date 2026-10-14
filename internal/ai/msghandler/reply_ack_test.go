@@ -1,0 +1,698 @@
+package msghandler
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/hornwind/tg-harness/internal/ai/core"
+	"github.com/hornwind/tg-harness/internal/models"
+	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
+	"github.com/hornwind/tg-harness/pkg/config"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/tmc/langchaingo/llms/openai"
+)
+
+// The consuming turns (accumulation answer and enhanced reply) must never
+// destroy accumulation records before the replacement history is committed.
+// The durable intent (identities + stage) is written before any work, the
+// stage advances to committed after history persistence, and the
+// acknowledgment removes exactly the intent's identities. Acknowledgment
+// retries after commit are idempotent and never regenerate.
+
+// ackTestEnv holds one real bboltstor repository plus a configuration with
+// a valid system prompt, so a context build succeeds and turns can reach
+// summarization and generation.
+type ackTestEnv struct {
+	t          *testing.T
+	repo       *bboltstor.Repository
+	bucket     *bboltstor.ContextBucket
+	chatID     int64
+	mh         *MessageHandler
+	sumServer  *httptest.Server
+	sumCalls   int
+	sumRespond func(w http.ResponseWriter)
+}
+
+func newAckTestEnv(t *testing.T, chatID int64) *ackTestEnv {
+	t.Helper()
+
+	origInterval := ackRetryInterval
+	ackRetryInterval = 5 * time.Millisecond
+	t.Cleanup(func() { ackRetryInterval = origInterval })
+
+	sysPromptFile := filepath.Join(t.TempDir(), "system_prompt.txt")
+	require.NoError(t, os.WriteFile(sysPromptFile, []byte("test system prompt"), 0o644))
+
+	origCfg := config.GetConfig()
+	config.SetConfig(&config.Config{
+		MainSystemPromptFilePath: sysPromptFile,
+		CharacterName:            "TestBot",
+		SummarizationPrompt:      "Summarize the conversation",
+		ReplyAnswerPrompt:        "ANSWER-PROMPT-MARKER",
+	})
+	t.Cleanup(func() { config.SetConfig(origCfg) })
+
+	dbPath := filepath.Join(t.TempDir(), "ack.db")
+	repo, err := bboltstor.OpenOrCreateRepository(dbPath, "contexts")
+	require.NoError(t, err)
+	t.Cleanup(repo.Close)
+
+	bucketAny, err := repo.GetCtxBucket(strconv.FormatInt(chatID, 10))
+	require.NoError(t, err)
+	bucket := bucketAny.(*bboltstor.ContextBucket)
+
+	env := &ackTestEnv{t: t, repo: repo, bucket: bucket, chatID: chatID}
+	env.mh = &MessageHandler{storage: repo}
+
+	env.sumServer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		env.sumCalls++
+		if env.sumRespond != nil {
+			env.sumRespond(w)
+			return
+		}
+		writeFakeCompletion(w, "This is a summary.")
+	}))
+	t.Cleanup(env.sumServer.Close)
+
+	env.registerPurposeBackend("ack-test-summarization", models.ModelPurposeSummarization, env.sumServer.URL)
+	return env
+}
+
+func writeFakeCompletion(w http.ResponseWriter, content string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	fmt.Fprint(w, fmt.Sprintf(`{
+		"id": "chatcmpl-test",
+		"object": "chat.completion",
+		"created": 1700000000,
+		"model": "test-model",
+		"choices": [
+			{
+				"index": 0,
+				"message": {"role": "assistant", "content": %q},
+				"finish_reason": "stop"
+			}
+		],
+		"usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+	}`, content))
+}
+
+func writeFakeError(w http.ResponseWriter) {
+	http.Error(w, "upstream unavailable", http.StatusInternalServerError)
+}
+
+func (e *ackTestEnv) registerPurposeBackend(name string, purpose models.ModelPurpose, url string) {
+	e.t.Helper()
+	fakeLLM, err := openai.New(
+		openai.WithModel("test-model"),
+		openai.WithBaseURL(url),
+		openai.WithToken("test-key"),
+	)
+	require.NoError(e.t, err)
+	registry := core.GetBackendRegistry()
+	modelCfg := config.ModelConfig{Name: "test-model", Model: "test-model", Url: url, ApiKey: "test-key"}
+	require.NoError(e.t, registry.RegisterBackend(name, modelCfg, true, purpose, fakeLLM))
+	e.t.Cleanup(func() { registry.RemoveBackend(name) })
+}
+
+// registerDefaultBackend registers a working default backend and returns a
+// control for observing and failing its calls.
+func (e *ackTestEnv) registerDefaultBackend() *defaultBackendControl {
+	e.t.Helper()
+	t := e.t
+	ctrl := &defaultBackendControl{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctrl.mu.Lock()
+		fail := ctrl.fail
+		ctrl.calls++
+		calls := ctrl.calls
+		ctrl.mu.Unlock()
+
+		if fail {
+			writeFakeError(w)
+			return
+		}
+		if calls > 2 {
+			// Every legit path generates at most one answer per turn; a
+			// regeneration bug shows up as extra calls before this guard.
+			t.Errorf("default backend called %d times, expected at most 2", calls)
+		}
+		writeFakeCompletion(w, "Here is your answer.")
+	}))
+	e.t.Cleanup(server.Close)
+	// The answer-generation path resolves its backend by the literal name
+	// "default", so the fake must sit under that exact name.
+	e.registerPurposeBackend("default", models.ModelPurposeDefault, server.URL)
+	return ctrl
+}
+
+type defaultBackendControl struct {
+	mu    sync.Mutex
+	calls int
+	fail  bool
+}
+
+func (c *defaultBackendControl) callCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.calls
+}
+
+func (e *ackTestEnv) seedAccumulation(texts ...string) {
+	e.t.Helper()
+	msgs := make([]models.Message, 0, len(texts))
+	for i, text := range texts {
+		msgs = append(msgs, models.Message{
+			ID:       i + 1,
+			Role:     "user",
+			Username: "tester",
+			Text:     text,
+		})
+	}
+	require.NoError(e.t, e.bucket.StoreMessages("accumulation", msgs))
+}
+
+func (e *ackTestEnv) accumulationTexts() []string {
+	e.t.Helper()
+	msgs, err := e.bucket.GetCurrentContext("accumulation")
+	require.NoError(e.t, err)
+	texts := make([]string, 0, len(msgs))
+	for _, m := range msgs {
+		texts = append(texts, m.Text)
+	}
+	return texts
+}
+
+func (e *ackTestEnv) readIntent() *ackIntent {
+	e.t.Helper()
+	raw, err := e.bucket.Get(ackIntentKey)
+	require.NoError(e.t, err)
+	if len(raw) == 0 {
+		return nil
+	}
+	var intent ackIntent
+	require.NoError(e.t, json.Unmarshal(raw, &intent))
+	return &intent
+}
+
+func (e *ackTestEnv) identitiesOf(texts ...string) []bboltstor.RecordIdentity {
+	e.t.Helper()
+	keyed, err := e.bucket.GetCurrentContextWithKeys("accumulation")
+	require.NoError(e.t, err)
+	ids := make([]bboltstor.RecordIdentity, 0, len(texts))
+	for _, km := range keyed {
+		for _, text := range texts {
+			if km.Msg.Text == text {
+				ids = append(ids, km.Identity)
+			}
+		}
+	}
+	require.Len(e.t, ids, len(texts))
+	return ids
+}
+
+// P4: summarization failure - the error is returned and the records plus a
+// generating intent stay in place for the retry.
+func TestAccumulationTurn_SummarizationFailure_RecordsAndIntentIntact(t *testing.T) {
+	env := newAckTestEnv(t, 600001)
+	env.sumRespond = writeFakeError
+	env.seedAccumulation("m1", "m2", "m3")
+
+	carriage, err := env.mh.HandleAccumulationResponse(t.Context(), env.chatID)
+
+	require.Error(t, err)
+	assert.Nil(t, carriage)
+	assert.Equal(t, []string{"m1", "m2", "m3"}, env.accumulationTexts(),
+		"records must survive a summarization failure")
+
+	intent := env.readIntent()
+	require.NotNil(t, intent, "a generating intent must be durable before summarization")
+	assert.Equal(t, ackStageGenerating, intent.Stage)
+	assert.Len(t, intent.Identities, 3)
+}
+
+// P5: generation/persistence failure - same invariants as P4.
+func TestAccumulationTurn_GenerationFailure_RecordsAndIntentIntact(t *testing.T) {
+	env := newAckTestEnv(t, 600002)
+	ctrl := env.registerDefaultBackend()
+	env.seedAccumulation("m1", "m2", "m3")
+
+	ctrl.mu.Lock()
+	ctrl.fail = true
+	ctrl.mu.Unlock()
+
+	carriage, err := env.mh.HandleAccumulationResponse(t.Context(), env.chatID)
+
+	require.Error(t, err)
+	assert.Nil(t, carriage)
+	assert.Equal(t, []string{"m1", "m2", "m3"}, env.accumulationTexts(),
+		"records must survive a generation failure")
+
+	intent := env.readIntent()
+	require.NotNil(t, intent, "a generating intent must be durable before generation")
+	assert.Equal(t, ackStageGenerating, intent.Stage)
+	assert.Len(t, intent.Identities, 3)
+}
+
+// P6: a record arriving after the snapshot survives the acknowledgment, the
+// intent is written before the summarization work runs, and a successful
+// turn clears the intent.
+func TestAccumulationTurn_ConcurrentArrivalSurvivesAck(t *testing.T) {
+	env := newAckTestEnv(t, 600003)
+	env.registerDefaultBackend()
+	env.seedAccumulation("m1", "m2")
+
+	// The summarization endpoint is hit after the snapshot and intent write:
+	// from here, inject a concurrent arrival and pin the ordering fact.
+	env.sumRespond = func(w http.ResponseWriter) {
+		intent := env.readIntent()
+		if intent == nil {
+			t.Error("intent must be written before the summarization work runs")
+		} else if intent.Stage != ackStageGenerating {
+			t.Errorf("intent stage at summarization time = %q, want %q", intent.Stage, ackStageGenerating)
+		}
+		require.NoError(t, env.bucket.StoreMessages("accumulation", []models.Message{
+			{ID: 99, Role: "user", Username: "late", Text: "arrived-late"},
+		}))
+		writeFakeCompletion(w, "This is a summary.")
+	}
+
+	carriage, err := env.mh.HandleAccumulationResponse(t.Context(), env.chatID)
+	require.NoError(t, err)
+	require.NotNil(t, carriage)
+
+	assert.Equal(t, []string{"arrived-late"}, env.accumulationTexts(),
+		"acknowledgment removes only the snapshot's records")
+
+	raw, err := env.bucket.Get(ackIntentKey)
+	require.NoError(t, err)
+	assert.Empty(t, raw, "a successful turn clears the intent")
+}
+
+// P7a: a transient removal failure after commit retries idempotently, the
+// generation runs exactly once, and new arrivals survive.
+func TestAccumulationTurn_AckRemovalFailureRetriesIdempotently(t *testing.T) {
+	env := newAckTestEnv(t, 600004)
+	env.registerDefaultBackend()
+	env.seedAccumulation("m1", "m2")
+
+	flaky := &flakyAckBucket{ContextBucket: env.bucket, failRemovals: 1}
+	env.swapStorage(flaky)
+
+	carriage, err := env.mh.HandleAccumulationResponse(t.Context(), env.chatID)
+	require.NoError(t, err)
+	require.NotNil(t, carriage, "the completed answer is held until the ack succeeds")
+
+	flaky.mu.Lock()
+	calls := flaky.removeCalls
+	flaky.mu.Unlock()
+	assert.GreaterOrEqual(t, calls, 2, "the removal must have been retried")
+
+	raw, err := env.bucket.Get(ackIntentKey)
+	require.NoError(t, err)
+	assert.Empty(t, raw, "the intent clears after the retry succeeds")
+}
+
+// P7b: a clear failing after a successful removal also retries; removal of
+// already-missing identities is a no-op, so the retry converges.
+func TestAccumulationTurn_AckClearFailureRetriesIdempotently(t *testing.T) {
+	env := newAckTestEnv(t, 600005)
+	env.registerDefaultBackend()
+	env.seedAccumulation("m1", "m2")
+
+	flaky := &flakyAckBucket{ContextBucket: env.bucket, failClears: 1}
+	env.swapStorage(flaky)
+
+	carriage, err := env.mh.HandleAccumulationResponse(t.Context(), env.chatID)
+	require.NoError(t, err)
+	require.NotNil(t, carriage)
+
+	raw, err := env.bucket.Get(ackIntentKey)
+	require.NoError(t, err)
+	assert.Empty(t, raw, "the clear retry succeeds and empties the intent")
+}
+
+// A stage-advance failure that never recovers returns the error, keeps the
+// records, and leaves the generating intent - and the generation has run
+// exactly once.
+func TestAccumulationTurn_StageWriteFailure_LeavesRecordsAndGeneratingIntent(t *testing.T) {
+	env := newAckTestEnv(t, 600006)
+	ctrl := env.registerDefaultBackend()
+	env.seedAccumulation("m1")
+
+	flaky := &flakyAckBucket{ContextBucket: env.bucket, failStages: 1000}
+	env.swapStorage(flaky)
+
+	_, err := env.mh.HandleAccumulationResponse(t.Context(), env.chatID)
+	require.Error(t, err)
+
+	assert.Equal(t, 1, ctrl.callCount(), "generation must never rerun after its history committed")
+
+	assert.Equal(t, []string{"m1"}, env.accumulationTexts())
+	intent := env.readIntent()
+	require.NotNil(t, intent)
+	assert.Equal(t, ackStageGenerating, intent.Stage,
+		"a failed stage advance keeps the intent at generating")
+}
+
+// An intent-write failure aborts the turn before any consumption work.
+func TestAccumulationTurn_IntentWriteFailure_AbortsBeforeWork(t *testing.T) {
+	env := newAckTestEnv(t, 600007)
+	env.registerDefaultBackend()
+	env.seedAccumulation("m1")
+
+	flaky := &flakyAckBucket{ContextBucket: env.bucket, failWrites: 1000}
+	env.swapStorage(flaky)
+
+	_, err := env.mh.HandleAccumulationResponse(t.Context(), env.chatID)
+	require.Error(t, err)
+	assert.Equal(t, 0, env.sumCalls, "no summarization may run without a durable intent")
+	assert.Equal(t, []string{"m1"}, env.accumulationTexts())
+}
+
+// A removal that never succeeds exhausts the bounded retries and returns an
+// error, with the generation still run exactly once.
+func TestAccumulationTurn_RemovalNeverSucceeds_BoundedAndNeverRegenerates(t *testing.T) {
+	env := newAckTestEnv(t, 600008)
+	ctrl := env.registerDefaultBackend()
+	env.seedAccumulation("m1")
+
+	flaky := &flakyAckBucket{ContextBucket: env.bucket, failRemovals: 1000}
+	env.swapStorage(flaky)
+
+	_, err := env.mh.HandleAccumulationResponse(t.Context(), env.chatID)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "remove consumed records")
+
+	assert.Equal(t, 1, ctrl.callCount(), "a committed turn is never regenerated")
+
+	assert.Equal(t, []string{"m1"}, env.accumulationTexts(),
+		"records stay until the acknowledgment eventually succeeds")
+	intent := env.readIntent()
+	require.NotNil(t, intent)
+	assert.Equal(t, ackStageCommitted, intent.Stage)
+}
+
+// P8: recovery after reopen from disk completes a committed intent without
+// any generation (no backends are registered at all: an accidental
+// regeneration would fail the recovery).
+func TestRecoverAccumulationAck_CommittedIntent_CompletesWithoutGeneration(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "reopen.db")
+	repo, err := bboltstor.OpenOrCreateRepository(dbPath, "contexts")
+	require.NoError(t, err)
+
+	chatID := int64(600009)
+	bucketAny, err := repo.GetCtxBucket(strconv.FormatInt(chatID, 10))
+	require.NoError(t, err)
+	bucket := bucketAny.(*bboltstor.ContextBucket)
+	require.NoError(t, bucket.StoreMessages("accumulation", []models.Message{
+		{ID: 1, Role: "user", Username: "tester", Text: "consumed"},
+	}))
+
+	keyed, err := bucket.GetCurrentContextWithKeys("accumulation")
+	require.NoError(t, err)
+	require.Len(t, keyed, 1)
+
+	intentData, err := json.Marshal(ackIntent{
+		Identities: []bboltstor.RecordIdentity{keyed[0].Identity},
+		Stage:      ackStageCommitted,
+	})
+	require.NoError(t, err)
+	require.NoError(t, bucket.Set(ackIntentKey, intentData))
+	repo.Close()
+
+	// Reopen from disk: the intent and records must both have survived.
+	repo2, err := bboltstor.OpenOrCreateRepository(dbPath, "contexts")
+	require.NoError(t, err)
+	defer repo2.Close()
+
+	require.NoError(t, RecoverAccumulationAck(t.Context(), repo2, chatID))
+
+	bucket2Any, err := repo2.GetCtxBucket(strconv.FormatInt(chatID, 10))
+	require.NoError(t, err)
+	bucket2 := bucket2Any.(*bboltstor.ContextBucket)
+	remaining, err := bucket2.GetCurrentContext("accumulation")
+	require.NoError(t, err)
+	assert.Empty(t, remaining, "the committed intent's records are acknowledged")
+
+	raw, err := bucket2.Get(ackIntentKey)
+	require.NoError(t, err)
+	assert.Empty(t, raw, "the completed intent is cleared")
+}
+
+// A generating intent whose records no longer exist clears as a no-op.
+func TestRecoverAccumulationAck_GeneratingIntentMissingRecords_ClearedAsNoOp(t *testing.T) {
+	env := newAckTestEnv(t, 600010)
+
+	// No backends registered: a no-op recovery must not need any.
+	intentData, err := json.Marshal(ackIntent{
+		Identities: []bboltstor.RecordIdentity{{Incarnation: "gone", Sequence: 1}},
+		Stage:      ackStageGenerating,
+	})
+	require.NoError(t, err)
+	require.NoError(t, bucketSet(env.bucket, intentData))
+
+	require.NoError(t, RecoverAccumulationAck(t.Context(), env.repo, env.chatID))
+
+	raw, err := env.bucket.Get(ackIntentKey)
+	require.NoError(t, err)
+	assert.Empty(t, raw, "a stale generating intent clears without generation")
+	assert.Equal(t, 0, env.sumCalls)
+}
+
+// A generating intent whose records still exist is left for the retry.
+func TestRecoverAccumulationAck_GeneratingIntentWithRecords_StaysReusable(t *testing.T) {
+	env := newAckTestEnv(t, 600011)
+	env.seedAccumulation("reusable")
+	ids := env.identitiesOf("reusable")
+
+	intentData, err := json.Marshal(ackIntent{Identities: ids, Stage: ackStageGenerating})
+	require.NoError(t, err)
+	require.NoError(t, bucketSet(env.bucket, intentData))
+
+	require.NoError(t, RecoverAccumulationAck(t.Context(), env.repo, env.chatID))
+
+	assert.Equal(t, []string{"reusable"}, env.accumulationTexts(),
+		"reusable records are not acknowledged by recovery")
+	intent := env.readIntent()
+	require.NotNil(t, intent, "the generating intent stays for the retry")
+	assert.Equal(t, ackStageGenerating, intent.Stage)
+}
+
+// A corrupt intent fails closed with an actionable error naming the key and
+// the chat; nothing is reset silently.
+func TestRecoverAccumulationAck_CorruptIntent_FailsClosed(t *testing.T) {
+	env := newAckTestEnv(t, 600012)
+	env.seedAccumulation("m1")
+	require.NoError(t, bucketSet(env.bucket, []byte("not-json")))
+
+	err := RecoverAccumulationAck(t.Context(), env.repo, env.chatID)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), ackIntentKey)
+	assert.Contains(t, err.Error(), strconv.FormatInt(env.chatID, 10))
+}
+
+// An intent with an unknown stage fails closed the same way.
+func TestRecoverAccumulationAck_UnknownStage_FailsClosed(t *testing.T) {
+	env := newAckTestEnv(t, 600013)
+	intentData, err := json.Marshal(ackIntent{
+		Identities: []bboltstor.RecordIdentity{{Incarnation: "x", Sequence: 1}},
+		Stage:      "halfway",
+	})
+	require.NoError(t, err)
+	require.NoError(t, bucketSet(env.bucket, intentData))
+
+	err = RecoverAccumulationAck(t.Context(), env.repo, env.chatID)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), ackIntentKey)
+	assert.Contains(t, err.Error(), "halfway")
+}
+
+// Reply mode, summarization failure: the error is returned (no fallback
+// generation) and the records plus generating intent stay intact.
+func TestReplyTurn_SummarizationFailure_ReturnsErrorRecordsIntact(t *testing.T) {
+	env := newAckTestEnv(t, 600014)
+	env.registerDefaultBackend()
+	env.seedAccumulation("m1", "m2", "m3", "m4", "m5")
+	env.sumRespond = writeFakeError
+
+	carriage := &models.Carriage{
+		MsgType:   models.MsgTypeReply,
+		ChatID:    env.chatID,
+		Recipient: "rcpt",
+		Msg:       &models.Message{Role: "user", Username: "u", Text: "reply text"},
+	}
+
+	result, err := env.mh.HandleReplyResponse(t.Context(), env.chatID, carriage)
+	require.Error(t, err)
+	assert.Nil(t, result)
+
+	assert.Len(t, env.accumulationTexts(), 5, "records must survive")
+	intent := env.readIntent()
+	require.NotNil(t, intent)
+	assert.Equal(t, ackStageGenerating, intent.Stage)
+}
+
+// Reply mode, generation failure: records and generating intent stay - the
+// old flow cleared the accumulation before this boundary.
+func TestReplyTurn_GenerationFailure_RecordsAndIntentIntact(t *testing.T) {
+	env := newAckTestEnv(t, 600015)
+	ctrl := env.registerDefaultBackend()
+	env.seedAccumulation("m1", "m2", "m3", "m4", "m5")
+
+	ctrl.mu.Lock()
+	ctrl.fail = true
+	ctrl.mu.Unlock()
+
+	carriage := &models.Carriage{
+		MsgType:   models.MsgTypeReply,
+		ChatID:    env.chatID,
+		Recipient: "rcpt",
+		Msg:       &models.Message{Role: "user", Username: "u", Text: "reply text"},
+	}
+
+	result, err := env.mh.HandleReplyResponse(t.Context(), env.chatID, carriage)
+	require.Error(t, err)
+	assert.Nil(t, result)
+
+	assert.Len(t, env.accumulationTexts(), 5,
+		"records must survive an enhanced-turn generation failure")
+	intent := env.readIntent()
+	require.NotNil(t, intent)
+	assert.Equal(t, ackStageGenerating, intent.Stage)
+}
+
+// Reply mode, success: the intent is written before the summarization work,
+// the acknowledgment follows the committed enhanced turn, and the records
+// are removed only after it.
+func TestReplyTurn_SuccessOrder_IntentBeforeWorkThenAck(t *testing.T) {
+	env := newAckTestEnv(t, 600016)
+	env.registerDefaultBackend()
+	env.seedAccumulation("m1", "m2", "m3", "m4", "m5")
+
+	sawStage := make(chan string, 1)
+	env.sumRespond = func(w http.ResponseWriter) {
+		intent := env.readIntent()
+		if intent != nil {
+			sawStage <- intent.Stage
+		} else {
+			sawStage <- "missing"
+		}
+		writeFakeCompletion(w, "This is a summary.")
+	}
+
+	carriage := &models.Carriage{
+		MsgType:   models.MsgTypeReply,
+		ChatID:    env.chatID,
+		Recipient: "rcpt",
+		Msg:       &models.Message{Role: "user", Username: "u", Text: "reply text"},
+	}
+
+	result, err := env.mh.HandleReplyResponse(t.Context(), env.chatID, carriage)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+
+	assert.Equal(t, ackStageGenerating, <-sawStage,
+		"the intent must be durable before the summarization work runs")
+	assert.Empty(t, env.accumulationTexts(), "the consumed records are acknowledged")
+
+	raw, err := env.bucket.Get(ackIntentKey)
+	require.NoError(t, err)
+	assert.Empty(t, raw)
+}
+
+// bucketSet writes the intent bytes directly.
+func bucketSet(bucket *bboltstor.ContextBucket, data []byte) error {
+	return bucket.Set(ackIntentKey, data)
+}
+
+// swapStorage routes the handler through a wrapping repository whose bucket
+// is the flaky adapter, so every handler-internal GetCtxBucket call sees it.
+func (e *ackTestEnv) swapStorage(flaky *flakyAckBucket) {
+	e.t.Helper()
+	e.mh.storage = &ackRepoWrapper{Repository: e.repo, bucket: flaky}
+}
+
+type ackRepoWrapper struct {
+	models.Repository
+	bucket models.ContextBucket
+}
+
+func (w *ackRepoWrapper) GetCtxBucket(string) (models.ContextBucket, error) {
+	return w.bucket, nil
+}
+
+// flakyAckBucket wraps the real bucket and injects transient failures into
+// the acknowledgment protocol's own writes only: intent writes (generating
+// stage), stage advances (committed stage), clears (empty value), and
+// removals. Every other operation delegates unchanged.
+type flakyAckBucket struct {
+	*bboltstor.ContextBucket
+
+	mu           sync.Mutex
+	failWrites   int // fail the first N generating-stage intent writes
+	failStages   int // fail the first N committed-stage writes
+	failClears   int // fail the first N clears
+	failRemovals int // fail the first N removals
+
+	removeCalls int
+}
+
+func (f *flakyAckBucket) RemoveRecordsByIdentities(prefix string, ids []bboltstor.RecordIdentity) error {
+	f.mu.Lock()
+	f.removeCalls++
+	fail := f.removeCalls <= f.failRemovals
+	f.mu.Unlock()
+	if fail {
+		return fmt.Errorf("injected transient removal failure")
+	}
+	return f.ContextBucket.RemoveRecordsByIdentities(prefix, ids)
+}
+
+func (f *flakyAckBucket) Set(key string, value []byte) error {
+	if key != ackIntentKey {
+		return f.ContextBucket.Set(key, value)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch {
+	case len(value) == 0:
+		f.failClears--
+		if f.failClears >= 0 {
+			return fmt.Errorf("injected transient clear failure")
+		}
+	default:
+		var intent ackIntent
+		if err := json.Unmarshal(value, &intent); err != nil {
+			return err
+		}
+		if intent.Stage == ackStageCommitted {
+			f.failStages--
+			if f.failStages >= 0 {
+				return fmt.Errorf("injected transient stage failure")
+			}
+		} else {
+			f.failWrites--
+			if f.failWrites >= 0 {
+				return fmt.Errorf("injected transient intent-write failure")
+			}
+		}
+	}
+	return f.ContextBucket.Set(key, value)
+}
+
+// Compile-time checks for the structural capability: the real bucket and
+// the flaky adapter both satisfy it without any concrete-type coupling.
+var (
+	_ accumulationAckStorage = (*bboltstor.ContextBucket)(nil)
+	_ accumulationAckStorage = (*flakyAckBucket)(nil)
+)

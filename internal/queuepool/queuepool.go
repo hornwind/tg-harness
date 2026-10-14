@@ -3,7 +3,6 @@ package queuepool
 import (
 	"maps"
 	"sync"
-	"time"
 
 	"github.com/adrianbrad/queue"
 	"github.com/hornwind/tg-harness/internal/models"
@@ -27,10 +26,8 @@ func init() {
 
 // ChatQueue represents a chat-specific queue with inputs and outputs
 type ChatQueue struct {
-	lastActivity time.Time
-	Inputs       queue.Queue[*models.Carriage]
-	Outputs      queue.Queue[*models.Carriage]
-	Running      bool
+	Inputs  queue.Queue[*models.Carriage]
+	Outputs queue.Queue[*models.Carriage]
 }
 
 type QueuePool struct {
@@ -53,16 +50,17 @@ func (qp *QueuePool) GetChatQueue(chatID int64) *ChatQueue {
 	}
 	if _, ok := qp.ChatQueues[chatID]; !ok {
 		qp.ChatQueues[chatID] = &ChatQueue{
-			lastActivity: time.Now(),
-			Inputs:       queue.NewBlocking([]*models.Carriage{}, queue.WithCapacity(qp.defaultCapacity)),
-			Outputs:      queue.NewBlocking([]*models.Carriage{}, queue.WithCapacity(qp.defaultCapacity)),
+			Inputs:  queue.NewBlocking([]*models.Carriage{}, queue.WithCapacity(qp.defaultCapacity)),
+			Outputs: queue.NewBlocking([]*models.Carriage{}, queue.WithCapacity(qp.defaultCapacity)),
 		}
 		log.Infof("created new chat queue for chat %d with capacity %d", chatID, qp.defaultCapacity)
 	}
 	return qp.ChatQueues[chatID]
 }
 
-func (qp *QueuePool) RemoveChatQueue(chatID int64) {
+// removeChatQueue deletes a chat's queue. Deletion is not part of the
+// supported surface: it exists for internal lifecycle use only.
+func (qp *QueuePool) removeChatQueue(chatID int64) {
 	qp.mu.Lock()
 	defer qp.mu.Unlock()
 
@@ -81,4 +79,14 @@ func (qp *QueuePool) GetMap() map[int64]*ChatQueue {
 	maps.Copy(result, qp.ChatQueues)
 	// log.Debugf("retrieved map of %d chat queues", len(result))
 	return result
+}
+
+// LookupChatQueue returns the chat's queue only if it already exists. Unlike
+// GetChatQueue it never creates anything, so callers probing for existence
+// cannot resurrect a removed queue as a side effect.
+func (qp *QueuePool) LookupChatQueue(chatID int64) (*ChatQueue, bool) {
+	qp.mu.RLock()
+	defer qp.mu.RUnlock()
+	q, ok := qp.ChatQueues[chatID]
+	return q, ok
 }

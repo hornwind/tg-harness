@@ -430,10 +430,8 @@ func TestStartResponseMonitoring_HandlerPanic_MonitorSurvives(t *testing.T) {
 	carB := &models.Carriage{ChatID: chatB, MsgType: models.MsgTypeOutputImages}
 	require.NoError(t, qi.queuePool.GetChatQueue(chatA).Outputs.Offer(carA))
 	require.NoError(t, qi.queuePool.GetChatQueue(chatB).Outputs.Offer(carB))
-	t.Cleanup(func() {
-		qi.queuePool.RemoveChatQueue(chatA)
-		qi.queuePool.RemoveChatQueue(chatB)
-	})
+	// No queue cleanup needed: the chat IDs are unique per run and queue
+	// deletion is no longer part of the pool's supported surface.
 
 	dispatched := make(chan *models.Carriage, 2)
 	handler := func(_ context.Context, c *models.Carriage) {

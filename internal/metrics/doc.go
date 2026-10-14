@@ -22,4 +22,14 @@
 //   - promauto panics at init time if a metric name is registered twice. This
 //     is intentional fail-fast: a duplicate-name bug must stop startup loudly
 //     rather than silently lose data.
+//
+// The queue depth collector (chat_queue_length) is the one sanctioned
+// deviation from the promauto-only convention above: a series must exist
+// only while its queue is non-empty, which requires a custom Collector that
+// decides the series set per scrape -- a *Vec cannot express this because it
+// never withdraws a series once created. The deviation stops at the
+// collector mechanics: the metric name, label set, and help text are
+// compile-time fixed like every promauto declaration here, and the depths
+// arrive through an injected provider function so this package imports no
+// domain package.
 package metrics

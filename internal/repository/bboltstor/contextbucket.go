@@ -1,6 +1,7 @@
 package bboltstor
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -164,7 +165,7 @@ func (c *ContextBucket) GetCurrentContext(prefix string) ([]*models.Message, err
 			return nil
 		})
 	})
-	log.Debugf("Successfully retrieved %d messages from current context in bucket %s", len(messages), c.CtxBucketName)
+	// log.Debugf("Successfully retrieved %d messages from current context in bucket %s", len(messages), c.CtxBucketName)
 	return messages, err
 }
 
@@ -213,6 +214,9 @@ func (c *ContextBucket) StoreAndSwitchContext(prefix string, ctxMsgs []*models.M
 		}
 
 		// switch current context
+		if err := rotateIncarnation(contexts, prefix); err != nil {
+			return err
+		}
 		return contexts.Put([]byte(curStr), nextContext)
 	})
 }
@@ -274,6 +278,9 @@ func (c *ContextBucket) ShrinkTo(prefix string, keepLastN int) error {
 
 		// switch current context
 		log.Infoln("Context bucket", c.CtxBucketName, "shrunk to", keepLastN, "messages")
+		if err := rotateIncarnation(contexts, prefix); err != nil {
+			return err
+		}
 		return contexts.Put([]byte(curStr), nextContext)
 	})
 }
@@ -556,4 +563,205 @@ func (c *ContextBucket) ListAllRuns() ([]*models.Run, error) {
 	})
 
 	return runs, err
+}
+
+// -------------------- Record identities for two-phase acknowledgment --------------------
+
+// RecordIdentity identifies one record inside the active nested context
+// bucket: the bucket's durable incarnation token plus the record's local
+// sequence key. The sequence alone is not a restart-safe identity because
+// recreating a nested bucket resets its sequence counter; the incarnation
+// rotates on every recreation, so a stale identity can never name a record
+// of a newer bucket that reused the same local sequence.
+type RecordIdentity struct {
+	Incarnation string `json:"incarnation"`
+	Sequence    uint64 `json:"sequence"`
+}
+
+// KeyedMessage pairs one stored record with its identity.
+type KeyedMessage struct {
+	Identity RecordIdentity
+	Msg      *models.Message
+}
+
+// incarnationKeyName returns the root-bucket key holding the active nested
+// bucket's incarnation token for a prefix. A root key (beside tasks or
+// compacted_context) keeps nested message iteration untouched.
+func incarnationKeyName(prefix string) string {
+	return prepareKey(prefix, "incarnation")
+}
+
+// ensureIncarnation returns the active nested bucket's incarnation token,
+// atomically assigning a fresh durable token to a legacy bucket that never
+// had one. Read-or-create inside the caller's transaction makes concurrent
+// first reads converge on a single token.
+func ensureIncarnation(root *bbolt.Bucket, prefix string) (string, error) {
+	key := []byte(incarnationKeyName(prefix))
+	if v := root.Get(key); v != nil {
+		return string(v), nil
+	}
+	id, err := ulid.New()
+	if err != nil {
+		return "", fmt.Errorf("generate incarnation token: %w", err)
+	}
+	if err := root.Put(key, []byte(id.String())); err != nil {
+		return "", err
+	}
+	return id.String(), nil
+}
+
+// rotateIncarnation replaces the incarnation token. Called only when the
+// nested bucket is recreated (the A/B switch or a shrink), so identities
+// issued for the previous bucket instance can never match fresh records.
+func rotateIncarnation(root *bbolt.Bucket, prefix string) error {
+	id, err := ulid.New()
+	if err != nil {
+		return fmt.Errorf("generate incarnation token: %w", err)
+	}
+	return root.Put([]byte(incarnationKeyName(prefix)), []byte(id.String()))
+}
+
+// activeAccumulationBkt resolves the active nested bucket for a prefix
+// inside the caller's transaction.
+func activeAccumulationBkt(contexts *bbolt.Bucket, prefix string) (*bbolt.Bucket, string, error) {
+	curStr := prepareKey(prefix, "current")
+	currentContext := contexts.Get([]byte(curStr))
+	if currentContext == nil {
+		return nil, "", fmt.Errorf("context %s not found", curStr)
+	}
+	curCtxBkt := contexts.Bucket(currentContext)
+	if curCtxBkt == nil {
+		return nil, "", fmt.Errorf("%s context bucket not found", currentContext)
+	}
+	return curCtxBkt, curStr, nil
+}
+
+// GetCurrentContextWithKeys returns the records of the active nested
+// context bucket together with per-record identities. A legacy bucket
+// without an incarnation token gets one atomically on this first
+// identity-bearing read; the records themselves are never touched.
+func (c *ContextBucket) GetCurrentContextWithKeys(prefix string) ([]KeyedMessage, error) {
+	var keyed []KeyedMessage
+	err := c.DB.Update(func(tx *bbolt.Tx) error {
+		contexts := tx.Bucket([]byte(c.CtxBucketName))
+		if contexts == nil {
+			return fmt.Errorf("bucket %s not found", c.CtxBucketName)
+		}
+		curCtxBkt, _, err := activeAccumulationBkt(contexts, prefix)
+		if err != nil {
+			return err
+		}
+		incarnation, err := ensureIncarnation(contexts, prefix)
+		if err != nil {
+			return err
+		}
+		return curCtxBkt.ForEach(func(k, v []byte) error {
+			if len(k) != 8 {
+				// Reserved non-record keys never surface as messages.
+				return nil
+			}
+			msg := &models.Message{}
+			if err := msg.UnmarshalJSON(v); err != nil {
+				return err
+			}
+			keyed = append(keyed, KeyedMessage{
+				Identity: RecordIdentity{
+					Incarnation: incarnation,
+					Sequence:    binary.BigEndian.Uint64(k),
+				},
+				Msg: msg,
+			})
+			return nil
+		})
+	})
+	return keyed, err
+}
+
+// GetCurrentContextWithNormalizedTimestamps returns the active nested
+// context's records with durable arrival timestamps: a record stored
+// without a timestamp (the timestamp-less message branch, or legacy data)
+// receives the arrival time exactly once, persisted in this same
+// transaction at the same key. Identity, sequence, text, and the
+// active-context pointer are untouched; any failure rolls the whole
+// transaction back, so normalization is all-or-nothing and a persisted
+// timestamp survives repository close and reopen.
+func (c *ContextBucket) GetCurrentContextWithNormalizedTimestamps(prefix string, arrival time.Time) ([]KeyedMessage, error) {
+	stamp := arrival.Format(time.RFC1123Z)
+	var keyed []KeyedMessage
+	err := c.DB.Update(func(tx *bbolt.Tx) error {
+		contexts := tx.Bucket([]byte(c.CtxBucketName))
+		if contexts == nil {
+			return fmt.Errorf("bucket %s not found", c.CtxBucketName)
+		}
+		curCtxBkt, _, err := activeAccumulationBkt(contexts, prefix)
+		if err != nil {
+			return err
+		}
+		incarnation, err := ensureIncarnation(contexts, prefix)
+		if err != nil {
+			return err
+		}
+		return curCtxBkt.ForEach(func(k, v []byte) error {
+			if len(k) != 8 {
+				// Reserved non-record keys never surface as messages.
+				return nil
+			}
+			msg := &models.Message{}
+			if err := msg.UnmarshalJSON(v); err != nil {
+				return err
+			}
+			if msg.Timestamp == "" {
+				msg.Timestamp = stamp
+				normalized, err := msg.MarshalJSON()
+				if err != nil {
+					return err
+				}
+				if err := curCtxBkt.Put(k, normalized); err != nil {
+					return err
+				}
+			}
+			keyed = append(keyed, KeyedMessage{
+				Identity: RecordIdentity{
+					Incarnation: incarnation,
+					Sequence:    binary.BigEndian.Uint64(k),
+				},
+				Msg: msg,
+			})
+			return nil
+		})
+	})
+	return keyed, err
+}
+
+// RemoveRecordsByIdentities deletes exactly the records named by ids from
+// the active nested context bucket in one transaction. Identities whose
+// incarnation does not match the active bucket's current token are stale
+// (the bucket was recreated since they were read) and are skipped: a stale
+// identity must never delete a fresh record whose local sequence repeats.
+// Missing and duplicate identities are no-ops. The active-context pointer
+// is never modified.
+func (c *ContextBucket) RemoveRecordsByIdentities(prefix string, ids []RecordIdentity) error {
+	return c.DB.Update(func(tx *bbolt.Tx) error {
+		contexts := tx.Bucket([]byte(c.CtxBucketName))
+		if contexts == nil {
+			return fmt.Errorf("bucket %s not found", c.CtxBucketName)
+		}
+		curCtxBkt, _, err := activeAccumulationBkt(contexts, prefix)
+		if err != nil {
+			return err
+		}
+		incarnation, err := ensureIncarnation(contexts, prefix)
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			if id.Incarnation != incarnation {
+				continue
+			}
+			if err := curCtxBkt.Delete(u64tob(id.Sequence)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }

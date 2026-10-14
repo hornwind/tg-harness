@@ -10,6 +10,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/ai/notifier"
 	"github.com/hornwind/tg-harness/internal/models"
+	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/contextstatus"
 	"github.com/tmc/langchaingo/llms"
@@ -40,11 +41,12 @@ var (
 //   - error: Error if response generation fails (after fallback attempts)
 //
 // Graceful Fallback Strategy:
-// The function implements multiple fallback mechanisms to ensure reliability:
-// - Storage failures fall back to immediate response (no context)
-// - Empty accumulation falls back to immediate response (no context needed)
-// - Summarization failures fall back to immediate response (use original message)
-// - Context injection failures fall back to immediate response (use original message)
+// The function implements fallback mechanisms to ensure reliability:
+//   - Storage failures before consumption fall back to immediate response (no context)
+//   - Empty accumulation falls back to immediate response (no context needed)
+//   - Once consumption begins, failures return their error: the consumed
+//     records and the acknowledgment intent stay durable for the retry, and
+//     no fallback generation runs for a failed consuming turn
 //
 // Performance Considerations:
 // - Uses 120-second timeout for AI operations to prevent hanging
@@ -81,8 +83,24 @@ func (mh *MessageHandler) HandleReplyResponse(ctx context.Context, chatID int64,
 		return mh.HandleImmediateResponse(ctx, chatID, carriage)
 	}
 
-	// Phase 3: Accumulation Retrieval - Get accumulated messages for summarization
-	accumulated, err := ctxBkt.GetCurrentContext("accumulation")
+	// Phase 3: Recovery guard and identity-bearing snapshot. A leftover
+	// intent from an earlier turn is completed or validated before this
+	// turn consumes anything; every recovery error blocks the snapshot.
+	ackStore, err := accumulationAckCapability(ctxBkt)
+	if err != nil {
+		log.WithString("chatID", strconv.FormatInt(chatID, 10)).
+			WithError(err).
+			Error("Context bucket lacks accumulation ack capability")
+		return nil, err
+	}
+	if err := recoverAckIntent(ctxWithTimeout, chatID, ackStore); err != nil {
+		log.WithString("chatID", strconv.FormatInt(chatID, 10)).
+			WithError(err).
+			Error("Failed to recover accumulation ack intent")
+		return nil, err
+	}
+
+	keyed, err := ackStore.GetCurrentContextWithNormalizedTimestamps("accumulation", time.Now())
 	if err != nil {
 		log.WithString("chatID", strconv.FormatInt(chatID, 10)).
 			WithError(err).
@@ -91,17 +109,33 @@ func (mh *MessageHandler) HandleReplyResponse(ctx context.Context, chatID int64,
 		return mh.HandleImmediateResponse(ctx, chatID, carriage)
 	}
 
-	// Handle empty accumulation gracefully - no context available to inject
-	if len(accumulated) == 0 {
+	// Handle empty accumulation gracefully - no context available to inject.
+	// Nothing is consumed, so no intent is written.
+	if len(keyed) == 0 {
 		log.WithString("chatID", strconv.FormatInt(chatID, 10)).
 			Debug("Accumulation context empty, falling back to immediate response")
 		// Fallback: Handle message directly (no context needed)
 		return mh.HandleImmediateResponse(ctx, chatID, carriage)
 	}
 
+	accumulated := make([]*models.Message, 0, len(keyed))
+	identities := make([]bboltstor.RecordIdentity, 0, len(keyed))
+	for _, km := range keyed {
+		accumulated = append(accumulated, km.Msg)
+		identities = append(identities, km.Identity)
+	}
+
 	log.WithString("chatID", strconv.FormatInt(chatID, 10)).
 		WithInt("accumulatedCount", len(accumulated)).
 		Debug("Starting summarization process")
+
+	// The consuming turn starts here: the intent is durable before any
+	// summarization or generation, so a failure leaves recoverable records
+	// instead of destroying them up front. From here on, failures return
+	// their error - no fallback generation for a failed consuming turn.
+	if err := writeAckIntent(ackStore, identities, ackStageGenerating); err != nil {
+		return nil, fmt.Errorf("failed to persist accumulation ack intent for chat %d: %w", chatID, err)
+	}
 
 	// Phase 4: Context Processing - Generate summary of accumulated context
 	// Optimization: For small accumulations (< 5 messages), build summary directly
@@ -124,15 +158,11 @@ func (mh *MessageHandler) HandleReplyResponse(ctx context.Context, chatID int64,
 		if err != nil {
 			log.WithString("chatID", strconv.FormatInt(chatID, 10)).
 				WithError(err).
-				Warn("Summarization failed, falling back to immediate response")
-			// Fallback: Handle message without AI-generated summary
-			return mh.HandleImmediateResponse(ctx, chatID, carriage)
+				Warn("Summarization failed")
+			// Records and the generating intent stay for the retry.
+			return nil, err
 		}
 	}
-
-	// Cleanup - Clear accumulation to prevent memory buildup
-	// This is non-critical and should not affect the response
-	mh.CleanupAccumulation(ctx, chatID)
 
 	log.WithString("chatID", strconv.FormatInt(chatID, 10)).
 		WithInt("summaryLength", len(summary)).
@@ -143,9 +173,8 @@ func (mh *MessageHandler) HandleReplyResponse(ctx context.Context, chatID int64,
 	if err != nil {
 		log.WithString("chatID", strconv.FormatInt(chatID, 10)).
 			WithError(err).
-			Error("Failed to create enhanced reply message, falling back to immediate response")
-		// Fallback: Handle message with original message (no context injection)
-		return mh.HandleImmediateResponse(ctx, chatID, carriage)
+			Error("Failed to create enhanced reply message")
+		return nil, err
 	}
 
 	// Create enhanced carriage preserving all original metadata
@@ -169,6 +198,13 @@ func (mh *MessageHandler) HandleReplyResponse(ctx context.Context, chatID int64,
 		return nil, err
 	}
 
+	// The enhanced turn's history is committed: acknowledge the consumed
+	// records now, never before. The answer is held until the bounded,
+	// idempotent acknowledgment completes or the context cancels.
+	if err := finalizeAccumulationAck(ctxWithTimeout, chatID, ackStore, identities); err != nil {
+		return nil, err
+	}
+
 	return answerCarriage, nil
 }
 
@@ -186,7 +222,24 @@ func (mh *MessageHandler) HandleAccumulationResponse(ctx context.Context, chatID
 			Error("Context bucket is nil")
 		return nil, err
 	}
-	accumulated, err := ctxBkt.GetCurrentContext("accumulation")
+	// Recovery guard and identity-bearing snapshot: a leftover intent from
+	// an earlier turn is completed or validated before this turn consumes
+	// anything; every recovery error blocks the snapshot.
+	ackStore, err := accumulationAckCapability(ctxBkt)
+	if err != nil {
+		log.WithString("chatID", strconv.FormatInt(chatID, 10)).
+			WithError(err).
+			Error("Context bucket lacks accumulation ack capability")
+		return nil, err
+	}
+	if err := recoverAckIntent(ctx, chatID, ackStore); err != nil {
+		log.WithString("chatID", strconv.FormatInt(chatID, 10)).
+			WithError(err).
+			Error("Failed to recover accumulation ack intent")
+		return nil, err
+	}
+
+	keyed, err := ackStore.GetCurrentContextWithNormalizedTimestamps("accumulation", time.Now())
 	if err != nil {
 		log.WithString("chatID", strconv.FormatInt(chatID, 10)).
 			WithError(err).
@@ -194,13 +247,27 @@ func (mh *MessageHandler) HandleAccumulationResponse(ctx context.Context, chatID
 		return nil, err
 	}
 
-	// Handle empty accumulation gracefully - no context available to inject
-	if len(accumulated) == 0 {
+	// Handle empty accumulation gracefully - no context available to inject.
+	// Nothing is consumed, so no intent is written.
+	if len(keyed) == 0 {
 		log.WithString("chatID", strconv.FormatInt(chatID, 10)).
 			Warn("Accumulation context empty")
 		return nil, nil
 	}
-	mh.CleanupAccumulation(ctx, chatID)
+
+	accumulated := make([]*models.Message, 0, len(keyed))
+	identities := make([]bboltstor.RecordIdentity, 0, len(keyed))
+	for _, km := range keyed {
+		accumulated = append(accumulated, km.Msg)
+		identities = append(identities, km.Identity)
+	}
+
+	// The consuming turn starts here: the intent is durable before any
+	// summarization or generation, so a failure leaves recoverable records
+	// instead of destroying them up front.
+	if err := writeAckIntent(ackStore, identities, ackStageGenerating); err != nil {
+		return nil, fmt.Errorf("failed to persist accumulation ack intent for chat %d: %w", chatID, err)
+	}
 
 	// Generate concise summary of accumulated context
 	summarizationPrompt := config.GetConfig().SummarizationPrompt
@@ -209,6 +276,7 @@ func (mh *MessageHandler) HandleAccumulationResponse(ctx context.Context, chatID
 		log.WithString("chatID", strconv.FormatInt(chatID, 10)).
 			WithError(err).
 			Warn("Summarization failed")
+		// Records and the generating intent stay for the retry.
 		return nil, err
 	}
 
@@ -218,7 +286,20 @@ func (mh *MessageHandler) HandleAccumulationResponse(ctx context.Context, chatID
 		Msg:     models.NewMessage(true, 0, "", "user", summary, config.GetConfig().CooldownAnswerPrompt, ""),
 	}
 
-	return mh.HandleImmediateResponse(ctx, chatID, sumCarriage)
+	answerCarriage, err := mh.HandleImmediateResponse(ctx, chatID, sumCarriage)
+	if err != nil {
+		return nil, err
+	}
+
+	// The summary turn's history is committed: advance the intent to
+	// committed and acknowledge exactly the consumed records. The completed
+	// answer is held until the bounded, idempotent acknowledgment completes
+	// or the context cancels; a committed turn is never regenerated.
+	if err := finalizeAccumulationAck(ctx, chatID, ackStore, identities); err != nil {
+		return nil, err
+	}
+
+	return answerCarriage, nil
 }
 
 // createEnhancedReplyMessage creates a new message with AI-generated context injected into the instructions field.

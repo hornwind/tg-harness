@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/hornwind/tg-harness/internal/ai/worker"
 	"github.com/hornwind/tg-harness/internal/models"
+	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/stretchr/testify/require"
 	tele "gopkg.in/telebot.v4"
 )
@@ -106,8 +108,9 @@ func newLifecycleRouter(t *testing.T) (*routerOptions, chan struct{}) {
 func TestBotKeeper_CtxCancelAfterStart_ReturnsAndStopsPoller(t *testing.T) {
 	o, ready := newLifecycleRouter(t)
 	// botKeeper owns exactly one supervisor.Stop call; no cleanup duplicate.
-	supervisor := worker.NewSupervisor(context.Background(), 1, 1)
-	supervisor.Start(0)
+	injectConsumerConfig(t)
+	supervisor := worker.NewSupervisor(context.Background(), worker.SupervisorOptions{PoolMaxWorkers: 1, PoolQueueSize: 1, IdleRetireTimeout: time.Minute, SuspendCooldown: time.Minute})
+	require.NoError(t, supervisor.Start(0))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -134,8 +137,9 @@ func TestBotKeeper_CtxCancelAfterStart_ReturnsAndStopsPoller(t *testing.T) {
 // loop to talk to), stop it, and return.
 func TestBotKeeper_PreCancelledCtx_Returns(t *testing.T) {
 	o, _ := newLifecycleRouter(t)
-	supervisor := worker.NewSupervisor(context.Background(), 1, 1)
-	supervisor.Start(0)
+	injectConsumerConfig(t)
+	supervisor := worker.NewSupervisor(context.Background(), worker.SupervisorOptions{PoolMaxWorkers: 1, PoolQueueSize: 1, IdleRetireTimeout: time.Minute, SuspendCooldown: time.Minute})
+	require.NoError(t, supervisor.Start(0))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -149,4 +153,40 @@ func TestBotKeeper_PreCancelledCtx_Returns(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("botKeeper did not return on a pre-cancelled ctx")
 	}
+}
+
+// noopHandler satisfies the worker's unexported handler seam structurally;
+// lifecycle tests never dispatch messages through it.
+type noopHandler struct{}
+
+func (noopHandler) HandleImmediateResponse(_ context.Context, _ int64, c *models.Carriage) (*models.Carriage, error) {
+	return c, nil
+}
+func (noopHandler) HandleInternalThinking(context.Context, int64, *models.Carriage) error { return nil }
+func (noopHandler) HandleReplyResponse(_ context.Context, _ int64, c *models.Carriage) (*models.Carriage, error) {
+	return c, nil
+}
+func (noopHandler) CleanupAccumulation(context.Context, int64) error { return nil }
+func (noopHandler) HandleAccumulationResponse(context.Context, int64) (*models.Carriage, error) {
+	return nil, nil
+}
+
+// injectConsumerConfig installs the minimal config Start requires: a real
+// temp bboltstor repository (smaller than wiring a mocks-repository stub
+// into this package) plus the noop handler and a recovery callback.
+func injectConsumerConfig(t *testing.T) {
+	t.Helper()
+	repo, err := bboltstor.OpenOrCreateRepository(
+		filepath.Join(t.TempDir(), "lifecycle.db"), "contexts",
+	)
+	require.NoError(t, err)
+	t.Cleanup(repo.Close)
+
+	prev := worker.GetConsumerConfig()
+	worker.SetConsumerConfig(&worker.ConsumerConfig{
+		Repository:             repo,
+		Handler:                noopHandler{},
+		RecoverAccumulationAck: func(context.Context, int64) error { return nil },
+	})
+	t.Cleanup(func() { worker.SetConsumerConfig(prev) })
 }

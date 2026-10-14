@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"context"
 	"errors"
 	"sync"
 	"testing"
@@ -141,7 +142,7 @@ func TestOfferCronAnswer_SentinelSuppressesOfferAndRunsResets(t *testing.T) {
 	inCarriage := &models.Carriage{MsgType: models.MsgTypeCron}
 	answer := &models.Carriage{MsgType: models.MsgTypeResponse, Msg: &models.Message{Text: "SILENT_OUTPUT"}}
 
-	err := mr.offerCronAnswer(inCarriage, answer)
+	err := mr.offerCronAnswer(t.Context(), inCarriage, answer)
 	require.NoError(t, err, "suppression must return nil")
 	assert.Equal(t, 0, fq.offers(), "Offer must NOT be called on sentinel answer")
 	assert.Equal(t, maxWordAccumulation, *mr.accumulationLim, "accumulationLim reset must run on suppression")
@@ -155,24 +156,35 @@ func TestOfferCronAnswer_NormalTextIsOfferedOnce(t *testing.T) {
 	inCarriage := &models.Carriage{MsgType: models.MsgTypeCron}
 	answer := &models.Carriage{MsgType: models.MsgTypeResponse, Msg: &models.Message{Text: "hello world"}}
 
-	err := mr.offerCronAnswer(inCarriage, answer)
+	err := mr.offerCronAnswer(t.Context(), inCarriage, answer)
 	require.NoError(t, err)
 	assert.Equal(t, 1, fq.offers(), "non-sentinel answer must be Offered exactly once")
 	require.Len(t, fq.offered, 1)
 	assert.Same(t, answer, fq.offered[0], "the exact carriage must be offered")
 }
 
-func TestOfferCronAnswer_NilAnswerIsNotSuppressed(t *testing.T) {
-	// FR-5: nil carriage is never silent; the pre-existing cron-branch behavior
-	// of offering a (possibly nil) carriage after a handler error is preserved
-	// (out of scope). The guard must not suppress and must not panic.
-	fq := &fakeQueue{}
-	mr := newTestMR(t, fq)
+// A cron turn whose handler returns no carriage is classified as a failed
+// turn at the dispatch branch: error surfaced, zero offers, no resets. The
+// old direct offerCronAnswer(nil) pin covered the nil-offer path that the
+// dispatch restructure deleted; this branch-level pin replaces it because
+// the branch, not the helper, now owns the nil classification.
+func TestOfferCronAnswer_NilAnswerClassifiedAsFailure(t *testing.T) {
+	const chatID = int64(880214)
+	withFakeHandler(t, &fakeHandler{replyFunc: func(_ context.Context, _ int64, _ *models.Carriage) (*models.Carriage, error) {
+		return nil, nil
+	}})
 
-	inCarriage := &models.Carriage{MsgType: models.MsgTypeCron}
-	err := mr.offerCronAnswer(inCarriage, nil)
-	require.NoError(t, err)
-	assert.Equal(t, 1, fq.offers(), "nil answer must not be suppressed; Offer is reached")
+	fq := &fakeQueue{}
+	mr := newDispatchMR(t, chatID, dispatchCarriage(chatID, models.MsgTypeCron), fq)
+	before := *mr.lastAnswer
+
+	err := mr.msgRuler(t.Context())
+
+	require.Error(t, err, "a (nil, nil) handler return is a failed turn, not a success")
+	assert.Contains(t, err.Error(), "no carriage")
+	assert.Equal(t, 0, fq.offers(), "no carriage means nothing to offer")
+	assert.Equal(t, int64(minWordAccumulation), *mr.accumulationLim, "no success reset")
+	assert.Equal(t, before, *mr.lastAnswer)
 }
 
 func TestOfferCronAnswer_CaseInsensitiveSentinel(t *testing.T) {
@@ -182,7 +194,7 @@ func TestOfferCronAnswer_CaseInsensitiveSentinel(t *testing.T) {
 	inCarriage := &models.Carriage{MsgType: models.MsgTypeCron}
 	answer := &models.Carriage{Msg: &models.Message{Text: "  Silent_Output \n"}}
 
-	err := mr.offerCronAnswer(inCarriage, answer)
+	err := mr.offerCronAnswer(t.Context(), inCarriage, answer)
 	require.NoError(t, err)
 	assert.Equal(t, 0, fq.offers(), "case-insensitive full-token match after trim must suppress")
 }
@@ -195,7 +207,7 @@ func TestSendSummaryAnswer_SentinelSuppressesSend(t *testing.T) {
 
 	sumAnswer := &models.Carriage{MsgType: models.MsgTypeSummary, Msg: &models.Message{Text: "  silent_output  "}}
 
-	err := mr.sendSummaryAnswer(sumAnswer)
+	err := mr.sendSummaryAnswer(t.Context(), sumAnswer)
 	require.NoError(t, err, "suppression must return nil (resets then run in checkAccumulation)")
 	assert.Equal(t, 0, fq.offers(), "send must NOT happen on sentinel summary")
 }
@@ -206,7 +218,7 @@ func TestSendSummaryAnswer_NormalTextIsSentOnce(t *testing.T) {
 
 	sumAnswer := &models.Carriage{MsgType: models.MsgTypeSummary, Msg: &models.Message{Text: "daily digest"}}
 
-	err := mr.sendSummaryAnswer(sumAnswer)
+	err := mr.sendSummaryAnswer(t.Context(), sumAnswer)
 	require.NoError(t, err)
 	assert.Equal(t, 1, fq.offers(), "non-sentinel summary must be sent exactly once")
 	require.Len(t, fq.offered, 1)
@@ -222,7 +234,7 @@ func TestSendSummaryAnswer_SendErrorPropagates(t *testing.T) {
 
 	sumAnswer := &models.Carriage{MsgType: models.MsgTypeSummary, Msg: &models.Message{Text: "real digest"}}
 
-	err := mr.sendSummaryAnswer(sumAnswer)
+	err := mr.sendSummaryAnswer(t.Context(), sumAnswer)
 	require.Error(t, err, "send error must propagate")
 	assert.Equal(t, 1, fq.offers(), "send must be attempted once on non-sentinel")
 	assert.Contains(t, err.Error(), "failed to send response to queue",
@@ -250,7 +262,7 @@ func TestSendSummaryAnswer_NilSumAnswerNotSuppressed(t *testing.T) {
 	// pin the semantics that motivated the early-return (nil != silent).
 	assert.False(t, isSilentAnswer(nil), "nil carriage must not be classified as silent")
 
-	err := mr.sendSummaryAnswer(nil)
+	err := mr.sendSummaryAnswer(t.Context(), nil)
 	require.NoError(t, err,
 		"nil sumAnswer must be a no-op: return nil without sending or suppressing")
 	assert.Equal(t, 0, fq.offers(),
@@ -269,9 +281,9 @@ func TestIsSilentAnswer_Regression_UserMessagesNotSilent(t *testing.T) {
 		"hello",
 		"What is the weather?",
 		"SILENT_OUTPUT is a weird thing to say but here we are", // contains, not equals
-		"silent output",         // two words, not the token
-		"SILENT_OUTPUT.",        // punctuation breaks full-token equality
-		"SILENT_OUTPUT\nrest",   // additional non-whitespace content
+		"silent output",       // two words, not the token
+		"SILENT_OUTPUT.",      // punctuation breaks full-token equality
+		"SILENT_OUTPUT\nrest", // additional non-whitespace content
 	}
 	for _, txt := range cases {
 		c := &models.Carriage{Msg: &models.Message{Text: txt}}
