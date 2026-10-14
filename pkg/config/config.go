@@ -312,6 +312,7 @@ type Config struct {
 
 	// AgentPool configuration
 	AgentPool AgentPoolConfig `yaml:"agentPool" mapstructure:"agentPool"`
+	Worker    WorkerConfig    `yaml:"worker" mapstructure:"worker"`
 
 	// CronTasks configuration
 	CronTasks CronTasksConfig `yaml:"cron_tasks" mapstructure:"cron_tasks"`
@@ -379,6 +380,7 @@ var (
 		AgentsDir:    "./agents",
 		Aletheia:     DefaultAletheiaConfig(),
 		AgentPool:    DefaultAgentPoolConfig(),
+		Worker:       DefaultWorkerConfig(),
 		CronTasks:    DefaultCronTasksConfig(),
 		ChatWiki:     DefaultChatWikiConfig(),
 		Orchestrator: DefaultOrchestratorConfig(),
@@ -596,9 +598,6 @@ func SetFlags(cmd *cobra.Command) {
 
 // bindFlags binds command line flags to Viper
 func bindFlags(cmd *cobra.Command, v *viper.Viper) error {
-	// Set environment variable prefix
-	v.SetEnvPrefix("TG_BOT")
-
 	// Check if cmd is nil to prevent panics
 	if cmd == nil {
 		return fmt.Errorf("command cannot be nil")
@@ -634,6 +633,32 @@ func bindFlags(cmd *cobra.Command, v *viper.Viper) error {
 		}
 	}
 
+	if err := bindEnvironment(v); err != nil {
+		return err
+	}
+
+	// cmd.Flags().VisitAll(func(f *pflag.Flag) {
+	// 	// Determine the naming convention of the flags when represented in the config file
+	// 	configName := f.Name
+
+	// 	// Apply the viper config value to the flag when the flag is not set and viper has a value
+	// 	if !f.Changed && v.IsSet(configName) {
+	// 		val := v.Get(configName)
+	// 		cmd.Flags().Set(f.Name, fmt.Sprintf("%v", val))
+	// 	}
+	// })
+
+	return nil
+}
+
+// bindEnvironment activates viper's environment resolution: the TG_BOT
+// prefix, the dash-to-underscore replacer, AutomaticEnv, and the explicit
+// bindings for the documented snake-case names. It is factored out of
+// bindFlags so tests can run the exact production env setup on their own
+// viper instance instead of a partial copy that would drift.
+func bindEnvironment(v *viper.Viper) error {
+	v.SetEnvPrefix("TG_BOT")
+
 	// Environment variables can't have dashes in them, so bind them to their equivalent
 	// keys with underscores, e.g. --favorite-color to TG_BOT_FAVORITE_COLOR
 	v.SetEnvKeyReplacer(strings.NewReplacer("-", "_"))
@@ -657,18 +682,6 @@ func bindFlags(cmd *cobra.Command, v *viper.Viper) error {
 	if err := v.BindEnv("openAIApiKey", "TG_BOT_OPENAI_API_KEY"); err != nil {
 		return fmt.Errorf("failed to bind TG_BOT_OPENAI_API_KEY: %w", err)
 	}
-
-	// cmd.Flags().VisitAll(func(f *pflag.Flag) {
-	// 	// Determine the naming convention of the flags when represented in the config file
-	// 	configName := f.Name
-
-	// 	// Apply the viper config value to the flag when the flag is not set and viper has a value
-	// 	if !f.Changed && v.IsSet(configName) {
-	// 		val := v.Get(configName)
-	// 		cmd.Flags().Set(f.Name, fmt.Sprintf("%v", val))
-	// 	}
-	// })
-
 	return nil
 }
 
@@ -752,6 +765,20 @@ func loadFromViper(v *viper.Viper, cfg *Config) error {
 	if err := v.UnmarshalKey("agentPool", &cfg.AgentPool); err != nil {
 		return fmt.Errorf("failed to unmarshal agentPool: %w", err)
 	}
+
+	// Worker configuration: the subtree is validated strictly (exact key
+	// allowlist, exact types) before decoding, so unknown or wrong-typed
+	// keys fail the load naming the key. Defaults are then backfilled for
+	// the keys the file does not carry; present keys keep their decoded
+	// values, including deliberately invalid ones that validation rejects.
+	subtree, err := strictWorkerSubtree(v)
+	if err != nil {
+		return fmt.Errorf("invalid worker configuration: %w", err)
+	}
+	if err := v.UnmarshalKey("worker", &cfg.Worker); err != nil {
+		return fmt.Errorf("failed to unmarshal worker: %w", err)
+	}
+	applyWorkerDefaults(&cfg.Worker, subtree)
 
 	// CronTasks configuration
 	if err := v.UnmarshalKey("cron_tasks", &cfg.CronTasks); err != nil {
@@ -916,6 +943,23 @@ func (c *Config) validate() error {
 		if interval < time.Minute {
 			return fmt.Errorf("chat_wiki.auto_compile_interval must be at least 1 minute, got: %s", c.ChatWiki.AutoCompileInterval)
 		}
+	}
+
+	// Worker tunables: positive pool numbers and strictly positive
+	// parseable durations; bad values fail startup loudly rather than
+	// degrading silently. A zero queue size would mean unbounded pool
+	// admission, so it is rejected like a negative one.
+	if c.Worker.PoolMaxWorkers < 1 {
+		return fmt.Errorf("worker.poolMaxWorkers must be at least 1, got: %d", c.Worker.PoolMaxWorkers)
+	}
+	if c.Worker.PoolQueueSize < 1 {
+		return fmt.Errorf("worker.poolQueueSize must be at least 1, got: %d", c.Worker.PoolQueueSize)
+	}
+	if _, err := c.Worker.GetIdleRetireTimeout(); err != nil {
+		return err
+	}
+	if _, err := c.Worker.GetSuspendCooldown(); err != nil {
+		return err
 	}
 
 	// Validate capabilities on each configured model. Unknown values fail

@@ -310,6 +310,12 @@ func (mh *MessageHandler) parseCurrentContextLength(generationInfo map[string]an
 
 func (mh *MessageHandler) checkContextLength(ctx context.Context, chatID int64, generationInfo map[string]any) error {
 	for k, v := range generationInfo {
+		// "ThinkingContent" is the only text-valued key in this map; all
+		// others are token counts. The model's full reasoning text does
+		// not belong in logs.
+		if k == "ThinkingContent" {
+			continue
+		}
 		log.WithString("key", k).
 			WithAny("value", v).
 			Debug("Generation info")

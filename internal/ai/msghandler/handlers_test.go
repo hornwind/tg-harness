@@ -7,9 +7,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/hornwind/tg-harness/internal/models"
+	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -21,6 +24,7 @@ type MockContextBucket struct {
 	mu           sync.RWMutex
 	messages     map[string][]*models.Message // prefix -> messages
 	data         map[string][]byte            // key -> value
+	incarnations map[string]string            // prefix -> incarnation token
 	errorOnGet   bool
 	errorOnStore bool
 	errorOnSet   bool
@@ -29,9 +33,24 @@ type MockContextBucket struct {
 
 func NewMockContextBucket() *MockContextBucket {
 	return &MockContextBucket{
-		messages: make(map[string][]*models.Message),
-		data:     make(map[string][]byte),
+		messages:     make(map[string][]*models.Message),
+		data:         make(map[string][]byte),
+		incarnations: make(map[string]string),
 	}
+}
+
+// mockIncarnationCounter backs unique incarnation tokens for the mock.
+var mockIncarnationCounter atomic.Int64
+
+// mockEnsureIncarnation assigns a stable token per prefix until the prefix's
+// record set is recreated (mirroring the real bucket's rotation).
+func (m *MockContextBucket) mockEnsureIncarnation(prefix string) string {
+	if token, ok := m.incarnations[prefix]; ok {
+		return token
+	}
+	token := fmt.Sprintf("mock-%d", mockIncarnationCounter.Add(1))
+	m.incarnations[prefix] = token
+	return token
 }
 
 func (m *MockContextBucket) StoreMessages(prefix string, messages []models.Message) error {
@@ -81,6 +100,91 @@ func (m *MockContextBucket) StoreAndSwitchContext(prefix string, ctxMsgs []*mode
 
 	m.messages[prefix] = make([]*models.Message, len(ctxMsgs))
 	copy(m.messages[prefix], ctxMsgs)
+	// Recreating the record set is a new incarnation: identities from the
+	// previous set must never match the fresh one.
+	m.incarnations[prefix] = fmt.Sprintf("mock-%d", mockIncarnationCounter.Add(1))
+	return nil
+}
+
+// GetCurrentContextWithKeys mirrors the real bucket's identity-bearing read:
+// sequences follow slice order, one shared incarnation per record-set
+// instance.
+func (m *MockContextBucket) GetCurrentContextWithKeys(prefix string) ([]bboltstor.KeyedMessage, error) {
+	if m.errorOnGet {
+		return nil, fmt.Errorf("mock get error")
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	msgs := m.messages[prefix]
+	incarnation := m.mockEnsureIncarnation(prefix)
+	keyed := make([]bboltstor.KeyedMessage, 0, len(msgs))
+	for i, msg := range msgs {
+		msgCopy := *msg
+		keyed = append(keyed, bboltstor.KeyedMessage{
+			Identity: bboltstor.RecordIdentity{Incarnation: incarnation, Sequence: uint64(i + 1)},
+			Msg:      &msgCopy,
+		})
+	}
+	return keyed, nil
+}
+
+// GetCurrentContextWithNormalizedTimestamps mirrors the real bucket's
+// durable normalization: a stored record with an empty timestamp receives
+// the arrival time once, and the assignment persists in the mock's store.
+func (m *MockContextBucket) GetCurrentContextWithNormalizedTimestamps(prefix string, arrival time.Time) ([]bboltstor.KeyedMessage, error) {
+	if m.errorOnGet {
+		return nil, fmt.Errorf("mock get error")
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	stamp := arrival.Format(time.RFC1123Z)
+	msgs := m.messages[prefix]
+	incarnation := m.mockEnsureIncarnation(prefix)
+	keyed := make([]bboltstor.KeyedMessage, 0, len(msgs))
+	for i, msg := range msgs {
+		if msg.Timestamp == "" {
+			msg.Timestamp = stamp
+		}
+		msgCopy := *msg
+		keyed = append(keyed, bboltstor.KeyedMessage{
+			Identity: bboltstor.RecordIdentity{Incarnation: incarnation, Sequence: uint64(i + 1)},
+			Msg:      &msgCopy,
+		})
+	}
+	return keyed, nil
+}
+
+// RemoveRecordsByIdentities mirrors the real bucket's identity-based
+// removal: only identities matching the current incarnation are removed;
+// missing and duplicate identities are no-ops.
+func (m *MockContextBucket) RemoveRecordsByIdentities(prefix string, ids []bboltstor.RecordIdentity) error {
+	if m.errorOnGet {
+		return fmt.Errorf("mock get error")
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	incarnation := m.mockEnsureIncarnation(prefix)
+	drop := make(map[uint64]struct{}, len(ids))
+	for _, id := range ids {
+		if id.Incarnation == incarnation {
+			drop[id.Sequence] = struct{}{}
+		}
+	}
+	msgs := m.messages[prefix]
+	kept := make([]*models.Message, 0, len(msgs))
+	for i, msg := range msgs {
+		if _, ok := drop[uint64(i+1)]; ok {
+			continue
+		}
+		kept = append(kept, msg)
+	}
+	m.messages[prefix] = kept
 	return nil
 }
 
@@ -132,10 +236,12 @@ func (m *MockContextBucket) Get(key string) ([]byte, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
+	// Mirror the real bucket: a missing key reads back as an empty value,
+	// not an error.
 	if value, exists := m.data[key]; exists {
 		return value, nil
 	}
-	return nil, fmt.Errorf("key not found: %s", key)
+	return nil, nil
 }
 
 // CreateNestedBucket creates a nested bucket (mock implementation)

@@ -142,9 +142,9 @@ func TestCronTasksConfig_Defaults(t *testing.T) {
 // are properly detected
 func TestCronTasksConfig_InvalidTimezone(t *testing.T) {
 	tests := []struct {
-		name       string
-		timezone   string
-		expectErr  bool
+		name      string
+		timezone  string
+		expectErr bool
 	}{
 		{"invalid timezone", "Invalid/Timezone", true},
 		{"missing region", "New_York", true},
@@ -318,8 +318,8 @@ func TestCronJob_Validation(t *testing.T) {
 			expectError: false,
 		},
 		{
-			name:          "empty name",
-			job:           CronJobConfig{
+			name: "empty name",
+			job: CronJobConfig{
 				Name:     "",
 				Schedule: "0 9 * * *",
 				ChatID:   123456789,
@@ -329,8 +329,8 @@ func TestCronJob_Validation(t *testing.T) {
 			errorContains: "Name",
 		},
 		{
-			name:          "empty schedule",
-			job:           CronJobConfig{
+			name: "empty schedule",
+			job: CronJobConfig{
 				Name:     "test",
 				Schedule: "",
 				ChatID:   123456789,
@@ -340,8 +340,8 @@ func TestCronJob_Validation(t *testing.T) {
 			errorContains: "Schedule",
 		},
 		{
-			name:          "invalid cron expression",
-			job:           CronJobConfig{
+			name: "invalid cron expression",
+			job: CronJobConfig{
 				Name:     "test",
 				Schedule: "invalid-cron",
 				ChatID:   123456789,
@@ -351,8 +351,8 @@ func TestCronJob_Validation(t *testing.T) {
 			errorContains: "Schedule",
 		},
 		{
-			name:          "zero chat id",
-			job:           CronJobConfig{
+			name: "zero chat id",
+			job: CronJobConfig{
 				Name:     "test",
 				Schedule: "0 9 * * *",
 				ChatID:   0,
@@ -362,8 +362,8 @@ func TestCronJob_Validation(t *testing.T) {
 			errorContains: "ChatID",
 		},
 		{
-			name:          "empty prompt",
-			job:           CronJobConfig{
+			name: "empty prompt",
+			job: CronJobConfig{
 				Name:     "test",
 				Schedule: "0 9 * * *",
 				ChatID:   123456789,
@@ -373,8 +373,8 @@ func TestCronJob_Validation(t *testing.T) {
 			errorContains: "Prompt",
 		},
 		{
-			name:          "invalid timeout format",
-			job:           CronJobConfig{
+			name: "invalid timeout format",
+			job: CronJobConfig{
 				Name:     "test",
 				Schedule: "0 9 * * *",
 				ChatID:   123456789,
@@ -385,8 +385,8 @@ func TestCronJob_Validation(t *testing.T) {
 			errorContains: "Timeout",
 		},
 		{
-			name:          "name too long",
-			job:           CronJobConfig{
+			name: "name too long",
+			job: CronJobConfig{
 				Name:     string(longName),
 				Schedule: "0 9 * * *",
 				ChatID:   123456789,
@@ -484,10 +484,10 @@ func TestCronTasksConfig_DuplicateJobNames(t *testing.T) {
 // TestCronTasksConfig_GetLocation tests timezone location parsing
 func TestCronTasksConfig_GetLocation(t *testing.T) {
 	tests := []struct {
-		name          string
-		timezone      string
-		expectedZone  string
-		expectError   bool
+		name         string
+		timezone     string
+		expectedZone string
+		expectError  bool
 	}{
 		{"UTC", "UTC", "UTC", false},
 		{"America/New_York", "America/New_York", "America/New_York", false},
@@ -516,10 +516,10 @@ func TestCronTasksConfig_GetLocation(t *testing.T) {
 // TestCronJobConfig_GetTimeout tests timeout duration parsing
 func TestCronJobConfig_GetTimeout(t *testing.T) {
 	tests := []struct {
-		name           string
-		timeout        string
-		expected       time.Duration
-		expectError    bool
+		name        string
+		timeout     string
+		expected    time.Duration
+		expectError bool
 	}{
 		{"empty defaults to 5m", "", 5 * time.Minute, false},
 		{"30 seconds", "30s", 30 * time.Second, false},
@@ -758,10 +758,10 @@ func TestCronTasksConfig_GetArchiveInterval(t *testing.T) {
 // TestCronTasksConfig_GetArchiveAfter tests archive-after duration parsing
 func TestCronTasksConfig_GetArchiveAfter(t *testing.T) {
 	tests := []struct {
-		name        string
+		name         string
 		archiveAfter string
-		expected    time.Duration
-		expectError bool
+		expected     time.Duration
+		expectError  bool
 	}{
 		{"empty defaults to 1h", "", 1 * time.Hour, false},
 		{"30 minutes", "30m", 30 * time.Minute, false},

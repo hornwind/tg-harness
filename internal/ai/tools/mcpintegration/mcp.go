@@ -338,7 +338,8 @@ func (c *MCPClient) clientConnSnapshot() (ClientConn, int64) {
 // A context.DeadlineExceeded cause (connect timeout) is surfaced with the
 // timeout phrasing; context.Canceled with the cancellation phrasing;
 // everything else falls back to the generic "could not start" message. The
-// raw error never appears in the string.
+// raw error never appears in the string; it is logged at the connect seam
+// and preserved via Unwrap for tests / internal inspection.
 func (c *MCPClient) translateConnectError(cause error) error {
 	var msg string
 	switch {
@@ -361,6 +362,9 @@ func (c *MCPClient) translateConnectError(cause error) error {
 			c.Name,
 		)
 	}
+	log.WithString("server", c.Name).
+		WithError(cause).
+		Warn("MCP server connection failed")
 	return &translatedConnectError{message: msg, cause: cause}
 }
 

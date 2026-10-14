@@ -160,6 +160,10 @@ func getTelegramParseMode() tele.ParseMode {
 }
 
 func (o *routerOptions) Run(ctx context.Context) (err error) {
+	// Queue depth metrics register unconditionally, before any early
+	// return and before the metrics server gate, so series availability
+	// never depends on the server being enabled or on Run failing later.
+	metrics.RegisterQueueMetrics(queueDepthSnapshot)
 	if err := logger.SetLogLevel(o.LogLevel); err != nil {
 		return fmt.Errorf("failed to set log level: %w", err)
 	}
@@ -236,16 +240,38 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 		logger.Warn("Cron jobs defined but cron_tasks.enabled is false")
 	}
 
-	// Initialize and start AI receiver with supervisor using new worker package
-	supervisor := worker.NewSupervisor(egCtx, 10, 100)
-	supervisor.Start(0) // Start with 0 generic workers, dedicated workers will be spawned as needed
-
-	// Configure consumer system using new worker package
+	// Configure the consumer system before any worker can start: consumers
+	// read this configuration at spawn time, and Start refuses to run with
+	// it missing.
 	consumerConfig := &worker.ConsumerConfig{
-		Repository:       o.DB,
-		ResponseInterval: 30 * time.Second, // Generate interval responses every 30 seconds
+		Repository: o.DB,
+		Handler:    msghandler.GetMessageHandler(),
+		RecoverAccumulationAck: func(ctx context.Context, chatID int64) error {
+			return msghandler.RecoverAccumulationAck(ctx, o.DB, chatID)
+		},
 	}
 	worker.SetConsumerConfig(consumerConfig)
+
+	// Initialize and start AI receiver with supervisor using new worker
+	// package; the worker tunables come from the validated configuration.
+	workerCfg := config.GetConfig().GetWorkerConfig()
+	idleRetire, err := workerCfg.GetIdleRetireTimeout()
+	if err != nil {
+		return fmt.Errorf("invalid worker config: %w", err)
+	}
+	suspendCooldown, err := workerCfg.GetSuspendCooldown()
+	if err != nil {
+		return fmt.Errorf("invalid worker config: %w", err)
+	}
+	supervisor := worker.NewSupervisor(egCtx, worker.SupervisorOptions{
+		PoolMaxWorkers:    workerCfg.PoolMaxWorkers,
+		PoolQueueSize:     workerCfg.PoolQueueSize,
+		IdleRetireTimeout: idleRetire,
+		SuspendCooldown:   suspendCooldown,
+	})
+	if err := supervisor.Start(0); err != nil { // 0 generic workers; dedicated workers spawn as needed
+		return fmt.Errorf("failed to start worker supervisor: %w", err)
+	}
 
 	// Metrics endpoint is gated on config: when disabled, no listener starts
 	// and no goroutine is spawned. When enabled, the server runs in a single

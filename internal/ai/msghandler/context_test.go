@@ -19,11 +19,15 @@ import (
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/ctxbuild"
+	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tmc/langchaingo/llms"
 	"github.com/tmc/langchaingo/llms/openai"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 // TestPrepareSystemPromptMsg_WithAgents tests that the system prompt includes
@@ -557,8 +561,9 @@ func TestCtxBuild_Ready_DoesNotCallSummarizeAndCommit(t *testing.T) {
 	assert.NotEmpty(t, msgs)
 
 	// summarizeAndCommit was NOT called: compacted_context must not exist.
-	_, getErr := bucket.Get(ctxbuild.KeyCompactedContext)
-	assert.Error(t, getErr, "compacted_context should not exist when summarizeAndCommit was not called")
+	compacted, getErr := bucket.Get(ctxbuild.KeyCompactedContext)
+	require.NoError(t, getErr)
+	assert.Empty(t, compacted, "compacted_context should not exist when summarizeAndCommit was not called")
 }
 
 // TestCtxBuild_SummarizeAndCommitError_Propagates verifies that when
@@ -728,8 +733,9 @@ func TestCtxBuild_StatusReady_NoCompaction(t *testing.T) {
 
 	// summarizeAndCommit was NOT called: compacted_context must not exist
 	// (it is only written by CommitCompaction).
-	_, getErr := bucket.Get(ctxbuild.KeyCompactedContext)
-	assert.Error(t, getErr,
+	compacted, getErr := bucket.Get(ctxbuild.KeyCompactedContext)
+	require.NoError(t, getErr)
+	assert.Empty(t, compacted,
 		"compacted_context must not exist when summarizeAndCommit was not called")
 
 	// The seed Build wrote the baseline merkle envelope (this is NOT a
@@ -920,4 +926,45 @@ func TestCheckContextLength_EmptyGenerationInfo_NoPanic(t *testing.T) {
 		"gauge must be reset to 0 when TotalTokens is absent")
 	assert.InDelta(t, 1.0, afterObs-beforeObs, 1e-9,
 		"observation counter must still increment for empty GenerationInfo")
+}
+
+// TestCheckContextLength_ThinkingContentNotLogged pins the "Generation info"
+// debug dump: numeric token-counter keys are still logged, but the
+// "ThinkingContent" key -- the only text-valued entry of GenerationInfo,
+// holding the model's full reasoning text -- must never reach the logs.
+// The shared logging singleton is re-cored with a zap observer for the
+// duration of the test (no real LLM involved).
+func TestCheckContextLength_ThinkingContentNotLogged(t *testing.T) {
+	const sentinel = "SENTINEL-REASONING-TEXT-MUST-NOT-BE-LOGGED"
+
+	obsCore, logs := observer.New(zapcore.DebugLevel)
+	logger := logging.GetLogger()
+	orig := logger.SugaredLogger
+	logger.SugaredLogger = zap.New(obsCore).Sugar()
+	t.Cleanup(func() { logger.SugaredLogger = orig })
+
+	chatID := int64(2220003)
+	mh := &MessageHandler{storage: NewMockRepository()}
+	genInfo := map[string]any{
+		"TotalTokens":     int(5000),
+		"ThinkingContent": sentinel,
+	}
+	_ = mh.checkContextLength(t.Context(), chatID, genInfo)
+
+	entries := logs.FilterMessage("Generation info").All()
+	require.NotEmpty(t, entries, "numeric GenerationInfo keys must still be logged")
+
+	var keys []string
+	for _, e := range entries {
+		fields := e.ContextMap()
+		if k, ok := fields["key"].(string); ok {
+			keys = append(keys, k)
+		}
+		assert.NotEqual(t, sentinel, fields["value"],
+			"model reasoning text must not appear in log output")
+	}
+	assert.NotContains(t, keys, "ThinkingContent",
+		"the reasoning text key must be excluded from the Generation info dump")
+	assert.Contains(t, keys, "TotalTokens",
+		"numeric token-counter keys must still be logged")
 }

@@ -56,7 +56,7 @@ func (r *Repository) GetCtxBucket(bucketName string) (models.ContextBucket, erro
 	if err := r.InitContextBucket(bucketName); err != nil {
 		return nil, err
 	}
-	log.Infof("Context bucket %s initialized", bucketName)
+	// log.Infof("Context bucket %s initialized", bucketName)
 
 	return &ContextBucket{
 		CtxBucketName: bucketName,
