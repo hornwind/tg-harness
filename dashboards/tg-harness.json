@@ -784,161 +784,6 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "s",
-          "custom": {
-            "drawStyle": "line",
-            "lineInterpolation": "linear",
-            "lineWidth": 2,
-            "fillOpacity": 10,
-            "gradientMode": "none",
-            "spanNulls": false,
-            "showPoints": "never",
-            "pointSize": 5,
-            "stacking": {
-              "mode": "none",
-              "group": "A"
-            },
-            "scaleDistribution": {
-              "type": "linear"
-            },
-            "hideFrom": {
-              "tooltip": false,
-              "viz": false,
-              "legend": false
-            }
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": []
-          },
-          "mappings": []
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 8,
-        "y": 35
-      },
-      "id": 15,
-      "options": {
-        "legend": {
-          "calcs": [
-            "last"
-          ],
-          "displayMode": "table",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "targets": [
-        {
-          "expr": "histogram_quantile(0.50, sum by (le) (rate(llm_response_duration_seconds_bucket{job=~\"$job\",backend=~\"$backend\",chat_id=~\"$chat_id\"}[$__rate_interval])))",
-          "legendFormat": "p50",
-          "refId": "A"
-        },
-        {
-          "expr": "histogram_quantile(0.90, sum by (le) (rate(llm_response_duration_seconds_bucket{job=~\"$job\",backend=~\"$backend\",chat_id=~\"$chat_id\"}[$__rate_interval])))",
-          "legendFormat": "p90",
-          "refId": "B"
-        },
-        {
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(llm_response_duration_seconds_bucket{job=~\"$job\",backend=~\"$backend\",chat_id=~\"$chat_id\"}[$__rate_interval])))",
-          "legendFormat": "p99",
-          "refId": "C"
-        },
-        {
-          "expr": "sum(rate(llm_response_duration_seconds_sum{job=~\"$job\",backend=~\"$backend\",chat_id=~\"$chat_id\"}[$__rate_interval])) / sum(rate(llm_response_duration_seconds_count{job=~\"$job\",backend=~\"$backend\",chat_id=~\"$chat_id\"}[$__rate_interval]))",
-          "legendFormat": "avg",
-          "refId": "D"
-        }
-      ],
-      "title": "GenerateContent duration p50/p90/p99/avg",
-      "description": "Durations of GenerateContent calls observed by the message-handler metrics wrapper; direct calls in other features are not included. Quantiles can be flat or absent at low event volume; the average is sum of seconds / sum of observed calls and also requires observations.",
-      "type": "timeseries"
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s",
-          "custom": {
-            "drawStyle": "line",
-            "lineInterpolation": "linear",
-            "lineWidth": 2,
-            "fillOpacity": 10,
-            "gradientMode": "none",
-            "spanNulls": false,
-            "showPoints": "never",
-            "pointSize": 5,
-            "stacking": {
-              "mode": "none",
-              "group": "A"
-            },
-            "scaleDistribution": {
-              "type": "linear"
-            },
-            "hideFrom": {
-              "tooltip": false,
-              "viz": false,
-              "legend": false
-            }
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": []
-          },
-          "mappings": []
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 16,
-        "y": 35
-      },
-      "id": 16,
-      "options": {
-        "legend": {
-          "calcs": [
-            "last"
-          ],
-          "displayMode": "table",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "targets": [
-        {
-          "expr": "histogram_quantile(0.90, sum by (le, backend) (rate(llm_response_duration_seconds_bucket{job=~\"$job\",backend=~\"$backend\",chat_id=~\"$chat_id\"}[$__rate_interval])))",
-          "legendFormat": "{{backend}}",
-          "refId": "A"
-        }
-      ],
-      "title": "p90 duration by backend",
-      "description": "90th-percentile duration per backend for GenerateContent calls observed by the message-handler metrics wrapper (histogram_quantile over $__rate_interval). Direct calls in other features are not included.",
-      "type": "timeseries"
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
-      },
-      "fieldConfig": {
-        "defaults": {
           "custom": {
             "hideFrom": {
               "legend": false,
@@ -954,11 +799,11 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 24,
-        "x": 0,
-        "y": 43
+        "w": 16,
+        "x": 8,
+        "y": 35
       },
-      "id": 26,
+      "id": 15,
       "options": {
         "calculate": false,
         "cellGap": 2,
@@ -979,7 +824,7 @@
           "color": "rgba(255,0,255,0.7)"
         },
         "filterValues": {
-          "le": 1E-9
+          "le": 1e-09
         },
         "legend": {
           "show": true
@@ -1012,9 +857,86 @@
           "refId": "A"
         }
       ],
-      "title": "LLM response duration heatmap",
-      "description": "Distribution of GenerateContent durations observed by the message-handler metrics wrapper (increase of llm_response_duration_seconds buckets over $__rate_interval). Direct calls in other features are not included. Darker means more observed calls; complements the quantile lines.",
+      "title": "GenerateContent duration distribution",
+      "description": "Distribution of GenerateContent durations observed by the message-handler metrics wrapper, including failed calls; direct calls in other features are not included. Color shows estimated call counts per rolling $__rate_interval window from increase of llm_response_duration_seconds buckets. Adjacent windows can overlap, so counts must not be summed across time. Darker means more calls.",
       "type": "heatmap"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "lineWidth": 0,
+            "fillOpacity": 100,
+            "hideFrom": {
+              "tooltip": false,
+              "viz": false,
+              "legend": false
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 60
+              },
+              {
+                "color": "red",
+                "value": 90
+              }
+            ]
+          },
+          "mappings": [],
+          "color": {
+            "mode": "thresholds"
+          },
+          "min": 0,
+          "max": 90,
+          "fieldMinMax": false
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 43
+      },
+      "id": 16,
+      "maxDataPoints": 100,
+      "options": {
+        "showValue": "auto",
+        "rowHeight": 0.9,
+        "colWidth": 0.9,
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.90, sum by (le, backend) (rate(llm_response_duration_seconds_bucket{job=~\"$job\",backend=~\"$backend\",chat_id=~\"$chat_id\"}[$__rate_interval])))",
+          "legendFormat": "{{backend}}",
+          "refId": "A"
+        }
+      ],
+      "title": "p90 duration by backend",
+      "description": "Each backend has a row of numeric p90 GenerateContent durations observed by the message-handler metrics wrapper, including failed calls, calculated over the rolling $__rate_interval window. Cells are green below 60 s, orange from 60 to under 90 s, and red at 90 s or above. The shared 0-90 s display range ends at the red threshold. The 90 s bound is the highest finite histogram bucket, not a maximum actual duration. Null values remain gaps. Direct calls in other features are not included.",
+      "type": "status-history"
     },
     {
       "collapsed": false,
