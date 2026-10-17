@@ -8,7 +8,7 @@ import (
 
 	"github.com/hornwind/tg-harness/pkg/agentpool"
 	"github.com/stretchr/testify/assert"
-	"github.com/tmc/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // TestManagerSingleton tests that GetManager returns the same instance.

@@ -7,7 +7,7 @@ import (
 	"strconv"
 
 	"github.com/hornwind/tg-harness/pkg/logging"
-	"github.com/tmc/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // SearchEntitiesTool implements the search_entities tool for finding entities

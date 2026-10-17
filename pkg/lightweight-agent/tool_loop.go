@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/hornwind/tg-harness/pkg/contextstatus"
-	"github.com/tmc/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // toolLoop recursively executes tool calls until LLM returns content or max iterations reached.

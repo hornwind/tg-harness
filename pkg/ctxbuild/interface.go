@@ -4,7 +4,7 @@ import (
 	"context"
 
 	"github.com/hornwind/tg-harness/internal/models"
-	"github.com/tmc/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // Manager owns all conversation-context management for the bot, separated from

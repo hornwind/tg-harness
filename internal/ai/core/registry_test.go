@@ -11,7 +11,7 @@ import (
 	parameterscaling "github.com/hornwind/tg-harness/pkg/parameter-scaling"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/tmc/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // TestBackendHealthFieldsInitialization verifies that health check fields

@@ -303,7 +303,7 @@ The `LangChainToolAdapter` enables integration of third-party LangChain tools.
 Wrap any tool implementing `tools.Tool` from the LangChain ecosystem:
 
 ```go
-import "github.com/tmc/langchaingo/tools"
+import "github.com/hornwind/tg-harness/pkg/langchaingo/tools"
 
 // Assume you have a third-party LangChain tool
 var thirdPartyTool tools.Tool = someThirdPartyTool()
@@ -474,7 +474,7 @@ import (
     "fmt"
 
     "github.com/hornwind/tg-harness/internal/ai/tools"
-    "github.com/tmc/langchaingo/llms"
+    "github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // MyTool implements the LangChainTool interface
@@ -593,7 +593,7 @@ import (
     "fmt"
 
     "github.com/hornwind/tg-harness/internal/ai/tools"
-    "github.com/tmc/langchaingo/llms"
+    "github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 func ProcessWithTools(ctx context.Context, llm *llms.OpenAI, userMessage string) error {

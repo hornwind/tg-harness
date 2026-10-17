@@ -8,10 +8,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/hornwind/tg-harness/pkg/langchaingo/tools"
 	"github.com/hornwind/tg-harness/pkg/logging"
-	langchaingomcpadapter "github.com/i2y/langchaingo-mcp-adapter"
 	"github.com/mark3labs/mcp-go/mcp"
-	"github.com/tmc/langchaingo/tools"
 )
 
 // Package logger
@@ -43,22 +42,13 @@ type MCPClient struct {
 	factory ConnFactory
 
 	// client is the live MCP connection (lazy initialized via factory).
-	// Typed as the ClientConn interface; the concrete *stdioConn is
-	// recovered via type assertion only where the langchaingo adapter
-	// needs the raw mark3labs client (see GetTools).
+	// Typed as the ClientConn interface; the real factory returns a
+	// *stdioConn wrapping the mark3labs client.
 	client ClientConn
-
-	// adapter is the LangChain-compatible MCP adapter (lazy initialized)
-	// Created on-demand when GetTools() is called
-	adapter *langchaingomcpadapter.MCPAdapter
 
 	// clientOnce ensures the connection is initialized only once per
 	// Connect cycle (reset by Disconnect to allow reconnection).
 	clientOnce sync.Once
-
-	// adapterOnce ensures the adapter is initialized only once per
-	// Connect cycle (reset by Disconnect to allow reconnection).
-	adapterOnce sync.Once
 
 	// Name is the unique identifier for this MCP server
 	Name string
@@ -79,7 +69,7 @@ type MCPClient struct {
 	// once under mu and then releases it before calling the transport.
 	//
 	// Locking contract: Connect and Disconnect MUST NOT acquire mu. They
-	// rely on clientOnce/adapterOnce for their own safety. Reconnect
+	// rely on clientOnce for their own safety. Reconnect
 	// acquires mu and calls the shared connectLocked helper (which also
 	// does not acquire mu). This avoids a self-deadlock where Reconnect
 	// (holding mu) calls Connect/Disconnect (which would block on mu).
@@ -141,7 +131,7 @@ func (c *MCPClient) Connect(ctx context.Context) error {
 
 // connectLocked is the shared connect body used by Connect (standalone) and
 // Reconnect (already holding c.mu). The caller MUST NOT rely on this method
-// acquiring c.mu; it does not. It only touches clientOnce / adapterOnce /
+// acquiring c.mu; it does not. It only touches clientOnce /
 // Connected, which are safe regardless of whether mu is held.
 //
 // Behavior is identical to the legacy Connect body: clientOnce.Do
@@ -190,7 +180,7 @@ func (c *MCPClient) connectLocked(ctx context.Context) error {
 
 // Disconnect closes the connection to the MCP server and resets the
 // per-cycle connect state so the client can be reconnected. The cycle
-// reset (clientOnce / adapterOnce / initError) runs UNCONDITIONALLY, even
+// reset (clientOnce / initError) runs UNCONDITIONALLY, even
 // when Connected is already false: a failed Reconnect leaves Connected
 // false but the Once consumed and initError set, and without an
 // unconditional reset here the next Reconnect would observe the stale
@@ -210,7 +200,6 @@ func (c *MCPClient) Disconnect() error {
 		}
 
 		c.Connected.Store(false)
-		c.adapter = nil
 		log.WithString("server", c.Name).Info("disconnected from MCP server")
 	} else {
 		log.WithString("server", c.Name).Debug("not connected to MCP server, skipping transport close")
@@ -219,9 +208,8 @@ func (c *MCPClient) Disconnect() error {
 	// Unconditional cycle reset. This is what enables reconnection after
 	// Disconnect, including after a failed Reconnect (where Connected is
 	// already false but the Once was consumed and initError is set).
-	c.adapterOnce = sync.Once{} // Reset for potential reconnection
-	c.clientOnce = sync.Once{}  // Reset for potential reconnection
-	c.initError = nil           // Clear so a failed cycle does not poison the next Reconnect
+	c.clientOnce = sync.Once{} // Reset for potential reconnection
+	c.initError = nil          // Clear so a failed cycle does not poison the next Reconnect
 
 	return nil
 }
@@ -760,20 +748,20 @@ func (c *MCPClient) withCallDeadline(ctx context.Context) (context.Context, cont
 	return context.WithTimeout(ctx, cfgTimeout)
 }
 
-// GetTools returns the list of available tools from the MCP server with timeout.
-// This method lazily initializes the LangChain-compatible adapter on first call
-// and caches it for subsequent calls.
+// GetTools returns the list of available tools from the MCP server as
+// langchaingo tools. The connection is established lazily on first call.
 //
-// The adapter is created on-demand when GetTools() is called and is transparent
-// to callers. Each call to GetTools() uses a fresh timeout based on the provided
-// context and the configured server timeout.
+// Tools are listed through the same ListTools path production startup uses
+// (per-call timeout, down-signal reconnect, and budget handling all apply)
+// and each mcp.Tool is wrapped in the local MCPToolAdapter, which
+// structurally satisfies tools.Tool (Name / Description / Call are its
+// entire method set - no wrapper type is needed).
 //
 // c.client is read ONLY via clientConnSnapshot() (under c.mu) so a concurrent
 // Reconnect cannot swap the pointer mid-call (same TOCTOU class
-// CallTool/ListTools already closed; this method was the last unguarded
-// read site).
+// CallTool/ListTools already closed).
 func (c *MCPClient) GetTools(ctx context.Context) ([]tools.Tool, error) {
-	// Step 1: Ensure client is connected first
+	// Step 1: Ensure client is connected first.
 	if err := c.ensureConnected(ctx); err != nil {
 		return nil, fmt.Errorf("failed to connect to MCP server: %w", err)
 	}
@@ -783,50 +771,19 @@ func (c *MCPClient) GetTools(ctx context.Context) ([]tools.Tool, error) {
 	// connectLocked WRITE of c.client cannot race this read.
 	conn, _ := c.clientConnSnapshot()
 	if conn == nil {
-		return nil, fmt.Errorf("MCP client is nil after connection")
+		return nil, fmt.Errorf("MCP client for server %q is nil after connection", c.Name)
 	}
 
-	// Step 3: Lazy-initialize the adapter using sync.Once.
-	//
-	// The langchaingo MCP adapter (langchaingomcpadapter.New) requires the
-	// raw mark3labs *client.Client because it calls Initialize / ListTools
-	// / CallTool with mark3labs-specific request types internally. Our
-	// ClientConn interface intentionally exposes a simpler signature
-	// (toolName + arguments map), so we recover the underlying *stdioConn
-	// (which holds the raw client) via a type assertion. The real factory
-	// always returns *stdioConn; this assertion only fails if a future
-	// fake factory is injected that does not wrap a real subprocess client.
-	// The snapshot was taken under mu above; a nil interface asserts to
-	// (*stdioConn)(nil) with ok=false, which is covered by the same error
-	// path as a non-*stdioConn concrete type.
-	var adapterError error
-	c.adapterOnce.Do(func() {
-		log.WithString("server", c.Name).Debug("creating MCP LangChain adapter")
-		stdio, ok := conn.(*stdioConn)
-		if !ok {
-			adapterError = fmt.Errorf("failed to create MCP adapter: underlying ClientConn is not a *stdioConn")
-			log.WithString("server", c.Name).Error("MCP adapter requires a *stdioConn ClientConn")
-			return
-		}
-		c.adapter, adapterError = langchaingomcpadapter.New(stdio.client)
-		if adapterError != nil {
-			log.WithError(adapterError).WithString("server", c.Name).Error("failed to create MCP adapter")
-			adapterError = fmt.Errorf("failed to create MCP adapter: %w", adapterError)
-		}
-	})
-
-	if adapterError != nil {
-		return nil, adapterError
-	}
-
-	if c.adapter == nil {
-		return nil, fmt.Errorf("MCP adapter is nil after initialization")
-	}
-
-	// Step 3: Call adapter.Tools() directly
-	toolList, err := c.adapter.Tools()
+	// Step 3: List tools the same way production startup does.
+	mcpTools, err := c.ListTools(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("failed to retrieve tools from MCP adapter: %w", err)
+		return nil, fmt.Errorf("failed to list tools from MCP server %q: %w", c.Name, err)
+	}
+
+	// Step 4: Wrap each MCP tool in the local adapter.
+	toolList := make([]tools.Tool, 0, len(mcpTools))
+	for _, mcpTool := range mcpTools {
+		toolList = append(toolList, NewMCPToolAdapter(c, mcpTool))
 	}
 
 	log.WithString("server", c.Name).

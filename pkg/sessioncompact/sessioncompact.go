@@ -17,7 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/tmc/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"go.uber.org/zap"
 
 	"github.com/hornwind/tg-harness/pkg/config"

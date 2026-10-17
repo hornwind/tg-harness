@@ -8,7 +8,7 @@ import (
 	"github.com/hornwind/tg-harness/pkg/agentpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/tmc/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // blockingAgent returns a MockAgent whose Execute blocks until the task

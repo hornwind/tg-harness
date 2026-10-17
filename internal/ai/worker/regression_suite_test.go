@@ -24,7 +24,7 @@ import (
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/tmc/langchaingo/llms/openai"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms/openai"
 )
 
 // The real-handler integration tests share one process-wide repository: the

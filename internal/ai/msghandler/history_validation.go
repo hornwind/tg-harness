@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 
 	"github.com/hornwind/tg-harness/pkg/logging"
-	"github.com/tmc/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 type toolCallViolation struct {

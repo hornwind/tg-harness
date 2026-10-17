@@ -6,7 +6,7 @@ import (
 	"fmt"
 
 	"github.com/hornwind/tg-harness/pkg/logging"
-	"github.com/tmc/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // CreateKnowledgeTool implements the create_knowledge tool for establishing

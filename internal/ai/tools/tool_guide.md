@@ -367,7 +367,7 @@ import (
     "encoding/json"
     "fmt"
 
-    "github.com/tmc/langchaingo/llms"
+    "github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 type calculatorTool struct{}
@@ -495,7 +495,7 @@ import (
     "sync"
 
     "github.com/hornwind/tg-harness/internal/ai/requeststate"
-    "github.com/tmc/langchaingo/llms"
+    "github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // CounterState - per-request state
