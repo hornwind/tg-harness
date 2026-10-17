@@ -13,7 +13,7 @@ import (
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/tmc/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // setupTestConfig initializes configuration for testing

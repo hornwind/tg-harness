@@ -29,7 +29,7 @@ import (
 	"github.com/go-playground/validator/v10"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/pkg/logging"
-	"github.com/tmc/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // ImageGenClientInterface defines the interface for image generation client operations.

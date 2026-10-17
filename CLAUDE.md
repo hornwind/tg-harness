@@ -12,9 +12,8 @@ Enterprise-grade Telegram bot application with AI-powered conversation capabilit
 |----------|---------|---------|---------|
 | **Language** | Go | 1.26 | Modern language features, enterprise patterns |
 | **AI/LLM** | go-openai | v1.41.2 | OpenAI API client |
-| **AI/LLM** | langchaingo | v0.1.14 | LangChain framework for AI pipelines (**local fork**) |
+| **AI/LLM** | langchaingo | in-tree copy | LangChain framework for AI pipelines (`pkg/langchaingo/`, vendored copy of the former local fork; provenance in `pkg/langchaingo/README.md`) |
 | **AI/LLM** | mcp-go | v0.43.2 | Model Context Protocol server |
-| **AI/LLM** | langchaingo-mcp-adapter | latest | MCP adapter for LangChain |
 | **Bot** | telebot.v4 | v4.0.0-beta.7 | Telegram Bot API wrapper |
 | **Database** | bbolt | v1.4.3 | Embedded key-value store (BoltDB fork) |
 | **Logging** | zap | v1.27.1 | Structured logging (Uber) |
@@ -130,30 +129,27 @@ Telegram → tgrouter → queuepool (chat-isolated) → worker/consumer → msgh
 - DO NOT WASTE TOKENS - be succinct and concise
 - NEVER pass nil Context - use `context.TODO()` if unsure
 
-### Local langchaingo Fork
+### In-Tree langchaingo Copy
 
-The project uses a **custom fork** of `github.com/tmc/langchaingo` with local fixes:
-
-```go
-// go.mod
-replace github.com/tmc/langchaingo => ../langchaingo
-```
+LangChain lives in-tree under `pkg/langchaingo/`. It is a verbatim
+copy of the former local fork of `github.com/tmc/langchaingo`; provenance
+(fork commit + staged patches) is recorded in `pkg/langchaingo/README.md`.
 
 **Implications:**
-- Changes to LangChain integration should consider the fork may have different behavior than upstream
-- The fork is located at `../langchaingo` (relative to the repository)
-- When debugging LangChain-related issues, check the fork's implementation first
+- The copy is treated as vendored upstream code: lint-excluded, never restyled
+- It may differ in behavior from upstream `github.com/tmc/langchaingo`
+- When debugging LangChain-related issues, check `pkg/langchaingo/` first
 
-#### Fork Customizations for ReasoningContent
+#### Customizations for ReasoningContent
 
-The fork includes critical changes for **reasoning model support** (DeepSeek Reasoner, OpenAI o1, etc.):
+The copy includes critical changes for **reasoning model support** (DeepSeek Reasoner, OpenAI o1, etc.):
 
 | File | Change | Purpose |
 |------|--------|---------|
-| `llms/generatecontent.go:17` | `ReasoningContent string` field | Stores thinking/reasoning content in `MessageContent` |
-| `llms/chat_messages.go:68` | `ReasoningContent` field in `ChatMessage` | API response parsing |
-| `llms/openai/openaillm.go:148-158` | Conditional `ReasoningContent` handling | Sends reasoning to API when needed |
-| `llms/openai/internal/openaiclient/chat.go` | `reasoning_content` JSON fields | Streaming response handling |
+| `pkg/langchaingo/llms/generatecontent.go:17` | `ReasoningContent string` field | Stores thinking/reasoning content in `MessageContent` |
+| `pkg/langchaingo/llms/chat_messages.go:68` | `ReasoningContent` field in `ChatMessage` | API response parsing |
+| `pkg/langchaingo/llms/openai/openaillm.go:148-158` | Conditional `ReasoningContent` handling | Sends reasoning to API when needed |
+| `pkg/langchaingo/llms/openai/internal/openaiclient/chat.go` | `reasoning_content` JSON fields | Streaming response handling |
 
 **Key Behavior:**
 - `ReasoningContent` is stored as a **separate field** on `MessageContent`, NOT in `Parts`

@@ -5,7 +5,7 @@ import (
 	"fmt"
 
 	"github.com/hornwind/tg-harness/pkg/logging"
-	"github.com/tmc/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // SubagentExcludedTools is the canonical list of tool names that must not be

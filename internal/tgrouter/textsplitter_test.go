@@ -12,7 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/tmc/langchaingo/textsplitter"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/textsplitter"
 )
 
 // TestTextSplitter_CodeBlocksLost_PROVES_BUG demonstrates that the

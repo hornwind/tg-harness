@@ -4,8 +4,8 @@ package tools
 import (
 	"context"
 
-	"github.com/tmc/langchaingo/llms"
-	"github.com/tmc/langchaingo/tools"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/tools"
 )
 
 // LangChainToolAdapter wraps third-party LangChain tools to implement our extended

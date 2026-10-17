@@ -7,7 +7,7 @@ import (
 	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/tmc/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // guardRecordingExecutor records the tool names that reach the wrapped

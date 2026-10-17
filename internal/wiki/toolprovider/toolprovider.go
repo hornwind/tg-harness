@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/tmc/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 
 	"github.com/hornwind/tg-harness/internal/ai/tools"
 	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"

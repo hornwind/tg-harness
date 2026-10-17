@@ -14,7 +14,7 @@
 //
 //	Allowed imports:
 //	  - internal/models
-//	  - github.com/tmc/langchaingo/llms (types only)
+//	  - github.com/hornwind/tg-harness/pkg/langchaingo/llms (types only)
 //	  - pkg/logging
 //	  - Go stdlib (including maps and slices)
 //

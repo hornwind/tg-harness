@@ -10,7 +10,7 @@ import (
 	"strings"
 
 	"github.com/hornwind/tg-harness/pkg/contextstatus"
-	"github.com/tmc/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // Tool is the stateless registry adapter. It holds no fields: every Call

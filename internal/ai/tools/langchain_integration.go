@@ -98,8 +98,8 @@ import (
 	"github.com/hornwind/tg-harness/internal/wiki/query"
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/logging"
-	"github.com/tmc/langchaingo/llms"
-	toolstmc "github.com/tmc/langchaingo/tools"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
+	toolstmc "github.com/hornwind/tg-harness/pkg/langchaingo/tools"
 )
 
 // langchaingoToolAdapter wraps a LangChainTool to implement langchaingo's tools.Tool interface.
