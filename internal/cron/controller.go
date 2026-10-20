@@ -403,7 +403,7 @@ func (c *Controller) controllerLoop() {
 			controllerLog.Debug("controller triggered via channel")
 			c.reconcile()
 		case <-ticker.C:
-			controllerLog.Debug("controller triggered via ticker")
+			// controllerLog.Debug("controller triggered via ticker")
 			c.reconcile()
 		}
 	}
@@ -411,16 +411,16 @@ func (c *Controller) controllerLoop() {
 
 // reconcile finds and processes all pending runs across all buckets.
 func (c *Controller) reconcile() {
-	start := time.Now()
-	var totalPending, totalProcessed int
-
-	defer func() {
-		controllerLog.
-			WithAny("duration", time.Since(start)).
-			WithInt("pending_found", totalPending).
-			WithInt("processed", totalProcessed).
-			Info("reconciliation complete")
-	}()
+	// start := time.Now()
+	// var totalPending, totalProcessed int
+	//
+	// defer func() {
+	// 	controllerLog.
+	// 		WithAny("duration", time.Since(start)).
+	// 		WithInt("pending_found", totalPending).
+	// 		WithInt("processed", totalProcessed).
+	// 		Info("reconciliation complete")
+	// }()
 
 	buckets, err := c.repo.GetBuckets()
 	if err != nil {
@@ -446,11 +446,11 @@ func (c *Controller) reconcile() {
 
 		// Filter to pending runs scheduled at or before now
 		pendingRuns := filterPendingRuns(allRuns, time.Now())
-		totalPending += len(pendingRuns)
+		// totalPending += len(pendingRuns)
 
 		for _, run := range pendingRuns {
 			c.processRun(run, runBucket)
-			totalProcessed++
+			// totalProcessed++
 		}
 	}
 }
