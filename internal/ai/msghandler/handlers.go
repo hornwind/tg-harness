@@ -223,6 +223,8 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 			WithString("backend", backendName).
 			Warn("backend name empty; falling back to unknown")
 	}
+	llmStart := time.Now()
+	log.WithInt64("chatID", chatID).Debug("LLM call started")
 	resp0, err := trackLLMCall(chatID, backendName, true, func() (*llms.ContentResponse, error) {
 		return llm.GenerateContent(
 			ctx,
@@ -242,6 +244,10 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 		log.Errorf("Error generating content: %v", err)
 		return nil, fmt.Errorf("failed to generate content: %w", err)
 	}
+
+	log.WithInt64("chatID", chatID).
+		WithInt64("elapsedMs", time.Since(llmStart).Milliseconds()).
+		Debug("LLM call finished")
 
 	resp0tt := mh.parseCurrentContextLength(resp0.Choices[0].GenerationInfo)
 
@@ -408,6 +414,8 @@ func (mh *MessageHandler) toolCallHandler(ctx context.Context, chatID int64, bac
 			WithString("backend", backendName).
 			Warn("backend name empty; falling back to unknown")
 	}
+	llmStart := time.Now()
+	log.WithInt64("chatID", chatID).Debug("LLM call started")
 	finalResp, err := trackLLMCall(chatID, backendName, recordTokens, func() (*llms.ContentResponse, error) {
 		return llm.GenerateContent(
 			ctx,
@@ -427,6 +435,10 @@ func (mh *MessageHandler) toolCallHandler(ctx context.Context, chatID int64, bac
 		log.WithError(err).Error("Error generating final content")
 		return nil, fmt.Errorf("failed to generate final content: %w", err)
 	}
+
+	log.WithInt64("chatID", chatID).
+		WithInt64("elapsedMs", time.Since(llmStart).Milliseconds()).
+		Debug("LLM call finished")
 
 	// Renew notifier
 	// notifier := notifier.GetNotifier()

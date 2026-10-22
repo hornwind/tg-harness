@@ -53,6 +53,11 @@ func (qi *QueueIntegration) SendMessageToQueue(ctx context.Context, carriage *mo
 		return fmt.Errorf("failed to send message to queue: %w", err)
 	}
 
+	logging.GetLogger().
+		WithInt64("chatID", carriage.ChatID).
+		WithString("msgType", string(carriage.MsgType)).
+		Debug("message enqueued")
+
 	return nil
 }
 
@@ -126,8 +131,16 @@ func (qi *QueueIntegration) StartResponseMonitoring(ctx context.Context, respons
 					// Try to get a message without blocking
 					carriage, err := chatQueue.Outputs.Get()
 					if err == nil && carriage != nil {
+						logging.GetLogger().
+							WithInt64("chatID", carriage.ChatID).
+							Debug("response dequeued for send")
+						sendStart := time.Now()
 						// Handle the response
 						handler(ctx, carriage)
+						logging.GetLogger().
+							WithInt64("chatID", carriage.ChatID).
+							WithInt64("elapsedMs", time.Since(sendStart).Milliseconds()).
+							Debug("telegram send completed")
 					}
 				}
 			}

@@ -91,10 +91,20 @@ func (a *actor) dispatchTurn(ctx context.Context, dispatch func() error) error {
 	// the single reset site; it covers every dispatch path).
 	a.mr.turnDispatched = false
 
+	turnStart := time.Now()
+	timed := func() error {
+		log.WithInt64("chatID", a.chatID).Debug("turn started")
+		err := dispatch()
+		log.WithInt64("chatID", a.chatID).
+			WithInt64("elapsedMs", time.Since(turnStart).Milliseconds()).
+			Debug("turn finished")
+		return err
+	}
+
 	if a.pool == nil {
 		// No pool wired (unit tests construct actors directly): run the
 		// turn inline with identical boundary semantics.
-		err := dispatch()
+		err := timed()
 		a.reportTurnSuccess(ctx, err)
 		return err
 	}
@@ -116,7 +126,7 @@ func (a *actor) dispatchTurn(ctx context.Context, dispatch func() error) error {
 	// the actor goroutine.
 	var runErr error
 	task := a.pool.Submit(func() {
-		runErr = dispatch()
+		runErr = timed()
 	})
 	close(admissionDone)
 	<-helperDone
