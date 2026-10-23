@@ -8,7 +8,7 @@ import (
 
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/tests/unit/factories"
-	"github.com/tmc/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // The send side appends tool-loop assistant text verbatim, with no

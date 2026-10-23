@@ -7,7 +7,7 @@ import (
 	"sync"
 
 	"github.com/hornwind/tg-harness/internal/ai/parallel"
-	"github.com/tmc/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // toolCallProcessor is the subset of *tools.ToolExecutor needed to execute

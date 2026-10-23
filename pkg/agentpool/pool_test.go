@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/tmc/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // CallRecord captures the arguments of a single Execute call.

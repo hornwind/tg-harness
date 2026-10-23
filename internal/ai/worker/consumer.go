@@ -138,6 +138,7 @@ func NewMessageRuler(chatID int64, triggerCh chan struct{}) (*MessageRuler, erro
 		// safe outcome.
 		return nil, fmt.Errorf("chat queue for chat %d is not present: refusing to recreate a removed queue", chatID)
 	}
+	log.WithInt64("chatID", chatID).Debug("consumer started for chat")
 	return &MessageRuler{
 		chatID:          chatID,
 		accumulationLim: accumulationLim,
@@ -331,7 +332,14 @@ func consumeMessageWithContext(ctx context.Context, q *queuepool.ChatQueue) (*mo
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return q.Inputs.Get()
+	carriage, err := q.Inputs.Get()
+	if err != nil {
+		return nil, err
+	}
+	log.WithInt64("chatID", carriage.ChatID).
+		WithString("msgType", string(carriage.MsgType)).
+		Debug("message received from queue")
+	return carriage, nil
 }
 
 // consumeMessage attempts to consume a message from the queue
@@ -433,6 +441,7 @@ func offerOnce(q *queuepool.ChatQueue, carriage *models.Carriage) error {
 		}
 		return fmt.Errorf("failed to offer response to output queue: %w", err)
 	}
+	log.WithInt64("chatID", carriage.ChatID).Debug("response submitted to output queue")
 	return nil
 }
 

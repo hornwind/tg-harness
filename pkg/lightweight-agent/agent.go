@@ -6,7 +6,7 @@ import (
 	"sync"
 
 	"github.com/hornwind/tg-harness/pkg/contextstatus"
-	"github.com/tmc/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // Agent is a stateless AI agent with recursive tool calling capability.

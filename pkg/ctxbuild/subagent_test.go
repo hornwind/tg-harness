@@ -3,7 +3,7 @@ package ctxbuild
 import (
 	"testing"
 
-	"github.com/tmc/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // --- Cycle 1: BuildMinimal returns exactly [system, human] with NO DB access ---

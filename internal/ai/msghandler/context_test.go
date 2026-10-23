@@ -23,8 +23,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/tmc/langchaingo/llms"
-	"github.com/tmc/langchaingo/llms/openai"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms/openai"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
@@ -763,8 +763,11 @@ func messageText(mc llms.MessageContent) string {
 // old inline wiring shadowed the persisted-skills list with an empty map, so
 // it never did). The pre-refactor option set is reconstructed inline here.
 func TestCtxBuild_UsesCtxwiringParity(t *testing.T) {
-	_, cfgCleanup := setupCtxBuildTest(t)
+	testCfg, cfgCleanup := setupCtxBuildTest(t)
 	defer cfgCleanup()
+	// Injection is config-driven now: name the seeded skill on the installed
+	// config or no loaded_skill message is emitted.
+	testCfg.AlwaysLoadedSkills = []string{"improved-thinking"}
 
 	// Seed the skills singleton with the persisted skill.
 	skillsDir := t.TempDir()

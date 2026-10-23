@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/tmc/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // Agent is the interface for agent execution.

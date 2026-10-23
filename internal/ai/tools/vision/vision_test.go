@@ -24,7 +24,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	llms "github.com/tmc/langchaingo/llms"
+	llms "github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // Production-default fetch config used by tests that don't assert on the

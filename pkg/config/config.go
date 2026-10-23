@@ -290,6 +290,14 @@ type Config struct {
 	// this list widens what the model can upload out of the host.
 	AttachFilesAllowedDirs []string `yaml:"attachFilesAllowedDirs"`
 
+	// AlwaysLoadedSkills lists skill names whose full body is injected into
+	// every built context as a <loaded_skill> system message. Optional;
+	// default empty list, meaning no always-loaded skills. Names are resolved
+	// against the skills directory at Manager construction; a name that does
+	// not resolve is skipped with a warning. Read once per Manager
+	// construction, so changes require a restart.
+	AlwaysLoadedSkills []string `yaml:"alwaysLoadedSkills"`
+
 	// VisionFetchUserAgent is the User-Agent header the vision_analyze tool
 	// sends when downloading an image from an http(s) URL. Optional; a
 	// fallback default is applied at the tool-construction read site when
@@ -369,10 +377,11 @@ var (
 				SanitizeContent:      true,
 			},
 		},
-		ExampleDialogue: []models.Message{},
-		AllowUsers:      []int64{},
-		AllowGroups:     []int64{},
-		HealthCheck:     DefaultHealthCheckConfig(),
+		ExampleDialogue:    []models.Message{},
+		AllowUsers:         []int64{},
+		AllowGroups:        []int64{},
+		AlwaysLoadedSkills: []string{},
+		HealthCheck:        DefaultHealthCheckConfig(),
 		MCP: MCPConfig{
 			Enabled: false,
 			Servers: make(map[string]*MCPServerConfig),
@@ -524,6 +533,10 @@ func setDefaults(v *viper.Viper) {
 
 	// Example dialog defaults
 	v.SetDefault("exampleDialogue", defaultConfig.ExampleDialogue)
+
+	// Always-loaded skills default: explicit empty list, meaning no
+	// always-loaded skills unless the config file or env provides names.
+	v.SetDefault("alwaysLoadedSkills", defaultConfig.AlwaysLoadedSkills)
 
 	// MCP defaults
 	v.SetDefault("mcp.enabled", false)

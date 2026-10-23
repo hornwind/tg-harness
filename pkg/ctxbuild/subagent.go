@@ -1,7 +1,7 @@
 package ctxbuild
 
 import (
-	"github.com/tmc/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // BuildMinimal constructs a minimal context with just a system prompt and a

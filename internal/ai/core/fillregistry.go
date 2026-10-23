@@ -10,7 +10,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/skills"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/config"
-	"github.com/tmc/langchaingo/llms/openai"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms/openai"
 )
 
 // defaultRequestTimeout bounds a single LLM HTTP call when a model does not

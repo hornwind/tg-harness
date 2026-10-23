@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/hornwind/tg-harness/internal/models"
-	"github.com/tmc/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // ModelToChatMessage converts a single internal [*models.Message] to the
