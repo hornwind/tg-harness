@@ -9,8 +9,8 @@ import (
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/logging"
 	parameterscaling "github.com/hornwind/tg-harness/pkg/parameter-scaling"
-	"github.com/tmc/langchaingo/llms"
-	"github.com/tmc/langchaingo/llms/openai"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms/openai"
 )
 
 var (

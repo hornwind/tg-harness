@@ -19,7 +19,7 @@ import (
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/tmc/langchaingo/llms/openai"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms/openai"
 )
 
 const wirePlainResponse = `{"id":"chatcmpl-wire","object":"chat.completion","created":1700000000,"model":"test-model","choices":[{"index":0,"message":{"role":"assistant","content":"Here is your answer."},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`

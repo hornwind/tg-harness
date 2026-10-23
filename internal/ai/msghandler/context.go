@@ -20,8 +20,8 @@ import (
 	"github.com/hornwind/tg-harness/pkg/ctxbuild"
 	parameterscaling "github.com/hornwind/tg-harness/pkg/parameter-scaling"
 	"github.com/hornwind/tg-harness/pkg/utils"
-	"github.com/tmc/langchaingo/llms"
-	"github.com/tmc/langchaingo/prompts"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/prompts"
 )
 
 var (

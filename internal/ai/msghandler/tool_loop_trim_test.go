@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
-	"github.com/tmc/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // Storage fidelity policy: LLM answers are stored and replayed verbatim; only

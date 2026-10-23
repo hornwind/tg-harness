@@ -193,7 +193,7 @@ This package is designed to work with the LangChain tool registry system at `int
 ```go
 import (
     "github.com/hornwind/tg-harness/internal/ai/tools/imagegeneration"
-    "github.com/tmc/langchaingo/tools"
+    "github.com/hornwind/tg-harness/pkg/langchaingo/tools"
 )
 
 // RegisterImageGenerationTool registers the image generation tool with the registry

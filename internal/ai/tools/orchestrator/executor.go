@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tmc/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 
 	"github.com/hornwind/tg-harness/internal/models"
 	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"

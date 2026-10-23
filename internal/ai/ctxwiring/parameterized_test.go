@@ -172,6 +172,7 @@ func TestParameterizedManager_SharedBlocksMatchMainPath(t *testing.T) {
 // split must not change the default wiring.
 func TestParameterizedManager_DefaultsMatchMainPathByteForByte(t *testing.T) {
 	setupTestConfig(t)
+	pinAlwaysLoadedSkills(t, "improved-thinking")
 	seedSkills(t, map[string]string{"improved-thinking": "PERSISTED-CONTENT-MARKER"})
 
 	repoMain := newTestRepository()

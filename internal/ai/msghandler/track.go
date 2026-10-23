@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/hornwind/tg-harness/internal/metrics"
-	"github.com/tmc/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // trackLLMCall wraps an llm.GenerateContent call with latency and token

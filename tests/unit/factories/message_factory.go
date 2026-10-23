@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/hornwind/tg-harness/internal/models"
-	"github.com/tmc/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"gopkg.in/telebot.v4"
 )
 

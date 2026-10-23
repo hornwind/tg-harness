@@ -162,6 +162,9 @@ func (s *Supervisor) spawnActor(parent context.Context, chatID int64, generation
 	ctx, cancel := context.WithCancel(parent)
 	done := make(chan struct{})
 	h := &actorHandle{id: dedicatedID(chatID), generation: generation, done: done, cancel: cancel}
+	log.WithInt64("chatID", chatID).
+		WithAny("generation", generation).
+		Debug("actor spawned for chat")
 	go func() {
 		defer close(done)
 		rep := func() (rep exitReport) {

@@ -7,7 +7,7 @@ import (
 
 	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/mark3labs/mcp-go/mcp"
-	"github.com/tmc/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // Local error types to avoid import cycle with tools package

@@ -4,7 +4,7 @@ import (
 	"context"
 
 	"github.com/hornwind/tg-harness/pkg/logging"
-	"github.com/tmc/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // CompactionHook may rewrite the in-memory history before the next LLM call.

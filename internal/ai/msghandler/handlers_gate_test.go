@@ -14,7 +14,7 @@ import (
 	"github.com/hornwind/tg-harness/pkg/ctxbuild"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/tmc/langchaingo/llms/openai"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms/openai"
 )
 
 // A context build that fails must fail the whole turn closed: the surfaced

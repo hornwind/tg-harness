@@ -22,7 +22,7 @@ import (
 	"github.com/hornwind/tg-harness/pkg/contextstatus"
 	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/hornwind/tg-harness/pkg/logging"
-	llms "github.com/tmc/langchaingo/llms"
+	llms "github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // imagesDir is the scoped image directory; the tool only reads files under here

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/tmc/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 
 	"github.com/hornwind/tg-harness/pkg/logging"
 )

@@ -111,9 +111,9 @@ Other frontmatter fields are ignored. The body after the frontmatter holds the i
 
 ### Permanently loaded skills
 
-A skill can stay in context permanently, without a `load_skill` call. The application keeps one fixed list of such skills. The full body of each listed skill is injected into every conversation as a `<loaded_skill>` system message. These are the only skills that survive context compaction.
+A skill can stay in context permanently, without a `load_skill` call. The operator decides which skills these are: the configuration key `alwaysLoadedSkills` holds a list of skill names. The full body of each listed skill is injected into every conversation as a `<loaded_skill>` system message. These are the only skills that survive context compaction.
 
-Today this list holds one skill: `improved-thinking`. It gives the agents a permanent reasoning method. To add another permanently loaded skill, a developer extends this list in the application code.
+The default is an empty list, meaning no permanently loaded skills. The configuration is read at startup; changing the list requires a restart. A name that does not exist in the skills directory is skipped with a warning, and the conversation still builds without it.
 
 ### Skills in subagents
 

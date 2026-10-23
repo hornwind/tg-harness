@@ -5,10 +5,9 @@
 # libvips-dev is the native architecture, so there is no multiarch/python
 # conflict (which is what breaks libvips-dev:arm64 on an amd64 host).
 #
-# The image only contains the toolchain. Source and the local langchaingo fork
-# are bind-mounted at run time by docker-build-arm64.sh, because go.mod's
-# replace directive points at a path outside the repo
-# (../langchaingo) that cannot be COPY'd in.
+# The image only contains the toolchain. The repo - including the in-tree
+# langchaingo copy under pkg/langchaingo - travels with the repo bind mount
+# at /work, applied at run time by docker-build-arm64.sh.
 #
 # Platform is set via `docker build/run --platform linux/arm64` in the wrapper,
 # not hardcoded here, so BuildKit selects it from the invocation.
