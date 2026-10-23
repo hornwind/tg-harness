@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 
+	"go.uber.org/zap/zapcore"
+
 	"github.com/hornwind/tg-harness/internal/ai/agents"
 	"github.com/hornwind/tg-harness/internal/ai/skills"
 	"github.com/hornwind/tg-harness/internal/models"
@@ -184,6 +186,14 @@ func setupTestConfig(t *testing.T) {
 	t.Cleanup(func() { config.SetConfig(prev) })
 }
 
+// pinAlwaysLoadedSkills sets the always-loaded list on the currently
+// installed test config. Restoration is inherited from whichever setup
+// helper installed (and will restore) that config.
+func pinAlwaysLoadedSkills(t *testing.T, names ...string) {
+	t.Helper()
+	config.GetConfig().AlwaysLoadedSkills = names
+}
+
 // seedSkills points the skills singleton loader at a temp dir holding one
 // skill per map entry (name -> body marker) and rescans. The loader's
 // previous directory is restored on cleanup.
@@ -239,21 +249,10 @@ func msgText(mc llms.MessageContent) string {
 
 // --- tests ---
 
-func TestNewManager_PersistedSkillsListContainsImprovedThinking(t *testing.T) {
-	found := false
-	for _, name := range persistedSkills {
-		if name == "improved-thinking" {
-			found = true
-		}
-	}
-	if !found {
-		t.Errorf("persistedSkills = %v, want it to contain %q", persistedSkills, "improved-thinking")
-	}
-}
-
 func TestNewManager_PersistedSkillContentAppears(t *testing.T) {
 	setupTestConfig(t)
 	seedSkills(t, map[string]string{"improved-thinking": "PERSISTED-CONTENT-MARKER"})
+	pinAlwaysLoadedSkills(t, "improved-thinking")
 
 	repo := newTestRepository()
 	seedHistory(t, repo, "42", &models.Message{Role: "user", Text: "hello"})
@@ -281,9 +280,13 @@ func TestNewManager_PersistedSkillContentAppears(t *testing.T) {
 
 func TestNewManager_PersistedSkillLoadFailureSkips(t *testing.T) {
 	setupTestConfig(t)
-	// Empty skills dir: GetSkill("improved-thinking") fails with not-found,
-	// exercising the skip-with-warning path.
+	// Empty skills dir plus a config name that is not on disk: GetSkill
+	// fails with not-found, exercising the skip-with-warning path.
 	seedSkills(t, map[string]string{})
+	pinAlwaysLoadedSkills(t, "missing-skill")
+
+	// The skip warning fires during Manager construction, not Build.
+	obs := captureWiringLogs(t)
 
 	repo := newTestRepository()
 	seedHistory(t, repo, "43", &models.Message{Role: "user", Text: "hello"})
@@ -298,15 +301,31 @@ func TestNewManager_PersistedSkillLoadFailureSkips(t *testing.T) {
 	}
 
 	for _, mc := range res.Messages {
-		if strings.Contains(msgText(mc), "<loaded_skill name=\"improved-thinking\">") {
+		if strings.Contains(msgText(mc), "<loaded_skill") {
 			t.Errorf("loaded_skill message present despite skill load failure:\n%s", msgText(mc))
 		}
+	}
+	warned := false
+	for _, e := range obs.FilterLevelExact(zapcore.WarnLevel).All() {
+		if !strings.Contains(e.Message, "failed to load persisted skill for context injection, skipping") {
+			continue
+		}
+		for _, f := range e.Context {
+			if f.Key == "skillName" && f.String == "missing-skill" {
+				warned = true
+			}
+		}
+	}
+	if !warned {
+		t.Errorf("the skip must be warned about with skillName=missing-skill; warn entries: %v",
+			obs.FilterLevelExact(zapcore.WarnLevel).All())
 	}
 }
 
 func TestNewManager_ParityWithMsghandlerWiring(t *testing.T) {
 	setupTestConfig(t)
 	seedSkills(t, map[string]string{"improved-thinking": "PERSISTED-CONTENT-MARKER"})
+	pinAlwaysLoadedSkills(t, "improved-thinking")
 
 	repo := newTestRepository()
 	seedHistory(t, repo, "44", &models.Message{Role: "user", Text: "PARITY-HISTORY-MARKER"})
@@ -376,6 +395,114 @@ func TestNewManager_ParityWithMsghandlerWiring(t *testing.T) {
 		if msgText(stripped[i]) != msgText(oldRes.Messages[i]) {
 			t.Errorf("message %d text mismatch:\nold: %q\nnew: %q", i, msgText(oldRes.Messages[i]), msgText(stripped[i]))
 		}
+	}
+}
+
+func TestNewManager_EmptyAlwaysLoadedSkills_NoInjection(t *testing.T) {
+	runBuild := func(t *testing.T) {
+		t.Helper()
+		repo := newTestRepository()
+		seedHistory(t, repo, "46", &models.Message{Role: "user", Text: "hello"})
+
+		mgr := NewManager(repo, false)
+		res, err := mgr.Build(t.Context(), 46)
+		if err != nil {
+			t.Fatalf("Build error: %v", err)
+		}
+		if res.Status != ctxbuild.BuildStatusReady {
+			t.Fatalf("Status = %s, want %s", res.Status, ctxbuild.BuildStatusReady)
+		}
+		for _, mc := range res.Messages {
+			if strings.Contains(msgText(mc), "<loaded_skill") {
+				t.Errorf("loaded_skill message present despite empty always-loaded list:\n%s", msgText(mc))
+			}
+		}
+	}
+
+	t.Run("zero value", func(t *testing.T) {
+		// The setup config leaves the field unset (nil slice); a nil slice
+		// iterates zero times.
+		setupTestConfig(t)
+		seedSkills(t, map[string]string{})
+		runBuild(t)
+	})
+
+	t.Run("explicit empty list", func(t *testing.T) {
+		setupTestConfig(t)
+		seedSkills(t, map[string]string{})
+		// Set directly rather than via a zero-arg pinAlwaysLoadedSkills
+		// call: the zero-arg variadic form passes nil, which would collapse
+		// this subtest into the zero-value one. Nil and empty must behave
+		// identically because consumers only iterate.
+		config.GetConfig().AlwaysLoadedSkills = []string{}
+		runBuild(t)
+	})
+}
+
+func TestNewManager_AlwaysLoadedSkills_DuplicateNamesCollapse(t *testing.T) {
+	setupTestConfig(t)
+	seedSkills(t, map[string]string{"alpha": "ALPHA-CONTENT"})
+	pinAlwaysLoadedSkills(t, "alpha", "alpha")
+
+	repo := newTestRepository()
+	seedHistory(t, repo, "47", &models.Message{Role: "user", Text: "hello"})
+
+	mgr := NewManager(repo, false)
+	res, err := mgr.Build(t.Context(), 47)
+	if err != nil {
+		t.Fatalf("Build error: %v", err)
+	}
+
+	wrapperCount := 0
+	for _, mc := range res.Messages {
+		if strings.HasPrefix(msgText(mc), "<loaded_skill name=\"alpha\">") {
+			wrapperCount++
+		}
+	}
+	if wrapperCount != 1 {
+		t.Fatalf("found %d loaded_skill messages for alpha, want exactly 1 (duplicates collapse via the name-keyed map)",
+			wrapperCount)
+	}
+}
+
+func TestNewManager_AlwaysLoadedSkills_EmptyStringEntrySkipped(t *testing.T) {
+	setupTestConfig(t)
+	seedSkills(t, map[string]string{})
+	pinAlwaysLoadedSkills(t, "")
+
+	// The skip warning fires during Manager construction, not Build.
+	obs := captureWiringLogs(t)
+
+	repo := newTestRepository()
+	seedHistory(t, repo, "48", &models.Message{Role: "user", Text: "hello"})
+
+	mgr := NewManager(repo, false)
+	res, err := mgr.Build(t.Context(), 48)
+	if err != nil {
+		t.Fatalf("Build error: %v", err)
+	}
+	if res.Status != ctxbuild.BuildStatusReady {
+		t.Fatalf("Status = %s, want %s", res.Status, ctxbuild.BuildStatusReady)
+	}
+	for _, mc := range res.Messages {
+		if strings.Contains(msgText(mc), "<loaded_skill") {
+			t.Errorf("loaded_skill message present despite unresolvable empty-string name:\n%s", msgText(mc))
+		}
+	}
+	warned := false
+	for _, e := range obs.FilterLevelExact(zapcore.WarnLevel).All() {
+		if !strings.Contains(e.Message, "failed to load persisted skill for context injection, skipping") {
+			continue
+		}
+		for _, f := range e.Context {
+			if f.Key == "skillName" && f.String == "" {
+				warned = true
+			}
+		}
+	}
+	if !warned {
+		t.Errorf("the skip must be warned about with an empty skillName; warn entries: %v",
+			obs.FilterLevelExact(zapcore.WarnLevel).All())
 	}
 }
 

@@ -23,14 +23,6 @@ import (
 	"github.com/hornwind/tg-harness/pkg/logging"
 )
 
-// persistedSkills lists skills whose full content is injected into every
-// built context as <loaded_skill> messages. Relocated from msghandler; the
-// content is actually loaded here (the old call site shadowed this list with
-// an empty map, so nothing was ever injected).
-var persistedSkills = []string{
-	"improved-thinking",
-}
-
 // DefaultOrchestratorPrompt is the built-in orchestrator identity used when
 // the configured prompt file is unreadable or empty. It is the single
 // source of the default: identity must always resolve, so a broken prompt
@@ -92,11 +84,15 @@ func newManager(repo models.Repository, enableMerkleCompaction bool, systemPromp
 		log.WithError(err).Warn("failed to render skills system_reminder, skipping")
 	}
 
-	// Step 3: persisted-skills content. Load each listed skill; skip with a
-	// warning on failure. Never aborts Manager construction.
+	// Step 3: persisted-skills content. The skill names come from the
+	// alwaysLoadedSkills config key, read at construction time under the
+	// constructor's existing non-nil config contract; each name is resolved
+	// through the skills loader, and a name that fails to resolve is skipped
+	// with a warning. Construction never aborts on a bad entry.
 	loader := skills.GetLoader()
-	persistedContent := make(map[string]string, len(persistedSkills))
-	for _, skillName := range persistedSkills {
+	alwaysLoaded := config.GetConfig().AlwaysLoadedSkills
+	persistedContent := make(map[string]string, len(alwaysLoaded))
+	for _, skillName := range alwaysLoaded {
 		skill, err := loader.GetSkill(skillName)
 		if err != nil {
 			log.WithError(err).
