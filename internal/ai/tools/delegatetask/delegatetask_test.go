@@ -554,6 +554,9 @@ func warnField(obs *observer.ObservedLogs, key, value string) bool {
 // the main (msghandler) path Build output for the same chat/bucket state.
 func TestForkContext_PrefixIdentity(t *testing.T) {
 	setupForkConfig(t)
+	// Different package from ctxwiring: pin the seeded fixture inline so
+	// both sides inject it and the byte comparison covers that step.
+	config.GetConfig().AlwaysLoadedSkills = []string{"improved-thinking"}
 	seedForkSkills(t, map[string]string{"improved-thinking": "PERSISTED-MARKER"})
 
 	bkt := newForkBucket()

@@ -226,6 +226,15 @@ visionFetchTimeoutSeconds: 30                                      # Per-attempt
 attachFilesAllowedDirs:
   - "./images"
 
+# Always-loaded skills (optional - default: empty list)
+# Skill names whose full body is injected into every conversation as a
+# <loaded_skill> system message. Unknown names are skipped with a warning.
+# The list is read at startup; changes require a restart.
+# Env alias (automatic): TG_BOT_ALWAYSLOADEDSKILLS - a comma-separated
+# string (e.g. "alpha,beta") decodes into the list and overrides the file value.
+alwaysLoadedSkills: []
+#  - "improved-thinking"  # uncomment to always load this skill
+
 # Access control
 allowUsers:
   - 123456789  # Replace with actual user IDs
