@@ -110,7 +110,9 @@ var workerSubtreeTypes = map[string]string{
 func strictWorkerSubtree(v *viper.Viper) (map[string]any, error) {
 	raw := v.Get("worker")
 	if raw == nil {
-		return nil, nil
+		// Empty map, not nil: callers treat absent and empty alike, but a
+		// nil map with a nil error reads as a missing-value failure.
+		return map[string]any{}, nil
 	}
 	subtree, ok := raw.(map[string]any)
 	if !ok {

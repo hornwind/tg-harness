@@ -82,12 +82,7 @@ func (m *MockQueue) Clear() []*models.Carriage {
 	return args.Get(0).([]*models.Carriage)
 }
 
-// Helper function to create a mock queue
-func createMockQueue() *MockQueue {
-	return NewMockQueue()
-}
-
-func setupTest() (*Notifier, *MockQueue) {
+func setupTest() *Notifier {
 	// Reset singleton for testing
 	defaultNotifier = nil
 	once = sync.Once{}
@@ -95,10 +90,7 @@ func setupTest() (*Notifier, *MockQueue) {
 	// Get new notifier instance
 	notifier := GetNotifier()
 
-	// Create mock queue
-	mockQueue := createMockQueue()
-
-	return notifier, mockQueue
+	return notifier
 }
 
 func TestGetNotifier_SingletonPattern(t *testing.T) {
@@ -117,7 +109,7 @@ func TestGetNotifier_SingletonPattern(t *testing.T) {
 }
 
 func TestNotify_StartsGoroutineWithCorrectInterval(t *testing.T) {
-	notifier, _ := setupTest()
+	notifier := setupTest()
 	chatID := int64(12345)
 
 	// Start notification
@@ -141,7 +133,7 @@ func TestNotify_StartsGoroutineWithCorrectInterval(t *testing.T) {
 }
 
 func TestNotify_ReplacementSemantics(t *testing.T) {
-	notifier, _ := setupTest()
+	notifier := setupTest()
 	chatID := int64(12345)
 
 	// Start first notification
@@ -171,16 +163,16 @@ func TestNotify_ReplacementSemantics(t *testing.T) {
 	// Wait a short time for replacement to occur
 	time.Sleep(25 * time.Millisecond)
 
-	// The most important test: first context should be cancelled
+	// The most important test: first context should be canceled
 	select {
 	case <-firstCtx.Done():
-		// Expected - first goroutine should be cancelled by replacement
+		// Expected - first goroutine should be canceled by replacement
 	default:
-		// If not cancelled yet, wait a bit more and check again
+		// If not canceled yet, wait a bit more and check again
 		time.Sleep(25 * time.Millisecond)
 		select {
 		case <-firstCtx.Done():
-			// Expected - eventually cancelled
+			// Expected - eventually canceled
 		default:
 			t.Log("Note: First goroutine cancellation timing may vary due to queue errors")
 			// This is acceptable - the replacement logic was called, even if timing varies
@@ -199,7 +191,7 @@ func TestNotify_ReplacementSemantics(t *testing.T) {
 }
 
 func TestNotifyStop_StopsGoroutineGracefully(t *testing.T) {
-	notifier, _ := setupTest()
+	notifier := setupTest()
 	chatID := int64(12345)
 
 	// Start notification
@@ -231,7 +223,7 @@ func TestNotifyStop_StopsGoroutineGracefully(t *testing.T) {
 }
 
 func TestNotify_OneMinuteTimeout(t *testing.T) {
-	notifier, _ := setupTest()
+	notifier := setupTest()
 	chatID := int64(12345)
 
 	// Start notification
@@ -266,7 +258,7 @@ func TestNotify_OneMinuteTimeout(t *testing.T) {
 }
 
 func TestSendNotification_CreatesCorrectCarriage(t *testing.T) {
-	notifier, _ := setupTest()
+	notifier := setupTest()
 	chatID := int64(12345)
 
 	// Get real queue pool and create chat queue
@@ -356,9 +348,8 @@ func (f *failingQueue) Clear() []*models.Carriage {
 	return nil
 }
 
-
 func TestConcurrentAccess_ThreadSafety(t *testing.T) {
-	notifier, _ := setupTest()
+	notifier := setupTest()
 	numGoroutines := 10
 	chatID := int64(12345)
 
@@ -402,7 +393,7 @@ func TestConcurrentAccess_ThreadSafety(t *testing.T) {
 
 func TestStructuredLogging(t *testing.T) {
 	// Reset logger to capture logs (if needed)
-	notifier, _ := setupTest()
+	notifier := setupTest()
 	chatID := int64(12345)
 
 	// This test ensures no panic occurs with structured logging
@@ -486,7 +477,7 @@ func TestInt64Logging_LargeChatID(t *testing.T) {
 
 // Benchmark tests
 func BenchmarkNotify_Stop(b *testing.B) {
-	notifier, _ := setupTest()
+	notifier := setupTest()
 	chatID := int64(12345)
 
 	b.ResetTimer()

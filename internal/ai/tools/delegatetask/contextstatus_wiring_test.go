@@ -11,10 +11,10 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms/openai"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"os"
 	"path/filepath"
@@ -35,10 +35,10 @@ func (wiringRepository) CreateBucket(string) error      { return nil }
 func (wiringRepository) DeleteBucket(string) error      { return nil }
 func (wiringRepository) InitContextBucket(string) error { return nil }
 func (wiringRepository) GetCtxBucket(string) (models.ContextBucket, error) {
-	return nil, nil
+	return nil, fmt.Errorf("context buckets are unsupported by the wiring repository")
 }
 func (wiringRepository) GetRunBucket(string) (models.RunBucket, error) {
-	return nil, nil
+	return nil, fmt.Errorf("run buckets are unsupported by the wiring repository")
 }
 func (wiringRepository) GetBuckets() ([]string, error)   { return nil, nil }
 func (wiringRepository) GetTgBuckets() ([]string, error) { return nil, nil }
@@ -138,7 +138,8 @@ func newWiringLeafServer(t *testing.T, backendName string, contextLength int, sc
 		mu.Unlock()
 
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, scripted[idx])
+		_, err = fmt.Fprint(w, scripted[idx])
+		assert.NoError(t, err)
 	}))
 	t.Cleanup(server.Close)
 

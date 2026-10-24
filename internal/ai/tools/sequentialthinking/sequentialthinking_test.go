@@ -679,8 +679,8 @@ func TestSequentialThinkingTool_ToolInterface(t *testing.T) {
 // tupleValue returns the current counter value for one exact label tuple.
 // Calling WithLabelValues lazily creates the series at 0, which keeps the
 // before/after delta pattern valid.
-func tupleValue(chatID, tool, result string) float64 {
-	return testutil.ToFloat64(metrics.ToolCallsTotal.WithLabelValues(chatID, tool, result))
+func tupleValue(chatID, result string) float64 {
+	return testutil.ToFloat64(metrics.ToolCallsTotal.WithLabelValues(chatID, "sequentialthinking", result))
 }
 
 // sumSequentialThinkingCalls sums every tool_calls_total sample whose tool
@@ -719,58 +719,58 @@ func TestSequentialThinkingTool_MetricIncrements(t *testing.T) {
 	ctx = requeststate.SetRequestIDInContext(ctx, requestID)
 
 	t.Run("intermediate thought", func(t *testing.T) {
-		beforeTuple := tupleValue("123456", "sequentialthinking", "thought")
+		beforeTuple := tupleValue("123456", "thought")
 		beforeAll := sumSequentialThinkingCalls(t)
 
 		_, err := tool.Call(ctx, `{"thought": "Step one", "nextThoughtNeeded": true, "thoughtNumber": 1, "totalThoughts": 2}`)
 
 		require.NoError(t, err)
-		assert.Equal(t, beforeTuple+1, tupleValue("123456", "sequentialthinking", "thought"))
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "thought"))
 		assert.Equal(t, beforeAll+1, sumSequentialThinkingCalls(t), "exactly one increment per invocation")
 	})
 
 	t.Run("final thought", func(t *testing.T) {
-		beforeTuple := tupleValue("123456", "sequentialthinking", "thought")
+		beforeTuple := tupleValue("123456", "thought")
 		beforeAll := sumSequentialThinkingCalls(t)
 
 		_, err := tool.Call(ctx, `{"thought": "Step two", "nextThoughtNeeded": false, "thoughtNumber": 2, "totalThoughts": 2}`)
 
 		require.NoError(t, err)
-		assert.Equal(t, beforeTuple+1, tupleValue("123456", "sequentialthinking", "thought"))
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "thought"))
 		assert.Equal(t, beforeAll+1, sumSequentialThinkingCalls(t), "exactly one increment per invocation")
 	})
 
 	t.Run("missing request ID labels unknown", func(t *testing.T) {
-		beforeTuple := tupleValue("unknown", "sequentialthinking", "error")
+		beforeTuple := tupleValue("unknown", "error")
 		beforeAll := sumSequentialThinkingCalls(t)
 
 		_, err := tool.Call(context.Background(), `{"thought": "Step one", "nextThoughtNeeded": true, "thoughtNumber": 1, "totalThoughts": 2}`)
 
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "request ID not found")
-		assert.Equal(t, beforeTuple+1, tupleValue("unknown", "sequentialthinking", "error"))
+		assert.Equal(t, beforeTuple+1, tupleValue("unknown", "error"))
 		assert.Equal(t, beforeAll+1, sumSequentialThinkingCalls(t), "exactly one increment per invocation")
 	})
 
 	t.Run("invalid JSON", func(t *testing.T) {
-		beforeTuple := tupleValue("123456", "sequentialthinking", "error")
+		beforeTuple := tupleValue("123456", "error")
 		beforeAll := sumSequentialThinkingCalls(t)
 
 		_, err := tool.Call(ctx, `{invalid json}`)
 
 		require.Error(t, err)
-		assert.Equal(t, beforeTuple+1, tupleValue("123456", "sequentialthinking", "error"))
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "error"))
 		assert.Equal(t, beforeAll+1, sumSequentialThinkingCalls(t), "exactly one increment per invocation")
 	})
 
 	t.Run("validation failure", func(t *testing.T) {
-		beforeTuple := tupleValue("123456", "sequentialthinking", "error")
+		beforeTuple := tupleValue("123456", "error")
 		beforeAll := sumSequentialThinkingCalls(t)
 
 		_, err := tool.Call(ctx, `{}`)
 
 		require.Error(t, err)
-		assert.Equal(t, beforeTuple+1, tupleValue("123456", "sequentialthinking", "error"))
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "error"))
 		assert.Equal(t, beforeAll+1, sumSequentialThinkingCalls(t), "exactly one increment per invocation")
 	})
 }

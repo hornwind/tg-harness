@@ -123,7 +123,7 @@ func TestHandleImmediateResponse_CompactionFailure_FailsClosed(t *testing.T) {
 		ApiKey: "test-key",
 	}
 	require.NoError(t, registry.RegisterBackend(backendName, modelCfg, true, models.ModelPurposeSummarization, fakeLLM))
-	defer registry.RemoveBackend(backendName)
+	t.Cleanup(func() { assert.NoError(t, registry.RemoveBackend(backendName)) })
 
 	mh := &MessageHandler{storage: repo}
 	carriage := &models.Carriage{

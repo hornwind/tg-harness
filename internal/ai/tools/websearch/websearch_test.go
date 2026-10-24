@@ -307,7 +307,7 @@ func TestDDGClient_Search_Success(t *testing.T) {
 	html := loadFixture(t, "response_normal.html")
 	client, server := setupTestServer(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
-		fmt.Fprint(w, html)
+		_, _ = fmt.Fprint(w, html)
 	})
 	defer server.Close()
 
@@ -335,7 +335,7 @@ func TestDDGClient_Search_EmptyResults(t *testing.T) {
 	html := loadFixture(t, "response_empty.html")
 	client, server := setupTestServer(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
-		fmt.Fprint(w, html)
+		_, _ = fmt.Fprint(w, html)
 	})
 	defer server.Close()
 
@@ -414,8 +414,8 @@ func TestDDGClient_Search_ContextCancellation(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
-	if !strings.Contains(err.Error(), "search cancelled") {
-		t.Errorf("error = %q, want to contain 'search cancelled'", err.Error())
+	if !strings.Contains(err.Error(), "search canceled") {
+		t.Errorf("error = %q, want to contain 'search canceled'", err.Error())
 	}
 }
 
@@ -425,7 +425,7 @@ func TestDDGClient_Search_LargeResponse(t *testing.T) {
 		w.Header().Set("Content-Type", "text/html")
 		w.WriteHeader(http.StatusOK)
 		large := strings.Repeat("x", responseSizeLimit+1024)
-		fmt.Fprint(w, large)
+		_, _ = fmt.Fprint(w, large)
 	})
 	defer server.Close()
 
@@ -443,7 +443,7 @@ func TestDDGClient_Search_InvalidHTML(t *testing.T) {
 		w.Header().Set("Content-Type", "text/html")
 		w.WriteHeader(http.StatusOK)
 		// Not valid enough HTML for goquery to find results, but parseable.
-		fmt.Fprint(w, "this is not html")
+		_, _ = fmt.Fprint(w, "this is not html")
 	})
 	defer server.Close()
 
@@ -463,7 +463,7 @@ func TestDDGClient_Search_QueryParameter(t *testing.T) {
 			t.Errorf("query parameter q = %q, want %q", q, "golang web")
 		}
 		w.WriteHeader(http.StatusOK)
-		fmt.Fprint(w, "<html><body></body></html>")
+		_, _ = fmt.Fprint(w, "<html><body></body></html>")
 	})
 	defer server.Close()
 
@@ -473,7 +473,7 @@ func TestDDGClient_Search_QueryParameter(t *testing.T) {
 func TestDDGClient_Search_MaxResultsLimit(t *testing.T) {
 	html := loadFixture(t, "response_normal.html")
 	client, server := setupTestServer(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, html)
+		_, _ = fmt.Fprint(w, html)
 	})
 	defer server.Close()
 
@@ -598,8 +598,8 @@ func chatCtx(t *testing.T, chatID int64) context.Context {
 // tupleValue returns the current counter value for one exact label tuple.
 // Calling WithLabelValues lazily creates the series at 0, which keeps the
 // before/after delta pattern valid.
-func tupleValue(chatID, tool, result string) float64 {
-	return testutil.ToFloat64(metrics.ToolCallsTotal.WithLabelValues(chatID, tool, result))
+func tupleValue(chatID, result string) float64 {
+	return testutil.ToFloat64(metrics.ToolCallsTotal.WithLabelValues(chatID, "websearch", result))
 }
 
 // sumWebSearchCalls sums every tool_calls_total sample whose tool label is
@@ -639,60 +639,60 @@ func TestWebSearchTool_MetricIncrements(t *testing.T) {
 	t.Run("results", func(t *testing.T) {
 		tool := newTestTool(&mockSearcher{results: withResults})
 
-		beforeTuple := tupleValue("123456", "websearch", "results")
+		beforeTuple := tupleValue("123456", "results")
 		beforeAll := sumWebSearchCalls(t)
 
 		out, err := tool.Call(ctx, resultsInput)
 
 		require.NoError(t, err)
 		assert.Contains(t, out, "Matrix Result")
-		assert.Equal(t, beforeTuple+1, tupleValue("123456", "websearch", "results"))
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "results"))
 		assert.Equal(t, beforeAll+1, sumWebSearchCalls(t), "exactly one increment per invocation")
 	})
 
 	t.Run("no results", func(t *testing.T) {
 		tool := newTestTool(&mockSearcher{results: []SearchResult{}})
 
-		beforeTuple := tupleValue("123456", "websearch", "no_results")
+		beforeTuple := tupleValue("123456", "no_results")
 		beforeAll := sumWebSearchCalls(t)
 
 		_, err := tool.Call(ctx, resultsInput)
 
 		require.NoError(t, err)
-		assert.Equal(t, beforeTuple+1, tupleValue("123456", "websearch", "no_results"))
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "no_results"))
 		assert.Equal(t, beforeAll+1, sumWebSearchCalls(t), "exactly one increment per invocation")
 	})
 
 	t.Run("malformed JSON", func(t *testing.T) {
 		tool := newTestTool(&mockSearcher{})
 
-		beforeTuple := tupleValue("123456", "websearch", "error")
+		beforeTuple := tupleValue("123456", "error")
 		beforeAll := sumWebSearchCalls(t)
 
 		_, err := tool.Call(ctx, `{invalid json`)
 
 		require.Error(t, err)
-		assert.Equal(t, beforeTuple+1, tupleValue("123456", "websearch", "error"))
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "error"))
 		assert.Equal(t, beforeAll+1, sumWebSearchCalls(t), "exactly one increment per invocation")
 	})
 
 	t.Run("sentinel: bare-context malformed JSON", func(t *testing.T) {
 		tool := newTestTool(&mockSearcher{})
 
-		beforeTuple := tupleValue("unknown", "websearch", "error")
+		beforeTuple := tupleValue("unknown", "error")
 		beforeAll := sumWebSearchCalls(t)
 
 		_, err := tool.Call(context.Background(), `{invalid json`)
 
 		require.Error(t, err)
-		assert.Equal(t, beforeTuple+1, tupleValue("unknown", "websearch", "error"))
+		assert.Equal(t, beforeTuple+1, tupleValue("unknown", "error"))
 		assert.Equal(t, beforeAll+1, sumWebSearchCalls(t), "exactly one increment per invocation")
 	})
 
 	t.Run("panicking searcher records error and surfaces the panic", func(t *testing.T) {
 		tool := newTestTool(&mockSearcher{panicMsg: "matrix fault injection"})
 
-		beforeTuple := tupleValue("123456", "websearch", "error")
+		beforeTuple := tupleValue("123456", "error")
 		beforeAll := sumWebSearchCalls(t)
 
 		// The metric defer must NOT recover the panic: assert.Panics proves
@@ -700,7 +700,7 @@ func TestWebSearchTool_MetricIncrements(t *testing.T) {
 		assert.Panics(t, func() {
 			_, _ = tool.Call(ctx, resultsInput)
 		})
-		assert.Equal(t, beforeTuple+1, tupleValue("123456", "websearch", "error"))
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "error"))
 		assert.Equal(t, beforeAll+1, sumWebSearchCalls(t), "exactly one increment per invocation")
 	})
 }

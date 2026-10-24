@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/contextstatus"
@@ -75,7 +75,7 @@ func TestOrchestratorSessionCapacity(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, ack, "orch_")
 
-	waitEnvelopes(t, rec, 1)
+	waitEnvelopes(t, rec)
 
 	capacities := bridge.observed()
 	require.NotEmpty(t, capacities, "the delegate round must have executed")

@@ -131,8 +131,8 @@ func (c *DDGClient) Search(ctx context.Context, query string, maxResults int) ([
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
-			c.log.WithString("query", query).Debug("search cancelled")
-			return nil, fmt.Errorf("search cancelled")
+			c.log.WithString("query", query).Debug("search canceled")
+			return nil, fmt.Errorf("search canceled")
 		}
 		var netErr net.Error
 		if errors.As(err, &netErr) && netErr.Timeout() {
@@ -142,7 +142,7 @@ func (c *DDGClient) Search(ctx context.Context, query string, maxResults int) ([
 		c.log.WithString("query", query).WithError(err).Error("unable to reach search service")
 		return nil, fmt.Errorf("unable to reach search service")
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	// Check HTTP status before reading body.
 	switch {

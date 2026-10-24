@@ -825,7 +825,9 @@ var (
 func getModelValidator() *validator.Validate {
 	modelValidatorOnce.Do(func() {
 		modelValidator = validator.New(validator.WithRequiredStructEnabled())
-		modelValidator.RegisterValidation("capability", validateCapability)
+		// Tag names are compile-time constants; RegisterValidation can only
+		// fail on an empty tag, so the error is impossible and discarded.
+		_ = modelValidator.RegisterValidation("capability", validateCapability)
 	})
 	return modelValidator
 }
@@ -992,101 +994,101 @@ func (c *Config) String() string {
 
 	sb.WriteString("Configuration:\n")
 	sb.WriteString("Telegram:\n")
-	sb.WriteString(fmt.Sprintf("  Token: %s\n", maskString(c.TgToken)))
+	fmt.Fprintf(&sb, "  Token: %s\n", maskString(c.TgToken))
 
 	sb.WriteString("Database:\n")
-	sb.WriteString(fmt.Sprintf("  Path: %s\n", c.DbPath))
+	fmt.Fprintf(&sb, "  Path: %s\n", c.DbPath)
 
 	sb.WriteString("Models:\n")
 	for i, model := range c.Models {
-		sb.WriteString(fmt.Sprintf("  [%d] Name: %s, Model: %s, MaxTokens: %d\n", i, model.Name, model.Model, model.MaxTokens))
+		fmt.Fprintf(&sb, "  [%d] Name: %s, Model: %s, MaxTokens: %d\n", i, model.Name, model.Model, model.MaxTokens)
 		if model.HealthCheck != nil {
-			sb.WriteString(fmt.Sprintf("      HealthCheck: %s\n", formatHealthCheck(model.HealthCheck)))
+			fmt.Fprintf(&sb, "      HealthCheck: %s\n", formatHealthCheck(model.HealthCheck))
 		}
 	}
 
 	sb.WriteString("OpenAI:\n")
-	sb.WriteString(fmt.Sprintf("  API Key: %s\n", maskString(c.OpenAIApiKey)))
-	sb.WriteString(fmt.Sprintf("  Main System Prompt File Path: %s\n", c.MainSystemPromptFilePath))
-	sb.WriteString(fmt.Sprintf("  Greet Prompt: %s\n", c.GreetPrompt))
-	sb.WriteString(fmt.Sprintf("  Cooldown Answer Prompt: %s\n", c.CooldownAnswerPrompt))
-	sb.WriteString(fmt.Sprintf("  Reply Answer Prompt: %s\n", c.ReplyAnswerPrompt))
+	fmt.Fprintf(&sb, "  API Key: %s\n", maskString(c.OpenAIApiKey))
+	fmt.Fprintf(&sb, "  Main System Prompt File Path: %s\n", c.MainSystemPromptFilePath)
+	fmt.Fprintf(&sb, "  Greet Prompt: %s\n", c.GreetPrompt)
+	fmt.Fprintf(&sb, "  Cooldown Answer Prompt: %s\n", c.CooldownAnswerPrompt)
+	fmt.Fprintf(&sb, "  Reply Answer Prompt: %s\n", c.ReplyAnswerPrompt)
 
 	sb.WriteString("HealthCheck:\n")
-	sb.WriteString(fmt.Sprintf("  Enabled: %v\n", c.HealthCheck.Enabled))
-	sb.WriteString(fmt.Sprintf("  Interval: %s\n", c.HealthCheck.Interval))
-	sb.WriteString(fmt.Sprintf("  Timeout: %s\n", c.HealthCheck.Timeout))
-	sb.WriteString(fmt.Sprintf("  MaxFailures: %d\n", c.HealthCheck.MaxFailures))
+	fmt.Fprintf(&sb, "  Enabled: %v\n", c.HealthCheck.Enabled)
+	fmt.Fprintf(&sb, "  Interval: %s\n", c.HealthCheck.Interval)
+	fmt.Fprintf(&sb, "  Timeout: %s\n", c.HealthCheck.Timeout)
+	fmt.Fprintf(&sb, "  MaxFailures: %d\n", c.HealthCheck.MaxFailures)
 	if len(c.HealthCheck.Headers) > 0 {
 		sb.WriteString("  Headers:\n")
 		for key, value := range c.HealthCheck.Headers {
-			sb.WriteString(fmt.Sprintf("    %s: %s\n", key, maskString(value)))
+			fmt.Fprintf(&sb, "    %s: %s\n", key, maskString(value))
 		}
 	}
 
 	sb.WriteString("MCP:\n")
-	sb.WriteString(fmt.Sprintf("  Enabled: %v\n", c.MCP.Enabled))
+	fmt.Fprintf(&sb, "  Enabled: %v\n", c.MCP.Enabled)
 	if c.MCP.Servers != nil {
-		sb.WriteString(fmt.Sprintf("  Servers: %d configured\n", len(c.MCP.Servers)))
+		fmt.Fprintf(&sb, "  Servers: %d configured\n", len(c.MCP.Servers))
 		for name, server := range c.MCP.Servers {
-			sb.WriteString(fmt.Sprintf("    [%s] Command: %s, Timeout: %v\n", name, server.Command, server.Timeout))
+			fmt.Fprintf(&sb, "    [%s] Command: %s, Timeout: %v\n", name, server.Command, server.Timeout)
 		}
 	}
 
 	sb.WriteString("Aletheia:\n")
-	sb.WriteString(fmt.Sprintf("  Enabled: %v\n", c.Aletheia.Enabled))
-	sb.WriteString(fmt.Sprintf("  MaxAttempts: %d\n", c.Aletheia.MaxAttempts))
-	sb.WriteString(fmt.Sprintf("  VerifierThreshold: %.2f\n", c.Aletheia.VerifierThreshold))
-	sb.WriteString(fmt.Sprintf("  Timeout: %s\n", c.Aletheia.Timeout))
-	sb.WriteString(fmt.Sprintf("  GeneratorBackend: %s\n", c.Aletheia.GeneratorBackend))
-	sb.WriteString(fmt.Sprintf("  VerifierBackend: %s\n", c.Aletheia.VerifierBackend))
-	sb.WriteString(fmt.Sprintf("  ReviserBackend: %s\n", c.Aletheia.ReviserBackend))
+	fmt.Fprintf(&sb, "  Enabled: %v\n", c.Aletheia.Enabled)
+	fmt.Fprintf(&sb, "  MaxAttempts: %d\n", c.Aletheia.MaxAttempts)
+	fmt.Fprintf(&sb, "  VerifierThreshold: %.2f\n", c.Aletheia.VerifierThreshold)
+	fmt.Fprintf(&sb, "  Timeout: %s\n", c.Aletheia.Timeout)
+	fmt.Fprintf(&sb, "  GeneratorBackend: %s\n", c.Aletheia.GeneratorBackend)
+	fmt.Fprintf(&sb, "  VerifierBackend: %s\n", c.Aletheia.VerifierBackend)
+	fmt.Fprintf(&sb, "  ReviserBackend: %s\n", c.Aletheia.ReviserBackend)
 
 	sb.WriteString("AgentPool:\n")
-	sb.WriteString(fmt.Sprintf("  MaxWorkers: %d\n", c.AgentPool.MaxWorkers))
-	sb.WriteString(fmt.Sprintf("  QueueSize: %d\n", c.AgentPool.QueueSize))
-	sb.WriteString(fmt.Sprintf("  NonBlocking: %v\n", c.AgentPool.NonBlocking))
-	sb.WriteString(fmt.Sprintf("  TaskTimeout: %s\n", c.AgentPool.TaskTimeout))
+	fmt.Fprintf(&sb, "  MaxWorkers: %d\n", c.AgentPool.MaxWorkers)
+	fmt.Fprintf(&sb, "  QueueSize: %d\n", c.AgentPool.QueueSize)
+	fmt.Fprintf(&sb, "  NonBlocking: %v\n", c.AgentPool.NonBlocking)
+	fmt.Fprintf(&sb, "  TaskTimeout: %s\n", c.AgentPool.TaskTimeout)
 
 	sb.WriteString("CronTasks:\n")
-	sb.WriteString(fmt.Sprintf("  Enabled: %v\n", c.CronTasks.Enabled))
-	sb.WriteString(fmt.Sprintf("  Timezone: %s\n", c.CronTasks.Timezone))
-	sb.WriteString(fmt.Sprintf("  ControllerInterval: %s\n", c.CronTasks.ControllerInterval))
-	sb.WriteString(fmt.Sprintf("  ArchiveInterval: %s\n", c.CronTasks.ArchiveInterval))
-	sb.WriteString(fmt.Sprintf("  ArchiveAfter: %s\n", c.CronTasks.ArchiveAfter))
-	sb.WriteString(fmt.Sprintf("  ArchiveDir: %s\n", c.CronTasks.ArchiveDir))
-	sb.WriteString(fmt.Sprintf("  Jobs: %d configured\n", len(c.CronTasks.Jobs)))
+	fmt.Fprintf(&sb, "  Enabled: %v\n", c.CronTasks.Enabled)
+	fmt.Fprintf(&sb, "  Timezone: %s\n", c.CronTasks.Timezone)
+	fmt.Fprintf(&sb, "  ControllerInterval: %s\n", c.CronTasks.ControllerInterval)
+	fmt.Fprintf(&sb, "  ArchiveInterval: %s\n", c.CronTasks.ArchiveInterval)
+	fmt.Fprintf(&sb, "  ArchiveAfter: %s\n", c.CronTasks.ArchiveAfter)
+	fmt.Fprintf(&sb, "  ArchiveDir: %s\n", c.CronTasks.ArchiveDir)
+	fmt.Fprintf(&sb, "  Jobs: %d configured\n", len(c.CronTasks.Jobs))
 	for _, job := range c.CronTasks.Jobs {
-		sb.WriteString(fmt.Sprintf("    [%s] Schedule: %s, ChatID: %d\n", job.Name, job.Schedule, job.ChatID))
+		fmt.Fprintf(&sb, "    [%s] Schedule: %s, ChatID: %d\n", job.Name, job.Schedule, job.ChatID)
 	}
 
 	sb.WriteString("ChatWiki:\n")
-	sb.WriteString(fmt.Sprintf("  WikiDir: %s\n", c.ChatWiki.WikiDir))
-	sb.WriteString(fmt.Sprintf("  IndexPrompt: %s\n", c.ChatWiki.IndexPrompt))
-	sb.WriteString(fmt.Sprintf("  SparseThreshold: %d\n", c.ChatWiki.SparseThreshold))
-	sb.WriteString(fmt.Sprintf("  Enabled: %v\n", c.ChatWiki.Enabled))
-	sb.WriteString(fmt.Sprintf("  AutoCompile: %v\n", c.ChatWiki.AutoCompile))
-	sb.WriteString(fmt.Sprintf("  AutoCompileInterval: %s\n", c.ChatWiki.AutoCompileInterval))
-	sb.WriteString(fmt.Sprintf("  Timeout: %s\n", c.ChatWiki.Timeout))
-	sb.WriteString(fmt.Sprintf("  MaxFilesPerRun: %d\n", c.ChatWiki.MaxFilesPerRun))
-	sb.WriteString(fmt.Sprintf("  ContextWindow: %d\n", c.ChatWiki.ContextWindow))
+	fmt.Fprintf(&sb, "  WikiDir: %s\n", c.ChatWiki.WikiDir)
+	fmt.Fprintf(&sb, "  IndexPrompt: %s\n", c.ChatWiki.IndexPrompt)
+	fmt.Fprintf(&sb, "  SparseThreshold: %d\n", c.ChatWiki.SparseThreshold)
+	fmt.Fprintf(&sb, "  Enabled: %v\n", c.ChatWiki.Enabled)
+	fmt.Fprintf(&sb, "  AutoCompile: %v\n", c.ChatWiki.AutoCompile)
+	fmt.Fprintf(&sb, "  AutoCompileInterval: %s\n", c.ChatWiki.AutoCompileInterval)
+	fmt.Fprintf(&sb, "  Timeout: %s\n", c.ChatWiki.Timeout)
+	fmt.Fprintf(&sb, "  MaxFilesPerRun: %d\n", c.ChatWiki.MaxFilesPerRun)
+	fmt.Fprintf(&sb, "  ContextWindow: %d\n", c.ChatWiki.ContextWindow)
 
 	sb.WriteString("Logging:\n")
-	sb.WriteString(fmt.Sprintf("  Level: %s\n", c.LogLevel))
+	fmt.Fprintf(&sb, "  Level: %s\n", c.LogLevel)
 
 	sb.WriteString("Example Dialog:\n")
 	for i, dialog := range c.ExampleDialogue {
-		sb.WriteString(fmt.Sprintf("  [%d] Username: %s, Role: %s, Text: %s\n", i, dialog.Username, dialog.Role, dialog.Text))
+		fmt.Fprintf(&sb, "  [%d] Username: %s, Role: %s, Text: %s\n", i, dialog.Username, dialog.Role, dialog.Text)
 	}
 
 	sb.WriteString("Allowed users:\n")
 	for _, user := range c.AllowUsers {
-		sb.WriteString(fmt.Sprintf("  %v\n", user))
+		fmt.Fprintf(&sb, "  %v\n", user)
 	}
 
 	sb.WriteString("Allowed groups:\n")
 	for _, group := range c.AllowGroups {
-		sb.WriteString(fmt.Sprintf("  %v\n", group))
+		fmt.Fprintf(&sb, "  %v\n", group)
 	}
 
 	return sb.String()
@@ -1108,10 +1110,10 @@ func formatHealthCheck(hc *HealthCheckConfig) string {
 	}
 
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("Enabled:%v", hc.Enabled))
-	sb.WriteString(fmt.Sprintf(" Interval:%s", hc.Interval))
-	sb.WriteString(fmt.Sprintf(" Timeout:%s", hc.Timeout))
-	sb.WriteString(fmt.Sprintf(" MaxFailures:%d", hc.MaxFailures))
+	fmt.Fprintf(&sb, "Enabled:%v", hc.Enabled)
+	fmt.Fprintf(&sb, " Interval:%s", hc.Interval)
+	fmt.Fprintf(&sb, " Timeout:%s", hc.Timeout)
+	fmt.Fprintf(&sb, " MaxFailures:%d", hc.MaxFailures)
 
 	if len(hc.Headers) > 0 {
 		sb.WriteString(" Headers:{")
@@ -1120,7 +1122,7 @@ func formatHealthCheck(hc *HealthCheckConfig) string {
 			if !first {
 				sb.WriteString(", ")
 			}
-			sb.WriteString(fmt.Sprintf("%s:%s", k, maskString(hc.Headers[k])))
+			fmt.Fprintf(&sb, "%s:%s", k, maskString(hc.Headers[k]))
 			first = false
 		}
 		sb.WriteString("}")

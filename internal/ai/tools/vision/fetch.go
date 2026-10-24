@@ -85,19 +85,16 @@ var checkURLSafety = func(rawURL string) error {
 		// text in its error string, which could echo any embedded userinfo
 		// back into logs. Give a safe, actionable reason instead.
 		return fmt.Errorf(
-			"the image URL could not be parsed: it is not a valid URL. Provide a full http(s) URL like https://example.com/image.png.",
-		)
+			"the image URL could not be parsed: it is not a valid URL. Provide a full http(s) URL like https://example.com/image.png")
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return fmt.Errorf(
-			"the image URL scheme %q is not allowed: only http and https are accepted. Provide a full URL starting with http:// or https://.",
-			u.Scheme,
+			"the image URL scheme %q is not allowed: only http and https are accepted. Provide a full URL starting with http:// or https://", u.Scheme,
 		)
 	}
 	if u.User != nil {
 		return fmt.Errorf(
-			"the image URL for host %q contains embedded credentials (userinfo), which are not allowed. Provide the URL without user:pass@.",
-			u.Hostname(),
+			"the image URL for host %q contains embedded credentials (userinfo), which are not allowed. Provide the URL without user:pass@", u.Hostname(),
 		)
 	}
 
@@ -106,8 +103,7 @@ var checkURLSafety = func(rawURL string) error {
 	host := u.Hostname()
 	if host == "" {
 		return fmt.Errorf(
-			"the image URL has no host. Provide a full http(s) URL like https://example.com/image.png.",
-		)
+			"the image URL has no host. Provide a full http(s) URL like https://example.com/image.png")
 	}
 
 	// Block metadata hostnames by name before any DNS lookup. The trailing-dot
@@ -117,8 +113,7 @@ var checkURLSafety = func(rawURL string) error {
 		return strings.EqualFold(normalizedHost, b)
 	}) {
 		return fmt.Errorf(
-			"the image URL host %q is a blocked cloud metadata endpoint and cannot be fetched. Use a public image host instead.",
-			host,
+			"the image URL host %q is a blocked cloud metadata endpoint and cannot be fetched. Use a public image host instead", host,
 		)
 	}
 
@@ -128,8 +123,7 @@ var checkURLSafety = func(rawURL string) error {
 	if ip, parseErr := netip.ParseAddr(host); parseErr == nil {
 		if reason := blockedIPReason(ip); reason != "" {
 			return fmt.Errorf(
-				"the image URL host %q is blocked: %s. Use a public image host instead.",
-				host, reason,
+				"the image URL host %q is blocked: %s. Use a public image host instead", host, reason,
 			)
 		}
 		return nil
@@ -147,14 +141,12 @@ var checkURLSafety = func(rawURL string) error {
 	ips, lookupErr := net.LookupIP(host)
 	if lookupErr != nil {
 		return fmt.Errorf(
-			"the image URL host %q could not be resolved (DNS lookup failed). Verify the hostname is correct and reachable from the server.",
-			host,
+			"the image URL host %q could not be resolved (DNS lookup failed). Verify the hostname is correct and reachable from the server", host,
 		)
 	}
 	if len(ips) == 0 {
 		return fmt.Errorf(
-			"the image URL host %q resolved to zero IP addresses. Verify the hostname is correct.",
-			host,
+			"the image URL host %q resolved to zero IP addresses. Verify the hostname is correct", host,
 		)
 	}
 	for _, resolved := range ips {
@@ -164,14 +156,12 @@ var checkURLSafety = func(rawURL string) error {
 			// fail-closed rather than trusting an address that could not be
 			// validated against the blocklist.
 			return fmt.Errorf(
-				"the image URL host %q resolved to an address that could not be parsed and was rejected for safety. Try a different image host.",
-				host,
+				"the image URL host %q resolved to an address that could not be parsed and was rejected for safety. Try a different image host", host,
 			)
 		}
 		if reason := blockedIPReason(addr); reason != "" {
 			return fmt.Errorf(
-				"the image URL host %q resolved to %s, which is blocked: %s. Use a public image host instead.",
-				host, addr.String(), reason,
+				"the image URL host %q resolved to %s, which is blocked: %s. Use a public image host instead", host, addr.String(), reason,
 			)
 		}
 	}
@@ -255,7 +245,7 @@ var fetchImageFromURL = func(rawURL, userAgent string, timeout time.Duration) ([
 			time.Sleep(time.Duration(attempt-1) * retryBackoff)
 		}
 
-		body, contentType, visitErr, onErrorStatus := runCollyFetch(rawURL, userAgent, timeout)
+		body, contentType, onErrorStatus, visitErr := runCollyFetch(rawURL, userAgent, timeout)
 
 		if visitErr == nil {
 			// Post-read truncation gate. colly's MaxBodySize silently
@@ -264,8 +254,7 @@ var fetchImageFromURL = func(rawURL, userAgent string, timeout time.Duration) ([
 			// image of exactly cap size is rejected.
 			if len(body) >= maxDownloadBytes {
 				truncErr := fmt.Errorf(
-					"the image at %q reached the %d MB download cap and may be truncated. Use a smaller image.",
-					host, maxDownloadBytes/(1024*1024),
+					"the image at %q reached the %d MB download cap and may be truncated. Use a smaller image", host, maxDownloadBytes/(1024*1024),
 				)
 				logging.GetLogger().
 					WithString("component", "vision_analyze").
@@ -303,8 +292,7 @@ var fetchImageFromURL = func(rawURL, userAgent string, timeout time.Duration) ([
 	// actionable and names the specific problem).
 	if lastErr.retryable {
 		return nil, "", fmt.Errorf(
-			"image fetch from %q failed after %d attempts (per-attempt timeout: %s; last error: %s). Try again later or use a different image URL.",
-			host, maxFetchAttempts, timeout, lastErr.err.Error(),
+			"image fetch from %q failed after %d attempts (per-attempt timeout: %s; last error: %s). Try again later or use a different image URL", host, maxFetchAttempts, timeout, lastErr.err.Error(),
 		)
 	}
 	return nil, "", lastErr.err
@@ -348,7 +336,7 @@ func (e *redirectBlockError) Error() string {
 // executes the visit synchronously. A fresh collector per call is required:
 // colly defaults to AllowURLRevisit=false, so a reused collector fails repeat
 // fetches of the same URL.
-func runCollyFetch(rawURL, userAgent string, timeout time.Duration) (body []byte, contentType string, visitErr error, onErrorStatus int) {
+func runCollyFetch(rawURL, userAgent string, timeout time.Duration) (body []byte, contentType string, onErrorStatus int, visitErr error) {
 	c := colly.NewCollector(
 		colly.UserAgent(userAgent),
 		colly.IgnoreRobotsTxt(),
@@ -425,7 +413,7 @@ func runCollyFetch(rawURL, userAgent string, timeout time.Duration) (body []byte
 	})
 
 	visitErr = c.Visit(rawURL)
-	return body, contentType, visitErr, onErrorStatus
+	return body, contentType, onErrorStatus, visitErr
 }
 
 // classifyVisitError maps a colly visit error plus the OnError-captured status
@@ -439,7 +427,7 @@ func classifyVisitError(visitErr error, onErrorStatus int, host string) *fetchEr
 		return &fetchError{
 			retryable: false,
 			err: fmt.Errorf(
-				"the image at %q exceeds the %d MB download cap and was aborted before download. Use a smaller image.",
+				"the image at %q exceeds the %d MB download cap and was aborted before download. Use a smaller image",
 				host, maxDownloadBytes/(1024*1024),
 			),
 		}
@@ -454,7 +442,7 @@ func classifyVisitError(visitErr error, onErrorStatus int, host string) *fetchEr
 			return &fetchError{
 				retryable: false,
 				err: fmt.Errorf(
-					"the image URL redirected to %q which is blocked: %s. Use a direct image URL instead.",
+					"the image URL redirected to %q which is blocked: %s. Use a direct image URL instead",
 					rbErr.host, rbErr.reason,
 				),
 			}
@@ -463,7 +451,7 @@ func classifyVisitError(visitErr error, onErrorStatus int, host string) *fetchEr
 			return &fetchError{
 				retryable: false,
 				err: fmt.Errorf(
-					"the image URL at %q exceeded the maximum of %d redirects and was not followed. Use a more direct image URL.",
+					"the image URL at %q exceeded the maximum of %d redirects and was not followed. Use a more direct image URL",
 					host, maxRedirectHops,
 				),
 			}
@@ -484,8 +472,7 @@ func classifyVisitError(visitErr error, onErrorStatus int, host string) *fetchEr
 		return &fetchError{
 			retryable: true,
 			err: fmt.Errorf(
-				"server returned HTTP 429 (rate limited) for %q. The server is limiting requests; try again later.",
-				host,
+				"server returned HTTP 429 (rate limited) for %q. The server is limiting requests; try again later", host,
 			),
 		}
 	}
@@ -493,8 +480,7 @@ func classifyVisitError(visitErr error, onErrorStatus int, host string) *fetchEr
 		return &fetchError{
 			retryable: true,
 			err: fmt.Errorf(
-				"server returned HTTP %d for %q. The server had an error; try again later or use a different image URL.",
-				onErrorStatus, host,
+				"server returned HTTP %d for %q. The server had an error; try again later or use a different image URL", onErrorStatus, host,
 			),
 		}
 	}
@@ -502,8 +488,7 @@ func classifyVisitError(visitErr error, onErrorStatus int, host string) *fetchEr
 		return &fetchError{
 			retryable: false,
 			err: fmt.Errorf(
-				"server returned HTTP %d for %q. The image was not found or access was denied; check the URL or use a different image.",
-				onErrorStatus, host,
+				"server returned HTTP %d for %q. The image was not found or access was denied; check the URL or use a different image", onErrorStatus, host,
 			),
 		}
 	}
@@ -514,8 +499,7 @@ func classifyVisitError(visitErr error, onErrorStatus int, host string) *fetchEr
 	return &fetchError{
 		retryable: false,
 		err: fmt.Errorf(
-			"unexpected response (HTTP %d) fetching %q: %s. Try a different image URL.",
-			onErrorStatus, host, visitErr.Error(),
+			"unexpected response (HTTP %d) fetching %q: %s. Try a different image URL", onErrorStatus, host, visitErr.Error(),
 		),
 	}
 }

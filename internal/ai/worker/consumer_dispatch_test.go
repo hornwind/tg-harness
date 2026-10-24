@@ -87,7 +87,7 @@ func TestMsgRuler_ReplyFailure_NoResetNoNilOffer_GenericFailureOffered(t *testin
 	assert.NotContains(t, got.Msg.Text, injected.Error(),
 		"raw internal error text must never reach the user")
 
-	assert.Equal(t, int64(minWordAccumulation), *mr.accumulationLim,
+	assert.Equal(t, minWordAccumulation, *mr.accumulationLim,
 		"a failed turn must not reset the accumulation limit")
 	assert.Equal(t, before, *mr.lastAnswer, "a failed turn must not advance lastAnswer")
 }
@@ -111,7 +111,7 @@ func TestMsgRuler_CronFailure_LogOnly_NoOfferNoReset(t *testing.T) {
 	assert.ErrorIs(t, err, injected)
 
 	assert.Equal(t, 0, fq.offers(), "cron failures offer nothing: no user is waiting")
-	assert.Equal(t, int64(minWordAccumulation), *mr.accumulationLim,
+	assert.Equal(t, minWordAccumulation, *mr.accumulationLim,
 		"a failed cron turn must not reset the accumulation limit")
 	assert.Equal(t, before, *mr.lastAnswer)
 }
@@ -135,7 +135,7 @@ func TestMsgRuler_CronSentinelSuccess_KeepsResets(t *testing.T) {
 	require.NoError(t, mr.msgRuler(t.Context()))
 
 	assert.Equal(t, 0, fq.offers(), "the sentinel answer is suppressed, not offered")
-	assert.Equal(t, int64(maxWordAccumulation), *mr.accumulationLim,
+	assert.Equal(t, maxWordAccumulation, *mr.accumulationLim,
 		"an intentional silent success keeps its resets")
 	assert.WithinDuration(t, time.Now(), *mr.lastAnswer, time.Minute)
 }
@@ -203,7 +203,7 @@ func TestMsgRuler_MentionFailure_GenericFailureOffered(t *testing.T) {
 	assert.Equal(t, models.MsgTypeReplyResponse, fq.offered[0].MsgType)
 	require.NotNil(t, fq.offered[0].Msg)
 	assert.Equal(t, genericFailureReplyText, fq.offered[0].Msg.Text)
-	assert.Equal(t, int64(minWordAccumulation), *mr.accumulationLim)
+	assert.Equal(t, minWordAccumulation, *mr.accumulationLim)
 	assert.Equal(t, before, *mr.lastAnswer)
 }
 
@@ -224,7 +224,7 @@ func TestMsgRuler_PrivateFailure_NoOfferErrorSurfaced(t *testing.T) {
 	require.Error(t, err)
 	assert.ErrorIs(t, err, injected)
 	assert.Equal(t, 0, fq.offers(), "a failed private turn offers nothing")
-	assert.Equal(t, int64(minWordAccumulation), *mr.accumulationLim)
+	assert.Equal(t, minWordAccumulation, *mr.accumulationLim)
 	assert.Equal(t, before, *mr.lastAnswer)
 }
 
@@ -234,7 +234,7 @@ func TestMsgRuler_PrivateFailure_NoOfferErrorSurfaced(t *testing.T) {
 func TestMsgRuler_ReplyNilReturn_GenericFailureOffered(t *testing.T) {
 	const chatID = int64(880218)
 	withFakeHandler(t, &fakeHandler{replyFunc: func(_ context.Context, _ int64, _ *models.Carriage) (*models.Carriage, error) {
-		return nil, nil
+		return nil, nil //nolint:nilnil // the case under test: a nil handler return is a failed turn
 	}})
 
 	fq := &fakeQueue{}
@@ -248,7 +248,7 @@ func TestMsgRuler_ReplyNilReturn_GenericFailureOffered(t *testing.T) {
 	assert.Equal(t, 1, fq.offers())
 	require.Len(t, fq.offered, 1)
 	assert.Equal(t, genericFailureReplyText, fq.offered[0].Msg.Text)
-	assert.Equal(t, int64(minWordAccumulation), *mr.accumulationLim)
+	assert.Equal(t, minWordAccumulation, *mr.accumulationLim)
 	assert.Equal(t, before, *mr.lastAnswer)
 }
 

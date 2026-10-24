@@ -147,17 +147,17 @@ func (m *Message) UnmarshalJSON(data []byte) error {
 func (m *Message) String() string {
 	var builder strings.Builder
 	// if m.RelatedMsg != "" {
-	// 	builder.WriteString(fmt.Sprintf("<related_message>\n%s\n</related_message>\n", m.RelatedMsg))
+	// 	fmt.Fprintf(&builder, "<related_message>\n%s\n</related_message>\n", m.RelatedMsg)
 	// 	builder.WriteString("\n---\n")
 	// }
 	// if m.Instructions != "" {
-	// 	builder.WriteString(fmt.Sprintf("<instructions>%s</instructions>\n", m.Instructions))
+	// 	fmt.Fprintf(&builder, "<instructions>%s</instructions>\n", m.Instructions)
 	// }
 	// if m.Timestamp != "" {
-	// 	builder.WriteString(fmt.Sprintf("<timestamp>%s</timestamp>\n", m.Timestamp))
+	// 	fmt.Fprintf(&builder, "<timestamp>%s</timestamp>\n", m.Timestamp)
 	// }
 	// if m.Username != "" {
-	// 	builder.WriteString(fmt.Sprintf("<username>%s</username>\n", m.Username))
+	// 	fmt.Fprintf(&builder, "<username>%s</username>\n", m.Username)
 	// }
 	if m.Text != "" {
 		builder.WriteString(m.Text)
@@ -170,17 +170,17 @@ func (m *Message) String() string {
 // func (m *Message) ToLangChainMsgString() string {
 // 	var builder strings.Builder
 // 	if m.RelatedMsg != "" {
-// 		builder.WriteString(fmt.Sprintf("<related_message>\n%s\n</related_message>\n", m.RelatedMsg))
+// 		fmt.Fprintf(&builder, "<related_message>\n%s\n</related_message>\n", m.RelatedMsg)
 // 		builder.WriteString("\n---\n")
 // 	}
 // 	if m.Instructions != "" {
-// 		builder.WriteString(fmt.Sprintf("<instructions>%s</instructions>\n", m.Instructions))
+// 		fmt.Fprintf(&builder, "<instructions>%s</instructions>\n", m.Instructions)
 // 	}
 // 	if m.Timestamp != "" {
-// 		builder.WriteString(fmt.Sprintf("<timestamp>%s</timestamp>\n", m.Timestamp))
+// 		fmt.Fprintf(&builder, "<timestamp>%s</timestamp>\n", m.Timestamp)
 // 	}
 // 	if m.Username != "" {
-// 		builder.WriteString(fmt.Sprintf("<username>%s</username>\n", m.Username))
+// 		fmt.Fprintf(&builder, "<username>%s</username>\n", m.Username)
 // 	}
 // 	if m.Text != "" {
 // 		builder.WriteString(m.Text)
@@ -204,10 +204,10 @@ func (m *Message) StringWithoutInstructions() string {
 func (m *Message) StringForSummarization() string {
 	var builder strings.Builder
 	if m.Timestamp != "" {
-		builder.WriteString(fmt.Sprintf("<timestamp>%s</timestamp>\n", m.Timestamp))
+		fmt.Fprintf(&builder, "<timestamp>%s</timestamp>\n", m.Timestamp)
 	}
 	if m.Username != "" {
-		builder.WriteString(fmt.Sprintf("<username>%s</username>\n", m.Username))
+		fmt.Fprintf(&builder, "<username>%s</username>\n", m.Username)
 	}
 	if m.Text != "" {
 		builder.WriteString(m.Text)

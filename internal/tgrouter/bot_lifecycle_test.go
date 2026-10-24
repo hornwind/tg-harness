@@ -56,7 +56,7 @@ func (blockPoller) Poll(_ *tele.Bot, _ chan tele.Update, stop chan struct{}) {
 
 // readyPoller wraps an inner poller and closes ready on the first Poll call,
 // then delegates. Test-only: it tells the test that Start's loop has spawned
-// the poller goroutine, so cancelling the keeper ctx afterwards exercises
+// the poller goroutine, so canceling the keeper ctx afterwards exercises
 // the real cancellation path instead of racing startup.
 type readyPoller struct {
 	inner tele.Poller
@@ -102,7 +102,7 @@ func newLifecycleRouter(t *testing.T) (*routerOptions, chan struct{}) {
 }
 
 // TestBotKeeper_CtxCancelAfterStart_ReturnsAndStopsPoller pins the shutdown
-// contract: once the poller is live, cancelling the keeper context must make
+// contract: once the poller is live, canceling the keeper context must make
 // botKeeper stop the bot (Start runs in a goroutine; Stop joins the poller
 // loop) and return, so the router teardown after it always runs.
 func TestBotKeeper_CtxCancelAfterStart_ReturnsAndStopsPoller(t *testing.T) {
@@ -133,7 +133,7 @@ func TestBotKeeper_CtxCancelAfterStart_ReturnsAndStopsPoller(t *testing.T) {
 }
 
 // TestBotKeeper_PreCancelledCtx_Returns pins the startup edge: a keeper
-// given an already-cancelled context must still start the bot (so Stop has a
+// given an already-canceled context must still start the bot (so Stop has a
 // loop to talk to), stop it, and return.
 func TestBotKeeper_PreCancelledCtx_Returns(t *testing.T) {
 	o, _ := newLifecycleRouter(t)
@@ -151,7 +151,7 @@ func TestBotKeeper_PreCancelledCtx_Returns(t *testing.T) {
 	case err := <-done:
 		require.NoError(t, err)
 	case <-time.After(5 * time.Second):
-		t.Fatal("botKeeper did not return on a pre-cancelled ctx")
+		t.Fatal("botKeeper did not return on a pre-canceled ctx")
 	}
 }
 
@@ -168,7 +168,7 @@ func (noopHandler) HandleReplyResponse(_ context.Context, _ int64, c *models.Car
 }
 func (noopHandler) CleanupAccumulation(context.Context, int64) error { return nil }
 func (noopHandler) HandleAccumulationResponse(context.Context, int64) (*models.Carriage, error) {
-	return nil, nil
+	return nil, nil //nolint:nilnil // mirrors the real handler: empty accumulation is a nil carriage, not an error
 }
 
 // injectConsumerConfig installs the minimal config Start requires: a real

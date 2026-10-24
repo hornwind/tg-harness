@@ -28,7 +28,7 @@ func GetLoadedSkills(ctx context.Context, repo Repository, chatID int64) (*Loade
 	data, err := ctxBkt.Get(loadedSkillsKey)
 	if err != nil {
 		// Key doesn't exist - return empty
-		return &LoadedSkills{Skills: []string{}}, nil
+		return &LoadedSkills{Skills: []string{}}, nil //nolint:nilerr // Skill read failures fall back to an empty list so context building can continue.
 	}
 
 	// Handle nil/empty
@@ -79,7 +79,7 @@ func GetLoadedSkillsFromBucket(ctxBkt models.ContextBucket) (*LoadedSkills, erro
 	data, err := ctxBkt.Get(loadedSkillsKey)
 	if err != nil {
 		// Key doesn't exist - return empty
-		return &LoadedSkills{Skills: []string{}}, nil
+		return &LoadedSkills{Skills: []string{}}, nil //nolint:nilerr // Skill read failures fall back to an empty list so context building can continue.
 	}
 
 	// Handle nil/empty

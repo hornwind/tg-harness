@@ -322,7 +322,7 @@ func TestNormalization_RollsBackOnCorruptRecord(t *testing.T) {
 			}
 			msg := &models.Message{}
 			if err := msg.UnmarshalJSON(v); err != nil {
-				return nil // the corrupt record - skip it
+				return nil //nolint:nilerr // Skip the deliberately corrupt record while checking the intact sibling's rollback.
 			}
 			siblingTimestamp = msg.Timestamp
 			return nil

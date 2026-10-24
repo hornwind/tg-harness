@@ -179,7 +179,7 @@ func (t *Tool) Stop() {
 	for chatID, cancel := range t.inFlight {
 		cancel()
 		delete(t.inFlight, chatID)
-		t.log.WithInt64("chat_id", chatID).Info("aletheia: cancelled in-flight solve during shutdown")
+		t.log.WithInt64("chat_id", chatID).Info("aletheia: canceled in-flight solve during shutdown")
 	}
 	t.inFlightMu.Unlock()
 

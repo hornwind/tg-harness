@@ -11,9 +11,9 @@ import (
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/hornwind/tg-harness/pkg/config"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // Compile-time check: the rewritten CompactContextWithPinnedMemory must
@@ -22,9 +22,10 @@ import (
 var _ contextcompaction.ContextCompactor = (*MessageHandler)(nil)
 
 func TestFilterToolCallMessages(t *testing.T) {
-	partsJSON, _ := json.Marshal([]llms.ContentPart{
+	partsJSON, err := json.Marshal([]llms.ContentPart{
 		llms.ToolCall{ID: "call_1", Type: "function", FunctionCall: &llms.FunctionCall{Name: "test", Arguments: `{}`}},
 	})
+	require.NoError(t, err)
 
 	messages := []*models.Message{
 		{Role: "user", Text: "hello"},
@@ -42,9 +43,10 @@ func TestFilterToolCallMessages(t *testing.T) {
 }
 
 func TestFilterToolCallMessages_AllToolCalls(t *testing.T) {
-	partsJSON, _ := json.Marshal([]llms.ContentPart{
+	partsJSON, err := json.Marshal([]llms.ContentPart{
 		llms.ToolCall{ID: "call_1", Type: "function", FunctionCall: &llms.FunctionCall{Name: "test", Arguments: `{}`}},
 	})
+	require.NoError(t, err)
 	messages := []*models.Message{
 		{Role: "assistant", ToolCalls: json.RawMessage(partsJSON)},
 		{Role: "tool", ToolCalls: json.RawMessage(`[{"type":"tool_response"}]`)},
@@ -55,9 +57,10 @@ func TestFilterToolCallMessages_AllToolCalls(t *testing.T) {
 }
 
 func TestFilterToolCallMessages_PreservesTail(t *testing.T) {
-	partsJSON, _ := json.Marshal([]llms.ContentPart{
+	partsJSON, err := json.Marshal([]llms.ContentPart{
 		llms.ToolCall{ID: "call_1", Type: "function", FunctionCall: &llms.FunctionCall{Name: "test", Arguments: `{}`}},
 	})
+	require.NoError(t, err)
 
 	allMessages := []*models.Message{
 		{Role: "user", Text: "question"},

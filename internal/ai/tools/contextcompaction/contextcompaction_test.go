@@ -149,7 +149,8 @@ func TestContextCompactionTool_Call_MissingChatID(t *testing.T) {
 	args := map[string]any{
 		"memoryBlock": "keep recent messages",
 	}
-	inputJSON, _ := json.Marshal(args)
+	inputJSON, err := json.Marshal(args)
+	require.NoError(t, err)
 
 	result, err := tool.Call(ctx, string(inputJSON))
 	assert.Error(t, err)
@@ -169,7 +170,8 @@ func TestContextCompactionTool_Call_WithChatID(t *testing.T) {
 	args := map[string]any{
 		"memoryBlock": "keep recent messages",
 	}
-	inputJSON, _ := json.Marshal(args)
+	inputJSON, err := json.Marshal(args)
+	require.NoError(t, err)
 
 	// Call should succeed with the mock compactor
 	result, err := tool.Call(ctx, string(inputJSON))
@@ -196,7 +198,8 @@ func TestContextCompactionTool_Call_WithoutMemory(t *testing.T) {
 
 	// Call without memory - should use default
 	args := map[string]any{}
-	inputJSON, _ := json.Marshal(args)
+	inputJSON, err := json.Marshal(args)
+	require.NoError(t, err)
 
 	result, err := tool.Call(ctx, string(inputJSON))
 	assert.NoError(t, err)
@@ -221,7 +224,8 @@ func TestContextCompactionTool_Call_WithEmptyMemory(t *testing.T) {
 	args := map[string]any{
 		"memoryBlock": "",
 	}
-	inputJSON, _ := json.Marshal(args)
+	inputJSON, err := json.Marshal(args)
+	require.NoError(t, err)
 
 	result, err := tool.Call(ctx, string(inputJSON))
 	assert.NoError(t, err)
@@ -245,7 +249,8 @@ func TestContextCompactionTool_Call_NilCompactor(t *testing.T) {
 	args := map[string]any{
 		"memoryBlock": "test",
 	}
-	inputJSON, _ := json.Marshal(args)
+	inputJSON, err := json.Marshal(args)
+	require.NoError(t, err)
 
 	result, err := tool.Call(ctx, string(inputJSON))
 	assert.Error(t, err)
@@ -265,7 +270,8 @@ func TestContextCompactionTool_Call_CompactorError(t *testing.T) {
 	args := map[string]any{
 		"memoryBlock": "test",
 	}
-	inputJSON, _ := json.Marshal(args)
+	inputJSON, err := json.Marshal(args)
+	require.NoError(t, err)
 
 	result, err := tool.Call(ctx, string(inputJSON))
 	assert.Error(t, err)
@@ -284,7 +290,8 @@ func TestContextCompactionTool_Call_CanceledContext(t *testing.T) {
 	args := map[string]any{
 		"memoryBlock": "test",
 	}
-	inputJSON, _ := json.Marshal(args)
+	inputJSON, err := json.Marshal(args)
+	require.NoError(t, err)
 
 	result, err := tool.Call(ctx, string(inputJSON))
 	assert.Error(t, err)
@@ -340,7 +347,8 @@ func TestContextCompactionTool_Call_VariousMemoryTypes(t *testing.T) {
 			args := map[string]any{
 				"memoryBlock": tc.memory,
 			}
-			inputJSON, _ := json.Marshal(args)
+			inputJSON, err := json.Marshal(args)
+			require.NoError(t, err)
 
 			result, err := tool.Call(ctx, string(inputJSON))
 
@@ -418,14 +426,15 @@ func TestContextCompactionTool_ConcurrentExecution(t *testing.T) {
 	done := make(chan bool, 10)
 
 	for i := 0; i < 10; i++ {
-		go func(index int) {
+		go func() {
 			args := map[string]any{
 				"memoryBlock": "concurrent test",
 			}
-			inputJSON, _ := json.Marshal(args)
+			inputJSON, err := json.Marshal(args)
+			require.NoError(t, err)
 			_, _ = tool.Call(ctx, string(inputJSON))
 			done <- true
-		}(i)
+		}()
 	}
 
 	// Wait for all goroutines to complete
@@ -449,7 +458,8 @@ func BenchmarkContextCompactionToolCall(b *testing.B) {
 	args := map[string]any{
 		"memoryBlock": "keep recent messages",
 	}
-	inputJSON, _ := json.Marshal(args)
+	inputJSON, err := json.Marshal(args)
+	require.NoError(b, err)
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -473,8 +483,8 @@ func BenchmarkContextCompactionToolGetOpenAISchema(b *testing.B) {
 // tupleValue returns the current counter value for one exact label tuple.
 // Calling WithLabelValues lazily creates the series at 0, which keeps the
 // before/after delta pattern valid.
-func tupleValue(chatID, tool, result string) float64 {
-	return testutil.ToFloat64(metrics.ToolCallsTotal.WithLabelValues(chatID, tool, result))
+func tupleValue(chatID, result string) float64 {
+	return testutil.ToFloat64(metrics.ToolCallsTotal.WithLabelValues(chatID, "context_compaction", result))
 }
 
 // sumContextCompactionCalls sums every tool_calls_total sample whose tool
@@ -512,36 +522,36 @@ func TestContextCompactionTool_MetricIncrements(t *testing.T) {
 	ctx := requeststate.SetRequestIDInContext(context.Background(), requestID)
 
 	t.Run("successful compaction", func(t *testing.T) {
-		beforeTuple := tupleValue("123456", "context_compaction", "compacted")
+		beforeTuple := tupleValue("123456", "compacted")
 		beforeAll := sumContextCompactionCalls(t)
 
 		_, err := tool.Call(ctx, `{"memoryBlock": "keep recent messages"}`)
 
 		require.NoError(t, err)
-		assert.Equal(t, beforeTuple+1, tupleValue("123456", "context_compaction", "compacted"))
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "compacted"))
 		assert.Equal(t, beforeAll+1, sumContextCompactionCalls(t), "exactly one increment per invocation")
 	})
 
 	t.Run("malformed JSON", func(t *testing.T) {
-		beforeTuple := tupleValue("123456", "context_compaction", "error")
+		beforeTuple := tupleValue("123456", "error")
 		beforeAll := sumContextCompactionCalls(t)
 
 		_, err := tool.Call(ctx, `{invalid json`)
 
 		require.Error(t, err)
-		assert.Equal(t, beforeTuple+1, tupleValue("123456", "context_compaction", "error"))
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "error"))
 		assert.Equal(t, beforeAll+1, sumContextCompactionCalls(t), "exactly one increment per invocation")
 	})
 
 	t.Run("sentinel: chat-less context", func(t *testing.T) {
-		beforeTuple := tupleValue("unknown", "context_compaction", "error")
+		beforeTuple := tupleValue("unknown", "error")
 		beforeAll := sumContextCompactionCalls(t)
 
 		_, err := tool.Call(context.Background(), `{"memoryBlock": "keep recent messages"}`)
 
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "chat ID not found in context")
-		assert.Equal(t, beforeTuple+1, tupleValue("unknown", "context_compaction", "error"))
+		assert.Equal(t, beforeTuple+1, tupleValue("unknown", "error"))
 		assert.Equal(t, beforeAll+1, sumContextCompactionCalls(t), "exactly one increment per invocation")
 	})
 }

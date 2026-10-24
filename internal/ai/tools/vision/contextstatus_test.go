@@ -7,9 +7,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 
 	cstool "github.com/hornwind/tg-harness/internal/ai/tools/contextstatus"
 	"github.com/hornwind/tg-harness/internal/models"
@@ -59,8 +59,8 @@ func (b scriptedVisionBackend) GetThinkingMode() llms.ThinkingMode { return llms
 func (b scriptedVisionBackend) GetContextLength() int              { return b.contextLength }
 
 // visionStatusCall is a model-requested status call.
-func visionStatusCall(id string) llms.ToolCall {
-	return llms.ToolCall{ID: id, Type: "function", FunctionCall: &llms.FunctionCall{Name: contextstatus.ToolName, Arguments: "{}"}}
+func visionStatusCall() llms.ToolCall {
+	return llms.ToolCall{ID: "m1", Type: "function", FunctionCall: &llms.FunctionCall{Name: contextstatus.ToolName, Arguments: "{}"}}
 }
 
 // visionToolResp scripts a tool-calling response with the given total tokens.
@@ -85,7 +85,7 @@ func visionPlainResp(content string, total int64) *llms.ContentResponse {
 
 // runVisionExecution drives the real vision Call with the given backend and
 // returns the captured llmOpts and the final history.
-func runVisionExecution(t *testing.T, ctx context.Context, backend visionBackend, llm *scriptedVisionLLM) ([]llms.CallOption, []llms.MessageContent) {
+func runVisionExecution(t *testing.T, ctx context.Context, backend visionBackend) ([]llms.CallOption, []llms.MessageContent) {
 	t.Helper()
 	inside := writeTestImage(t)
 
@@ -109,7 +109,7 @@ func TestVisionStatusOnlySchema(t *testing.T) {
 	llm := &scriptedVisionLLM{responses: []*llms.ContentResponse{visionPlainResp("done", 40000)}}
 	backend := scriptedVisionBackend{llm: llm, contextLength: 100000}
 
-	capturedOpts, _ := runVisionExecution(t, context.Background(), backend, llm)
+	capturedOpts, _ := runVisionExecution(t, context.Background(), backend)
 
 	applied := &llms.CallOptions{}
 	for _, opt := range capturedOpts {
@@ -134,7 +134,7 @@ func TestVisionMinimalExecutor(t *testing.T) {
 	ctx := contextstatus.Bind(context.Background(), tracker)
 
 	t.Run("executes the status tool", func(t *testing.T) {
-		out, err := exec.ProcessToolCall(ctx, visionStatusCall("m1"))
+		out, err := exec.ProcessToolCall(ctx, visionStatusCall())
 		require.NoError(t, err)
 		text, ok := out.(string)
 		require.True(t, ok)
@@ -163,7 +163,7 @@ func TestVisionMinimalExecutor(t *testing.T) {
 
 func TestVisionOwnCapacity(t *testing.T) {
 	llm := &scriptedVisionLLM{responses: []*llms.ContentResponse{
-		visionToolResp(80000, visionStatusCall("m1")),
+		visionToolResp(80000, visionStatusCall()),
 		visionPlainResp("vision answer", 40000),
 	}}
 	backend := scriptedVisionBackend{llm: llm, contextLength: 100000}
@@ -175,7 +175,7 @@ func TestVisionOwnCapacity(t *testing.T) {
 	parent.Acknowledge(contextstatus.Snapshot{Utilization: 0.99, UtilizationValid: true})
 	ctx := contextstatus.Bind(context.Background(), parent)
 
-	_, history := runVisionExecution(t, ctx, backend, llm)
+	_, history := runVisionExecution(t, ctx, backend)
 
 	var statusResults []string
 	for _, msg := range history {
@@ -210,7 +210,7 @@ func TestVisionAboveThresholdInjects(t *testing.T) {
 	}}
 	backend := scriptedVisionBackend{llm: llm, contextLength: 100000}
 
-	_, history := runVisionExecution(t, context.Background(), backend, llm)
+	_, history := runVisionExecution(t, context.Background(), backend)
 
 	// The assistant message carries the model's call plus exactly one
 	// synthetic status call after it.
@@ -222,13 +222,10 @@ func TestVisionAboveThresholdInjects(t *testing.T) {
 	}
 	require.NotNil(t, assistant)
 	var calls []llms.ToolCall
-	var texts []string
 	for _, part := range assistant.Parts {
 		switch p := part.(type) {
 		case llms.ToolCall:
 			calls = append(calls, p)
-		case llms.TextContent:
-			texts = append(texts, p.Text)
 		}
 	}
 	require.Len(t, calls, 2)
@@ -264,7 +261,7 @@ func TestVisionTerminalNoInjection(t *testing.T) {
 		}}
 		backend := scriptedVisionBackend{llm: llm, contextLength: 100000}
 
-		_, history := runVisionExecution(t, context.Background(), backend, llm)
+		_, history := runVisionExecution(t, context.Background(), backend)
 
 		assert.Equal(t, 1, llm.callCount(), "no extra model roundtrip is added for a terminal answer")
 		for _, msg := range history {
@@ -274,12 +271,12 @@ func TestVisionTerminalNoInjection(t *testing.T) {
 
 	t.Run("manual status call executes normally", func(t *testing.T) {
 		llm := &scriptedVisionLLM{responses: []*llms.ContentResponse{
-			visionToolResp(80000, visionStatusCall("m1")),
+			visionToolResp(80000, visionStatusCall()),
 			visionPlainResp("vision answer", 40000),
 		}}
 		backend := scriptedVisionBackend{llm: llm, contextLength: 100000}
 
-		_, history := runVisionExecution(t, context.Background(), backend, llm)
+		_, history := runVisionExecution(t, context.Background(), backend)
 
 		assert.Equal(t, 2, llm.callCount())
 		var statusResults []string
@@ -301,12 +298,12 @@ func TestVisionTerminalNoInjection(t *testing.T) {
 func TestVisionUnavailableTexts(t *testing.T) {
 	t.Run("no configured capacity yields the tokens-only text", func(t *testing.T) {
 		llm := &scriptedVisionLLM{responses: []*llms.ContentResponse{
-			visionToolResp(80000, visionStatusCall("m1")),
+			visionToolResp(80000, visionStatusCall()),
 			visionPlainResp("vision answer", 40000),
 		}}
 		backend := scriptedVisionBackend{llm: llm, contextLength: 0}
 
-		_, history := runVisionExecution(t, context.Background(), backend, llm)
+		_, history := runVisionExecution(t, context.Background(), backend)
 
 		var statusResults []string
 		for _, msg := range history {
@@ -330,13 +327,13 @@ func TestVisionUnavailableTexts(t *testing.T) {
 	t.Run("missing usage yields the unavailable text", func(t *testing.T) {
 		llm := &scriptedVisionLLM{responses: []*llms.ContentResponse{
 			{Choices: []*llms.ContentChoice{{
-				ToolCalls: []llms.ToolCall{visionStatusCall("m1")},
+				ToolCalls: []llms.ToolCall{visionStatusCall()},
 			}}},
 			visionPlainResp("vision answer", 40000),
 		}}
 		backend := scriptedVisionBackend{llm: llm, contextLength: 100000}
 
-		_, history := runVisionExecution(t, context.Background(), backend, llm)
+		_, history := runVisionExecution(t, context.Background(), backend)
 
 		var statusResults []string
 		for _, msg := range history {

@@ -217,7 +217,7 @@ func (m *mockRunBucket) CreateRun(run *models.Run) error {
 }
 
 func (m *mockRunBucket) GetRun(runID string) (*models.Run, error) {
-	return nil, nil
+	return nil, nil //nolint:nilnil // mirrors the real bucket: a missing run is a nil value with a nil error
 }
 
 func (m *mockRunBucket) UpdateRun(run *models.Run) error {
@@ -252,7 +252,7 @@ func (m *mockContextBucket) StoreAndSwitchContext(prefix string, ctxMsgs []*mode
 }
 
 func (m *mockContextBucket) GetLastMessage(prefix string) (*models.Message, error) {
-	return nil, nil
+	return nil, nil //nolint:nilnil // mirrors the real bucket: an empty context is a nil message with a nil error
 }
 
 func (m *mockContextBucket) ShrinkTo(prefix string, keepLastN int) error {

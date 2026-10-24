@@ -25,7 +25,7 @@ func createTestRepository(t *testing.T) (*Repository, func()) {
 		if err := repo.GetDB().Close(); err != nil {
 			t.Errorf("Failed to close database: %v", err)
 		}
-		os.RemoveAll(tmpDir)
+		assert.NoError(t, os.RemoveAll(tmpDir))
 	}
 
 	return repo, cleanup

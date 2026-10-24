@@ -6,10 +6,10 @@ import (
 	"testing"
 
 	"github.com/hornwind/tg-harness/internal/ai/ctxwiring"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // mockLeafBackend implements leafBackend; GetLLM may be nil in helper tests
@@ -31,10 +31,10 @@ func (m mockLeafBackend) GetThinkingMode() llms.ThinkingMode {
 	return m.thinkingMode
 }
 
-// okBackendAccessor resolves to a named backend; swap the name per test.
-func okBackendAccessor(name string) backendAccessor {
+// okBackendAccessor resolves the default test backend.
+func okBackendAccessor() backendAccessor {
 	return func() (leafBackend, error) {
-		return mockLeafBackend{name: name, contextLength: 128000}, nil
+		return mockLeafBackend{name: "default", contextLength: 128000}, nil
 	}
 }
 
@@ -89,7 +89,7 @@ func TestBuildLeafRequest_ForkModeSendsFullToolArray(t *testing.T) {
 	seeded := seededSortedTools()
 	schemas := &mockSchemaProvider{tools: seeded}
 
-	req, err := buildLeafRequest(constructionFork, schemas, okBackendAccessor("default"))
+	req, err := buildLeafRequest(constructionFork, schemas, okBackendAccessor())
 
 	require.NoError(t, err)
 	assert.Equal(t, toolNames(seeded), toolNames(req.Tools),
@@ -102,7 +102,7 @@ func TestBuildLeafRequest_ForkModeSendsFullToolArray(t *testing.T) {
 func TestBuildLeafRequest_IsolatedModeSendsFilteredToolArray(t *testing.T) {
 	schemas := &mockSchemaProvider{tools: seededSortedTools()}
 
-	req, err := buildLeafRequest(constructionIsolated, schemas, okBackendAccessor("default"))
+	req, err := buildLeafRequest(constructionIsolated, schemas, okBackendAccessor())
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"get_weather", "read_file"}, toolNames(req.Tools),
@@ -176,7 +176,7 @@ func TestBuildLeafRequest_FallbackParity(t *testing.T) {
 	require.Equal(t, constructionIsolated, mode)
 	require.NotEmpty(t, history)
 
-	req, err := buildLeafRequest(mode, tool.executor, okBackendAccessor("default"))
+	req, err := buildLeafRequest(mode, tool.executor, okBackendAccessor())
 	require.NoError(t, err)
 	assert.Equal(t, []string{"get_weather", "read_file"}, toolNames(req.Tools),
 		"fallback: filtered array, exactly like a requested isolated run")

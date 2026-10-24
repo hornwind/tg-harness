@@ -36,7 +36,7 @@ func botReplyMsg() *tele.Message {
 // newDispatchRouter builds a real bot (poller never started) against the
 // fake API with the production handlers registered, an allow-listed
 // sender/chat, and a capture queue. Updates are driven via ProcessUpdate.
-func newDispatchRouter(t *testing.T) (*routerOptions, *tele.Bot, *albumCapture) {
+func newDispatchRouter(t *testing.T) (*tele.Bot, *albumCapture) {
 	t.Helper()
 	srv := newFakeBotAPIServer(t)
 	bot, err := tele.NewBot(tele.Settings{
@@ -60,7 +60,7 @@ func newDispatchRouter(t *testing.T) (*routerOptions, *tele.Bot, *albumCapture) 
 		allowChatMap:     map[int64]struct{}{groupChatID: {}},
 	}
 	o.registerHandlers(t.Context())
-	return o, bot, cap
+	return bot, cap
 }
 
 // TestProcessUpdate_ReplyToBot_Private_EnqueuesExactlyOnce pins the
@@ -68,7 +68,7 @@ func newDispatchRouter(t *testing.T) (*routerOptions, *tele.Bot, *albumCapture) 
 // reply, and only the reply path may enqueue - one user turn must yield
 // exactly one carriage.
 func TestProcessUpdate_ReplyToBot_Private_EnqueuesExactlyOnce(t *testing.T) {
-	_, bot, cap := newDispatchRouter(t)
+	bot, cap := newDispatchRouter(t)
 
 	bot.ProcessUpdate(tele.Update{
 		Message: &tele.Message{
@@ -88,7 +88,7 @@ func TestProcessUpdate_ReplyToBot_Private_EnqueuesExactlyOnce(t *testing.T) {
 // TestProcessUpdate_ReplyToBot_Group_EnqueuesExactlyOnce is the group-chat
 // variant of the double-dispatch guard.
 func TestProcessUpdate_ReplyToBot_Group_EnqueuesExactlyOnce(t *testing.T) {
-	_, bot, cap := newDispatchRouter(t)
+	bot, cap := newDispatchRouter(t)
 
 	bot.ProcessUpdate(tele.Update{
 		Message: &tele.Message{
@@ -109,7 +109,7 @@ func TestProcessUpdate_ReplyToBot_Group_EnqueuesExactlyOnce(t *testing.T) {
 // reply path wins over the mention path when a message both replies to the
 // bot and @-mentions it: exactly one carriage, typed as a reply.
 func TestProcessUpdate_ReplyToBotPlusMention_EnqueuesExactlyOnce(t *testing.T) {
-	_, bot, cap := newDispatchRouter(t)
+	bot, cap := newDispatchRouter(t)
 
 	const mention = "@testbot"
 	bot.ProcessUpdate(tele.Update{
@@ -133,7 +133,7 @@ func TestProcessUpdate_ReplyToBotPlusMention_EnqueuesExactlyOnce(t *testing.T) {
 // TestProcessUpdate_CommandAsReply_CommandWins pins dispatch precedence: a
 // registered slash command sent as a reply goes to the command handler only.
 func TestProcessUpdate_CommandAsReply_CommandWins(t *testing.T) {
-	_, bot, cap := newDispatchRouter(t)
+	bot, cap := newDispatchRouter(t)
 
 	bot.ProcessUpdate(tele.Update{
 		Message: &tele.Message{
@@ -154,7 +154,7 @@ func TestProcessUpdate_CommandAsReply_CommandWins(t *testing.T) {
 // but the bot stays on the plain storage path: stored once with the quoted
 // text.
 func TestProcessUpdate_ReplyToOtherUser_StoredOnce(t *testing.T) {
-	_, bot, cap := newDispatchRouter(t)
+	bot, cap := newDispatchRouter(t)
 
 	bot.ProcessUpdate(tele.Update{
 		Message: &tele.Message{
@@ -182,7 +182,7 @@ func TestProcessUpdate_ReplyToOtherUser_StoredOnce(t *testing.T) {
 // carry no sender); the reply classification must treat it as a non-bot
 // reply and store the message once.
 func TestProcessUpdate_ReplyToNilSender_DoesNotPanic(t *testing.T) {
-	_, bot, cap := newDispatchRouter(t)
+	bot, cap := newDispatchRouter(t)
 
 	bot.ProcessUpdate(tele.Update{
 		Message: &tele.Message{
@@ -209,7 +209,7 @@ func TestProcessUpdate_ReplyToNilSender_DoesNotPanic(t *testing.T) {
 // Queue context checks (shutdown boundary)
 // ---------------------------------------------------------------------------
 
-// TestSendMessageToQueue_CancelledCtx_DoesNotOffer pins that a cancelled
+// TestSendMessageToQueue_CancelledCtx_DoesNotOffer pins that a canceled
 // context never reaches the queue offer: the enqueue path checks ctx before
 // touching the queue and fails with the cancellation error.
 func TestSendMessageToQueue_CancelledCtx_DoesNotOffer(t *testing.T) {
@@ -225,13 +225,13 @@ func TestSendMessageToQueue_CancelledCtx_DoesNotOffer(t *testing.T) {
 
 	err := qi.SendMessageToQueue(ctx, &models.Carriage{ChatID: 42})
 
-	require.Error(t, err, "a cancelled ctx must fail the send")
+	require.Error(t, err, "a canceled ctx must fail the send")
 	assert.ErrorIs(t, err, context.Canceled)
-	assert.False(t, called, "a cancelled ctx must not reach the queue offer")
+	assert.False(t, called, "a canceled ctx must not reach the queue offer")
 }
 
 // TestReceiveMessageFromQueue_CancelledCtx_ChecksCtxFirst pins that a
-// cancelled context fails before the queue pool is touched.
+// canceled context fails before the queue pool is touched.
 func TestReceiveMessageFromQueue_CancelledCtx_ChecksCtxFirst(t *testing.T) {
 	qi := NewQueueIntegration()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -242,6 +242,6 @@ func TestReceiveMessageFromQueue_CancelledCtx_ChecksCtxFirst(t *testing.T) {
 	const chatID int64 = 987654321
 	_, err := qi.ReceiveMessageFromQueue(ctx, chatID)
 
-	require.Error(t, err, "a cancelled ctx must fail the receive")
+	require.Error(t, err, "a canceled ctx must fail the receive")
 	assert.ErrorIs(t, err, context.Canceled)
 }

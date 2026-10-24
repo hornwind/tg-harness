@@ -19,7 +19,7 @@ import (
 
 // seedReplyQueue registers a singleton chat queue holding one reply
 // carriage, so a real actor built through runChatActor finds pending work.
-func seedReplyQueue(t *testing.T, chatID int64) *queuepool.ChatQueue {
+func seedReplyQueue(t *testing.T, chatID int64) {
 	t.Helper()
 	q := queuepool.GetQueuePool().GetChatQueue(chatID)
 	require.NoError(t, q.Inputs.Offer(&models.Carriage{
@@ -27,7 +27,6 @@ func seedReplyQueue(t *testing.T, chatID int64) *queuepool.ChatQueue {
 		MsgType: models.MsgTypeReply,
 		Msg:     models.NewMessage(false, 1, "u", "user", "pool turn", "", ""),
 	}))
-	return q
 }
 
 // P1: with more chats than slots, every chat completes its turns; each chat
@@ -314,7 +313,7 @@ func TestPool_CancelWithQueuedTasks_NoStrandedAccounting(t *testing.T) {
 		t.Fatal("the running turn's dispatch never returned")
 	}
 	assert.False(t, a.turnInFlight, "the running turn's flag must also clear")
-	b.inFlight.Wait() // joining the skipped task must not hang
+	assert.ErrorIs(t, b.inFlight.Wait(), context.Canceled) // joining the skipped task must not hang
 }
 
 // P6: a parked episode beyond the threshold is logged while admission is

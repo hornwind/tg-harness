@@ -130,7 +130,7 @@ func RunSemanticCheck(ctx context.Context, wikiDir string, backend semanticBacke
 
 	var sb strings.Builder
 	for _, p := range pages {
-		sb.WriteString(fmt.Sprintf("## %s\n\n%s\n\n---\n\n", p.Path, p.Body))
+		fmt.Fprintf(&sb, "## %s\n\n%s\n\n---\n\n", p.Path, p.Body)
 	}
 	if sb.Len() == 0 {
 		return nil

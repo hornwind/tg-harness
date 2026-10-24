@@ -207,7 +207,8 @@ func TestTool_RunAsSubagent_Default(t *testing.T) {
 		"delay":   "1h",
 		"message": "test reminder",
 	}
-	inputJSON, _ := json.Marshal(args)
+	inputJSON, err := json.Marshal(args)
+	require.NoError(t, err)
 
 	result, err := tool.Call(ctx, string(inputJSON))
 	assert.NoError(t, err)
@@ -233,7 +234,8 @@ func TestTool_RunAsSubagent_True(t *testing.T) {
 		"message":         "test reminder",
 		"run_as_subagent": true,
 	}
-	inputJSON, _ := json.Marshal(args)
+	inputJSON, err := json.Marshal(args)
+	require.NoError(t, err)
 
 	result, err := tool.Call(ctx, string(inputJSON))
 	assert.NoError(t, err)
@@ -258,7 +260,8 @@ func TestTool_ChatIDFromContext(t *testing.T) {
 		"delay":   "30m",
 		"message": "test reminder",
 	}
-	inputJSON, _ := json.Marshal(args)
+	inputJSON, err := json.Marshal(args)
+	require.NoError(t, err)
 
 	result, err := tool.Call(ctx, string(inputJSON))
 	assert.NoError(t, err)
@@ -282,7 +285,8 @@ func TestTool_MissingChatID(t *testing.T) {
 		"delay":   "30m",
 		"message": "test reminder",
 	}
-	inputJSON, _ := json.Marshal(args)
+	inputJSON, err := json.Marshal(args)
+	require.NoError(t, err)
 
 	result, err := tool.Call(ctx, string(inputJSON))
 	assert.Error(t, err)
@@ -302,7 +306,8 @@ func TestTool_ControllerNotification(t *testing.T) {
 		"delay":   "1h",
 		"message": "test reminder",
 	}
-	inputJSON, _ := json.Marshal(args)
+	inputJSON, err := json.Marshal(args)
+	require.NoError(t, err)
 
 	result, err := tool.Call(ctx, string(inputJSON))
 	assert.NoError(t, err)
@@ -332,7 +337,8 @@ func TestTool_ControllerNotification_NonBlocking(t *testing.T) {
 		"delay":   "1h",
 		"message": "test reminder",
 	}
-	inputJSON, _ := json.Marshal(args)
+	inputJSON, err := json.Marshal(args)
+	require.NoError(t, err)
 
 	// Should not block even though channel is full
 	result, err := tool.Call(ctx, string(inputJSON))
@@ -349,7 +355,8 @@ func TestTool_MissingDelay(t *testing.T) {
 	args := map[string]any{
 		"message": "test reminder",
 	}
-	inputJSON, _ := json.Marshal(args)
+	inputJSON, err := json.Marshal(args)
+	require.NoError(t, err)
 
 	result, err := tool.Call(ctx, string(inputJSON))
 	assert.Error(t, err)
@@ -367,7 +374,8 @@ func TestTool_EmptyDelay(t *testing.T) {
 		"delay":   "",
 		"message": "test reminder",
 	}
-	inputJSON, _ := json.Marshal(args)
+	inputJSON, err := json.Marshal(args)
+	require.NoError(t, err)
 
 	result, err := tool.Call(ctx, string(inputJSON))
 	assert.Error(t, err)
@@ -384,7 +392,8 @@ func TestTool_MissingMessage(t *testing.T) {
 	args := map[string]any{
 		"delay": "1h",
 	}
-	inputJSON, _ := json.Marshal(args)
+	inputJSON, err := json.Marshal(args)
+	require.NoError(t, err)
 
 	result, err := tool.Call(ctx, string(inputJSON))
 	assert.Error(t, err)
@@ -402,7 +411,8 @@ func TestTool_InvalidDuration(t *testing.T) {
 		"delay":   "invalid",
 		"message": "test reminder",
 	}
-	inputJSON, _ := json.Marshal(args)
+	inputJSON, err := json.Marshal(args)
+	require.NoError(t, err)
 
 	result, err := tool.Call(ctx, string(inputJSON))
 	assert.Error(t, err)
@@ -420,7 +430,8 @@ func TestTool_NegativeDuration(t *testing.T) {
 		"delay":   "-5m",
 		"message": "test reminder",
 	}
-	inputJSON, _ := json.Marshal(args)
+	inputJSON, err := json.Marshal(args)
+	require.NoError(t, err)
 
 	result, err := tool.Call(ctx, string(inputJSON))
 	assert.Error(t, err)
@@ -438,7 +449,8 @@ func TestTool_DurationTooLarge(t *testing.T) {
 		"delay":   "9000h", // More than 8760h (1 year)
 		"message": "test reminder",
 	}
-	inputJSON, _ := json.Marshal(args)
+	inputJSON, err := json.Marshal(args)
+	require.NoError(t, err)
 
 	result, err := tool.Call(ctx, string(inputJSON))
 	assert.Error(t, err)
@@ -459,7 +471,8 @@ func TestTool_CanceledContext(t *testing.T) {
 		"delay":   "1h",
 		"message": "test reminder",
 	}
-	inputJSON, _ := json.Marshal(args)
+	inputJSON, err := json.Marshal(args)
+	require.NoError(t, err)
 
 	result, err := tool.Call(ctx, string(inputJSON))
 	assert.Error(t, err)
@@ -477,7 +490,8 @@ func TestTool_NilTriggerChannel(t *testing.T) {
 		"delay":   "1h",
 		"message": "test reminder",
 	}
-	inputJSON, _ := json.Marshal(args)
+	inputJSON, err := json.Marshal(args)
+	require.NoError(t, err)
 
 	// Should not panic with nil channel
 	result, err := tool.Call(ctx, string(inputJSON))
@@ -499,7 +513,8 @@ func TestTool_RunFields(t *testing.T) {
 		"message":         testMessage,
 		"run_as_subagent": true,
 	}
-	inputJSON, _ := json.Marshal(args)
+	inputJSON, err := json.Marshal(args)
+	require.NoError(t, err)
 
 	beforeCall := time.Now()
 	result, err := tool.Call(ctx, string(inputJSON))
@@ -535,7 +550,8 @@ func TestTool_DayParsing(t *testing.T) {
 		"delay":   "7d",
 		"message": "weekly reminder",
 	}
-	inputJSON, _ := json.Marshal(args)
+	inputJSON, err := json.Marshal(args)
+	require.NoError(t, err)
 
 	beforeCall := time.Now()
 	result, err := tool.Call(ctx, string(inputJSON))
@@ -557,8 +573,8 @@ func TestTool_DayParsing(t *testing.T) {
 // tupleValue returns the current counter value for one exact label tuple.
 // Calling WithLabelValues lazily creates the series at 0, which keeps the
 // before/after delta pattern valid.
-func tupleValue(chatID, tool, result string) float64 {
-	return testutil.ToFloat64(metrics.ToolCallsTotal.WithLabelValues(chatID, tool, result))
+func tupleValue(chatID, result string) float64 {
+	return testutil.ToFloat64(metrics.ToolCallsTotal.WithLabelValues(chatID, "schedule_reminder", result))
 }
 
 // sumScheduleReminderCalls sums every tool_calls_total sample whose tool
@@ -594,36 +610,36 @@ func TestScheduleReminderTool_MetricIncrements(t *testing.T) {
 	ctx := contextWithChatID(123456)
 
 	t.Run("valid input schedules", func(t *testing.T) {
-		beforeTuple := tupleValue("123456", "schedule_reminder", "scheduled")
+		beforeTuple := tupleValue("123456", "scheduled")
 		beforeAll := sumScheduleReminderCalls(t)
 
 		_, err := tool.Call(ctx, `{"delay": "1h", "message": "metric matrix reminder"}`)
 
 		require.NoError(t, err)
-		assert.Equal(t, beforeTuple+1, tupleValue("123456", "schedule_reminder", "scheduled"))
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "scheduled"))
 		assert.Equal(t, beforeAll+1, sumScheduleReminderCalls(t), "exactly one increment per invocation")
 	})
 
 	t.Run("malformed JSON", func(t *testing.T) {
-		beforeTuple := tupleValue("123456", "schedule_reminder", "error")
+		beforeTuple := tupleValue("123456", "error")
 		beforeAll := sumScheduleReminderCalls(t)
 
 		_, err := tool.Call(ctx, `{invalid json`)
 
 		require.Error(t, err)
-		assert.Equal(t, beforeTuple+1, tupleValue("123456", "schedule_reminder", "error"))
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "error"))
 		assert.Equal(t, beforeAll+1, sumScheduleReminderCalls(t), "exactly one increment per invocation")
 	})
 
 	t.Run("sentinel: chat-less context", func(t *testing.T) {
-		beforeTuple := tupleValue("unknown", "schedule_reminder", "error")
+		beforeTuple := tupleValue("unknown", "error")
 		beforeAll := sumScheduleReminderCalls(t)
 
 		_, err := tool.Call(context.Background(), `{"delay": "1h", "message": "metric matrix reminder"}`)
 
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "chat ID not found in context")
-		assert.Equal(t, beforeTuple+1, tupleValue("unknown", "schedule_reminder", "error"))
+		assert.Equal(t, beforeTuple+1, tupleValue("unknown", "error"))
 		assert.Equal(t, beforeAll+1, sumScheduleReminderCalls(t), "exactly one increment per invocation")
 	})
 }

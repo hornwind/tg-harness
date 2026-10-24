@@ -202,7 +202,7 @@ func (v *VerifierAgent) Verify(ctx context.Context, problem string, solution *So
 			WithInt64("duration_ms", formatDuration(time.Since(start))).
 			Error("verifier failed: agent execution error")
 		// CRITICAL: Return default output, NOT error - preserves Solve() loop
-		return v.defaultReviseOutput("agent execution failed"), nil
+		return v.defaultReviseOutput("agent execution failed"), nil //nolint:nilerr // Failed verification requests another revision so the solve loop can continue.
 	}
 	resp := result.Response
 

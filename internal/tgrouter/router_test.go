@@ -106,7 +106,7 @@ func waitForListen(t *testing.T, addr string) {
 	for time.Now().Before(deadline) {
 		conn, err := net.Dial("tcp", addr)
 		if err == nil {
-			conn.Close()
+			_ = conn.Close()
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -118,8 +118,8 @@ func TestRunMetricsServer_ServesAndShutsDownOnCancel(t *testing.T) {
 	addr := freeAddr(t)
 	ms := metrics.NewMetricsServer(config.MetricsConfig{
 		Enabled: true,
-		Addr:   addr,
-		Path:   "/metrics",
+		Addr:    addr,
+		Path:    "/metrics",
 	})
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -133,7 +133,7 @@ func TestRunMetricsServer_ServesAndShutsDownOnCancel(t *testing.T) {
 	resp, err := http.Get(fmt.Sprintf("http://%s/metrics", addr))
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
-	resp.Body.Close()
+	_ = resp.Body.Close()
 
 	cancel()
 
@@ -148,13 +148,13 @@ func TestRunMetricsServer_ServesAndShutsDownOnCancel(t *testing.T) {
 func TestRunMetricsServer_BindInUseReturnsNil(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	defer ln.Close()
+	defer func() { _ = ln.Close() }()
 	addr := ln.Addr().String()
 
 	ms := metrics.NewMetricsServer(config.MetricsConfig{
 		Enabled: true,
-		Addr:   addr,
-		Path:   "/metrics",
+		Addr:    addr,
+		Path:    "/metrics",
 	})
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -169,8 +169,8 @@ func TestRunMetricsServer_CancelTriggersShutdown(t *testing.T) {
 	addr := freeAddr(t)
 	ms := metrics.NewMetricsServer(config.MetricsConfig{
 		Enabled: true,
-		Addr:   addr,
-		Path:   "/metrics",
+		Addr:    addr,
+		Path:    "/metrics",
 	})
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -203,8 +203,8 @@ func TestRunMetricsServer_NoGoroutineLeak(t *testing.T) {
 	addr := freeAddr(t)
 	ms := metrics.NewMetricsServer(config.MetricsConfig{
 		Enabled: true,
-		Addr:   addr,
-		Path:   "/metrics",
+		Addr:    addr,
+		Path:    "/metrics",
 	})
 
 	ctx, cancel := context.WithCancel(t.Context())

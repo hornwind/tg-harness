@@ -21,31 +21,31 @@ func FormatReport(findings []LintFinding) string {
 	var sb strings.Builder
 	sb.WriteString("# Wiki Lint Report\n\n")
 
-	sb.WriteString(fmt.Sprintf("## Errors (%d)\n", len(errors)))
+	fmt.Fprintf(&sb, "## Errors (%d)\n", len(errors))
 	for _, f := range errors {
-		sb.WriteString(fmt.Sprintf("- **[%s]** %s: %s\n", f.Code, f.File, f.Message))
+		fmt.Fprintf(&sb, "- **[%s]** %s: %s\n", f.Code, f.File, f.Message)
 	}
 	if len(errors) == 0 {
 		sb.WriteString("\n")
 	}
 
-	sb.WriteString(fmt.Sprintf("\n## Warnings (%d)\n", len(warnings)))
+	fmt.Fprintf(&sb, "\n## Warnings (%d)\n", len(warnings))
 	for _, f := range warnings {
-		sb.WriteString(fmt.Sprintf("- **[%s]** %s: %s\n", f.Code, f.File, f.Message))
+		fmt.Fprintf(&sb, "- **[%s]** %s: %s\n", f.Code, f.File, f.Message)
 	}
 	if len(warnings) == 0 {
 		sb.WriteString("\n")
 	}
 
-	sb.WriteString(fmt.Sprintf("\n## Suggestions (%d)\n", len(suggestions)))
+	fmt.Fprintf(&sb, "\n## Suggestions (%d)\n", len(suggestions))
 	for _, f := range suggestions {
-		sb.WriteString(fmt.Sprintf("- **[%s]** %s: %s\n", f.Code, f.File, f.Message))
+		fmt.Fprintf(&sb, "- **[%s]** %s: %s\n", f.Code, f.File, f.Message)
 	}
 	if len(suggestions) == 0 {
 		sb.WriteString("\n")
 	}
 
-	sb.WriteString(fmt.Sprintf("\n---\n**Total issues: %d**\n", len(findings)))
+	fmt.Fprintf(&sb, "\n---\n**Total issues: %d**\n", len(findings))
 	return sb.String()
 }
 
