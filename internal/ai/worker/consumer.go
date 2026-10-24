@@ -184,7 +184,7 @@ func (mr *MessageRuler) msgRuler(ctx context.Context) error {
 		log.WithInt64("chatID", mr.chatID).
 			WithString("msgType", string(carriage.MsgType)).
 			Warn("context canceled after dequeue, dropping owned message")
-		return nil
+		return nil //nolint:nilerr // Cancellation after dequeue is a clean shutdown with an explicitly logged drop.
 	}
 
 	// Count every dequeued message before any routing/branching so all message

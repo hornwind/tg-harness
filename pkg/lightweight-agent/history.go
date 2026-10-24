@@ -125,12 +125,12 @@ func (a *Agent) executeSingleToolCall(ctx context.Context, executor ToolExecutor
 
 // executeToolCalls executes all tool calls and appends results to history.
 // Errors from tool execution are added as tool responses, not returned.
-func (a *Agent) executeToolCalls(ctx context.Context, executor ToolExecutor, toolCalls []llms.ToolCall, history *[]llms.MessageContent, logger *logging.Logger) error {
+func (a *Agent) executeToolCalls(ctx context.Context, executor ToolExecutor, toolCalls []llms.ToolCall, history *[]llms.MessageContent, logger *logging.Logger) {
 	if executor == nil || history == nil || len(toolCalls) == 0 {
 		if logger != nil {
 			logger.Debug("No history or tool calls to execute. executeToolCalls in lightweight agent exiting.")
 		}
-		return nil
+		return
 	}
 
 	if len(a.options.ParallelToolSubstrings) == 0 {
@@ -162,7 +162,7 @@ func (a *Agent) executeToolCalls(ctx context.Context, executor ToolExecutor, too
 			a.mu.Unlock()
 		}
 
-		return nil
+		return
 	}
 
 	// Parallel dispatch: matching calls run concurrently, each goroutine
@@ -222,8 +222,6 @@ func (a *Agent) executeToolCalls(ctx context.Context, executor ToolExecutor, too
 	a.mu.Lock()
 	*history = append(*history, responses...)
 	a.mu.Unlock()
-
-	return nil
 }
 
 // marshalToolResult converts tool result to JSON string.

@@ -181,7 +181,7 @@ func (t *loadSkillTool) Call(ctx context.Context, input string) (string, error) 
 		return fmt.Sprintf("Skill '%s' loaded (ephemeral - not persisted). Content:\n\n%s", skillName, skill.Content), nil
 	}
 
-	alreadyLoaded, err := t.persistLoadedSkill(ctx, chatID, skillName)
+	alreadyLoaded, err := t.persistLoadedSkill(chatID, skillName)
 	if err != nil {
 		log.WithError(err).
 			WithInt64("chatID", chatID).
@@ -206,7 +206,7 @@ func (t *loadSkillTool) Call(ctx context.Context, input string) (string, error) 
 
 // persistLoadedSkill saves the skill name to the chat's KV storage.
 // Returns true if the skill was already loaded.
-func (t *loadSkillTool) persistLoadedSkill(ctx context.Context, chatID int64, skillName string) (bool, error) {
+func (t *loadSkillTool) persistLoadedSkill(chatID int64, skillName string) (bool, error) {
 	// Get ContextBucket
 	bucketName := strconv.FormatInt(chatID, 10)
 	ctxBkt, err := t.repo.GetCtxBucket(bucketName)

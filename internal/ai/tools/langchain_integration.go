@@ -97,9 +97,9 @@ import (
 	"github.com/hornwind/tg-harness/internal/wiki/linter"
 	"github.com/hornwind/tg-harness/internal/wiki/query"
 	"github.com/hornwind/tg-harness/pkg/config"
-	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	toolstmc "github.com/hornwind/tg-harness/pkg/langchaingo/tools"
+	"github.com/hornwind/tg-harness/pkg/logging"
 )
 
 // langchaingoToolAdapter wraps a LangChainTool to implement langchaingo's tools.Tool interface.
@@ -615,7 +615,7 @@ func (te *ToolExecutor) ProcessToolCall(ctx context.Context, toolCall llms.ToolC
 	// Unmarshal result for caller (backward compatibility)
 	var result interface{}
 	if err := json.Unmarshal([]byte(resultJSON), &result); err != nil {
-		return resultJSON, nil // Return raw string if unmarshal fails
+		return resultJSON, nil //nolint:nilerr // Tools may return plain text; decoding failure preserves the raw successful result.
 	}
 
 	return result, nil

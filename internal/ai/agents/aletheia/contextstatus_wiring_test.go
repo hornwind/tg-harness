@@ -48,7 +48,7 @@ func newAletheiaBackend(t *testing.T, backendName string, contextLength int, scr
 		mu.Unlock()
 
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, scripted[idx])
+		_, _ = fmt.Fprint(w, scripted[idx])
 	}))
 	t.Cleanup(server.Close)
 

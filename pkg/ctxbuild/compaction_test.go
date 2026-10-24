@@ -642,8 +642,10 @@ func TestCommitCompaction_NoDoubleCompaction(t *testing.T) {
 	repo := newInstrumentedRepository(0)
 	bkt, _ := repo.GetCtxBucket("1018")
 	inner := bkt.(*instrumentedBucket).MockContextBucket
-	inner.StoreAndSwitchContext("",
-		[]*models.Message{{Role: "user", Text: "history"}})
+	if err := inner.StoreAndSwitchContext("",
+		[]*models.Message{{Role: "user", Text: "history"}}); err != nil {
+		t.Fatalf("seed history: %v", err)
+	}
 	// Pre-seed a stale merkle envelope so Build's merkle gate detects a root
 	// mismatch and returns PendingCompaction on the first call. Built from
 	// deliberately different static-context components than the manager uses.

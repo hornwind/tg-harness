@@ -623,17 +623,17 @@ func rotateIncarnation(root *bbolt.Bucket, prefix string) error {
 
 // activeAccumulationBkt resolves the active nested bucket for a prefix
 // inside the caller's transaction.
-func activeAccumulationBkt(contexts *bbolt.Bucket, prefix string) (*bbolt.Bucket, string, error) {
+func activeAccumulationBkt(contexts *bbolt.Bucket, prefix string) (*bbolt.Bucket, error) {
 	curStr := prepareKey(prefix, "current")
 	currentContext := contexts.Get([]byte(curStr))
 	if currentContext == nil {
-		return nil, "", fmt.Errorf("context %s not found", curStr)
+		return nil, fmt.Errorf("context %s not found", curStr)
 	}
 	curCtxBkt := contexts.Bucket(currentContext)
 	if curCtxBkt == nil {
-		return nil, "", fmt.Errorf("%s context bucket not found", currentContext)
+		return nil, fmt.Errorf("%s context bucket not found", currentContext)
 	}
-	return curCtxBkt, curStr, nil
+	return curCtxBkt, nil
 }
 
 // GetCurrentContextWithKeys returns the records of the active nested
@@ -647,7 +647,7 @@ func (c *ContextBucket) GetCurrentContextWithKeys(prefix string) ([]KeyedMessage
 		if contexts == nil {
 			return fmt.Errorf("bucket %s not found", c.CtxBucketName)
 		}
-		curCtxBkt, _, err := activeAccumulationBkt(contexts, prefix)
+		curCtxBkt, err := activeAccumulationBkt(contexts, prefix)
 		if err != nil {
 			return err
 		}
@@ -693,7 +693,7 @@ func (c *ContextBucket) GetCurrentContextWithNormalizedTimestamps(prefix string,
 		if contexts == nil {
 			return fmt.Errorf("bucket %s not found", c.CtxBucketName)
 		}
-		curCtxBkt, _, err := activeAccumulationBkt(contexts, prefix)
+		curCtxBkt, err := activeAccumulationBkt(contexts, prefix)
 		if err != nil {
 			return err
 		}
@@ -746,7 +746,7 @@ func (c *ContextBucket) RemoveRecordsByIdentities(prefix string, ids []RecordIde
 		if contexts == nil {
 			return fmt.Errorf("bucket %s not found", c.CtxBucketName)
 		}
-		curCtxBkt, _, err := activeAccumulationBkt(contexts, prefix)
+		curCtxBkt, err := activeAccumulationBkt(contexts, prefix)
 		if err != nil {
 			return err
 		}

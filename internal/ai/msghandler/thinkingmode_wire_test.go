@@ -58,7 +58,7 @@ func newWireCaptureServer(t *testing.T, scripted ...string) (*httptest.Server, f
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		fmt.Fprint(w, scripted[idx])
+		_, _ = fmt.Fprint(w, scripted[idx])
 	}))
 	t.Cleanup(server.Close)
 	return server, func() []string {

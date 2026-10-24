@@ -440,8 +440,8 @@ func chatCtx(t *testing.T, chatID int64) context.Context {
 // tupleValue returns the current counter value for one exact label tuple.
 // Calling WithLabelValues lazily creates the series at 0, which keeps the
 // before/after delta pattern valid.
-func tupleValue(chatID, tool, result string) float64 {
-	return testutil.ToFloat64(metrics.ToolCallsTotal.WithLabelValues(chatID, tool, result))
+func tupleValue(chatID, result string) float64 {
+	return testutil.ToFloat64(metrics.ToolCallsTotal.WithLabelValues(chatID, "attach_files", result))
 }
 
 // sumAttachFilesCalls sums every tool_calls_total sample whose tool label is
@@ -479,13 +479,13 @@ func TestAttachFilesTool_MetricIncrements(t *testing.T) {
 		file := filepath.Join(dir, "metric-a.png")
 		writeFile(t, file, "png")
 
-		beforeTuple := tupleValue("123456", "attach_files", "attached")
+		beforeTuple := tupleValue("123456", "attached")
 		beforeAll := sumAttachFilesCalls(t)
 
 		_, err := tool.Call(ctx, filesInput(file))
 
 		require.NoError(t, err)
-		assert.Equal(t, beforeTuple+1, tupleValue("123456", "attach_files", "attached"))
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "attached"))
 		assert.Equal(t, beforeAll+1, sumAttachFilesCalls(t), "exactly one increment per invocation")
 	})
 
@@ -493,35 +493,35 @@ func TestAttachFilesTool_MetricIncrements(t *testing.T) {
 		outside := filepath.Join(filepath.Dir(dir), "metric-secret.txt")
 		writeFile(t, outside, "secret")
 
-		beforeTuple := tupleValue("123456", "attach_files", "rejected_all")
+		beforeTuple := tupleValue("123456", "rejected_all")
 		beforeAll := sumAttachFilesCalls(t)
 
 		_, err := tool.Call(ctx, filesInput(outside))
 
 		require.NoError(t, err)
-		assert.Equal(t, beforeTuple+1, tupleValue("123456", "attach_files", "rejected_all"))
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "rejected_all"))
 		assert.Equal(t, beforeAll+1, sumAttachFilesCalls(t), "exactly one increment per invocation")
 	})
 
 	t.Run("empty files array", func(t *testing.T) {
-		beforeTuple := tupleValue("123456", "attach_files", "empty")
+		beforeTuple := tupleValue("123456", "empty")
 		beforeAll := sumAttachFilesCalls(t)
 
 		_, err := tool.Call(ctx, filesInput())
 
 		require.NoError(t, err)
-		assert.Equal(t, beforeTuple+1, tupleValue("123456", "attach_files", "empty"))
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "empty"))
 		assert.Equal(t, beforeAll+1, sumAttachFilesCalls(t), "exactly one increment per invocation")
 	})
 
 	t.Run("malformed JSON", func(t *testing.T) {
-		beforeTuple := tupleValue("123456", "attach_files", "error")
+		beforeTuple := tupleValue("123456", "error")
 		beforeAll := sumAttachFilesCalls(t)
 
 		_, err := tool.Call(ctx, "not json at all")
 
 		require.Error(t, err)
-		assert.Equal(t, beforeTuple+1, tupleValue("123456", "attach_files", "error"))
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "error"))
 		assert.Equal(t, beforeAll+1, sumAttachFilesCalls(t), "exactly one increment per invocation")
 	})
 
@@ -529,13 +529,13 @@ func TestAttachFilesTool_MetricIncrements(t *testing.T) {
 		file := filepath.Join(dir, "metric-b.png")
 		writeFile(t, file, "png")
 
-		beforeTuple := tupleValue("unknown", "attach_files", "error")
+		beforeTuple := tupleValue("unknown", "error")
 		beforeAll := sumAttachFilesCalls(t)
 
 		_, err := tool.Call(context.Background(), filesInput(file))
 
 		require.Error(t, err)
-		assert.Equal(t, beforeTuple+1, tupleValue("unknown", "attach_files", "error"))
+		assert.Equal(t, beforeTuple+1, tupleValue("unknown", "error"))
 		assert.Equal(t, beforeAll+1, sumAttachFilesCalls(t), "exactly one increment per invocation")
 	})
 }

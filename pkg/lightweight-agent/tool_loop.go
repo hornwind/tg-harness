@@ -57,9 +57,7 @@ func (a *Agent) toolLoop(
 	}
 
 	// Execute tool calls (appends results to history)
-	if err := a.executeToolCalls(ctx, a.executor, resp.Choices[0].ToolCalls, history, a.options.Logger); err != nil {
-		return nil, err
-	}
+	a.executeToolCalls(ctx, a.executor, resp.Choices[0].ToolCalls, history, a.options.Logger)
 
 	// Compaction hook: fires before the next LLM call, strictly after the
 	// tool batch of this round completed (executeToolCalls ends in a wait),

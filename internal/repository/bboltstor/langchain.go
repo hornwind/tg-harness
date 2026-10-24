@@ -283,9 +283,6 @@ func (ch *ChatHistory) AddMessage(ctx context.Context, message llms.ChatMessage)
 
 // Messages retrieves all messages from the chat history
 func (ch *ChatHistory) Messages(ctx context.Context) ([]llms.ChatMessage, error) {
-	// Validate context
-	ctx = ch.validateContext(ctx)
-
 	// Log operation start
 	ch.logOperation("Messages_start")
 
@@ -373,9 +370,6 @@ func (ch *ChatHistory) AddAIMessage(ctx context.Context, message string) error {
 
 // Clear removes all messages from the chat history
 func (ch *ChatHistory) Clear(ctx context.Context) error {
-	// Validate context
-	ctx = ch.validateContext(ctx)
-
 	// Log operation start
 	ch.logOperation("Clear_start")
 

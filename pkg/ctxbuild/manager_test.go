@@ -150,7 +150,7 @@ func TestBuild_Success_Ordering(t *testing.T) {
 		&models.Message{Role: "assistant", Text: "hi there"},
 	)
 
-	dialogue := []models.Message{
+	dialog := []models.Message{
 		{Role: "user", Text: "example user line"},
 		{Role: "assistant", Text: "example assistant line"},
 	}
@@ -158,7 +158,7 @@ func TestBuild_Success_Ordering(t *testing.T) {
 	m := New(repo,
 		WithSystemPrompt("SP"),
 		WithCharacterName("bot"),
-		WithExampleDialogue(dialogue),
+		WithExampleDialogue(dialog),
 		WithRulesDir(rulesDir),
 		WithPersistedSkillsContent(map[string]string{
 			"think": "Think before you act.",
@@ -195,10 +195,10 @@ func TestBuild_Success_Ordering(t *testing.T) {
 		t.Fatalf("missing expected content: sp=%d alpha=%d beta=%d dlg=%d hist=%d skill=%d",
 			idxSP, idxAlpha, idxBeta, idxDialogue, idxHistory, idxSkill)
 	}
-	// Skill content now precedes rules, dialogue, and history (it is part of
+	// Skill content now precedes rules, dialog, and history (it is part of
 	// the assembled static context prefix, not a post-history append).
-	if !(idxSP < idxSkill && idxSkill < idxAlpha && idxAlpha < idxBeta && idxBeta < idxDialogue && idxDialogue < idxHistory) {
-		t.Errorf("ordering mismatch:\n  sp=%d\n  skill=%d\n  alpha=%d\n  beta=%d\n  dialogue=%d\n  history=%d",
+	if idxSP >= idxSkill || idxSkill >= idxAlpha || idxAlpha >= idxBeta || idxBeta >= idxDialogue || idxDialogue >= idxHistory {
+		t.Errorf("ordering mismatch:\n  sp=%d\n  skill=%d\n  alpha=%d\n  beta=%d\n  dialog=%d\n  history=%d",
 			idxSP, idxSkill, idxAlpha, idxBeta, idxDialogue, idxHistory)
 	}
 }
@@ -537,8 +537,10 @@ func (r *instrumentedRepository) GetCtxBucket(name string) (models.ContextBucket
 func TestBuild_ConcurrentSameChat_MutualExclusion(t *testing.T) {
 	repo := newInstrumentedRepository(5 * time.Millisecond)
 	bkt, _ := repo.GetCtxBucket("1200")
-	bkt.(*instrumentedBucket).MockContextBucket.StoreAndSwitchContext("",
-		[]*models.Message{{Role: "user", Text: "h"}})
+	if err := bkt.(*instrumentedBucket).StoreAndSwitchContext("",
+		[]*models.Message{{Role: "user", Text: "h"}}); err != nil {
+		t.Fatalf("seed history: %v", err)
+	}
 
 	m := New(repo, WithSystemPrompt("SP"))
 
@@ -561,11 +563,15 @@ func TestBuild_ConcurrentSameChat_MutualExclusion(t *testing.T) {
 	// Cross-chat: two different chats must NOT serialize each other.
 	repo2 := newInstrumentedRepository(15 * time.Millisecond)
 	bkt1, _ := repo2.GetCtxBucket("1300")
-	bkt1.(*instrumentedBucket).MockContextBucket.StoreAndSwitchContext("",
-		[]*models.Message{{Role: "user", Text: "h1"}})
+	if err := bkt1.(*instrumentedBucket).StoreAndSwitchContext("",
+		[]*models.Message{{Role: "user", Text: "h1"}}); err != nil {
+		t.Fatalf("seed first chat history: %v", err)
+	}
 	bkt2, _ := repo2.GetCtxBucket("1301")
-	bkt2.(*instrumentedBucket).MockContextBucket.StoreAndSwitchContext("",
-		[]*models.Message{{Role: "user", Text: "h2"}})
+	if err := bkt2.(*instrumentedBucket).StoreAndSwitchContext("",
+		[]*models.Message{{Role: "user", Text: "h2"}}); err != nil {
+		t.Fatalf("seed second chat history: %v", err)
+	}
 
 	m2 := New(repo2, WithSystemPrompt("SP"))
 
@@ -693,7 +699,7 @@ func flattenMessages(msgs []llms.MessageContent) string {
 // TestBuild_Ordering_FR1 asserts the full assembly order when every optional
 // section is non-empty: system prompt, pinned memory, compacted context,
 // loaded skills (alphabetical by name), available agents, skills reminder,
-// rules (alphabetical by filename), example dialogue, history.
+// rules (alphabetical by filename), example dialog, history.
 func TestBuild_Ordering_FR1(t *testing.T) {
 	rulesDir := t.TempDir()
 	writeRule(t, rulesDir, "alpha.md", "Rule alpha content")
@@ -710,14 +716,14 @@ func TestBuild_Ordering_FR1(t *testing.T) {
 	}
 	storeHistory(t, bkt, &models.Message{Role: "user", Text: "HISTORY-MARKER"})
 
-	dialogue := []models.Message{
-		{Role: "user", Text: "EXAMPLE-DIALOGUE-MARKER"},
+	dialog := []models.Message{
+		{Role: "user", Text: "EXAMPLE-DIALOG-MARKER"},
 	}
 
 	m := New(repo,
 		WithSystemPrompt("BASE-SYSTEM-PROMPT"),
 		WithCharacterName("bot"),
-		WithExampleDialogue(dialogue),
+		WithExampleDialogue(dialog),
 		WithRulesDir(rulesDir),
 		WithPersistedSkillsContent(map[string]string{
 			"zeta":  "SKILL-ZETA-BODY",
@@ -750,7 +756,7 @@ func TestBuild_Ordering_FR1(t *testing.T) {
 		{"skills reminder", "SKILLS-REMINDER-MARKER"},
 		{"rule alpha", "Rule alpha content"},
 		{"rule beta", "Rule beta content"},
-		{"example dialogue", "EXAMPLE-DIALOGUE-MARKER"},
+		{"example dialog", "EXAMPLE-DIALOG-MARKER"},
 		{"history", "HISTORY-MARKER"},
 	}
 
@@ -764,7 +770,7 @@ func TestBuild_Ordering_FR1(t *testing.T) {
 	}
 
 	for i := 1; i < len(positions); i++ {
-		if !(positions[i-1] < positions[i]) {
+		if positions[i-1] >= positions[i] {
 			t.Fatalf("%s (%d) must precede %s (%d):\n%s",
 				order[i-1].label, positions[i-1], order[i].label, positions[i], flat)
 		}
@@ -805,7 +811,7 @@ func TestBuild_SkillsBeforeHistory(t *testing.T) {
 	if idxHistory < 0 {
 		t.Fatal("history marker not found in output")
 	}
-	if !(idxSkill < idxHistory) {
+	if idxSkill >= idxHistory {
 		t.Errorf("skill must precede history: skill=%d history=%d", idxSkill, idxHistory)
 	}
 }
@@ -844,7 +850,7 @@ func TestBuild_SkillAlphabetical(t *testing.T) {
 			t.Fatalf("iter %d: missing skill marker(s): alpha=%d mike=%d zeta=%d",
 				i, idxAlpha, idxMike, idxZeta)
 		}
-		if !(idxAlpha < idxMike && idxMike < idxZeta) {
+		if idxAlpha >= idxMike || idxMike >= idxZeta {
 			t.Fatalf("iter %d: skills not alphabetical: alpha=%d mike=%d zeta=%d",
 				i, idxAlpha, idxMike, idxZeta)
 		}
@@ -860,7 +866,7 @@ func TestBuild_EmptySectionSkipping(t *testing.T) {
 	rulesDir := t.TempDir()
 	writeRule(t, rulesDir, "alpha.md", "Rule alpha content")
 
-	dialogue := []models.Message{{Role: "user", Text: "EXAMPLE-DIALOGUE"}}
+	dialog := []models.Message{{Role: "user", Text: "EXAMPLE-DIALOG"}}
 	skills := map[string]string{"alpha": "SKILL-BODY"}
 
 	seedAll := func(repo *MockRepository, chatID string) {
@@ -898,7 +904,7 @@ func TestBuild_EmptySectionSkipping(t *testing.T) {
 		m := New(repo,
 			WithSystemPrompt("SP"),
 			WithRulesDir(rulesDir),
-			WithExampleDialogue(dialogue),
+			WithExampleDialogue(dialog),
 			WithPersistedSkillsContent(skills),
 			WithAvailableAgents("AGENTS-MARKER"),
 			WithSkillsReminder("<system-reminder>SKILLS-REMINDER</system-reminder>"),
@@ -920,7 +926,7 @@ func TestBuild_EmptySectionSkipping(t *testing.T) {
 		m := New(repo,
 			WithSystemPrompt("SP"),
 			WithRulesDir(rulesDir),
-			WithExampleDialogue(dialogue),
+			WithExampleDialogue(dialog),
 			WithPersistedSkillsContent(skills),
 			WithAvailableAgents("AGENTS-MARKER"),
 			WithSkillsReminder("<system-reminder>SKILLS-REMINDER</system-reminder>"),
@@ -937,7 +943,7 @@ func TestBuild_EmptySectionSkipping(t *testing.T) {
 		m := New(repo,
 			WithSystemPrompt("SP"),
 			WithRulesDir(rulesDir),
-			WithExampleDialogue(dialogue),
+			WithExampleDialogue(dialog),
 			WithPersistedSkillsContent(map[string]string{}),
 			WithAvailableAgents("AGENTS-MARKER"),
 			WithSkillsReminder("<system-reminder>SKILLS-REMINDER</system-reminder>"),
@@ -954,7 +960,7 @@ func TestBuild_EmptySectionSkipping(t *testing.T) {
 		m := New(repo,
 			WithSystemPrompt("SP"),
 			WithRulesDir(rulesDir),
-			WithExampleDialogue(dialogue),
+			WithExampleDialogue(dialog),
 			WithAvailableAgents("AGENTS-MARKER"),
 			WithSkillsReminder("<system-reminder>SKILLS-REMINDER</system-reminder>"),
 		)
@@ -970,7 +976,7 @@ func TestBuild_EmptySectionSkipping(t *testing.T) {
 		m := New(repo,
 			WithSystemPrompt("SP"),
 			WithRulesDir(rulesDir),
-			WithExampleDialogue(dialogue),
+			WithExampleDialogue(dialog),
 			WithPersistedSkillsContent(skills),
 			WithSkillsReminder("<system-reminder>SKILLS-REMINDER</system-reminder>"),
 		)
@@ -986,7 +992,7 @@ func TestBuild_EmptySectionSkipping(t *testing.T) {
 		m := New(repo,
 			WithSystemPrompt("SP"),
 			WithRulesDir(rulesDir),
-			WithExampleDialogue(dialogue),
+			WithExampleDialogue(dialog),
 			WithPersistedSkillsContent(skills),
 			WithAvailableAgents("AGENTS-MARKER"),
 		)
@@ -1003,7 +1009,7 @@ func TestBuild_EmptySectionSkipping(t *testing.T) {
 		m := New(repo,
 			WithSystemPrompt("SP"),
 			WithRulesDir(emptyDir),
-			WithExampleDialogue(dialogue),
+			WithExampleDialogue(dialog),
 			WithPersistedSkillsContent(skills),
 			WithAvailableAgents("AGENTS-MARKER"),
 			WithSkillsReminder("<system-reminder>SKILLS-REMINDER</system-reminder>"),
@@ -1014,7 +1020,7 @@ func TestBuild_EmptySectionSkipping(t *testing.T) {
 		}
 	})
 
-	t.Run("empty_example_dialogue", func(t *testing.T) {
+	t.Run("empty_example_dialog", func(t *testing.T) {
 		repo := NewMockRepository()
 		seedAll(repo, "2700")
 		m := New(repo,
@@ -1026,8 +1032,8 @@ func TestBuild_EmptySectionSkipping(t *testing.T) {
 			WithSkillsReminder("<system-reminder>SKILLS-REMINDER</system-reminder>"),
 		)
 		flat := buildReady(t, m, 2700)
-		if strings.Contains(flat, "EXAMPLE-DIALOGUE") {
-			t.Errorf("example dialogue marker leaked when dialogue is empty:\n%s", flat)
+		if strings.Contains(flat, "EXAMPLE-DIALOG") {
+			t.Errorf("example dialog marker leaked when dialog is empty:\n%s", flat)
 		}
 	})
 
@@ -1044,7 +1050,7 @@ func TestBuild_EmptySectionSkipping(t *testing.T) {
 		m := New(repo,
 			WithSystemPrompt("SP"),
 			WithRulesDir(rulesDir),
-			WithExampleDialogue(dialogue),
+			WithExampleDialogue(dialog),
 			WithPersistedSkillsContent(skills),
 			WithAvailableAgents("AGENTS-MARKER"),
 			WithSkillsReminder("<system-reminder>SKILLS-REMINDER</system-reminder>"),

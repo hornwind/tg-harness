@@ -37,8 +37,8 @@ func TestPowerScaler_Scale(t *testing.T) {
 
 		// Bidirectional (decreasing)
 		{"decreasing: 50% from 1.0 to 0.5", scaler, 1.0, 0.5, 0.50, 0.9375},
-		{"decreasing: 25% from 1.0 to 0.0", scaler, 1.0, 0.0, 0.25, 1.0 + (0.0-1.0)*math.Pow(0.25, 3)},
-		{"decreasing: 75% from 2.0 to 0.5", scaler, 2.0, 0.5, 0.75, 2.0 + (0.5-2.0)*math.Pow(0.75, 3)},
+		{"decreasing: 25% from 1.0 to 0.0", scaler, 1.0, 0.0, 0.25, 1.0 + (0.0-1.0)*(0.25*0.25*0.25)},
+		{"decreasing: 75% from 2.0 to 0.5", scaler, 2.0, 0.5, 0.75, 2.0 + (0.5-2.0)*(0.75*0.75*0.75)},
 
 		// Edge case: same start and end
 		{"same start and end", scaler, 0.7, 0.7, 0.75, 0.7},

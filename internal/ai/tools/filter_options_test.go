@@ -5,9 +5,9 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // mockTool is a simple test tool implementation
@@ -268,7 +268,7 @@ var knownToolNames = struct {
 // TestGetToolSchemas_NoFilter_ReturnsAllRegisteredTools verifies that calling
 // GetToolSchemas without filter options returns all registered tools.
 func TestGetToolSchemas_NoFilter_ReturnsAllRegisteredTools(t *testing.T) {
-	setupTestConfig(t)
+	setupTestConfig()
 
 	// Setup: Create executor with real tools
 	mockRepo := newMockRepository()
@@ -304,7 +304,7 @@ func TestGetToolSchemas_NoFilter_ReturnsAllRegisteredTools(t *testing.T) {
 // TestGetToolSchemas_RealToolNames_WithTools verifies that filtering with actual
 // registered tool names works correctly.
 func TestGetToolSchemas_RealToolNames_WithTools(t *testing.T) {
-	setupTestConfig(t)
+	setupTestConfig()
 
 	// Setup: Create executor with real tools
 	mockRepo := newMockRepository()
@@ -360,7 +360,7 @@ func TestGetToolSchemas_RealToolNames_WithTools(t *testing.T) {
 // TestGetToolSchemas_NameMismatch_ReturnsEmpty verifies that using incorrect
 // tool names returns empty results (the actual root cause of the bug report).
 func TestGetToolSchemas_NameMismatch_ReturnsEmpty(t *testing.T) {
-	setupTestConfig(t)
+	setupTestConfig()
 
 	// Setup: Create executor with real tools
 	mockRepo := newMockRepository()
@@ -425,7 +425,7 @@ func TestGetToolSchemas_NameMismatch_ReturnsEmpty(t *testing.T) {
 
 // TestGetToolSchemas_CaseSensitive verifies that tool name filtering is case-sensitive.
 func TestGetToolSchemas_CaseSensitive(t *testing.T) {
-	setupTestConfig(t)
+	setupTestConfig()
 
 	// Setup: Create executor with real tools
 	mockRepo := newMockRepository()
@@ -461,7 +461,7 @@ func TestGetToolSchemas_CaseSensitive(t *testing.T) {
 // TestGetToolSchemas_AllRegisteredToolsAccessible verifies that each registered
 // tool can be retrieved individually via GetToolSchemas.
 func TestGetToolSchemas_AllRegisteredToolsAccessible(t *testing.T) {
-	setupTestConfig(t)
+	setupTestConfig()
 
 	// Setup: Create executor with real tools
 	mockRepo := newMockRepository()
@@ -491,7 +491,7 @@ func TestGetToolSchemas_AllRegisteredToolsAccessible(t *testing.T) {
 // TestGetToolSchemas_MixedValidInvalid_ReturnsOnlyValid verifies that mixing
 // valid and invalid tool names returns only the valid ones.
 func TestGetToolSchemas_MixedValidInvalid_ReturnsOnlyValid(t *testing.T) {
-	setupTestConfig(t)
+	setupTestConfig()
 
 	// Setup: Create executor with real tools
 	mockRepo := newMockRepository()
@@ -536,7 +536,7 @@ func TestGetToolSchemas_MixedValidInvalid_ReturnsOnlyValid(t *testing.T) {
 // TestGetToolSchemas_MCPToolNames verifies MCP tool naming pattern if MCP is enabled.
 // MCP tools follow the pattern: mcp_<server>_<tool>
 func TestGetToolSchemas_MCPToolNames(t *testing.T) {
-	setupTestConfig(t)
+	setupTestConfig()
 
 	// Setup: Create executor with real tools
 	mockRepo := newMockRepository()

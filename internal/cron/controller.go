@@ -18,9 +18,9 @@ import (
 	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/ctxbuild"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	agent "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/hornwind/tg-harness/pkg/logging"
-	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // defaultSystemPrompt is the last-resort system prompt for the isolated
@@ -312,7 +312,7 @@ func (c *Controller) recoverRunningRuns() {
 
 		for _, run := range runs {
 			if run.Status == models.StatusRunning {
-				run.MarkFailed("interrupted by restart")
+				_ = run.MarkFailed("interrupted by restart")
 				if err := runBucket.UpdateRun(run); err != nil {
 					controllerLog.WithString("run_id", run.ID).WithError(err).
 						Warn("recovery: failed to update run")
@@ -487,8 +487,11 @@ func (c *Controller) processDirectMessageFlow(run *models.Run, runBucket models.
 		if r := recover(); r != nil {
 			controllerLog.WithString("run_id", run.ID).WithAny("panic", r).
 				Error("panic in direct message flow")
-			run.MarkFailed(fmt.Sprintf("panic: %v", r))
-			runBucket.UpdateRun(run)
+			_ = run.MarkFailed(fmt.Sprintf("panic: %v", r))
+			if err := runBucket.UpdateRun(run); err != nil {
+				controllerLog.WithString("run_id", run.ID).WithError(err).
+					Warn("failed to update run status")
+			}
 		}
 	}()
 
@@ -499,15 +502,18 @@ func (c *Controller) processDirectMessageFlow(run *models.Run, runBucket models.
 			WithInt64("chat_id", run.ChatID).
 			WithError(err).
 			Warn("failed to submit prompt")
-		run.MarkFailed("failed to submit prompt")
-		runBucket.UpdateRun(run)
+		_ = run.MarkFailed("failed to submit prompt")
+		if err := runBucket.UpdateRun(run); err != nil {
+			controllerLog.WithString("run_id", run.ID).WithError(err).
+				Warn("failed to update run status")
+		}
 		return
 	}
 
 	// Mark as completed immediately (fire-and-forget)
 	// The prompt has been sent to the LLM. The user will receive the
 	// response through normal message handling. The cron system's job is done.
-	run.MarkSubmitted("prompt submitted to queue")
+	_ = run.MarkSubmitted("prompt submitted to queue")
 	if err := runBucket.UpdateRun(run); err != nil {
 		controllerLog.WithString("run_id", run.ID).WithError(err).
 			Warn("failed to mark run as submitted")
@@ -529,16 +535,22 @@ func (c *Controller) processSubagentFlow(run *models.Run, runBucket models.RunBu
 	backend, err := c.backendRegistry.GetBackend("default")
 	if err != nil || backend == nil {
 		controllerLog.WithError(err).Error("default backend not found")
-		run.MarkFailed("default backend not available")
-		runBucket.UpdateRun(run)
+		_ = run.MarkFailed("default backend not available")
+		if err := runBucket.UpdateRun(run); err != nil {
+			controllerLog.WithString("run_id", run.ID).WithError(err).
+				Warn("failed to update run status")
+		}
 		return
 	}
 
 	llm := backend.GetLLM()
 	if llm == nil {
 		controllerLog.Error("LLM not available from backend")
-		run.MarkFailed("LLM not available")
-		runBucket.UpdateRun(run)
+		_ = run.MarkFailed("LLM not available")
+		if err := runBucket.UpdateRun(run); err != nil {
+			controllerLog.WithString("run_id", run.ID).WithError(err).
+				Warn("failed to update run status")
+		}
 		return
 	}
 
@@ -551,7 +563,7 @@ func (c *Controller) processSubagentFlow(run *models.Run, runBucket models.RunBu
 				WithInt64("chat_id", run.ChatID).
 				WithError(err).
 				Error("fork context build failed, failing run")
-			run.MarkFailed(err.Error())
+			_ = run.MarkFailed(err.Error())
 			if uerr := runBucket.UpdateRun(run); uerr != nil {
 				controllerLog.WithString("run_id", run.ID).WithError(uerr).
 					Warn("failed to update run status")
@@ -617,16 +629,19 @@ func (c *Controller) processSubagentFlow(run *models.Run, runBucket models.RunBu
 			// Pool is shutting down
 			controllerLog.WithString("run_id", run.ID).
 				Error("agent pool stopped")
-			run.MarkFailed("agent pool stopped")
+			_ = run.MarkFailed("agent pool stopped")
 		case errors.Is(err, ErrInvalidAgentTask):
 			// Invalid task configuration
 			controllerLog.WithString("run_id", run.ID).WithError(err).
 				Error("invalid task")
-			run.MarkFailed(err.Error())
+			_ = run.MarkFailed(err.Error())
 		default:
-			run.MarkFailed(err.Error())
+			_ = run.MarkFailed(err.Error())
 		}
-		runBucket.UpdateRun(run)
+		if err := runBucket.UpdateRun(run); err != nil {
+			controllerLog.WithString("run_id", run.ID).WithError(err).
+				Warn("failed to update run status")
+		}
 		return
 	}
 
@@ -654,11 +669,11 @@ func (c *Controller) handleSubagentComplete(
 			WithError(result.Error).
 			WithAny("duration", result.Duration).
 			Warn("subagent execution failed")
-		run.MarkFailed(result.Error.Error())
+		_ = run.MarkFailed(result.Error.Error())
 	} else {
 		// Extract response text
 		responseText := extractResponseText(result.Response)
-		run.MarkCompleted(responseText)
+		_ = run.MarkCompleted(responseText)
 
 		// Send response to chat
 		c.sendResponseToChat(run.ChatID, responseText, run.Silent)
@@ -847,7 +862,7 @@ func (c *Controller) foldAgentSkillsIntoPrompt(agentContent string, run *models.
 				Warn("skill not found for agent, skipping")
 			continue
 		}
-		sb.WriteString(fmt.Sprintf("\n\n<loaded_skill name=\"%s\">\n%s\n</loaded_skill>", skillName, skill.Content))
+		fmt.Fprintf(&sb, "\n\n<loaded_skill name=\"%s\">\n%s\n</loaded_skill>", skillName, skill.Content)
 	}
 	return sb.String()
 }
@@ -973,7 +988,7 @@ func (c *Controller) archiveRunsForBucket(bucketName string, runs []*models.Run,
 			Error("failed to open archive file")
 		return 0, len(runs)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	encoder := json.NewEncoder(f)
 

@@ -174,7 +174,7 @@ var downSignalSubstrings = map[string]string{
 //   - errors whose message contains one of downSignalSubstrings
 //
 // context.DeadlineExceeded, context.Canceled, and every other error are NOT
-// down-signals: they may indicate a slow or cancelled call, not a dead child.
+// down-signals: they may indicate a slow or canceled call, not a dead child.
 //
 // This function is pure: it performs no I/O, allocates only the result value
 // on a positive match, and never logs. It is safe to call concurrently.

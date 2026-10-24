@@ -145,7 +145,7 @@ func (mh *MessageHandler) HandleReplyResponse(ctx context.Context, chatID int64,
 		// Fast path: Build summary directly for small accumulations
 		var builder strings.Builder
 		for _, msg := range accumulated {
-			builder.WriteString(fmt.Sprintf("%s\n", msg.StringForSummarization()))
+			fmt.Fprintf(&builder, "%s\n", msg.StringForSummarization())
 		}
 		summary = builder.String()
 		log.WithString("chatID", strconv.FormatInt(chatID, 10)).
@@ -252,7 +252,7 @@ func (mh *MessageHandler) HandleAccumulationResponse(ctx context.Context, chatID
 	if len(keyed) == 0 {
 		log.WithString("chatID", strconv.FormatInt(chatID, 10)).
 			Warn("Accumulation context empty")
-		return nil, nil
+		return nil, nil //nolint:nilnil // empty accumulation means nothing to inject, not a failure
 	}
 
 	accumulated := make([]*models.Message, 0, len(keyed))
@@ -443,7 +443,7 @@ func (mh *MessageHandler) summarizeMessages(ctx context.Context, chatID int64, p
 	// Using strings.Builder for optimal performance with multiple concatenations
 	var builder strings.Builder
 	for _, msg := range accumulated {
-		builder.WriteString(fmt.Sprintf("%s\n", msg.StringForSummarization()))
+		fmt.Fprintf(&builder, "%s\n", msg.StringForSummarization())
 	}
 	conversationText := builder.String()
 

@@ -19,7 +19,7 @@ type stoppable interface {
 // and that the tool's sweeper lifecycle is live (the constructed tool can
 // be stopped cleanly).
 func TestOrchestratorTools_Registered(t *testing.T) {
-	setupTestConfig(t)
+	setupTestConfig()
 
 	executor, err := NewToolExecutor(newMockRepository())
 	require.NoError(t, err)
@@ -47,7 +47,7 @@ func TestOrchestratorTools_Registered(t *testing.T) {
 // excluded names are absent while delegate_task - the delegation channel -
 // is present.
 func TestOrchestratorToolset_ExclusionMatrix(t *testing.T) {
-	setupTestConfig(t)
+	setupTestConfig()
 
 	executor, err := NewToolExecutor(newMockRepository())
 	require.NoError(t, err)

@@ -664,10 +664,7 @@ func TestActor_SuccessTurnEndsProbation_ThroughManager(t *testing.T) {
 		"the actor's real successful turn ends probation")
 
 	// The clean exit retires the record entirely.
-	for {
-		if h.rec(chatID) == nil {
-			break
-		}
+	for h.rec(chatID) != nil {
 		select {
 		case ev := <-h.m.events:
 			h.m.apply(h.ctx, ev)

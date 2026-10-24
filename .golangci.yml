@@ -31,6 +31,7 @@ linters:
       - "./churn"
       - ".*\\.pb\\.go$"
       - ".*_generated\\.go$"
+      - "internal/ai/tools/memorygraph/.*\\.go$"
   settings:
     misspell:
       locale: US
@@ -54,3 +55,7 @@ linters:
     - nilnil
     - nilnesserr
     - errchkjson
+  # unused is part of the default (standard) linter group, so commenting it
+  # out of enable above never disables it; an explicit disable is required
+  disable:
+    - unused

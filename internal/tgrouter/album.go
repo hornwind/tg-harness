@@ -283,7 +283,7 @@ func (b *albumBuffer) extractAndEnqueue(albumID string, gen uint64, requireGen b
 		Images:    paths,
 	}
 	// The per-update ctx is gone by timer-fire time. The queue Offer is an
-	// immediate, non-blocking operation and cannot be cancelled mid-flight;
+	// immediate, non-blocking operation and cannot be canceled mid-flight;
 	// shutdown safety comes from the stopped flag and the inFlight wait, not
 	// from this context, so a background ctx is correct here.
 	if err := b.router.queueIntegration.SendMessageToQueue(context.Background(), &carriage); err != nil {

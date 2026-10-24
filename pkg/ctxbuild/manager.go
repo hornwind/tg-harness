@@ -271,7 +271,7 @@ func (m *manager) Build(ctx context.Context, chatID int64) (*BuildResult, error)
 	// 6.7 Rules: one <rule> system message per entry, already sorted.
 	allMessages = append(allMessages, rulesToMessages(rulesIdx)...)
 
-	// 6.8 Example dialogue: verbatim, original roles preserved.
+	// 6.8 Example dialog: verbatim, original roles preserved.
 	for i := range m.opts.ExampleDialogue {
 		msg := m.opts.ExampleDialogue[i]
 		allMessages = append(allMessages, &msg)

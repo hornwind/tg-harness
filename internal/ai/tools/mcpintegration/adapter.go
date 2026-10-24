@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/mark3labs/mcp-go/mcp"
-	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // Local error types to avoid import cycle with tools package
@@ -223,7 +223,7 @@ func (a *MCPToolAdapter) convertParametersToOpenAI() map[string]any {
 	}
 
 	// Convert structured ToolInputSchema to map format
-	inputSchema := mcp.ToolInputSchema(a.tool.InputSchema)
+	inputSchema := a.tool.InputSchema
 
 	schema["type"] = inputSchema.Type
 	if len(inputSchema.Properties) > 0 {

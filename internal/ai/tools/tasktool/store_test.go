@@ -25,9 +25,9 @@ func newTestStore(t *testing.T) (*Store, *bboltstor.Repository) {
 }
 
 // rawEnvelope reads the stored tasks key bytes.
-func rawEnvelope(t *testing.T, repo *bboltstor.Repository, chatID int64) []byte {
+func rawEnvelope(t *testing.T, repo *bboltstor.Repository) []byte {
 	t.Helper()
-	bucket, err := repo.GetCtxBucket(fmt.Sprintf("%d", chatID))
+	bucket, err := repo.GetCtxBucket(fmt.Sprintf("%d", testChatID))
 	require.NoError(t, err)
 	raw, err := bucket.Get(ctxbuild.KeyTasks)
 	require.NoError(t, err)
@@ -64,7 +64,7 @@ func TestStore_CreateGetListRoundtrip(t *testing.T) {
 	require.Len(t, list, 2)
 
 	var env tasksEnvelope
-	require.NoError(t, json.Unmarshal(rawEnvelope(t, repo, testChatID), &env))
+	require.NoError(t, json.Unmarshal(rawEnvelope(t, repo), &env))
 	assert.Equal(t, 1, env.V)
 	assert.Equal(t, int64(3), env.NextID)
 	require.Len(t, env.Tasks, 2)
@@ -129,12 +129,12 @@ func TestUpdate_PartialAndNullMetadata(t *testing.T) {
 func TestUpdate_InvalidStatusRejected(t *testing.T) {
 	s, repo := newTestStore(t)
 	seedTasks(t, s, 1)
-	before := rawEnvelope(t, repo, testChatID)
+	before := rawEnvelope(t, repo)
 
 	_, err := s.Update(testChatID, "main", "1", UpdateInput{Status: new("done")})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not a valid task status")
-	assert.Equal(t, before, rawEnvelope(t, repo, testChatID))
+	assert.Equal(t, before, rawEnvelope(t, repo))
 }
 
 func TestStore_PersistedBeforeReturn(t *testing.T) {
@@ -207,29 +207,29 @@ func TestUpdate_DependencyValidation(t *testing.T) {
 	t.Run("unknown id", func(t *testing.T) {
 		s, repo := newTestStore(t)
 		seedTasks(t, s, 1)
-		before := rawEnvelope(t, repo, testChatID)
+		before := rawEnvelope(t, repo)
 
 		_, err := s.Update(testChatID, "main", "1", UpdateInput{AddBlockedBy: []string{"99"}})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), `"99"`)
 		assert.Contains(t, err.Error(), "TaskList")
-		assert.Equal(t, before, rawEnvelope(t, repo, testChatID))
+		assert.Equal(t, before, rawEnvelope(t, repo))
 	})
 
 	t.Run("self reference", func(t *testing.T) {
 		s, repo := newTestStore(t)
 		seedTasks(t, s, 1)
-		before := rawEnvelope(t, repo, testChatID)
+		before := rawEnvelope(t, repo)
 
 		_, err := s.Update(testChatID, "main", "1", UpdateInput{AddBlockedBy: []string{"1"}})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "cannot block itself")
-		assert.Equal(t, before, rawEnvelope(t, repo, testChatID))
+		assert.Equal(t, before, rawEnvelope(t, repo))
 
 		_, err = s.Update(testChatID, "main", "1", UpdateInput{AddBlocks: []string{"1"}})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "cannot block itself")
-		assert.Equal(t, before, rawEnvelope(t, repo, testChatID))
+		assert.Equal(t, before, rawEnvelope(t, repo))
 	})
 
 	t.Run("cycle across three tasks", func(t *testing.T) {
@@ -239,14 +239,14 @@ func TestUpdate_DependencyValidation(t *testing.T) {
 		require.NoError(t, err)
 		_, err = s.Update(testChatID, "main", "2", UpdateInput{AddBlockedBy: []string{"3"}})
 		require.NoError(t, err)
-		before := rawEnvelope(t, repo, testChatID)
+		before := rawEnvelope(t, repo)
 
 		_, err = s.Update(testChatID, "main", "3", UpdateInput{AddBlockedBy: []string{"1"}})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "cycle")
 		assert.Contains(t, err.Error(), `"2"`)
 		assert.Contains(t, err.Error(), `"3"`)
-		assert.Equal(t, before, rawEnvelope(t, repo, testChatID))
+		assert.Equal(t, before, rawEnvelope(t, repo))
 	})
 }
 
@@ -313,7 +313,7 @@ func TestList_OpenBlockedByFilter(t *testing.T) {
 	assert.Empty(t, list[1].BlockedBy)
 
 	var env tasksEnvelope
-	require.NoError(t, json.Unmarshal(rawEnvelope(t, repo, testChatID), &env))
+	require.NoError(t, json.Unmarshal(rawEnvelope(t, repo), &env))
 	assert.Equal(t, []string{"1"}, env.Tasks[1].BlockedBy)
 }
 
@@ -329,7 +329,7 @@ func TestEnvelope_FailClosed(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "unsupported version")
 		assert.Contains(t, err.Error(), "removed manually")
-		assert.Equal(t, bad, rawEnvelope(t, repo, testChatID))
+		assert.Equal(t, bad, rawEnvelope(t, repo))
 	})
 
 	t.Run("corrupt json", func(t *testing.T) {
@@ -342,7 +342,7 @@ func TestEnvelope_FailClosed(t *testing.T) {
 		_, err = s.Get(testChatID, "main", "1")
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "not valid JSON")
-		assert.Equal(t, bad, rawEnvelope(t, repo, testChatID))
+		assert.Equal(t, bad, rawEnvelope(t, repo))
 	})
 }
 
@@ -355,7 +355,7 @@ func TestOutputCasing_PersistedEnvelope(t *testing.T) {
 	_, err = s.Update(testChatID, "main", "2", UpdateInput{AddBlockedBy: []string{"1"}, Owner: new("worker")})
 	require.NoError(t, err)
 
-	raw := string(rawEnvelope(t, repo, testChatID))
+	raw := string(rawEnvelope(t, repo))
 	assert.Contains(t, raw, `"v":1`)
 	assert.Contains(t, raw, `"next_id":3`)
 	assert.Contains(t, raw, `"blockedBy":["1"]`)

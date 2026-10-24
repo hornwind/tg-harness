@@ -440,7 +440,7 @@ func TestHealthChecker_Stop_GracefulShutdown(t *testing.T) {
 	assert.NoError(t, err, "Should be able to Start() after Stop()")
 
 	// Clean up
-	hc.Stop()
+	require.NoError(t, hc.Stop())
 }
 
 func TestHealthChecker_Stop_ConcurrentCalls(t *testing.T) {
@@ -544,22 +544,22 @@ func TestHealthChecker_Stop_ContextRecreation(t *testing.T) {
 
 	// Verify context was recreated (new context after stop)
 	newCtx := hc.GetContext()
-	// Context should be different (old one was cancelled)
-	// Note: we can't directly compare contexts, but we can verify the old one is cancelled
+	// Context should be different (old one was canceled)
+	// Note: we can't directly compare contexts, but we can verify the old one is canceled
 	select {
 	case <-originalCtx.Done():
-		// Expected - old context should be cancelled
-		t.Log("Original context was cancelled as expected")
+		// Expected - old context should be canceled
+		t.Log("Original context was canceled as expected")
 	default:
-		// This is actually OK - the old context might not be read as cancelled yet
+		// This is actually OK - the old context might not be read as canceled yet
 		// What matters is that the new context is different and works
 		t.Log("Original context cancellation status: not detected (may be timing)")
 	}
 
-	// New context should not be cancelled and should work properly
+	// New context should not be canceled and should work properly
 	select {
 	case <-newCtx.Done():
-		t.Error("New context should not be cancelled immediately after Stop()")
+		t.Error("New context should not be canceled immediately after Stop()")
 	default:
 		// Expected - new context is active
 		t.Log("New context is active as expected")
@@ -586,7 +586,7 @@ func TestHealthChecker_Stop_StopChanRecreation(t *testing.T) {
 	assert.NoError(t, err, "Should be able to Start() again after Stop() - verifies stopChan was recreated")
 
 	// Clean up
-	hc.Stop()
+	require.NoError(t, hc.Stop())
 }
 
 // ==================== maskAPIKey() Tests ====================
@@ -660,7 +660,8 @@ func TestHealthChecker_CheckBackend_Success(t *testing.T) {
 		assert.Equal(t, "Bearer test-api-key", authHeader)
 
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(`{"data":[]}`))
+		_, err := w.Write([]byte(`{"data":[]}`))
+		assert.NoError(t, err)
 	}))
 	defer server.Close()
 
@@ -1149,9 +1150,9 @@ func TestHealthChecker_GetConfig_CustomInterval(t *testing.T) {
 	globalHealthChecker = nil
 
 	tests := []struct {
-		name              string
-		intervalString    string
-		expectedInterval  time.Duration
+		name             string
+		intervalString   string
+		expectedInterval time.Duration
 	}{
 		{
 			name:             "60 seconds",
@@ -1393,7 +1394,8 @@ func TestHealthChecker_ExponentialBackoff(t *testing.T) {
 	// Create mock HTTP server
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(`{"object":"list","data":[]}`))
+		_, err := w.Write([]byte(`{"object":"list","data":[]}`))
+		assert.NoError(t, err)
 	}))
 	defer server.Close()
 
@@ -1426,12 +1428,12 @@ func TestHealthChecker_ExponentialBackoff(t *testing.T) {
 		expectedMaxDelay time.Duration
 	}{
 		{"0 failures", 0, 0, 0},
-		{"1 failure", 1, 2 * time.Second, 2 * time.Second},       // 1s * 2^1 = 2s
-		{"2 failures", 2, 4 * time.Second, 4 * time.Second},       // 1s * 2^2 = 4s
-		{"3 failures", 3, 8 * time.Second, 8 * time.Second},       // 1s * 2^3 = 8s
-		{"4 failures", 4, 16 * time.Second, 16 * time.Second},     // 1s * 2^4 = 16s
-		{"5 failures", 5, 30 * time.Second, 30 * time.Second},     // 1s * 2^5 = 32s, capped to 30s
-		{"6 failures (capped)", 6, 30 * time.Second, 30 * time.Second}, // 1s * 2^6 = 64s, capped to 30s
+		{"1 failure", 1, 2 * time.Second, 2 * time.Second},               // 1s * 2^1 = 2s
+		{"2 failures", 2, 4 * time.Second, 4 * time.Second},              // 1s * 2^2 = 4s
+		{"3 failures", 3, 8 * time.Second, 8 * time.Second},              // 1s * 2^3 = 8s
+		{"4 failures", 4, 16 * time.Second, 16 * time.Second},            // 1s * 2^4 = 16s
+		{"5 failures", 5, 30 * time.Second, 30 * time.Second},            // 1s * 2^5 = 32s, capped to 30s
+		{"6 failures (capped)", 6, 30 * time.Second, 30 * time.Second},   // 1s * 2^6 = 64s, capped to 30s
 		{"10 failures (capped)", 10, 30 * time.Second, 30 * time.Second}, // 1s * 2^10 = 1024s, capped to 30s
 	}
 
@@ -1466,7 +1468,7 @@ func TestHealthChecker_BackoffWithConsecutiveFailures(t *testing.T) {
 			w.WriteHeader(http.StatusInternalServerError)
 		} else {
 			w.WriteHeader(http.StatusOK)
-			w.Write([]byte(`{"object":"list","data":[]}`))
+			_, _ = w.Write([]byte(`{"object":"list","data":[]}`))
 		}
 	}))
 	defer server.Close()
@@ -1531,7 +1533,7 @@ func TestHealthChecker_CustomHeaders(t *testing.T) {
 		}
 
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(`{"object":"list","data":[]}`))
+		_, _ = w.Write([]byte(`{"object":"list","data":[]}`))
 	}))
 	defer server.Close()
 
@@ -1590,7 +1592,7 @@ func TestHealthChecker_JSONValidation_ValidResponse(t *testing.T) {
 	// Create mock HTTP server with valid JSON response
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(`{"object":"list","data":[{"id":"gpt-4","object":"model"}]}`))
+		_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"gpt-4","object":"model"}]}`))
 	}))
 	defer server.Close()
 
@@ -1628,7 +1630,7 @@ func TestHealthChecker_JSONValidation_InvalidJSON(t *testing.T) {
 	// Create mock HTTP server with invalid JSON response
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(`{invalid json response}`))
+		_, _ = w.Write([]byte(`{invalid json response}`))
 	}))
 	defer server.Close()
 
@@ -2008,7 +2010,7 @@ func BenchmarkHealthChecker_CheckBackend_Success(b *testing.B) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(`{"object":"list","data":[]}`))
+		_, _ = w.Write([]byte(`{"object":"list","data":[]}`))
 	}))
 	defer server.Close()
 
@@ -2034,7 +2036,9 @@ func BenchmarkHealthChecker_CheckBackend_Success(b *testing.B) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		hc.checkBackend("bench-backend")
+		if err := hc.checkBackend("bench-backend"); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 
@@ -2072,7 +2076,6 @@ func BenchmarkValidateBackendURL(b *testing.B) {
 	url := "https://api.openai.com/v1/models"
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		validateBackendURL(url)
+		_ = validateBackendURL(url)
 	}
 }
-

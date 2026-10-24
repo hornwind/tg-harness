@@ -834,7 +834,7 @@ func TestGracefulShutdown(t *testing.T) {
 	})
 
 	t.Run("StopAndWaitTimeout returns true when tasks complete quickly", func(t *testing.T) {
-		// When Stop() is called, the context is cancelled which causes
+		// When Stop() is called, the context is canceled which causes
 		// well-behaved tasks to exit immediately. This test verifies that
 		// StopAndWaitTimeout returns true in this case.
 		pool := agentpool.New(agentpool.WithMaxWorkers(1))
@@ -851,7 +851,7 @@ func TestGracefulShutdown(t *testing.T) {
 		// Give the task a moment to start
 		time.Sleep(10 * time.Millisecond)
 
-		// Stop with a short timeout - task will be cancelled but completes quickly
+		// Stop with a short timeout - task will be canceled but completes quickly
 		completed := pool.StopAndWaitTimeout(1 * time.Second)
 		assert.True(t, completed)
 	})

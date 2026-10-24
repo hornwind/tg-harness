@@ -171,7 +171,7 @@ func TestOfferCronAnswer_NormalTextIsOfferedOnce(t *testing.T) {
 func TestOfferCronAnswer_NilAnswerClassifiedAsFailure(t *testing.T) {
 	const chatID = int64(880214)
 	withFakeHandler(t, &fakeHandler{replyFunc: func(_ context.Context, _ int64, _ *models.Carriage) (*models.Carriage, error) {
-		return nil, nil
+		return nil, nil //nolint:nilnil // the case under test: a nil handler return is a failed turn
 	}})
 
 	fq := &fakeQueue{}
@@ -183,7 +183,7 @@ func TestOfferCronAnswer_NilAnswerClassifiedAsFailure(t *testing.T) {
 	require.Error(t, err, "a (nil, nil) handler return is a failed turn, not a success")
 	assert.Contains(t, err.Error(), "no carriage")
 	assert.Equal(t, 0, fq.offers(), "no carriage means nothing to offer")
-	assert.Equal(t, int64(minWordAccumulation), *mr.accumulationLim, "no success reset")
+	assert.Equal(t, minWordAccumulation, *mr.accumulationLim, "no success reset")
 	assert.Equal(t, before, *mr.lastAnswer)
 }
 

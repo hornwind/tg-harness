@@ -407,7 +407,7 @@ func TestValidatePath_RelativePaths_AbsoluteResolution(t *testing.T) {
 
 	err = os.Chdir(tempDir)
 	require.NoError(t, err, "Failed to change to temp directory")
-	defer os.Chdir(originalWd) // Restore original directory
+	t.Cleanup(func() { require.NoError(t, os.Chdir(originalWd)) })
 
 	t.Run("relative file path in allowed directory", func(t *testing.T) {
 		err := ValidatePath("file.txt", allowedDirs)

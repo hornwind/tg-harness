@@ -4,9 +4,9 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/ai/tools/tasktool"
@@ -64,14 +64,14 @@ func TestTaskToolsSurviveLeafFiltering(t *testing.T) {
 	}
 	schemas := &mockSchemaProvider{tools: seeded}
 
-	isolated, err := buildLeafRequest(constructionIsolated, schemas, okBackendAccessor("default"))
+	isolated, err := buildLeafRequest(constructionIsolated, schemas, okBackendAccessor())
 	require.NoError(t, err)
 	isolatedNames := toolNames(isolated.Tools)
 	for _, name := range tasktool.ToolNames {
 		assert.Contains(t, isolatedNames, name)
 	}
 
-	fork, err := buildLeafRequest(constructionFork, schemas, okBackendAccessor("default"))
+	fork, err := buildLeafRequest(constructionFork, schemas, okBackendAccessor())
 	require.NoError(t, err)
 	forkNames := toolNames(fork.Tools)
 	for _, name := range tasktool.ToolNames {

@@ -117,7 +117,11 @@ func TestArchiveContextMessages_ArchiveWriteFailure_LogsWarn(t *testing.T) {
 	if err := os.Chmod(chatDir, 0555); err != nil {
 		t.Fatalf("Chmod failed: %v", err)
 	}
-	defer os.Chmod(chatDir, 0755)
+	defer func() {
+		if err := os.Chmod(chatDir, 0755); err != nil {
+			t.Errorf("failed to restore archive directory permissions: %v", err)
+		}
+	}()
 
 	mgr, obs := newManagerWithArchiveDir(tmp)
 	defer func() {
@@ -136,7 +140,7 @@ func TestArchiveContextMessages_ArchiveWriteFailure_LogsWarn(t *testing.T) {
 // --- Cycles 5-7: CleanupAccumulation ---
 
 func TestCleanupAccumulation_ContextCancelled(t *testing.T) {
-	// Cycle 5: a cancelled context must return ctx.Err() immediately.
+	// Cycle 5: a canceled context must return ctx.Err() immediately.
 	mgr := newManagerWithRepo(NewMockRepository())
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

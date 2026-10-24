@@ -19,12 +19,12 @@ import (
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/agentpool"
 	"github.com/hornwind/tg-harness/pkg/contextstatus"
+	llms "github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	llms "github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // Production-default fetch config used by tests that don't assert on the
@@ -543,7 +543,7 @@ func TestCall_NoVisionBackend_Error(t *testing.T) {
 		"no vision model is configured: the resolved backend is not registered with purpose 'vision'. Register a backend with 'purpose: vision' in config and retry."),
 		func(ctx context.Context, agent *lightweight.Agent, history *[]llms.MessageContent, llmOpts []llms.CallOption) (*agentpool.AgentResult, error) {
 			t.Fatal("submit must not be called when backend resolution fails")
-			return nil, nil
+			panic("unreachable")
 		})
 
 	input := fmt.Sprintf(`{"image_path":%q,"question":"describe this image"}`, inside)
@@ -563,7 +563,7 @@ func TestCall_NilLLM_Error(t *testing.T) {
 	withVisionSeeds(t, backend, nil,
 		func(ctx context.Context, agent *lightweight.Agent, history *[]llms.MessageContent, llmOpts []llms.CallOption) (*agentpool.AgentResult, error) {
 			t.Fatal("submit must not be called when backend.GetLLM() is nil")
-			return nil, nil
+			panic("unreachable")
 		})
 
 	input := fmt.Sprintf(`{"image_path":%q,"question":"describe this image"}`, inside)
@@ -797,7 +797,7 @@ func TestCall_URLBranch(t *testing.T) {
 		withVisionSeeds(t, fakeVisionBackend{purpose: models.ModelPurposeVision}, nil,
 			func(context.Context, *lightweight.Agent, *[]llms.MessageContent, []llms.CallOption) (*agentpool.AgentResult, error) {
 				t.Fatal("submit must not be called when the fetch fails")
-				return nil, nil
+				panic("unreachable")
 			})
 
 		input := `{"image_url":"https://example.com/i.jpg","question":"describe this image"}`
@@ -813,7 +813,7 @@ func TestCall_URLBranch(t *testing.T) {
 		withVisionSeeds(t, fakeVisionBackend{purpose: models.ModelPurposeVision}, nil,
 			func(context.Context, *lightweight.Agent, *[]llms.MessageContent, []llms.CallOption) (*agentpool.AgentResult, error) {
 				t.Fatal("submit must not be called when decode fails")
-				return nil, nil
+				panic("unreachable")
 			})
 
 		input := `{"image_url":"https://example.com/i.jpg","question":"describe this image"}`
@@ -839,7 +839,7 @@ func TestCall_URLBranch(t *testing.T) {
 		withVisionSeeds(t, fakeVisionBackend{purpose: models.ModelPurposeVision}, nil,
 			func(context.Context, *lightweight.Agent, *[]llms.MessageContent, []llms.CallOption) (*agentpool.AgentResult, error) {
 				t.Fatal("submit must not be called when decode fails")
-				return nil, nil
+				panic("unreachable")
 			})
 
 		input := `{"image_url":"https://example.com/i.jpg","question":"describe this image"}`
@@ -880,8 +880,8 @@ func chatCtx(t *testing.T, chatID int64) context.Context {
 // tupleValue returns the current counter value for one exact label tuple.
 // Calling WithLabelValues lazily creates the series at 0, which keeps the
 // before/after delta pattern valid.
-func tupleValue(chatID, tool, result string) float64 {
-	return testutil.ToFloat64(metrics.ToolCallsTotal.WithLabelValues(chatID, tool, result))
+func tupleValue(chatID, result string) float64 {
+	return testutil.ToFloat64(metrics.ToolCallsTotal.WithLabelValues(chatID, "vision_analyze", result))
 }
 
 // sumVisionAnalyzeCalls sums every tool_calls_total sample whose tool label
@@ -929,36 +929,36 @@ func TestVisionTool_MetricIncrements(t *testing.T) {
 
 		input := fmt.Sprintf(`{"image_path":%q,"question":"describe this image"}`, inside)
 
-		beforeTuple := tupleValue("123456", "vision_analyze", "analyzed")
+		beforeTuple := tupleValue("123456", "analyzed")
 		beforeAll := sumVisionAnalyzeCalls(t)
 
 		out, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(ctx, input)
 
 		require.NoError(t, err)
 		assert.Equal(t, "a matrix cat", out)
-		assert.Equal(t, beforeTuple+1, tupleValue("123456", "vision_analyze", "analyzed"))
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "analyzed"))
 		assert.Equal(t, beforeAll+1, sumVisionAnalyzeCalls(t), "exactly one increment per invocation")
 	})
 
 	t.Run("malformed JSON", func(t *testing.T) {
-		beforeTuple := tupleValue("123456", "vision_analyze", "error")
+		beforeTuple := tupleValue("123456", "error")
 		beforeAll := sumVisionAnalyzeCalls(t)
 
 		_, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(ctx, "not json")
 
 		require.Error(t, err)
-		assert.Equal(t, beforeTuple+1, tupleValue("123456", "vision_analyze", "error"))
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "error"))
 		assert.Equal(t, beforeAll+1, sumVisionAnalyzeCalls(t), "exactly one increment per invocation")
 	})
 
 	t.Run("sentinel: bare-context malformed JSON", func(t *testing.T) {
-		beforeTuple := tupleValue("unknown", "vision_analyze", "error")
+		beforeTuple := tupleValue("unknown", "error")
 		beforeAll := sumVisionAnalyzeCalls(t)
 
 		_, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(context.Background(), "not json")
 
 		require.Error(t, err)
-		assert.Equal(t, beforeTuple+1, tupleValue("unknown", "vision_analyze", "error"))
+		assert.Equal(t, beforeTuple+1, tupleValue("unknown", "error"))
 		assert.Equal(t, beforeAll+1, sumVisionAnalyzeCalls(t), "exactly one increment per invocation")
 	})
 }

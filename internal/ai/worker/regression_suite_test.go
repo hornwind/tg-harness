@@ -22,9 +22,9 @@ import (
 	"github.com/hornwind/tg-harness/internal/queuepool"
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/hornwind/tg-harness/pkg/config"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms/openai"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/hornwind/tg-harness/pkg/langchaingo/llms/openai"
 )
 
 // The real-handler integration tests share one process-wide repository: the
@@ -43,13 +43,18 @@ func TestMain(m *testing.M) {
 	repo, err := bboltstor.OpenOrCreateRepository(filepath.Join(dir, "regression.db"), "contexts")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "regression suite repository failed: %v\n", err)
-		os.RemoveAll(dir)
+		if err := os.RemoveAll(dir); err != nil {
+			fmt.Fprintf(os.Stderr, "regression suite cleanup failed: %v\n", err)
+		}
 		os.Exit(1)
 	}
 	regressionRepo = repo
 	code := m.Run()
 	repo.Close()
-	os.RemoveAll(dir)
+	if err := os.RemoveAll(dir); err != nil {
+		fmt.Fprintf(os.Stderr, "regression suite cleanup failed: %v\n", err)
+		code = 1
+	}
 	os.Exit(code)
 }
 
@@ -82,7 +87,7 @@ func regressionRealHandlerEnv(t *testing.T) (*msghandler.MessageHandler, *atomic
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		hits.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{
+		_, _ = fmt.Fprint(w, `{
 			"id": "chatcmpl-regression",
 			"object": "chat.completion",
 			"created": 1700000000,

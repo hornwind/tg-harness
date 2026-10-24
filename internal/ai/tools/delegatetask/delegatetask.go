@@ -720,7 +720,7 @@ func buildIsolatedContext(mgr ctxbuild.Manager, systemPrompt string, skillsToLoa
 				Warn("skill not found for agent, skipping")
 			continue
 		}
-		sb.WriteString(fmt.Sprintf("\n\n<loaded_skill name=\"%s\">\n%s\n</loaded_skill>", skillName, skill.Content))
+		fmt.Fprintf(&sb, "\n\n<loaded_skill name=\"%s\">\n%s\n</loaded_skill>", skillName, skill.Content)
 	}
 
 	return mgr.BuildMinimal(sb.String(), prompt)

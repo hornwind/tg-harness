@@ -121,7 +121,7 @@ func TestForceCompaction_DelegatesAndCommits(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		fmt.Fprint(w, `{
+		_, _ = fmt.Fprint(w, `{
 			"id": "chatcmpl-test",
 			"object": "chat.completion",
 			"created": 1700000000,
@@ -154,7 +154,7 @@ func TestForceCompaction_DelegatesAndCommits(t *testing.T) {
 		ApiKey: "test-key",
 	}
 	require.NoError(t, registry.RegisterBackend(backendName, modelCfg, true, models.ModelPurposeSummarization, fakeLLM))
-	defer registry.RemoveBackend(backendName)
+	t.Cleanup(func() { assert.NoError(t, registry.RemoveBackend(backendName)) })
 
 	mh := &MessageHandler{storage: repo}
 	compacted, err := mh.ForceCompaction(t.Context(), chatID)
@@ -269,7 +269,7 @@ func TestForceFullCompaction_FullSplit_Commits(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		fmt.Fprint(w, `{
+		_, _ = fmt.Fprint(w, `{
 			"id": "chatcmpl-test",
 			"object": "chat.completion",
 			"created": 1700000000,
@@ -302,7 +302,7 @@ func TestForceFullCompaction_FullSplit_Commits(t *testing.T) {
 		ApiKey: "test-key",
 	}
 	require.NoError(t, registry.RegisterBackend(backendName, modelCfg, true, models.ModelPurposeSummarization, fakeLLM))
-	defer registry.RemoveBackend(backendName)
+	t.Cleanup(func() { assert.NoError(t, registry.RemoveBackend(backendName)) })
 
 	mh := &MessageHandler{storage: repo}
 	compacted, err := mh.ForceFullCompaction(t.Context(), chatID)

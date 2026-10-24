@@ -18,10 +18,10 @@ import (
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/ctxbuild"
-	parameterscaling "github.com/hornwind/tg-harness/pkg/parameter-scaling"
-	"github.com/hornwind/tg-harness/pkg/utils"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/prompts"
+	parameterscaling "github.com/hornwind/tg-harness/pkg/parameter-scaling"
+	"github.com/hornwind/tg-harness/pkg/utils"
 )
 
 var (
@@ -74,9 +74,9 @@ func (mh *MessageHandler) HandleInternalThinking(ctx context.Context, chatID int
 //   - Debug level to avoid spam in production
 //   - Includes all scaled values for debugging
 //   - Includes utilization percentage in log
-func (mh *MessageHandler) calculateScaledParameters(ctx context.Context, chatID int64, backend *core.Backend) (core.ScaledParameters, error) {
+func (mh *MessageHandler) calculateScaledParameters(chatID int64, backend *core.Backend) (core.ScaledParameters, error) {
 	// Get stored token count
-	storedTokens, err := mh.getStoredContextLength(ctx, chatID)
+	storedTokens, err := mh.getStoredContextLength(chatID)
 	if err != nil {
 		log.WithError(err).WithInt64("chatID", chatID).Warn("failed to get stored tokens")
 		return core.ScaledParameters{}, err
@@ -108,7 +108,6 @@ func (mh *MessageHandler) calculateScaledParameters(ctx context.Context, chatID 
 }
 
 func (mh *MessageHandler) ctxBuild(ctx context.Context, chatID int64, injectEphemeralSkills []string) ([]llms.MessageContent, error) {
-
 	ctxManager := ctxwiring.NewManager(mh.storage, config.GetConfig().EnableMerkleCompaction)
 
 	buldResult, err := ctxManager.Build(ctx, chatID)
@@ -123,7 +122,7 @@ func (mh *MessageHandler) ctxBuild(ctx context.Context, chatID int64, injectEphe
 	if buldResult.Status == ctxbuild.BuildStatusPendingCompaction {
 		if err := mh.summarizeAndCommit(ctx, ctxManager, chatID, buldResult.PendingCompaction); err != nil {
 			return nil, fmt.Errorf(
-				"failed to summarize and commit static-context compaction: %w. The chat history was not modified; the next request will retry change detection.",
+				"failed to summarize and commit static-context compaction: %w. The chat history was not modified; the next request will retry change detection",
 				err,
 			)
 		}
@@ -136,7 +135,7 @@ func (mh *MessageHandler) ctxBuild(ctx context.Context, chatID int64, injectEphe
 		// than returning nil messages.
 		if buldResult.Status == ctxbuild.BuildStatusPendingCompaction {
 			return nil, fmt.Errorf(
-				"static-context compaction did not converge: Build returned PendingCompaction again after summarizeAndCommit. The compaction commit succeeded (history was compacted) but the merkle envelope was not persisted, so change detection re-fired. The next request will retry envelope persistence.",
+				"static-context compaction did not converge: Build returned PendingCompaction again after summarizeAndCommit. The compaction commit succeeded (history was compacted) but the merkle envelope was not persisted, so change detection re-fired. The next request will retry envelope persistence",
 			)
 		}
 	}
@@ -166,7 +165,7 @@ func (mh *MessageHandler) ctxBuild(ctx context.Context, chatID int64, injectEphe
 	return history, nil
 }
 
-func (mh *MessageHandler) buildContext(ctx context.Context, chatID int64, addSkills []string) ([]llms.ChatMessage, error) {
+func (mh *MessageHandler) buildContext(chatID int64, addSkills []string) ([]llms.ChatMessage, error) {
 	ccm := make([]*models.Message, 0, 100)
 
 	bucketName := strconv.FormatInt(chatID, 10)
@@ -209,6 +208,9 @@ func (mh *MessageHandler) buildContext(ctx context.Context, chatID int64, addSki
 	log.WithString("agents", strings.Join(agentNames, ", ")).Debug("Available agents")
 
 	firstSystemMsg, err := PrepareSystemPromptMsg(mainSystemPrompt, string(cc), string(pinnedMemory), "", availableAgents, "")
+	if err != nil {
+		return nil, fmt.Errorf("prepare system prompt: %w", err)
+	}
 
 	ccm = append(ccm, firstSystemMsg)
 
@@ -266,7 +268,7 @@ func (mh *MessageHandler) buildContext(ctx context.Context, chatID int64, addSki
 	return bboltstor.ModelToLangchainBatch(ccm), nil
 }
 
-func (mh *MessageHandler) storeContextLength(ctx context.Context, chatID int64, totalTokens int) error {
+func (mh *MessageHandler) storeContextLength(chatID int64, totalTokens int) error {
 	bucketName := strconv.FormatInt(chatID, 10)
 	ctxBkt, err := mh.storage.GetCtxBucket(bucketName)
 	if err != nil {
@@ -277,7 +279,7 @@ func (mh *MessageHandler) storeContextLength(ctx context.Context, chatID int64, 
 	return ctxBkt.Set(contextLengthKey, buf)
 }
 
-func (mh *MessageHandler) getStoredContextLength(ctx context.Context, chatID int64) (int, error) {
+func (mh *MessageHandler) getStoredContextLength(chatID int64) (int, error) {
 	bucketName := strconv.FormatInt(chatID, 10)
 	ctxBkt, err := mh.storage.GetCtxBucket(bucketName)
 	if err != nil {
@@ -354,7 +356,7 @@ func (mh *MessageHandler) checkContextLength(ctx context.Context, chatID int64, 
 	}
 	if totalTokens > contextSumTriggerAt {
 		// Compact context
-		log.SugaredLogger.Infof("Trigger context compaction at %d", contextSumTriggerAt)
+		log.Infof("Trigger context compaction at %d", contextSumTriggerAt)
 		return mh.contextCompaction(ctx, chatID, autoCompactPercentage)
 	}
 

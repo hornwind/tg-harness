@@ -243,7 +243,8 @@ func TestFetchImageFromURL_StatusClasses(t *testing.T) {
 			name: "200 success returns exact bytes and content type",
 			handler: func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "image/png")
-				fmt.Fprint(w, "PNGDATA")
+				_, err := fmt.Fprint(w, "PNGDATA")
+				assert.NoError(t, err)
 			},
 			wantBody: []byte("PNGDATA"),
 			wantCT:   "image/png",
@@ -366,7 +367,8 @@ func TestFetchImageFromURL_BodyTruncation(t *testing.T) {
 		// Write exactly cap bytes. Content-Length auto-set to cap, which
 		// does NOT trigger the pre-abort gate (cap > cap is false). The
 		// post-read gate catches len(body) >= cap.
-		w.Write(make([]byte, maxDownloadBytes))
+		_, err := w.Write(make([]byte, maxDownloadBytes))
+		assert.NoError(t, err)
 	}))
 	t.Cleanup(srv.Close)
 
@@ -447,7 +449,8 @@ func TestFetchImageFromURL_RequestInspection(t *testing.T) {
 		gotAE = r.Header.Get("Accept-Encoding")
 		gotUA = r.Header.Get("User-Agent")
 		w.Header().Set("Content-Type", "image/png")
-		fmt.Fprint(w, "ok")
+		_, err := fmt.Fprint(w, "ok")
+		assert.NoError(t, err)
 	}))
 	t.Cleanup(srv.Close)
 

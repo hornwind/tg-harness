@@ -381,7 +381,7 @@ func (s *Store) Update(chatID int64, actor, id string, in UpdateInput) (*Task, e
 		return nil, err
 	}
 	if deleted {
-		return nil, nil
+		return nil, nil //nolint:nilnil // a deleted task reads as absent: nil task with a nil error
 	}
 	return result, nil
 }

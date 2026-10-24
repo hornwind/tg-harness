@@ -161,7 +161,7 @@ func NewStopTool(orch *Tool) *stopTool {
 func (s *stopTool) Name() string { return "orchestrator_stop" }
 
 func (s *stopTool) Description() string {
-	return `Stop the chat's active orchestration session. The session is cancelled and a stopped confirmation is delivered when it terminates. Use it when the user asks to cancel or abort the running orchestration.`
+	return `Stop the chat's active orchestration session. The session is canceled and a stopped confirmation is delivered when it terminates. Use it when the user asks to cancel or abort the running orchestration.`
 }
 
 func (s *stopTool) GetOpenAISchema() llms.Tool {
@@ -195,7 +195,7 @@ func (s *stopTool) Call(ctx context.Context, _ string) (string, error) {
 	}
 
 	// Cancel and ack immediately; the confirmation envelope is the
-	// session's to deliver once it unwinds. Cancelling propagates through
+	// session's to deliver once it unwinds. Canceling propagates through
 	// the whole session context tree: the in-flight LLM call, running
 	// delegate_task calls, and their pool task contexts.
 	session.cancel()

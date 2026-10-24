@@ -101,7 +101,11 @@ func TestDiscoverChatIDs(t *testing.T) {
 			if err := os.Chdir(dir); err != nil {
 				t.Fatal(err)
 			}
-			defer os.Chdir(origDir)
+			defer func() {
+				if err := os.Chdir(origDir); err != nil {
+					t.Errorf("failed to restore working directory: %v", err)
+				}
+			}()
 
 			tt.setup(t)
 
@@ -129,7 +133,11 @@ func TestDiscoverChatIDs_PathIsArchive(t *testing.T) {
 	if err := os.Chdir(dir); err != nil {
 		t.Fatal(err)
 	}
-	defer os.Chdir(origDir)
+	defer func() {
+		if err := os.Chdir(origDir); err != nil {
+			t.Errorf("failed to restore working directory: %v", err)
+		}
+	}()
 
 	// Create archive with a valid entry.
 	if err := os.MkdirAll(filepath.Join(".", "archive", "context_999"), 0o755); err != nil {
@@ -197,7 +205,7 @@ func TestTriggerWikiPipeline_PostCompileCallback(t *testing.T) {
 		origDir, err := os.Getwd()
 		require.NoError(t, err)
 		require.NoError(t, os.Chdir(tmpDir))
-		defer os.Chdir(origDir)
+		defer func() { _ = os.Chdir(origDir) }()
 
 		wikiDir := filepath.Join(tmpDir, "wiki")
 		require.NoError(t, os.MkdirAll(wikiDir, 0o755))
@@ -232,7 +240,7 @@ func TestTriggerWikiPipeline_PostCompileCallback(t *testing.T) {
 		origDir, err := os.Getwd()
 		require.NoError(t, err)
 		require.NoError(t, os.Chdir(tmpDir))
-		defer os.Chdir(origDir)
+		defer func() { _ = os.Chdir(origDir) }()
 
 		// Use an impossible path as wiki dir -- ensureWikiDir will fail
 		// because it cannot create subdirs under /proc.
@@ -263,7 +271,7 @@ func TestTriggerWikiPipeline_PostCompileCallback(t *testing.T) {
 		origDir, err := os.Getwd()
 		require.NoError(t, err)
 		require.NoError(t, os.Chdir(tmpDir))
-		defer os.Chdir(origDir)
+		defer func() { _ = os.Chdir(origDir) }()
 
 		wikiDir := filepath.Join(tmpDir, "wiki")
 		require.NoError(t, os.MkdirAll(wikiDir, 0o755))

@@ -84,8 +84,8 @@ func TestServe_HTTPScrape(t *testing.T) {
 
 	ms := NewMetricsServer(config.MetricsConfig{
 		Enabled: true,
-		Addr:   addr,
-		Path:   "/metrics",
+		Addr:    addr,
+		Path:    "/metrics",
 	})
 
 	// A CounterVec with no instantiated children emits nothing at scrape time,
@@ -103,13 +103,13 @@ func TestServe_HTTPScrape(t *testing.T) {
 		if derr != nil {
 			return false
 		}
-		c.Close()
+		_ = c.Close()
 		return true
 	}, 2*time.Second, 5*time.Millisecond, "server failed to start listening")
 
 	resp, err := http.Get(fmt.Sprintf("http://%s/metrics", addr))
 	require.NoError(t, err)
-	t.Cleanup(func() { resp.Body.Close() })
+	t.Cleanup(func() { _ = resp.Body.Close() })
 
 	body, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
@@ -119,7 +119,7 @@ func TestServe_HTTPScrape(t *testing.T) {
 	assert.Contains(t, string(body), "bot_messages_total", "custom metric family should be present")
 	assert.Contains(t, string(body),
 		`bot_messages_total{chat_id="test_chat",msg_type="unit"}`,
-		"labelled series line must appear in exposition, not just the family HELP/TYPE header")
+		"labeled series line must appear in exposition, not just the family HELP/TYPE header")
 
 	// Shut down and confirm Serve reports graceful closure.
 	require.NoError(t, ms.Shutdown(t.Context()))
@@ -132,15 +132,15 @@ func TestServe_HTTPScrape(t *testing.T) {
 func TestNewMetricsServer_CustomPathServedViaMux(t *testing.T) {
 	ms := NewMetricsServer(config.MetricsConfig{
 		Enabled: true,
-		Addr:   "127.0.0.1:0",
-		Path:   "/custom",
+		Addr:    "127.0.0.1:0",
+		Path:    "/custom",
 	})
 	ts := httptest.NewServer(ms.server.Handler)
 	t.Cleanup(ts.Close)
 
 	resp, err := http.Get(ts.URL + "/custom")
 	require.NoError(t, err)
-	t.Cleanup(func() { resp.Body.Close() })
+	t.Cleanup(func() { _ = resp.Body.Close() })
 	assert.Equal(t, http.StatusOK, resp.StatusCode, "configured path should serve metrics")
 
 	// Only the configured path should be registered; the default must 404.

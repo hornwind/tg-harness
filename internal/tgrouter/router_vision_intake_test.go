@@ -14,7 +14,7 @@ import (
 // newBotRouterCapture wires a routerOptions with a fake downloader, a Bot with
 // Me populated (needed by classifyImageTurn/myMention), and a capture-only
 // queue. Used by tests that exercise reply/mention classification.
-func newBotRouterCapture(t *testing.T, dl imageDownloader, username, firstName string) (*routerOptions, *capture) {
+func newBotRouterCapture(t *testing.T, dl imageDownloader) (*routerOptions, *capture) {
 	t.Helper()
 	cap := &capture{}
 	qi := &QueueIntegration{
@@ -27,16 +27,16 @@ func newBotRouterCapture(t *testing.T, dl imageDownloader, username, firstName s
 		queueIntegration: qi,
 		downloader:       dl,
 		Bot: &tele.Bot{
-			Me: &tele.User{Username: username, FirstName: firstName},
+			Me: &tele.User{Username: "mybot", FirstName: "MyBot"},
 		},
 	}, cap
 }
 
 // mentionEntity builds a tele.MessageEntity of type "mention" pointing at the
-// substring starting at offset with the given length. Used to simulate the
+// substring starting at zero with the given length. Used to simulate the
 // CaptionEntities Telegram sends when a caption @-mentions the bot.
-func mentionEntity(offset, length int) tele.MessageEntity {
-	return tele.MessageEntity{Type: tele.EntityMention, Offset: offset, Length: length}
+func mentionEntity(length int) tele.MessageEntity {
+	return tele.MessageEntity{Type: tele.EntityMention, Offset: 0, Length: length}
 }
 
 // ---------------------------------------------------------------------------
@@ -49,7 +49,7 @@ func TestClassifyImageTurn_ReplyToBot_WinsOverMention(t *testing.T) {
 	}
 	username := "@" + "mybot"
 	caption := username + " describe this"
-	entities := []tele.MessageEntity{mentionEntity(0, len(username))}
+	entities := []tele.MessageEntity{mentionEntity(len(username))}
 
 	// replyToBot=true takes precedence over mention.
 	msgType, out := o.classifyImageTurn(true, caption, entities, models.MsgTypeSupergroup)
@@ -63,7 +63,7 @@ func TestClassifyImageTurn_Mention_ReplacesAtBot(t *testing.T) {
 	}
 	username := "@" + "mybot"
 	caption := username + " describe this"
-	entities := []tele.MessageEntity{mentionEntity(0, len(username))}
+	entities := []tele.MessageEntity{mentionEntity(len(username))}
 
 	msgType, out := o.classifyImageTurn(false, caption, entities, models.MsgTypeSupergroup)
 	assert.Equal(t, models.MsgTypeMention, msgType)
@@ -103,7 +103,7 @@ func TestImageIntake_ReplyToBot_RoutesAsReply(t *testing.T) {
 	imagesDir = tmp
 	t.Cleanup(func() { imagesDir = orig })
 
-	o, cap := newBotRouterCapture(t, &fakeDownloader{fileBytes: []byte("jpeg")}, "mybot", "MyBot")
+	o, cap := newBotRouterCapture(t, &fakeDownloader{fileBytes: []byte("jpeg")})
 
 	const msgID = 100
 	c := &fakeCtx{
@@ -134,18 +134,18 @@ func TestImageIntake_CaptionMention_RoutesAsMention(t *testing.T) {
 	imagesDir = tmp
 	t.Cleanup(func() { imagesDir = orig })
 
-	o, cap := newBotRouterCapture(t, &fakeDownloader{fileBytes: []byte("jpeg")}, "mybot", "MyBot")
+	o, cap := newBotRouterCapture(t, &fakeDownloader{fileBytes: []byte("jpeg")})
 
 	const msgID = 200
 	username := "@" + "mybot"
 	caption := username + " describe this"
 	c := &fakeCtx{
 		msg: &tele.Message{
-			ID:                msgID,
-			Caption:           caption,
-			CaptionEntities:   []tele.MessageEntity{mentionEntity(0, len(username))},
-			Photo:             &tele.Photo{File: tele.File{FileID: "fid"}},
-			Sender:            &tele.User{Username: "bob"},
+			ID:              msgID,
+			Caption:         caption,
+			CaptionEntities: []tele.MessageEntity{mentionEntity(len(username))},
+			Photo:           &tele.Photo{File: tele.File{FileID: "fid"}},
+			Sender:          &tele.User{Username: "bob"},
 		},
 		chat: &tele.Chat{ID: 99, Type: tele.ChatSuperGroup},
 	}
@@ -166,18 +166,18 @@ func TestImageIntake_ReplyAndMention_ReplyWins(t *testing.T) {
 	imagesDir = tmp
 	t.Cleanup(func() { imagesDir = orig })
 
-	o, cap := newBotRouterCapture(t, &fakeDownloader{fileBytes: []byte("jpeg")}, "mybot", "MyBot")
+	o, cap := newBotRouterCapture(t, &fakeDownloader{fileBytes: []byte("jpeg")})
 
 	const msgID = 300
 	username := "@" + "mybot"
 	caption := username + " describe this"
 	c := &fakeCtx{
 		msg: &tele.Message{
-			ID:                msgID,
-			Caption:           caption,
-			CaptionEntities:   []tele.MessageEntity{mentionEntity(0, len(username))},
-			Photo:             &tele.Photo{File: tele.File{FileID: "fid"}},
-			Sender:            &tele.User{Username: "carol"},
+			ID:              msgID,
+			Caption:         caption,
+			CaptionEntities: []tele.MessageEntity{mentionEntity(len(username))},
+			Photo:           &tele.Photo{File: tele.File{FileID: "fid"}},
+			Sender:          &tele.User{Username: "carol"},
 			ReplyTo: &tele.Message{
 				Text:   "bot said something",
 				Sender: &tele.User{Username: "mybot"},
@@ -200,7 +200,7 @@ func TestImageIntake_PlainGroupPhoto_DefaultRouting(t *testing.T) {
 	imagesDir = tmp
 	t.Cleanup(func() { imagesDir = orig })
 
-	o, cap := newBotRouterCapture(t, &fakeDownloader{fileBytes: []byte("jpeg")}, "mybot", "MyBot")
+	o, cap := newBotRouterCapture(t, &fakeDownloader{fileBytes: []byte("jpeg")})
 
 	const msgID = 400
 	c := &fakeCtx{
@@ -226,14 +226,14 @@ func TestImageIntake_PrivatePhoto_DefaultPrivate(t *testing.T) {
 	imagesDir = tmp
 	t.Cleanup(func() { imagesDir = orig })
 
-	o, cap := newBotRouterCapture(t, &fakeDownloader{fileBytes: []byte("jpeg")}, "mybot", "MyBot")
+	o, cap := newBotRouterCapture(t, &fakeDownloader{fileBytes: []byte("jpeg")})
 
 	const msgID = 500
 	c := &fakeCtx{
 		msg: &tele.Message{
-			ID:      msgID,
-			Photo:   &tele.Photo{File: tele.File{FileID: "fid"}},
-			Sender:  &tele.User{Username: "eve"},
+			ID:     msgID,
+			Photo:  &tele.Photo{File: tele.File{FileID: "fid"}},
+			Sender: &tele.User{Username: "eve"},
 		},
 		chat: &tele.Chat{ID: 88, Type: tele.ChatPrivate},
 	}
@@ -251,7 +251,7 @@ func TestImageIntake_PrivatePhoto_DefaultPrivate(t *testing.T) {
 // newAlbumRouterWithBot wires an album router whose Bot.Me is populated so
 // classifyImageTurn can resolve @mentions. It mirrors newAlbumRouter but adds
 // the Bot field.
-func newAlbumRouterWithBot(t *testing.T, username, firstName string) (*routerOptions, *albumBuffer, *albumCapture) {
+func newAlbumRouterWithBot(t *testing.T, username, firstName string) (*albumBuffer, *albumCapture) {
 	t.Helper()
 	cap := &albumCapture{}
 	qi := &QueueIntegration{
@@ -268,7 +268,7 @@ func newAlbumRouterWithBot(t *testing.T, username, firstName string) (*routerOpt
 		},
 	}
 	o.albumBuffer = newAlbumBuffer(o)
-	return o, o.albumBuffer, cap
+	return o.albumBuffer, cap
 }
 
 // albumPhotoWithReply builds a fakeCtx for an album photo that is a reply to
@@ -296,21 +296,19 @@ func albumPhotoWithMention(chatID int64, msgID int, albumID, caption, sender, bo
 	username := "@" + botUsername
 	return &fakeCtx{
 		msg: &tele.Message{
-			ID:                msgID,
-			AlbumID:           albumID,
-			Caption:           caption,
-			CaptionEntities:   []tele.MessageEntity{mentionEntity(0, len(username))},
-			Photo:             &tele.Photo{File: tele.File{FileID: "fid"}},
-			Sender:            &tele.User{Username: sender},
+			ID:              msgID,
+			AlbumID:         albumID,
+			Caption:         caption,
+			CaptionEntities: []tele.MessageEntity{mentionEntity(len(username))},
+			Photo:           &tele.Photo{File: tele.File{FileID: "fid"}},
+			Sender:          &tele.User{Username: sender},
 		},
 		chat: &tele.Chat{ID: chatID, Type: tele.ChatSuperGroup},
 	}
 }
 
 func TestAlbumFlush_ReplyToBot_RoutesAsReply(t *testing.T) {
-	o, b, cap := newAlbumRouterWithBot(t, "mybot", "MyBot")
-	// Silence unused o (router is reached via albumBuffer back-reference).
-	_ = o
+	b, cap := newAlbumRouterWithBot(t, "mybot", "MyBot")
 
 	const leaderMsgID = 10
 	require.NoError(t, b.add(
@@ -331,8 +329,7 @@ func TestAlbumFlush_ReplyToBot_RoutesAsReply(t *testing.T) {
 }
 
 func TestAlbumFlush_CaptionMention_RoutesAsMention(t *testing.T) {
-	o, b, cap := newAlbumRouterWithBot(t, "mybot", "MyBot")
-	_ = o
+	b, cap := newAlbumRouterWithBot(t, "mybot", "MyBot")
 
 	const leaderMsgID = 20
 	username := "@" + "mybot"
