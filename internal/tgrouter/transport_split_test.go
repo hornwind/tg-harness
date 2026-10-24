@@ -817,7 +817,7 @@ func TestPipeline_MarkdownV2_RenderSplitSend(t *testing.T) {
 const splitHangGuard = 10 * time.Second
 
 // splitTerminating runs splitForTransport under splitHangGuard on a separate
-// goroutine. A spinning splitter goroutine cannot be cancelled; it keeps
+// goroutine. A spinning splitter goroutine cannot be canceled; it keeps
 // running until the test binary exits, so reproduction runs must stay
 // targeted (-run) to keep the leaked goroutines from slowing the package.
 func splitTerminating(t *testing.T, input string, mode tele.ParseMode, limit int) []transportChunk {
@@ -1095,7 +1095,7 @@ func TestPipeline_MarkdownV2_MixedModeChunks_PerChunkParseMode(t *testing.T) {
 	hasMarkup, hasPlain := false, false
 	for i, r := range requests {
 		assert.Equalf(t, chunks[i].Text, r.jsonField(t, "text"), "request %d text", i)
-		assert.Equalf(t, string(chunks[i].Mode), wireParseMode(t, r),
+		assert.Equalf(t, chunks[i].Mode, wireParseMode(t, r),
 			"request %d must carry its chunk's parse mode on the wire")
 		if chunks[i].Mode == tele.ModeMarkdownV2 {
 			hasMarkup = true
@@ -1275,7 +1275,7 @@ func requireIndependentlyParseable(t *testing.T, chunks []transportChunk, limit 
 			"chunk %d exceeds the limit; input %q", i, input)
 		assert.Truef(t, balancedMarkupChunk(c.Text, c.Mode),
 			"chunk %d (%q, mode %q) is not independently parseable; input %q",
-			i, c.Text, string(c.Mode), input)
+			i, c.Text, c.Mode, input)
 	}
 }
 
@@ -1462,7 +1462,7 @@ func TestSplitForTransport_Property_MarkupChunksBalanced(t *testing.T) {
 		for i, c := range chunks {
 			require.Truef(t, utf16Len(c.Text) <= limit && balancedMarkupChunk(c.Text, c.Mode),
 				"case %d (seed %d, mode %q, limit %d): chunk %d (%q, mode %q) violates the split contract; input %q",
-				caseIdx, seed, string(mode), limit, i, c.Text, string(c.Mode), input)
+				caseIdx, seed, mode, limit, i, c.Text, c.Mode, input)
 		}
 		allPlain := true
 		for _, c := range chunks {
@@ -1474,7 +1474,7 @@ func TestSplitForTransport_Property_MarkupChunksBalanced(t *testing.T) {
 		if allPlain {
 			require.Equalf(t, input, strings.Join(chunkTexts(chunks), ""),
 				"case %d (seed %d, mode %q, limit %d): a fully plain split must rejoin byte-exactly; input %q",
-				caseIdx, seed, string(mode), limit, input)
+				caseIdx, seed, mode, limit, input)
 		}
 	}
 }

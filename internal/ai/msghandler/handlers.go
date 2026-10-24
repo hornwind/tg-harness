@@ -22,8 +22,8 @@ import (
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/contextstatus"
 	"github.com/hornwind/tg-harness/pkg/ctxbuild"
-	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/logging"
 )
 
 // Compile-time check: Ensure MessageHandler implements AccumulationClearer
@@ -119,7 +119,7 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 			Debug("Starting immediate response with request lifecycle")
 
 		// Setup cleanup when the entire request completes (not just tool calls)
-		defer mh.stateManager.CleanupRequest(requestID)
+		defer func() { _ = mh.stateManager.CleanupRequest(requestID) }()
 	} else {
 		log.Warn("No request ID found in context, request-scoped state cleanup will not occur")
 	}
@@ -203,7 +203,7 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 	}
 
 	// Calculate scaled parameters based on context utilization
-	params, err := mh.calculateScaledParameters(ctx, chatID, backend)
+	params, err := mh.calculateScaledParameters(chatID, backend)
 	if err != nil {
 		log.WithError(err).WithInt64("chatID", chatID).
 			Warn("failed to calculate scaled parameters, using defaults")
@@ -251,7 +251,7 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 
 	resp0tt := mh.parseCurrentContextLength(resp0.Choices[0].GenerationInfo)
 
-	mh.storeContextLength(ctx, chatID, resp0tt)
+	_ = mh.storeContextLength(chatID, resp0tt)
 
 	// Store initial history length before toolCallHandler
 	historyLenBefore := len(*historyptr)
@@ -538,7 +538,7 @@ func (mh *MessageHandler) executeToolCalls(ctx context.Context, toolCalls []llms
 // All errors are still logged for monitoring and debugging.
 //
 // Returns:
-//   - error: Context error if context is cancelled, error if cleanup fails, nil on success
+//   - error: Context error if context is canceled, error if cleanup fails, nil on success
 func (mh *MessageHandler) CleanupAccumulation(ctx context.Context, chatID int64) error {
 	log.WithString("chatID", strconv.FormatInt(chatID, 10)).
 		WithString("operation", "cleanupAccumulation").
@@ -548,7 +548,7 @@ func (mh *MessageHandler) CleanupAccumulation(ctx context.Context, chatID int64)
 	if ctx.Err() != nil {
 		log.WithString("chatID", strconv.FormatInt(chatID, 10)).
 			WithError(ctx.Err()).
-			Debug("Context cancelled, skipping accumulation cleanup")
+			Debug("Context canceled, skipping accumulation cleanup")
 		return ctx.Err()
 	}
 
@@ -704,7 +704,7 @@ func readAckIntent(chatID int64, store accumulationAckStorage) (*ackIntent, erro
 		)
 	}
 	if len(raw) == 0 {
-		return nil, nil
+		return nil, nil //nolint:nilnil // an empty value means no intent was recorded
 	}
 	var intent ackIntent
 	if err := json.Unmarshal(raw, &intent); err != nil {

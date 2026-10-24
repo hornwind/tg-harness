@@ -63,7 +63,7 @@ func (qi *QueueIntegration) SendMessageToQueue(ctx context.Context, carriage *mo
 
 // ReceiveMessageFromQueue receives a message from the appropriate chat
 // queue. The queue Get is an immediate, non-blocking operation: ctx is
-// checked once up front so a cancelled consumer never touches the queue pool;
+// checked once up front so a canceled consumer never touches the queue pool;
 // it does not cancel an in-flight get.
 func (qi *QueueIntegration) ReceiveMessageFromQueue(ctx context.Context, chatID int64) (*models.Carriage, error) {
 	if err := ctx.Err(); err != nil {

@@ -99,7 +99,7 @@ func TestMCPHelperProcess(t *testing.T) {
 			mcp.WithDescription("blocks forever; simulates a wedged server"),
 		), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			<-make(chan struct{})
-			return nil, nil
+			return nil, errors.New("hang tool unexpectedly resumed")
 		})
 	}
 

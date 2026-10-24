@@ -35,7 +35,12 @@ func (m *manager) archiveContextMessages(chatID int64, messages []*models.Messag
 			Warn("failed to open context archive file")
 		return
 	}
-	defer f.Close()
+	defer func() {
+		if err := f.Close(); err != nil {
+			m.logger.WithError(err).WithString("path", path).
+				Warn("failed to close context archive file")
+		}
+	}()
 
 	encoder := json.NewEncoder(f)
 	for _, msg := range messages {

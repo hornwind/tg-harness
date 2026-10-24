@@ -23,13 +23,13 @@ import (
 // ==============================================================================
 
 // newMockMCPClientForTesting creates a mock client for testing scenarios
-func newMockMCPClientForTesting(name string, tools []mcp.Tool, connected bool) *mocks.MockMCPClient {
+func newMockMCPClientForTesting(tools []mcp.Tool, connected bool) *mocks.MockMCPClient {
 	factory := mocks.NewMockMCPClientFactory()
 
 	if connected {
-		return factory.CreateConnectedClient(name, tools)
+		return factory.CreateConnectedClient("test-server", tools)
 	}
-	return factory.CreateSimpleClient(name)
+	return factory.CreateSimpleClient("test-server")
 }
 
 // ==============================================================================
@@ -134,7 +134,7 @@ func TestMCPClient_Connect_ConcurrentSafety(t *testing.T) {
 	assert.False(t, client.Connected.Load(), "should not be connected after failed initialization")
 }
 
-// TestMCPClient_Connect_ContextCancellation tests behavior when context is cancelled
+// TestMCPClient_Connect_ContextCancellation tests behavior when context is canceled
 func TestMCPClient_Connect_ContextCancellation(t *testing.T) {
 	// Use a long-running command to test context cancellation
 	config := &MCPServerConfig{
@@ -150,7 +150,7 @@ func TestMCPClient_Connect_ContextCancellation(t *testing.T) {
 	defer cancel()
 
 	err = client.Connect(ctx)
-	assert.Error(t, err, "Connect should fail when context is cancelled")
+	assert.Error(t, err, "Connect should fail when context is canceled")
 }
 
 // TestMCPClient_Connect_Idempotency tests that calling Connect
@@ -188,7 +188,7 @@ func TestMCPClient_Connect_NilClient(t *testing.T) {
 	var client *MCPClient
 
 	assert.Panics(t, func() {
-		client.Connect(context.Background())
+		assert.NoError(t, client.Connect(context.Background()))
 	}, "Calling Connect on nil client should panic")
 }
 
@@ -514,7 +514,7 @@ func TestMCPClient_GetTools_ContextCancellation(t *testing.T) {
 
 	_ = tools
 
-	assert.Less(t, duration, 500*time.Millisecond, "GetTools should return quickly when context is cancelled")
+	assert.Less(t, duration, 500*time.Millisecond, "GetTools should return quickly when context is canceled")
 	assert.Error(t, err, "GetTools should return error on context cancellation")
 }
 
@@ -651,7 +651,7 @@ func TestMCPClient_GetTools_TriggersConnection(t *testing.T) {
 
 // TestMockMCPClient_Connect_Success tests successful connection using mock
 func TestMockMCPClient_Connect_Success(t *testing.T) {
-	mockClient := newMockMCPClientForTesting("test-server", nil, false)
+	mockClient := newMockMCPClientForTesting(nil, false)
 
 	ctx := context.Background()
 	err := mockClient.Connect(ctx)
@@ -666,7 +666,7 @@ func TestMockMCPClient_Connect_Success(t *testing.T) {
 
 // TestMockMCPClient_Connect_Error tests error handling using mock
 func TestMockMCPClient_Connect_Error(t *testing.T) {
-	mockClient := newMockMCPClientForTesting("test-server", nil, false)
+	mockClient := newMockMCPClientForTesting(nil, false)
 	testErr := errors.New("connection failed")
 	mockClient.SetConnectError(testErr)
 
@@ -684,7 +684,7 @@ func TestMockMCPClient_Connect_Error(t *testing.T) {
 
 // TestMockMCPClient_Connect_ContextCancellation tests context cancellation using mock
 func TestMockMCPClient_Connect_ContextCancellation(t *testing.T) {
-	mockClient := newMockMCPClientForTesting("test-server", nil, false)
+	mockClient := newMockMCPClientForTesting(nil, false)
 	mockClient.SetDelay(200 * time.Millisecond)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
@@ -710,7 +710,7 @@ func TestMockMCPClient_ListTools_Success(t *testing.T) {
 		mocks.CreateMockTool("tool3", "Third tool"),
 	}
 
-	mockClient := newMockMCPClientForTesting("test-server", expectedTools, true)
+	mockClient := newMockMCPClientForTesting(expectedTools, true)
 
 	ctx := context.Background()
 	tools, err := mockClient.ListTools(ctx)
@@ -727,7 +727,7 @@ func TestMockMCPClient_ListTools_Success(t *testing.T) {
 
 // TestMockMCPClient_ListTools_Error tests error handling in ListTools using mock
 func TestMockMCPClient_ListTools_Error(t *testing.T) {
-	mockClient := newMockMCPClientForTesting("test-server", nil, true)
+	mockClient := newMockMCPClientForTesting(nil, true)
 	testErr := errors.New("failed to list tools")
 	mockClient.SetListToolsError(testErr)
 
@@ -745,7 +745,7 @@ func TestMockMCPClient_ListTools_Error(t *testing.T) {
 
 // TestMockMCPClient_ListTools_Timeout tests timeout behavior using mock
 func TestMockMCPClient_ListTools_Timeout(t *testing.T) {
-	mockClient := newMockMCPClientForTesting("test-server", nil, true)
+	mockClient := newMockMCPClientForTesting(nil, true)
 	mockClient.SetDelay(200 * time.Millisecond)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
@@ -767,7 +767,7 @@ func TestMockMCPClient_ListTools_Timeout(t *testing.T) {
 
 // TestMockMCPClient_Disconnect_Success tests successful disconnect using mock
 func TestMockMCPClient_Disconnect_Success(t *testing.T) {
-	mockClient := newMockMCPClientForTesting("test-server", nil, true)
+	mockClient := newMockMCPClientForTesting(nil, true)
 	assert.True(t, mockClient.IsConnected(), "Client should start connected")
 
 	err := mockClient.Disconnect()
@@ -782,7 +782,7 @@ func TestMockMCPClient_Disconnect_Success(t *testing.T) {
 
 // TestMockMCPClient_Disconnect_Error tests error handling in disconnect using mock
 func TestMockMCPClient_Disconnect_Error(t *testing.T) {
-	mockClient := newMockMCPClientForTesting("test-server", nil, true)
+	mockClient := newMockMCPClientForTesting(nil, true)
 	testErr := errors.New("disconnect failed")
 	mockClient.SetDisconnectError(testErr)
 
@@ -794,7 +794,7 @@ func TestMockMCPClient_Disconnect_Error(t *testing.T) {
 
 // TestMockMCPClient_CallTool_Success tests successful tool call using mock
 func TestMockMCPClient_CallTool_Success(t *testing.T) {
-	mockClient := newMockMCPClientForTesting("test-server", nil, true)
+	mockClient := newMockMCPClientForTesting(nil, true)
 
 	ctx := context.Background()
 	result, err := mockClient.CallTool(ctx, "test_tool", map[string]any{"param1": "value1"})
@@ -809,7 +809,7 @@ func TestMockMCPClient_CallTool_Success(t *testing.T) {
 
 // TestMockMCPClient_CallTool_Error tests error handling in tool call using mock
 func TestMockMCPClient_CallTool_Error(t *testing.T) {
-	mockClient := newMockMCPClientForTesting("test-server", nil, true)
+	mockClient := newMockMCPClientForTesting(nil, true)
 	testErr := errors.New("tool call failed")
 	mockClient.SetCallToolError(testErr)
 
@@ -826,15 +826,17 @@ func TestMockMCPClient_CallTool_Error(t *testing.T) {
 
 // TestMockMCPClient_OperationHistory tests operation tracking using mock
 func TestMockMCPClient_OperationHistory(t *testing.T) {
-	mockClient := newMockMCPClientForTesting("test-server", nil, false)
+	mockClient := newMockMCPClientForTesting(nil, false)
 
 	ctx := context.Background()
 
 	// Perform various operations
-	mockClient.Connect(ctx)
-	mockClient.ListTools(ctx)
-	mockClient.CallTool(ctx, "test_tool", nil)
-	mockClient.Disconnect()
+	require.NoError(t, mockClient.Connect(ctx))
+	_, err := mockClient.ListTools(ctx)
+	require.NoError(t, err)
+	_, err = mockClient.CallTool(ctx, "test_tool", nil)
+	require.NoError(t, err)
+	require.NoError(t, mockClient.Disconnect())
 
 	history := mockClient.GetCallHistory()
 
@@ -857,7 +859,7 @@ func TestMockMCPClient_OperationHistory(t *testing.T) {
 
 // TestMockMCPClient_ConcurrentOperations tests concurrent operations using mock
 func TestMockMCPClient_ConcurrentOperations(t *testing.T) {
-	mockClient := newMockMCPClientForTesting("test-server", nil, false)
+	mockClient := newMockMCPClientForTesting(nil, false)
 
 	ctx := context.Background()
 	const numGoroutines = 50
@@ -890,7 +892,7 @@ func TestMockMCPClient_ConcurrentOperations(t *testing.T) {
 
 // TestMockMCPClient_SetTools tests setting tools dynamically using mock
 func TestMockMCPClient_SetTools(t *testing.T) {
-	mockClient := newMockMCPClientForTesting("test-server", nil, true)
+	mockClient := newMockMCPClientForTesting(nil, true)
 
 	// Initially no tools
 	ctx := context.Background()
@@ -913,12 +915,12 @@ func TestMockMCPClient_SetTools(t *testing.T) {
 
 // TestMockMCPClient_Reset tests reset functionality using mock
 func TestMockMCPClient_Reset(t *testing.T) {
-	mockClient := newMockMCPClientForTesting("test-server", nil, false)
+	mockClient := newMockMCPClientForTesting(nil, false)
 
 	ctx := context.Background()
 
 	// Perform some operations
-	mockClient.Connect(ctx)
+	require.NoError(t, mockClient.Connect(ctx))
 	mockClient.SetListToolsError(errors.New("test error"))
 
 	// Verify state
@@ -939,14 +941,14 @@ func TestMockMCPClient_Reset(t *testing.T) {
 
 // TestMockMCPClient_GetLastOperation tests getting last operation using mock
 func TestMockMCPClient_GetLastOperation(t *testing.T) {
-	mockClient := newMockMCPClientForTesting("test-server", nil, false)
+	mockClient := newMockMCPClientForTesting(nil, false)
 
 	// No operations initially
 	lastOp := mockClient.GetLastOperation()
 	assert.Nil(t, lastOp, "Last operation should be nil initially")
 
 	ctx := context.Background()
-	mockClient.Connect(ctx)
+	require.NoError(t, mockClient.Connect(ctx))
 
 	// Should have last operation now
 	lastOp = mockClient.GetLastOperation()
@@ -957,7 +959,7 @@ func TestMockMCPClient_GetLastOperation(t *testing.T) {
 
 // TestMockMCPClient_GetOperationCount tests operation counting using mock
 func TestMockMCPClient_GetOperationCount(t *testing.T) {
-	mockClient := newMockMCPClientForTesting("test-server", nil, false)
+	mockClient := newMockMCPClientForTesting(nil, false)
 
 	ctx := context.Background()
 
@@ -966,9 +968,11 @@ func TestMockMCPClient_GetOperationCount(t *testing.T) {
 	assert.Equal(t, 0, mockClient.GetOperationCount("ListTools"))
 
 	// Perform operations
-	mockClient.Connect(ctx)
-	mockClient.ListTools(ctx)
-	mockClient.ListTools(ctx)
+	require.NoError(t, mockClient.Connect(ctx))
+	_, err := mockClient.ListTools(ctx)
+	require.NoError(t, err)
+	_, err = mockClient.ListTools(ctx)
+	require.NoError(t, err)
 
 	assert.Equal(t, 1, mockClient.GetOperationCount("Connect"))
 	assert.Equal(t, 2, mockClient.GetOperationCount("ListTools"))
@@ -977,12 +981,12 @@ func TestMockMCPClient_GetOperationCount(t *testing.T) {
 
 // TestMockMCPClient_WasCalled tests WasCalled method using mock
 func TestMockMCPClient_WasCalled(t *testing.T) {
-	mockClient := newMockMCPClientForTesting("test-server", nil, false)
+	mockClient := newMockMCPClientForTesting(nil, false)
 
 	assert.False(t, mockClient.WasCalled("Connect"), "Connect should not be called yet")
 
 	ctx := context.Background()
-	mockClient.Connect(ctx)
+	require.NoError(t, mockClient.Connect(ctx))
 
 	assert.True(t, mockClient.WasCalled("Connect"), "Connect should have been called")
 	assert.False(t, mockClient.WasCalled("Disconnect"), "Disconnect should not have been called")
@@ -990,7 +994,7 @@ func TestMockMCPClient_WasCalled(t *testing.T) {
 
 // TestMockMCPClient_CustomCallToolHandler tests custom handler using mock
 func TestMockMCPClient_CustomCallToolHandler(t *testing.T) {
-	mockClient := newMockMCPClientForTesting("test-server", nil, true)
+	mockClient := newMockMCPClientForTesting(nil, true)
 
 	// Set custom handler
 	customResult := mocks.CreateMockCallToolResult("custom result", false)
@@ -1007,7 +1011,7 @@ func TestMockMCPClient_CustomCallToolHandler(t *testing.T) {
 
 // TestMockMCPClient_SetCallToolResult tests tool-specific results using mock
 func TestMockMCPClient_SetCallToolResult(t *testing.T) {
-	mockClient := newMockMCPClientForTesting("test-server", nil, true)
+	mockClient := newMockMCPClientForTesting(nil, true)
 
 	// Set specific result for a tool
 	specificResult := mocks.CreateMockCallToolResult("specific tool result", false)
@@ -1822,11 +1826,11 @@ func TestMCPClient_Reconnect_ConcurrentDedupRace(t *testing.T) {
 
 // TestMCPClient_Reconnect_FreshContextBoundByGetTimeout: verifies that
 // Reconnect uses a FRESH context (context.Background()) bounded by
-// GetTimeout(), not the caller's context. A caller cancelling its own context
+// GetTimeout(), not the caller's context. A caller canceling its own context
 // must NOT abort the healing sequence. This is PROVEN here by capturing the
 // context the factory RECEIVES during connect and asserting it is NOT
-// cancelled (ctx.Err() == nil) even though the caller passed an
-// already-cancelled ctx to Reconnect.
+// canceled (ctx.Err() == nil) even though the caller passed an
+// already-canceled ctx to Reconnect.
 func TestMCPClient_Reconnect_FreshContextBoundByGetTimeout(t *testing.T) {
 	dead := &mocks.FakeClientConn{}
 	healed := &mocks.FakeClientConn{}
@@ -1836,7 +1840,7 @@ func TestMCPClient_Reconnect_FreshContextBoundByGetTimeout(t *testing.T) {
 	// (healed) connect AND snapshot its error state DURING the call. The
 	// snapshot is necessary because Reconnect defers cancel() on its fresh
 	// connCtx, so by the time the test asserts after Reconnect returns the
-	// ctx would be cancelled even though it was alive when the factory ran.
+	// ctx would be canceled even though it was alive when the factory ran.
 	// The snapshot taken inside the factory call is the authoritative
 	// observation of whether the factory saw a live ctx (caller-cancel-safe healing).
 	var capturedConnCtxErr error
@@ -1846,12 +1850,12 @@ func TestMCPClient_Reconnect_FreshContextBoundByGetTimeout(t *testing.T) {
 		return originalFactory(ctx, name, cfg)
 	}
 
-	// Build a caller context that is ALREADY cancelled. If Reconnect used this
+	// Build a caller context that is ALREADY canceled. If Reconnect used this
 	// ctx directly, the factory would observe ctx.Done() and fail.
 	cancelledCtx, cancel := context.WithCancel(context.Background())
 	cancel()
 	require.ErrorIs(t, cancelledCtx.Err(), context.Canceled,
-		"precondition: caller ctx must be already cancelled before Reconnect")
+		"precondition: caller ctx must be already canceled before Reconnect")
 
 	var reconnectErr error
 	runWithWatchdog(t, 2*time.Second, func() {
@@ -1859,13 +1863,13 @@ func TestMCPClient_Reconnect_FreshContextBoundByGetTimeout(t *testing.T) {
 	})
 
 	require.NoError(t, reconnectErr,
-		"Reconnect must succeed despite a cancelled caller ctx, because it uses a fresh context")
+		"Reconnect must succeed despite a canceled caller ctx, because it uses a fresh context")
 	assert.True(t, client.Connected.Load(), "client must be connected")
 	assert.Equal(t, int64(1), client.generation.Load())
 
 	// THIS is the real proof of caller-cancel-safe healing: the
 	// context the factory received during connect is alive (ctx.Err() ==
-	// nil) even though the caller's ctx is cancelled. The previous version
+	// nil) even though the caller's ctx is canceled. The previous version
 	// of this test asserted only that Reconnect returned nil, which was a
 	// tautology because ctx was unused — it proved nothing about the
 	// context actually handed to the factory.
@@ -1875,11 +1879,11 @@ func TestMCPClient_Reconnect_FreshContextBoundByGetTimeout(t *testing.T) {
 	// factory returns, so a post-hoc read would always observe
 	// "context canceled" regardless of whether caller-cancel-safety holds.
 	assert.Nil(t, capturedConnCtxErr,
-		"factory's connect ctx MUST be alive (not cancelled) at call time even when the caller's ctx is cancelled; got err: %v", capturedConnCtxErr)
-	// Sanity: the caller's ctx is still cancelled (the reconnect must not
+		"factory's connect ctx MUST be alive (not canceled) at call time even when the caller's ctx is canceled; got err: %v", capturedConnCtxErr)
+	// Sanity: the caller's ctx is still canceled (the reconnect must not
 	// have mutated it).
 	assert.ErrorIs(t, cancelledCtx.Err(), context.Canceled,
-		"caller's ctx must remain cancelled (reconnect must not mutate it)")
+		"caller's ctx must remain canceled (reconnect must not mutate it)")
 }
 
 // TestMCPClient_Reconnect_FailedThenSucceedsHealsStaleInitError reproduces the
@@ -2549,7 +2553,7 @@ func TestMCPClient_CallTool_RetryLoop_ConcurrentDownSignalsDedup(t *testing.T) {
 }
 
 // TestMCPClient_CallTool_RetryLoop_CallerCancelSafety: a caller context
-// cancelled mid-loop must cause the loop to bail (return the ctx error)
+// canceled mid-loop must cause the loop to bail (return the ctx error)
 // rather than reconnect forever. The defensive ctx.Err() check at loop top
 // plus the per-attempt deadline ensures termination.
 func TestMCPClient_CallTool_RetryLoop_CallerCancelSafety(t *testing.T) {
@@ -2592,7 +2596,7 @@ func TestMCPClient_CallTool_RetryLoop_CallerCancelSafety(t *testing.T) {
 	})
 	elapsed := time.Since(start)
 
-	require.Error(t, callErr, "cancelled caller must surface an error")
+	require.Error(t, callErr, "canceled caller must surface an error")
 	// The loop must have terminated quickly (well under what 100 reconnects
 	// would take). 2s is generous; in practice the cancel surfaces in tens
 	// of milliseconds.
@@ -2629,8 +2633,8 @@ func TestMCPClient_CallTool_RetryLoop_EnsureConnectedFailureReturnsDirectly(t *t
 
 // TestMCPClient_CallTool_RetryLoop_ReconnectInvokedWithFreshContext:
 // Reconnect must be invoked with context.Background() (not the caller's
-// ctx), so a caller cancelling its own request cannot abort healing.
-// Proved by passing an already-cancelled caller ctx: the call must still
+// ctx), so a caller canceling its own request cannot abort healing.
+// Proved by passing an already-canceled caller ctx: the call must still
 // heal and return a result (not a context.Canceled).
 func TestMCPClient_CallTool_RetryLoop_ReconnectInvokedWithFreshContext(t *testing.T) {
 	dead := &mocks.FakeClientConn{CallToolErr: io.EOF}
@@ -2639,11 +2643,11 @@ func TestMCPClient_CallTool_RetryLoop_ReconnectInvokedWithFreshContext(t *testin
 	}
 	client, _ := newRetryTestClient(t, 3, dead, healed)
 
-	// Caller ctx is cancelled BEFORE the call. The first transport call
-	// sees the cancelled ctx and returns context.Canceled (a non-down
+	// Caller ctx is canceled BEFORE the call. The first transport call
+	// sees the canceled ctx and returns context.Canceled (a non-down
 	// error) that short-circuits without reconnect. To exercise the reconnect-with-fresh-
 	// ctx path specifically, we instead pass a context that is NOT yet
-	// cancelled (the loop's defensive ctx.Err() check at the top would
+	// canceled (the loop's defensive ctx.Err() check at the top would
 	// otherwise bail before reconnect). The real assertion is structural:
 	// the loop calls Reconnect(context.Background(), gen), verified by the
 	// heal succeeding and generation advancing.
@@ -2868,7 +2872,10 @@ func TestMCPClient_TeardownConcurrentWithReconnect_NoDataRace_FIX1_FIX5(t *testi
 		// either is acceptable for THIS test, whose only claim is
 		// race-free teardown.
 		select {
-		case <-reconnectDone:
+		case err := <-reconnectDone:
+			if err != nil {
+				t.Logf("Reconnect aborted during teardown: %v", err)
+			}
 		case <-time.After(2 * time.Second):
 			t.Fatalf("iter %d: Reconnect never returned after factory release", i)
 		}
@@ -2972,7 +2979,7 @@ func TestMCPClient_ListTools_NonDownError_NoRawLeak_FR8(t *testing.T) {
 }
 
 // TestMCPClient_CallTool_CallerCancelPreCheck_NoRawLeak_FR8: the ctx.Err()
-// pre-check branch at the top of the retry loop. A pre-cancelled context
+// pre-check branch at the top of the retry loop. A pre-canceled context
 // must surface a plain-language cancellation message, not the bare
 // "context.Canceled" string.
 func TestMCPClient_CallTool_CallerCancelPreCheck_NoRawLeak_FR8(t *testing.T) {
@@ -3003,7 +3010,7 @@ func TestMCPClient_CallTool_CallerCancelPreCheck_NoRawLeak_FR8(t *testing.T) {
 	}
 	assert.Contains(t, errStr, "retry-server",
 		"cancel message must name the server; got: %s", errStr)
-	assert.Contains(t, errStr, "cancelled",
+	assert.Contains(t, errStr, "canceled",
 		"cancel message must state what happened; got: %s", errStr)
 }
 

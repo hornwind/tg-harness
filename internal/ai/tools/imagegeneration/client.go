@@ -106,7 +106,7 @@ func (c *ImageGenClient) CheckHealth(ctx context.Context) (bool, error) {
 		c.log.WithError(err).Error("Health check network request failed")
 		return false, fmt.Errorf("health check request failed: %w", ErrNetworkFailure)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	// Validate HTTP status code
 	if resp.StatusCode != http.StatusOK {
@@ -202,7 +202,7 @@ func (c *ImageGenClient) Generate(ctx context.Context, prompt, aspectRatio, nega
 		c.log.WithError(err).Error("Generate network request failed")
 		return nil, fmt.Errorf("generate request failed: %w", ErrNetworkFailure)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	// Validate HTTP status code
 	if resp.StatusCode != http.StatusOK {

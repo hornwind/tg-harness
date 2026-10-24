@@ -51,7 +51,7 @@ func GetNotifier() *Notifier {
 }
 
 // Notify starts a notification goroutine for the specified chatID.
-// If a goroutine is already running for this chatID, it will be cancelled
+// If a goroutine is already running for this chatID, it will be canceled
 // before starting the new one (replacement semantics).
 func (n *Notifier) Notify(chatID int64) {
 	// chatID CAN be negative or positive!!
@@ -102,12 +102,12 @@ func (n *Notifier) stopExistingGoroutine(chatID int64) {
 		return
 	}
 
-	// Remove from map before cancelling to prevent new goroutines
+	// Remove from map before canceling to prevent new goroutines
 	delete(n.activeGoroutines, chatID)
 	n.mu.Unlock()
 
 	log.WithInt64("chatID", chatID).
-		Info("Cancelling existing notification goroutine")
+		Info("Canceling existing notification goroutine")
 
 	// Cancel the context
 	existing.cancel()
@@ -153,10 +153,10 @@ func (n *Notifier) writingNotifier(ctx context.Context, chatID int64, done chan 
 	for {
 		select {
 		case <-ctx.Done():
-			// Context cancelled (timeout or manual stop)
+			// Context canceled (timeout or manual stop)
 			log.WithInt64("chatID", chatID).
 				WithString("reason", ctx.Err().Error()).
-				Debug("Notification goroutine context cancelled")
+				Debug("Notification goroutine context canceled")
 			return
 		case <-ticker.C:
 			// Send notification
@@ -165,7 +165,7 @@ func (n *Notifier) writingNotifier(ctx context.Context, chatID int64, done chan 
 					WithInt64("chatID", chatID).
 					Error("Failed to send notification")
 
-				// Check if context was cancelled during send
+				// Check if context was canceled during send
 				if ctx.Err() != nil {
 					return
 				}
@@ -212,9 +212,7 @@ func (n *Notifier) Shutdown() {
 
 	// Cancel all goroutines first
 	n.mu.Lock()
-	actives := make([]*ActiveGoroutine, 0, len(n.activeGoroutines))
 	for _, active := range n.activeGoroutines {
-		actives = append(actives, active)
 		active.cancel()
 	}
 
@@ -226,7 +224,7 @@ func (n *Notifier) Shutdown() {
 		return
 	}
 
-	log.WithInt("activeNotifications", activeCount).Info("Cancelling active notification goroutines")
+	log.WithInt("activeNotifications", activeCount).Info("Canceling active notification goroutines")
 
 	// Wait for all goroutines to finish
 	done := make(chan struct{})

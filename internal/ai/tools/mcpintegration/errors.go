@@ -154,18 +154,18 @@ func translateNonDownCallError(server, tool string, includeTool bool, cause erro
 }
 
 // translateContextCanceled builds the actionable message for a CallTool /
-// ListTools invocation whose caller context was already cancelled before the
+// ListTools invocation whose caller context was already canceled before the
 // transport call began. includeTool is false for ListTools.
 func translateContextCanceled(server, tool string, includeTool bool) string {
 	if includeTool {
 		return fmt.Sprintf(
-			"call to MCP tool '%s' on server '%s' was cancelled before it could start; "+
+			"call to MCP tool '%s' on server '%s' was canceled before it could start; "+
 				"the request was aborted by the caller. Retry the request if still needed.",
 			tool, server,
 		)
 	}
 	return fmt.Sprintf(
-		"listing tools on MCP server '%s' was cancelled before it could start; "+
+		"listing tools on MCP server '%s' was canceled before it could start; "+
 			"the request was aborted by the caller. Retry the request if still needed.",
 		server,
 	)

@@ -22,6 +22,8 @@ import (
 	"github.com/hornwind/tg-harness/pkg/agentpool"
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/ctxbuild"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
+	openai "github.com/hornwind/tg-harness/pkg/langchaingo/llms/openai"
 	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/prometheus/client_golang/prometheus"
@@ -29,8 +31,6 @@ import (
 	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
-	openai "github.com/hornwind/tg-harness/pkg/langchaingo/llms/openai"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
@@ -329,7 +329,7 @@ func (m *mockRepo) CreateBucket(string) error      { return nil }
 func (m *mockRepo) DeleteBucket(string) error      { return nil }
 func (m *mockRepo) InitContextBucket(string) error { return nil }
 func (m *mockRepo) GetRunBucket(string) (models.RunBucket, error) {
-	return nil, nil
+	return nil, nil //nolint:nilnil // unused stub: the real repo errors instead of returning nil
 }
 func (m *mockRepo) GetBuckets() ([]string, error)   { return nil, nil }
 func (m *mockRepo) GetTgBuckets() ([]string, error) { return nil, nil }
@@ -991,10 +991,10 @@ func TestMockSchemaProvider_ProcessToolCall(t *testing.T) {
 // access and returns the existing one thereafter, so the before/after
 // delta correctly isolates the observation under test even though the
 // collector lives on the global registry.
-func subagentSampleCount(t *testing.T, backend, agentName, cronLabel, jobName string) uint64 {
+func subagentSampleCount(t *testing.T, agentName string) uint64 {
 	t.Helper()
 	pb := &dto.Metric{}
-	err := metrics.SubagentDurationSeconds.WithLabelValues(backend, agentName, cronLabel, jobName).(prometheus.Metric).Write(pb)
+	err := metrics.SubagentDurationSeconds.WithLabelValues("test-backend", agentName, "false", "none").(prometheus.Metric).Write(pb)
 	require.NoError(t, err)
 	return pb.GetHistogram().GetSampleCount()
 }
@@ -1004,9 +1004,9 @@ func TestObserveSubagentDuration_RecordsWithLabels(t *testing.T) {
 	const agentName = "code-reviewer"
 	result := &agentpool.AgentResult{Duration: 5 * time.Second}
 
-	before := subagentSampleCount(t, backend, agentName, "false", "none")
+	before := subagentSampleCount(t, agentName)
 	observeSubagentDuration(result, backend, agentName)
-	after := subagentSampleCount(t, backend, agentName, "false", "none")
+	after := subagentSampleCount(t, agentName)
 
 	assert.Equal(t, uint64(1), after-before,
 		"one observation expected for the given label set")
@@ -1017,9 +1017,9 @@ func TestObserveSubagentDuration_DefaultAgentLabel(t *testing.T) {
 	const agentName = "general_purpose"
 	result := &agentpool.AgentResult{Duration: 3 * time.Second}
 
-	before := subagentSampleCount(t, backend, agentName, "false", "none")
+	before := subagentSampleCount(t, agentName)
 	observeSubagentDuration(result, backend, agentName)
-	after := subagentSampleCount(t, backend, agentName, "false", "none")
+	after := subagentSampleCount(t, agentName)
 
 	assert.Equal(t, uint64(1), after-before,
 		"the general_purpose sentinel label must be observable")
@@ -1029,9 +1029,9 @@ func TestObserveSubagentDuration_NilResultSkips(t *testing.T) {
 	const backend = "test-backend"
 	const agentName = "nil-test"
 
-	before := subagentSampleCount(t, backend, agentName, "false", "none")
+	before := subagentSampleCount(t, agentName)
 	observeSubagentDuration(nil, backend, agentName)
-	after := subagentSampleCount(t, backend, agentName, "false", "none")
+	after := subagentSampleCount(t, agentName)
 
 	assert.Equal(t, uint64(0), after-before,
 		"nil result must not produce an observation")
@@ -1042,9 +1042,9 @@ func TestObserveSubagentDuration_ZeroDurationSkips(t *testing.T) {
 	const agentName = "zero-dur"
 	result := &agentpool.AgentResult{Duration: 0}
 
-	before := subagentSampleCount(t, backend, agentName, "false", "none")
+	before := subagentSampleCount(t, agentName)
 	observeSubagentDuration(result, backend, agentName)
-	after := subagentSampleCount(t, backend, agentName, "false", "none")
+	after := subagentSampleCount(t, agentName)
 
 	assert.Equal(t, uint64(0), after-before,
 		"zero duration must not produce an observation")
@@ -1058,9 +1058,9 @@ func TestObserveSubagentDuration_FailurePathStillObserves(t *testing.T) {
 		Error:    errors.New("execution failed"),
 	}
 
-	before := subagentSampleCount(t, backend, agentName, "false", "none")
+	before := subagentSampleCount(t, agentName)
 	observeSubagentDuration(result, backend, agentName)
-	after := subagentSampleCount(t, backend, agentName, "false", "none")
+	after := subagentSampleCount(t, agentName)
 
 	assert.Equal(t, uint64(1), after-before,
 		"failed runs with positive duration must still be observed")
@@ -1206,8 +1206,8 @@ func TestDelegateTaskTool_DescriptionListsExcludedTools(t *testing.T) {
 // tupleValue returns the current counter value for one exact label tuple.
 // Calling WithLabelValues lazily creates the series at 0, which keeps the
 // before/after delta pattern valid.
-func tupleValue(chatID, tool, result string) float64 {
-	return testutil.ToFloat64(metrics.ToolCallsTotal.WithLabelValues(chatID, tool, result))
+func tupleValue(chatID, result string) float64 {
+	return testutil.ToFloat64(metrics.ToolCallsTotal.WithLabelValues(chatID, "delegate_task", result))
 }
 
 // sumDelegateTaskCalls sums every tool_calls_total sample whose tool label
@@ -1246,7 +1246,7 @@ func TestDelegateTaskTool_MetricIncrements(t *testing.T) {
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{
+		_, _ = fmt.Fprint(w, `{
 			"id": "chatcmpl-metric-matrix",
 			"object": "chat.completion",
 			"created": 1700000000,
@@ -1286,26 +1286,26 @@ func TestDelegateTaskTool_MetricIncrements(t *testing.T) {
 	ctx := requeststate.SetRequestIDInContext(context.Background(), requestID)
 
 	t.Run("leaf answer completes", func(t *testing.T) {
-		beforeTuple := tupleValue("123456", "delegate_task", "completed")
+		beforeTuple := tupleValue("123456", "completed")
 		beforeAll := sumDelegateTaskCalls(t)
 
 		out, err := tool.Call(ctx, `{"prompt": "answer the matrix question"}`)
 
 		require.NoError(t, err)
 		assert.Equal(t, "matrix leaf answer", out)
-		assert.Equal(t, beforeTuple+1, tupleValue("123456", "delegate_task", "completed"))
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "completed"))
 		assert.Equal(t, beforeAll+1, sumDelegateTaskCalls(t), "exactly one increment per invocation")
 	})
 
 	t.Run("empty prompt", func(t *testing.T) {
-		beforeTuple := tupleValue("123456", "delegate_task", "error")
+		beforeTuple := tupleValue("123456", "error")
 		beforeAll := sumDelegateTaskCalls(t)
 
 		_, err := tool.Call(ctx, `{"tools": ["tool1"]}`)
 
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "prompt is required")
-		assert.Equal(t, beforeTuple+1, tupleValue("123456", "delegate_task", "error"))
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "error"))
 		assert.Equal(t, beforeAll+1, sumDelegateTaskCalls(t), "exactly one increment per invocation")
 	})
 
@@ -1313,13 +1313,13 @@ func TestDelegateTaskTool_MetricIncrements(t *testing.T) {
 	// chat label: the isolated construction and the leaf run never need a
 	// chat ID, so the exit classifies to completed.
 	t.Run("sentinel: chat-less isolated context", func(t *testing.T) {
-		beforeTuple := tupleValue("unknown", "delegate_task", "completed")
+		beforeTuple := tupleValue("unknown", "completed")
 		beforeAll := sumDelegateTaskCalls(t)
 
 		_, err := tool.Call(context.Background(), `{"prompt": "chatless matrix run"}`)
 
 		require.NoError(t, err)
-		assert.Equal(t, beforeTuple+1, tupleValue("unknown", "delegate_task", "completed"))
+		assert.Equal(t, beforeTuple+1, tupleValue("unknown", "completed"))
 		assert.Equal(t, beforeAll+1, sumDelegateTaskCalls(t), "exactly one increment per invocation")
 	})
 }

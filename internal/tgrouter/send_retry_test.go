@@ -26,7 +26,7 @@ import (
 // tele.FloodError, an unknown-description 500 into a plain error, and the
 // canonical "Internal Server Error" description into *tele.Error{Code:500}.
 // RetryAfter values stay at 1 second (5 seconds only where the wait is
-// cancelled early) so the suite keeps its runtime bounded.
+// canceled early) so the suite keeps its runtime bounded.
 const (
 	apiOKMessage   = `{"ok":true,"result":{"message_id":1,"chat":{"id":1,"type":"private"},"date":1,"text":"ok"}}`
 	apiFlood1s     = `{"ok":false,"error_code":429,"description":"Too Many Requests: retry after 1","parameters":{"retry_after":1}}`
@@ -246,7 +246,7 @@ func TestSendWithRetry_ServerError_StopsAtMaxAttempts(t *testing.T) {
 }
 
 // TestSendWithRetry_CtxCancelledDuringFloodWait_Returns pins the
-// shutdown contract: a cancelled context aborts the flood wait, returns
+// shutdown contract: a canceled context aborts the flood wait, returns
 // promptly with context.Canceled, and makes no further request.
 func TestSendWithRetry_CtxCancelledDuringFloodWait_Returns(t *testing.T) {
 	o, api := newScriptedBotRouter(t, apiFlood5s)
@@ -259,7 +259,7 @@ func TestSendWithRetry_CtxCancelledDuringFloodWait_Returns(t *testing.T) {
 	elapsed := time.Since(start)
 
 	require.Error(t, err)
-	assert.ErrorIs(t, err, context.Canceled, "cancelling during the flood wait must surface context.Canceled")
+	assert.ErrorIs(t, err, context.Canceled, "canceling during the flood wait must surface context.Canceled")
 	assert.Equal(t, 1, api.requestCount("sendMessage"), "no second request may follow the cancellation")
 	assert.Less(t, elapsed, 2*time.Second, "the wait must abort at cancellation, not run the full RetryAfter")
 }

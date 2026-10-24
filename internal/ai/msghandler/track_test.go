@@ -7,12 +7,12 @@ import (
 	"time"
 
 	"github.com/hornwind/tg-harness/internal/metrics"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // --- helpers ---
@@ -204,7 +204,7 @@ func TestTrackLLMCall_NilResponse_NoPanic(t *testing.T) {
 	var resp *llms.ContentResponse
 	require.NotPanics(t, func() {
 		resp, _ = trackLLMCall(chatID, backend, true, func() (*llms.ContentResponse, error) {
-			return nil, nil
+			return nil, nil //nolint:nilnil // the case under test: a nil response with a nil error
 		})
 	})
 	assert.Nil(t, resp)
@@ -353,7 +353,7 @@ func TestTrackLLMCall_ToolLoopMultiIteration(t *testing.T) {
 	resp := synthResp(fullGenerationInfo())
 	gen := func() (*llms.ContentResponse, error) { return resp, nil }
 
-	// Two GenerateContent calls, modelling a single tool round-trip.
+	// Two GenerateContent calls, modeling a single tool round-trip.
 	_, _ = trackLLMCall(chatID, backend, true, gen)
 	_, _ = trackLLMCall(chatID, backend, true, gen)
 

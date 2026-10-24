@@ -35,7 +35,7 @@ func newExpensivePool(ctx context.Context, size, queueSize int) pond.Pool {
 // isCancellationClass reports whether an error is a shutdown or teardown
 // outcome rather than a turn failure. The blocking submit rejects solely on
 // pool-context cancellation or a stopped pool, and a queued closure is
-// skipped when the pool context dies - all of which mean "cancelled", never
+// skipped when the pool context dies - all of which mean "canceled", never
 // "this turn failed".
 func isCancellationClass(err error) bool {
 	if err == nil {
@@ -79,7 +79,7 @@ func watchParkedAdmission(chatID int64, admissionDone, helperDone chan struct{},
 // supervisor shutdown and actor cancellation both abort an in-flight turn.
 // All accounting (the in-flight flag, the success report, the unwinding
 // join) stays on the actor side: pond skips a queued closure entirely when
-// the pool context is cancelled, so a closure must never carry bookkeeping.
+// the pool context is canceled, so a closure must never carry bookkeeping.
 func (a *actor) dispatchTurn(ctx context.Context, dispatch func() error) error {
 	// Defensive only: the actor loop is strictly serial, so a second
 	// concurrent turn through one actor is a programming error.
@@ -121,7 +121,7 @@ func (a *actor) dispatchTurn(ctx context.Context, dispatch func() error) error {
 	go watchParkedAdmission(a.chatID, admissionDone, helperDone, start)
 
 	// The closure assigns locals only. Pond skips a queued closure when the
-	// pool context is cancelled, so any bookkeeping inside it would be
+	// pool context is canceled, so any bookkeeping inside it would be
 	// silently lost; the flag and report handling above and below stay on
 	// the actor goroutine.
 	var runErr error

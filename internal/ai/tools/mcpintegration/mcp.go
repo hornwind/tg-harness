@@ -226,7 +226,7 @@ func (c *MCPClient) Disconnect() error {
 //
 // The Disconnect + Connect sequence runs under c.mu. The factory call uses
 // a FRESH context bounded by Config.GetTimeout() — NOT the caller's ctx — so
-// a caller cancelling its own request cannot abort healing. This satisfies
+// a caller canceling its own request cannot abort healing. This satisfies
 // the requirement that a per-request cancellation does not stop background
 // healing of the shared connection.
 //
@@ -242,7 +242,7 @@ func (c *MCPClient) Disconnect() error {
 // and leaked file descriptors.
 func (c *MCPClient) Reconnect(ctx context.Context, callerGen int64) error {
 	// ctx is intentionally not used for connect; connect uses a fresh
-	// context.Background() bounded by GetTimeout() so a caller cancelling
+	// context.Background() bounded by GetTimeout() so a caller canceling
 	// its own request cannot abort healing. The ctx parameter is
 	// accepted for API symmetry with Connect and for future use (e.g. a
 	// caller-bound heal deadline if the design ever changes).
@@ -278,7 +278,7 @@ func (c *MCPClient) Reconnect(ctx context.Context, callerGen int64) error {
 
 	// Step 5: Connect via the factory with a FRESH GetTimeout()-bounded
 	// context. Using context.Background() (not the caller's ctx) ensures a
-	// caller cancelling its own request does not abort healing of the
+	// caller canceling its own request does not abort healing of the
 	// shared connection.
 	connCtx, cancel := context.WithTimeout(context.Background(), c.Config.GetTimeout())
 	defer cancel()
@@ -339,7 +339,7 @@ func (c *MCPClient) translateConnectError(cause error) error {
 		)
 	case isCancelError(cause):
 		msg = fmt.Sprintf(
-			"failed to connect to MCP server '%s': the connection attempt was cancelled. "+
+			"failed to connect to MCP server '%s': the connection attempt was canceled. "+
 				"Retry the request if still needed.",
 			c.Name,
 		)
@@ -455,7 +455,7 @@ func (c *MCPClient) ListTools(ctx context.Context) ([]mcp.Tool, error) {
 	var lastErr error
 	for attempt := 1; attempt <= maxFailures; attempt++ {
 		// Defensive: if the caller gave up, bail BEFORE reconnecting so a
-		// cancelled caller does not trigger a reconnect storm.
+		// canceled caller does not trigger a reconnect storm.
 		if err := ctx.Err(); err != nil {
 			// Translate caller cancellation to a plain-language,
 			// actionable message. Raw context.Canceled text never leaks.
@@ -519,7 +519,7 @@ func (c *MCPClient) ListTools(ctx context.Context) ([]mcp.Tool, error) {
 
 		// Down-signal: reconnect with a FRESH context (Reconnect bounds the
 		// connect internally by GetTimeout; passing the caller's ctx would
-		// let a caller cancelling its own request abort healing of the
+		// let a caller canceling its own request abort healing of the
 		// shared connection).
 		if rcErr := c.Reconnect(context.Background(), gen); rcErr != nil {
 			// Reconnect failed (shutdown, spawn failure, etc.). Loop and
@@ -605,7 +605,7 @@ func (c *MCPClient) CallTool(ctx context.Context, toolName string, arguments map
 	var lastErr error
 	for attempt := 1; attempt <= maxFailures; attempt++ {
 		// Defensive: if the caller gave up, bail BEFORE reconnecting so a
-		// cancelled caller does not trigger a reconnect storm.
+		// canceled caller does not trigger a reconnect storm.
 		if err := ctx.Err(); err != nil {
 			// Translate caller cancellation to a plain-language,
 			// actionable message. Raw context.Canceled text never leaks.
@@ -669,7 +669,7 @@ func (c *MCPClient) CallTool(ctx context.Context, toolName string, arguments map
 
 		// Down-signal: reconnect with a FRESH context (Reconnect bounds the
 		// connect internally by GetTimeout; passing the caller's ctx would
-		// let a caller cancelling its own request abort healing of the
+		// let a caller canceling its own request abort healing of the
 		// shared connection).
 		if rcErr := c.Reconnect(context.Background(), gen); rcErr != nil {
 			// Reconnect failed (shutdown, spawn failure, etc.). Loop and

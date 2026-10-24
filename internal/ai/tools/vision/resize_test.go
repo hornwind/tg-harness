@@ -86,20 +86,20 @@ func TestPrepareImage_CancelledContext(t *testing.T) {
 	original := generateJPEG(t, 2000, 2000) // oversized so the resize branch is taken
 	_, _, err := PrepareImage(ctx, original)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "cancelled")
+	assert.Contains(t, err.Error(), "canceled")
 	// The original bytes must not be modified on cancellation; since the resize
 	// never ran there is nothing to assert on disk, but the error must be actionable.
 	assert.Contains(t, err.Error(), "not modified")
 }
 
 func TestPrepareImage_CancelledContext_UnderCapNotResized(t *testing.T) {
-	// A pre-cancelled context must NOT short-circuit an under-cap image: the cap
+	// A pre-canceled context must NOT short-circuit an under-cap image: the cap
 	// check returns the original bytes before the context check is reached.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	original := generateJPEG(t, 1000, 1000) // 1Mpx, under cap
 	out, _, err := PrepareImage(ctx, original)
-	require.NoError(t, err, "under-cap image must be returned even with a cancelled context")
+	require.NoError(t, err, "under-cap image must be returned even with a canceled context")
 	assert.Equal(t, original, out)
 }
 

@@ -53,7 +53,7 @@ func (f *fakeHandler) CleanupAccumulation(ctx context.Context, chatID int64) err
 
 func (f *fakeHandler) HandleAccumulationResponse(ctx context.Context, chatID int64) (*models.Carriage, error) {
 	if f.accumulationFunc == nil {
-		return nil, nil
+		return nil, nil //nolint:nilnil // mirrors the real handler: empty accumulation is a nil carriage, not an error
 	}
 	return f.accumulationFunc(ctx, chatID)
 }

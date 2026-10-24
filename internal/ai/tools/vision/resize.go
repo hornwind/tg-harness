@@ -36,7 +36,7 @@ const resizeQuality = 85
 // Returns:
 //   - bytes: the (possibly resized) image bytes
 //   - mime: the detected MIME type (e.g. "image/jpeg")
-//   - error: actionable error if decode fails, resize fails, or context is cancelled
+//   - error: actionable error if decode fails, resize fails, or context is canceled
 func PrepareImage(ctx context.Context, imgBytes []byte) (bytes []byte, mime string, err error) {
 	log := logging.GetLogger().WithString("component", "vision-resize")
 
@@ -97,7 +97,7 @@ func PrepareImage(ctx context.Context, imgBytes []byte) (bytes []byte, mime stri
 	// cannot be interrupted because libvips/bimg is not context-aware).
 	if err := ctx.Err(); err != nil {
 		return nil, "", fmt.Errorf(
-			"resize cancelled before starting: the operation context was cancelled. The original image was not modified. Reason: %s",
+			"resize canceled before starting: the operation context was canceled. The original image was not modified. Reason: %s",
 			err.Error(),
 		)
 	}

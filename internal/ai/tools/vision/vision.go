@@ -20,9 +20,9 @@ import (
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/agentpool"
 	"github.com/hornwind/tg-harness/pkg/contextstatus"
+	llms "github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/hornwind/tg-harness/pkg/logging"
-	llms "github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // imagesDir is the scoped image directory; the tool only reads files under here
@@ -88,7 +88,7 @@ func (t *visionTool) Name() string {
 // this is one continuous double-quoted string literal (no concatenation,
 // per .claude/rules/no-string-concatenation.md).
 func (t *visionTool) Description() string {
-	return "Analyze an image with the vision model and return a text description/analysis. Provide exactly one image source: `image_path` for a local image whose path appears in a `<list_of_images>` block (for example `./images/tg_...`), or `image_url` for an http(s) image URL. Pass the user's question; if the user sent the image with no question, pass 'describe this image'. Only files under `./images` can be read via `image_path`."
+	return "Analyze an image with the vision model and return a text description/analysis. Provide exactly one image source: `image_path` for a local image whose path appears in a `<list_of_images>` block (for example `./images/tg_...`), or `image_url` for an http(s) image URL. Pass the user's question; if the user sent the image with no question, pass 'describe this image'. Only files under `./images` can be read via `image_path`"
 }
 
 // GetOpenAISchema returns the OpenAI function-calling schema.
@@ -103,16 +103,13 @@ func (t *visionTool) GetOpenAISchema() llms.Tool {
 				"properties": map[string]interface{}{
 					"image_path": map[string]interface{}{
 						"type":        "string",
-						"description": "A local file path under ./images (e.g. ./images/tg_...). The path from the <list_of_images> block. Provide exactly one of image_path or image_url.",
-					},
+						"description": "A local file path under ./images (e.g. ./images/tg_...). The path from the <list_of_images> block. Provide exactly one of image_path or image_url"},
 					"image_url": map[string]interface{}{
 						"type":        "string",
-						"description": "An http(s) URL of the image to analyze (e.g. https://example.com/photo.jpg). Provide exactly one of image_path or image_url.",
-					},
+						"description": "An http(s) URL of the image to analyze (e.g. https://example.com/photo.jpg). Provide exactly one of image_path or image_url"},
 					"question": map[string]interface{}{
 						"type":        "string",
-						"description": "The analysis question or task. If the user sent no question, pass 'describe this image'.",
-					},
+						"description": "The analysis question or task. If the user sent no question, pass 'describe this image'"},
 				},
 				"required": []string{"question"},
 			},
@@ -210,8 +207,7 @@ func scopeImagePath(imagePath string) (string, error) {
 	absDir, err := filepath.Abs(imagesDir)
 	if err != nil {
 		return "", fmt.Errorf(
-			"vision_analyze could not resolve the image directory %q to an absolute path: %s. Report this to the operator.",
-			imagesDir, err.Error(),
+			"vision_analyze could not resolve the image directory %q to an absolute path: %s. Report this to the operator", imagesDir, err.Error(),
 		)
 	}
 	// EvalSymlinks requires the path to exist; if the directory is absent the
@@ -226,8 +222,7 @@ func scopeImagePath(imagePath string) (string, error) {
 	absPath, err := filepath.Abs(imagePath)
 	if err != nil {
 		return "", fmt.Errorf(
-			"vision_analyze could not resolve image_path %q to an absolute path: %s. Check the path and try again.",
-			imagePath, err.Error(),
+			"vision_analyze could not resolve image_path %q to an absolute path: %s. Check the path and try again", imagePath, err.Error(),
 		)
 	}
 	// EvalSymlinks on the target: if the file does not exist yet, scope-check
@@ -244,14 +239,12 @@ func scopeImagePath(imagePath string) (string, error) {
 	rel, err := filepath.Rel(resolvedDir, resolvedPath)
 	if err != nil {
 		return "", fmt.Errorf(
-			"vision_analyze can only read files under %q. The path %q could not be checked against that directory. Use a path from the <list_of_images> block (e.g. ./images/tg_...).",
-			imagesDir, imagePath,
+			"vision_analyze can only read files under %q. The path %q could not be checked against that directory. Use a path from the <list_of_images> block (e.g. ./images/tg_...)", imagesDir, imagePath,
 		)
 	}
 	if rel == ".." || strings.HasPrefix(rel, fmt.Sprintf("..%c", filepath.Separator)) {
 		return "", fmt.Errorf(
-			"vision_analyze can only read files under the %q directory for security. The path %q resolves outside that directory and was rejected. Use a path from the <list_of_images> block (e.g. ./images/tg_...).",
-			imagesDir, imagePath,
+			"vision_analyze can only read files under the %q directory for security. The path %q resolves outside that directory and was rejected. Use a path from the <list_of_images> block (e.g. ./images/tg_...)", imagesDir, imagePath,
 		)
 	}
 	return resolvedPath, nil
@@ -294,8 +287,7 @@ func validateImage(imgBytes []byte) (mime string, err error) {
 	mime, ok := supportedImageMIME(bimgType)
 	if !ok {
 		return "", fmt.Errorf(
-			"the image format %q is not supported. vision_analyze supports JPEG, PNG, and WebP only (GIF and other formats are rejected). Convert the image to a supported format and try again.",
-			bimgType,
+			"the image format %q is not supported. vision_analyze supports JPEG, PNG, and WebP only (GIF and other formats are rejected). Convert the image to a supported format and try again", bimgType,
 		)
 	}
 	return mime, nil
@@ -360,13 +352,11 @@ func (t *visionTool) Call(ctx context.Context, input string) (string, error) {
 		if err != nil {
 			if os.IsNotExist(err) {
 				return "", fmt.Errorf(
-					"the image file %q was not found (resolved to %q). Check the path (it must be under %q) and try again.",
-					in.ImagePath, resolvedPath, imagesDir,
+					"the image file %q was not found (resolved to %q). Check the path (it must be under %q) and try again", in.ImagePath, resolvedPath, imagesDir,
 				)
 			}
 			return "", fmt.Errorf(
-				"failed to read the image file %q: %s. Check file permissions and try again.",
-				in.ImagePath, err.Error(),
+				"failed to read the image file %q: %s. Check file permissions and try again", in.ImagePath, err.Error(),
 			)
 		}
 	}
@@ -387,7 +377,7 @@ func (t *visionTool) Call(ctx context.Context, input string) (string, error) {
 			nearCap := len(imgBytes) >= maxDownloadBytes*9/10
 			truncHint := ""
 			if nearCap {
-				truncHint = " The download was close to the size cap, so the bytes may be truncated."
+				truncHint = " The download was close to the size cap, so the bytes may be truncated"
 			}
 			return "", fmt.Errorf(
 				"the image downloaded from the URL could not be decoded (server Content-Type: %q).%s Otherwise the URL likely does not serve a supported image (JPEG, PNG, WebP). %s",
@@ -421,8 +411,7 @@ func (t *visionTool) Call(ctx context.Context, input string) (string, error) {
 		// up (misconfiguration). Fail closed with an actionable message rather
 		// than passing nil to lightweight.New and panicking deep in the agent.
 		return "", fmt.Errorf(
-			"vision_analyze backend resolved but has no LLM configured; register a vision-purpose backend with a valid model and retry.",
-		)
+			"vision_analyze backend resolved but has no LLM configured; register a vision-purpose backend with a valid model and retry")
 	}
 
 	// Step 7: build the vision message and call the vision LLM via the standard subagent.
@@ -476,26 +465,22 @@ func (t *visionTool) Call(ctx context.Context, input string) (string, error) {
 		// actionable message here so every error path (including a mocked seam) is
 		// self-contained per .claude/rules/tool-error-messages.md.
 		return "", fmt.Errorf(
-			"the vision model call failed during submission: %s. Retry the request or try a different image.",
-			err.Error(),
+			"the vision model call failed during submission: %s. Retry the request or try a different image", err.Error(),
 		)
 	}
 	if result.Error != nil {
 		return "", fmt.Errorf(
-			"the vision model returned an error during analysis: %s. The image may be unsupported by the provider or the model may be unavailable. Retry or try a different image.",
-			result.Error.Error(),
+			"the vision model returned an error during analysis: %s. The image may be unsupported by the provider or the model may be unavailable. Retry or try a different image", result.Error.Error(),
 		)
 	}
 	if result.Response == nil || len(result.Response.Choices) == 0 {
 		return "", fmt.Errorf(
-			"the vision model returned no response. Retry the request or try a different image.",
-		)
+			"the vision model returned no response. Retry the request or try a different image")
 	}
 	answer := result.Response.Choices[0].Content
 	if answer == "" {
 		return "", fmt.Errorf(
-			"the vision model returned an empty analysis. Retry the request or rephrase the question.",
-		)
+			"the vision model returned an empty analysis. Retry the request or rephrase the question")
 	}
 
 	// Step 9: return the text answer (no image bytes enter conversation history).
@@ -575,14 +560,12 @@ var resolveVisionBackend = func() (visionBackend, error) {
 		// Defensive: GetBackendByPurpose currently never returns an error (it
 		// falls back), but this branch future-proofs against a registry change.
 		return nil, fmt.Errorf(
-			"failed to resolve the vision model: %s. Ensure a backend with purpose 'vision' is registered in config.",
-			err.Error(),
+			"failed to resolve the vision model: %s. Ensure a backend with purpose 'vision' is registered in config", err.Error(),
 		)
 	}
 	if backend.GetPurpose() != models.ModelPurposeVision {
 		return nil, fmt.Errorf(
-			"no vision model is configured: the resolved backend is not registered with purpose 'vision'. Register a backend with 'purpose: vision' in config and retry.",
-		)
+			"no vision model is configured: the resolved backend is not registered with purpose 'vision'. Register a backend with 'purpose: vision' in config and retry")
 	}
 	return visionBackendAdapter{b: backend}, nil
 }
@@ -598,8 +581,7 @@ var submitVisionTask = func(ctx context.Context, agent *lightweight.Agent, histo
 	pool := agentpool.GetManager().Pool()
 	if pool == nil {
 		return nil, fmt.Errorf(
-			"the agent pool is not initialized; the vision model could not be called. Report this to the operator.",
-		)
+			"the agent pool is not initialized; the vision model could not be called. Report this to the operator")
 	}
 
 	task := &agentpool.AgentTask{

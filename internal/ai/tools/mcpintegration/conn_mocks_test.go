@@ -98,12 +98,12 @@ func TestFakeClientConnProgrammedErrors(t *testing.T) {
 		t.Errorf("non-down CallTool: got %v, want sentinel", err)
 	}
 
-	// Timeout propagation from a cancelled context.
-	cancelled, cancel := context.WithCancel(ctx)
+	// Timeout propagation from a canceled context.
+	canceled, cancel := context.WithCancel(ctx)
 	cancel()
 	hang := &mocks.FakeClientConn{BlockDuration: 5 * time.Second}
-	if _, err := hang.CallTool(cancelled, "t", nil); !errors.Is(err, context.Canceled) {
-		t.Errorf("cancelled CallTool: got %v, want context.Canceled", err)
+	if _, err := hang.CallTool(canceled, "t", nil); !errors.Is(err, context.Canceled) {
+		t.Errorf("canceled CallTool: got %v, want context.Canceled", err)
 	}
 }
 

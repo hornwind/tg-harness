@@ -24,10 +24,12 @@ func getCronValidator() *validator.Validate {
 }
 
 // RegisterCronValidators registers custom validators for cron configuration.
+// Tag names are compile-time constants; RegisterValidation can only fail on
+// an empty tag, so the errors are impossible and discarded.
 func RegisterCronValidators(v *validator.Validate) {
-	v.RegisterValidation("cronexpr", validateCronExpr)
-	v.RegisterValidation("duration", validateDuration)
-	v.RegisterValidation("timezone", validateTimezone)
+	_ = v.RegisterValidation("cronexpr", validateCronExpr)
+	_ = v.RegisterValidation("duration", validateDuration)
+	_ = v.RegisterValidation("timezone", validateTimezone)
 }
 
 // validateCronExpr validates that a field is a valid cron expression.

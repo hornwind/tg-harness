@@ -103,7 +103,7 @@ func (q *Query) Call(ctx context.Context, input string) (string, error) {
 	chatID, ok := requeststate.GetChatIDFromContext(ctx)
 	if !ok {
 		return "", fmt.Errorf(
-			"wiki_query failed: could not determine chat ID from request context. This tool requires a chat-specific request.",
+			"wiki_query failed: could not determine chat ID from request context. This tool requires a chat-specific request",
 		)
 	}
 
@@ -128,6 +128,7 @@ func (q *Query) Call(ctx context.Context, input string) (string, error) {
 	indexPath := filepath.Join(chatWikiDir, "index.md")
 	indexBytes, err := os.ReadFile(indexPath)
 	if err != nil {
+		//nolint:nilerr // an unreadable index is surfaced to the user as a missing wiki, matching the Stat branch above
 		return "No wiki available for this chat.", nil
 	}
 
@@ -151,7 +152,7 @@ func (q *Query) Call(ctx context.Context, input string) (string, error) {
 			log.WithError(err).WithString("page", pagePath).Warn("Failed to read wiki page, skipping")
 			continue
 		}
-		pagesContent.WriteString(fmt.Sprintf("### %s\n\n%s\n\n---\n\n", pagePath, string(content)))
+		fmt.Fprintf(&pagesContent, "### %s\n\n%s\n\n---\n\n", pagePath, string(content))
 	}
 
 	if pagesContent.Len() == 0 {
@@ -162,7 +163,7 @@ func (q *Query) Call(ctx context.Context, input string) (string, error) {
 	llm, mode, capacity, err := resolveLLM()
 	if err != nil {
 		return "", fmt.Errorf(
-			"wiki_query failed: AI backend unavailable. %s. Try again later.",
+			"wiki_query failed: AI backend unavailable. %s. Try again later",
 			err.Error(),
 		)
 	}
@@ -171,7 +172,7 @@ func (q *Query) Call(ctx context.Context, input string) (string, error) {
 	p := getProvider()
 	if p == nil {
 		return "", fmt.Errorf(
-			"wiki_query failed: tool provider not initialized. Ensure the tool registry is set up before running queries.",
+			"wiki_query failed: tool provider not initialized. Ensure the tool registry is set up before running queries",
 		)
 	}
 
@@ -180,7 +181,7 @@ func (q *Query) Call(ctx context.Context, input string) (string, error) {
 	result, err := spawnQueryAgent(ctx, llm, mode, capacity, p, chatID, querySystemPrompt, userPrompt)
 	if err != nil {
 		return "", fmt.Errorf(
-			"wiki_query failed: could not generate answer from the LLM. %s. Try again later.",
+			"wiki_query failed: could not generate answer from the LLM. %s. Try again later",
 			err.Error(),
 		)
 	}

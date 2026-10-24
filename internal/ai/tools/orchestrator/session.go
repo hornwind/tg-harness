@@ -119,7 +119,7 @@ func (t *Tool) runSession(ctx context.Context, s *Session, taskPrompt string, cf
 	defer func() {
 		s.cancel()
 		t.remove(s.ChatID)
-		t.release(s.ChatID, s.semEntry)
+		t.release(s.semEntry)
 		t.log.WithInt64("chat_id", s.ChatID).
 			WithString("session_id", s.Key).
 			Info("orchestration session ended")
@@ -392,6 +392,6 @@ func (t *Tool) tryAcquire(chatID int64) (*semaphoreEntry, bool) {
 }
 
 // release returns a previously acquired session slot.
-func (t *Tool) release(chatID int64, entry *semaphoreEntry) {
+func (t *Tool) release(entry *semaphoreEntry) {
 	<-entry.ch
 }

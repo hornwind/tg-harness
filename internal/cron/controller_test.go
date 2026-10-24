@@ -17,11 +17,11 @@ import (
 	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/config"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // ============================================================================
@@ -64,11 +64,11 @@ func (m *mockControllerRepo) GetRunBucket(bucketName string) (models.RunBucket, 
 }
 
 // Stub methods to satisfy models.Repository interface
-func (m *mockControllerRepo) CreateBucket(string) error                        { return nil }
-func (m *mockControllerRepo) DeleteBucket(string) error                        { return nil }
-func (m *mockControllerRepo) InitContextBucket(string) error                   { return nil }
-func (m *mockControllerRepo) GetTgBuckets() ([]string, error)                  { return nil, nil }
-func (m *mockControllerRepo) Close()                                           {}
+func (m *mockControllerRepo) CreateBucket(string) error       { return nil }
+func (m *mockControllerRepo) DeleteBucket(string) error       { return nil }
+func (m *mockControllerRepo) InitContextBucket(string) error  { return nil }
+func (m *mockControllerRepo) GetTgBuckets() ([]string, error) { return nil, nil }
+func (m *mockControllerRepo) Close()                          {}
 
 func (m *mockControllerRepo) GetCtxBucket(bucketName string) (models.ContextBucket, error) {
 	if m.ctxErr != nil {
@@ -268,7 +268,7 @@ func (m *mockToolExecutor) GetToolSchemas() []llms.Tool {
 
 func (m *mockToolExecutor) ProcessToolCall(ctx context.Context, tc llms.ToolCall) (any, error) {
 	m.calls = append(m.calls, tc)
-	return nil, nil
+	return "", nil
 }
 
 // mockResponseSender implements ResponseSender
@@ -400,8 +400,8 @@ func newMockContextBucket() *mockContextBucket {
 	}
 }
 
-func (m *mockContextBucket) CreateNestedBucket(string) error                    { return nil }
-func (m *mockContextBucket) StoreMessages(string, []models.Message) error       { return nil }
+func (m *mockContextBucket) CreateNestedBucket(string) error              { return nil }
+func (m *mockContextBucket) StoreMessages(string, []models.Message) error { return nil }
 func (m *mockContextBucket) GetCurrentContext(string) ([]*models.Message, error) {
 	if m.ctxErr != nil {
 		return nil, m.ctxErr
@@ -409,9 +409,12 @@ func (m *mockContextBucket) GetCurrentContext(string) ([]*models.Message, error)
 	return m.messages, nil
 }
 func (m *mockContextBucket) StoreAndSwitchContext(string, []*models.Message) error { return nil }
-func (m *mockContextBucket) GetLastMessage(string) (*models.Message, error)       { return nil, nil }
-func (m *mockContextBucket) ShrinkTo(string, int) error                           { return nil }
-func (m *mockContextBucket) Set(string, []byte) error                             { return nil }
+
+// GetLastMessage mirrors the real bucket: a nil message with a nil error
+// when the context is empty.
+func (m *mockContextBucket) GetLastMessage(string) (*models.Message, error) { return nil, nil } //nolint:nilnil
+func (m *mockContextBucket) ShrinkTo(string, int) error                     { return nil }
+func (m *mockContextBucket) Set(string, []byte) error                       { return nil }
 func (m *mockContextBucket) Get(key string) ([]byte, error) {
 	if m.getErr != nil {
 		return nil, m.getErr
@@ -621,7 +624,7 @@ func TestNewController_RequiredDependencies(t *testing.T) {
 				tt.respSender,
 				tt.promptSub,
 				tt.agentExec,
-					newMockAgentResolver(),
+				newMockAgentResolver(),
 			)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tt.wantErr)
@@ -652,7 +655,7 @@ func TestNewController_CreatesArchiveDir(t *testing.T) {
 		newMockResponseSender(),
 		newMockPromptSubmitter(),
 		newMockAgentExecutor(),
-			newMockAgentResolver(),
+		newMockAgentResolver(),
 	)
 
 	// Assert
@@ -677,7 +680,7 @@ func TestController_StartStop(t *testing.T) {
 		newMockResponseSender(),
 		newMockPromptSubmitter(),
 		newMockAgentExecutor(),
-			newMockAgentResolver(),
+		newMockAgentResolver(),
 	)
 	require.NoError(t, err)
 
@@ -708,7 +711,7 @@ func TestController_StartTwice(t *testing.T) {
 		newMockResponseSender(),
 		newMockPromptSubmitter(),
 		newMockAgentExecutor(),
-			newMockAgentResolver(),
+		newMockAgentResolver(),
 	)
 	require.NoError(t, err)
 
@@ -737,7 +740,7 @@ func TestController_StopIdempotent(t *testing.T) {
 		newMockResponseSender(),
 		newMockPromptSubmitter(),
 		newMockAgentExecutor(),
-			newMockAgentResolver(),
+		newMockAgentResolver(),
 	)
 	require.NoError(t, err)
 
@@ -787,7 +790,7 @@ func TestController_ReconcileProcessesPendingRuns(t *testing.T) {
 		newMockResponseSender(),
 		promptSubmitter,
 		newMockAgentExecutor(),
-			newMockAgentResolver(),
+		newMockAgentResolver(),
 	)
 	require.NoError(t, err)
 
@@ -857,7 +860,7 @@ func TestController_SubagentFlow(t *testing.T) {
 		newMockResponseSender(),
 		newMockPromptSubmitter(),
 		agentExecutor,
-			newMockAgentResolver(),
+		newMockAgentResolver(),
 	)
 	require.NoError(t, err)
 
@@ -1252,7 +1255,7 @@ func TestController_DirectMessageFlow_PromptSubmitError(t *testing.T) {
 		newMockResponseSender(),
 		promptSubmitter,
 		newMockAgentExecutor(),
-			newMockAgentResolver(),
+		newMockAgentResolver(),
 	)
 	require.NoError(t, err)
 
@@ -1292,30 +1295,30 @@ func TestController_ArchiveOldRuns(t *testing.T) {
 	// Add a completed run older than ArchiveAfter
 	oldTime := time.Now().Add(-2 * time.Hour)
 	run := &Run{
-		ID:            "run-old",
-		ChatID:        999,
-		JobName:       "old-job",
-		Status:        StatusCompleted,
-		Prompt:        "Old prompt",
-		Result:        "Old result",
-		ScheduledFor:  oldTime,
-		CreatedAt:     oldTime,
-		CompletedAt:   &oldTime,
+		ID:           "run-old",
+		ChatID:       999,
+		JobName:      "old-job",
+		Status:       StatusCompleted,
+		Prompt:       "Old prompt",
+		Result:       "Old result",
+		ScheduledFor: oldTime,
+		CreatedAt:    oldTime,
+		CompletedAt:  &oldTime,
 	}
 	bucket.addRun(run)
 
 	// Add a recent completed run (should not be archived)
 	recentTime := time.Now().Add(-30 * time.Minute)
 	recentRun := &Run{
-		ID:            "run-recent",
-		ChatID:        999,
-		JobName:       "recent-job",
-		Status:        StatusCompleted,
-		Prompt:        "Recent prompt",
-		Result:        "Recent result",
-		ScheduledFor:  recentTime,
-		CreatedAt:     recentTime,
-		CompletedAt:   &recentTime,
+		ID:           "run-recent",
+		ChatID:       999,
+		JobName:      "recent-job",
+		Status:       StatusCompleted,
+		Prompt:       "Recent prompt",
+		Result:       "Recent result",
+		ScheduledFor: recentTime,
+		CreatedAt:    recentTime,
+		CompletedAt:  &recentTime,
 	}
 	bucket.addRun(recentRun)
 
@@ -1328,7 +1331,7 @@ func TestController_ArchiveOldRuns(t *testing.T) {
 		newMockResponseSender(),
 		newMockPromptSubmitter(),
 		newMockAgentExecutor(),
-			newMockAgentResolver(),
+		newMockAgentResolver(),
 	)
 	require.NoError(t, err)
 
@@ -1391,7 +1394,7 @@ func TestController_TriggerChannel(t *testing.T) {
 		newMockResponseSender(),
 		promptSubmitter,
 		newMockAgentExecutor(),
-			newMockAgentResolver(),
+		newMockAgentResolver(),
 	)
 	require.NoError(t, err)
 
@@ -1508,7 +1511,7 @@ func TestController_RecoveryPass(t *testing.T) {
 		newMockResponseSender(),
 		newMockPromptSubmitter(),
 		newMockAgentExecutor(),
-			newMockAgentResolver(),
+		newMockAgentResolver(),
 	)
 	require.NoError(t, err)
 
@@ -1544,42 +1547,42 @@ func TestController_SubmittedRunsAreArchivable(t *testing.T) {
 	// Add a submitted run older than threshold
 	oldTime := time.Now().Add(-2 * time.Hour)
 	submittedRun := &models.Run{
-		ID:            "run-submitted-old",
-		ChatID:        123,
-		JobName:       "submitted-job",
-		Status:        models.StatusSubmitted,
-		Prompt:        "Test prompt",
-		Result:        "prompt submitted to queue",
-		ScheduledFor:  oldTime,
-		CreatedAt:     oldTime,
-		CompletedAt:   &oldTime, // Submitted runs have CompletedAt set
+		ID:           "run-submitted-old",
+		ChatID:       123,
+		JobName:      "submitted-job",
+		Status:       models.StatusSubmitted,
+		Prompt:       "Test prompt",
+		Result:       "prompt submitted to queue",
+		ScheduledFor: oldTime,
+		CreatedAt:    oldTime,
+		CompletedAt:  &oldTime, // Submitted runs have CompletedAt set
 	}
 	bucket.addRun(submittedRun)
 
 	// Add a recent submitted run (should not be archived yet)
 	recentTime := time.Now().Add(-30 * time.Minute)
 	recentSubmittedRun := &models.Run{
-		ID:            "run-submitted-recent",
-		ChatID:        123,
-		JobName:       "recent-submitted-job",
-		Status:        models.StatusSubmitted,
-		Prompt:        "Recent prompt",
-		Result:        "prompt submitted to queue",
-		ScheduledFor:  recentTime,
-		CreatedAt:     recentTime,
-		CompletedAt:   &recentTime,
+		ID:           "run-submitted-recent",
+		ChatID:       123,
+		JobName:      "recent-submitted-job",
+		Status:       models.StatusSubmitted,
+		Prompt:       "Recent prompt",
+		Result:       "prompt submitted to queue",
+		ScheduledFor: recentTime,
+		CreatedAt:    recentTime,
+		CompletedAt:  &recentTime,
 	}
 	bucket.addRun(recentSubmittedRun)
 
 	// Add a pending run (should not be archived)
 	pendingRun := &models.Run{
-		ID:            "run-pending",
-		ChatID:        123,
-		JobName:       "pending-job",
-		Status:        models.StatusPending,
-		Prompt:        "Pending prompt",
-		ScheduledFor:  oldTime,
-		CreatedAt:     oldTime,
+		ID:           "run-pending",
+		ChatID:       123,
+		JobName:      "pending-job",
+		Status:       models.StatusPending,
+		Prompt:       "Pending prompt",
+		ScheduledFor: oldTime,
+		CreatedAt:    oldTime,
 	}
 	bucket.addRun(pendingRun)
 
@@ -1791,7 +1794,7 @@ func TestBuildForkedContext(t *testing.T) {
 		msgs, err := ctrl.buildForkedContext(t.Context(), run)
 		require.NoError(t, err)
 
-		var agentIdx, s1Idx, s2Idx, humanIdx int = -1, -1, -1, -1
+		var agentIdx, s1Idx, s2Idx, humanIdx = -1, -1, -1, -1
 		for i, m := range msgs {
 			txt := msgText(m)
 			if txt == "AGENT-CONTENT" {
@@ -2147,10 +2150,10 @@ func TestBuildIsolatedContext(t *testing.T) {
 // subagent_duration_seconds histogram at the given label tuple. The
 // before/after delta isolates the observation under test even though the
 // collector lives on the global registry shared by all tests.
-func cronSubagentSampleCount(t *testing.T, backend, agentName, cronLabel, jobName string) uint64 {
+func cronSubagentSampleCount(t *testing.T, agentName, jobName string) uint64 {
 	t.Helper()
 	pb := &dto.Metric{}
-	err := metrics.SubagentDurationSeconds.WithLabelValues(backend, agentName, cronLabel, jobName).(prometheus.Metric).Write(pb)
+	err := metrics.SubagentDurationSeconds.WithLabelValues("default", agentName, "true", jobName).(prometheus.Metric).Write(pb)
 	require.NoError(t, err)
 	return pb.GetHistogram().GetSampleCount()
 }
@@ -2160,9 +2163,9 @@ func TestController_ObserveSubagentDuration_RecordsWithLabels(t *testing.T) {
 	run := &models.Run{Agent: "my-agent", JobName: "daily-digest"}
 	result := &AgentResult{Duration: 30 * time.Second}
 
-	before := cronSubagentSampleCount(t, "default", "my-agent", "true", "daily-digest")
+	before := cronSubagentSampleCount(t, "my-agent", "daily-digest")
 	ctrl.observeSubagentDuration(run, result)
-	after := cronSubagentSampleCount(t, "default", "my-agent", "true", "daily-digest")
+	after := cronSubagentSampleCount(t, "my-agent", "daily-digest")
 
 	assert.Equal(t, uint64(1), after-before,
 		"one observation expected for the cron label set")
@@ -2173,9 +2176,9 @@ func TestController_ObserveSubagentDuration_DefaultSentinels(t *testing.T) {
 	run := &models.Run{Agent: "", JobName: ""}
 	result := &AgentResult{Duration: 12 * time.Second}
 
-	before := cronSubagentSampleCount(t, "default", "general_purpose", "true", "none")
+	before := cronSubagentSampleCount(t, "general_purpose", "none")
 	ctrl.observeSubagentDuration(run, result)
-	after := cronSubagentSampleCount(t, "default", "general_purpose", "true", "none")
+	after := cronSubagentSampleCount(t, "general_purpose", "none")
 
 	assert.Equal(t, uint64(1), after-before,
 		"empty agent and job name must resolve to general_purpose and none")
@@ -2185,9 +2188,9 @@ func TestController_ObserveSubagentDuration_NilResultSkips(t *testing.T) {
 	ctrl := newTestController(t, newMockControllerRepo(), newMockResponseSender())
 	run := &models.Run{Agent: "nil-test", JobName: "none"}
 
-	before := cronSubagentSampleCount(t, "default", "nil-test", "true", "none")
+	before := cronSubagentSampleCount(t, "nil-test", "none")
 	ctrl.observeSubagentDuration(run, nil)
-	after := cronSubagentSampleCount(t, "default", "nil-test", "true", "none")
+	after := cronSubagentSampleCount(t, "nil-test", "none")
 
 	assert.Equal(t, uint64(0), after-before,
 		"nil result must not produce an observation")
@@ -2198,9 +2201,9 @@ func TestController_ObserveSubagentDuration_ZeroDurationSkips(t *testing.T) {
 	run := &models.Run{Agent: "zero-dur", JobName: "none"}
 	result := &AgentResult{Duration: 0}
 
-	before := cronSubagentSampleCount(t, "default", "zero-dur", "true", "none")
+	before := cronSubagentSampleCount(t, "zero-dur", "none")
 	ctrl.observeSubagentDuration(run, result)
-	after := cronSubagentSampleCount(t, "default", "zero-dur", "true", "none")
+	after := cronSubagentSampleCount(t, "zero-dur", "none")
 
 	assert.Equal(t, uint64(0), after-before,
 		"zero duration must not produce an observation")
@@ -2214,9 +2217,9 @@ func TestController_ObserveSubagentDuration_FailurePathObservesOnce(t *testing.T
 		Error:    errors.New("execution failed"),
 	}
 
-	before := cronSubagentSampleCount(t, "default", "failed-run", "true", "failed-job")
+	before := cronSubagentSampleCount(t, "failed-run", "failed-job")
 	ctrl.observeSubagentDuration(run, result)
-	after := cronSubagentSampleCount(t, "default", "failed-run", "true", "failed-job")
+	after := cronSubagentSampleCount(t, "failed-run", "failed-job")
 
 	assert.Equal(t, uint64(1), after-before,
 		"failed runs with positive duration must be observed exactly once")

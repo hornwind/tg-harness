@@ -285,11 +285,11 @@ func sanitizeToolCallArgs(tc *llms.ToolCall) {
 func messageToText(msg models.Message, characterName string) string {
 	var b strings.Builder
 	if msg.Role != "assistant" && strings.TrimSpace(msg.RelatedMsg) != "" {
-		b.WriteString(fmt.Sprintf("<related_message>\n%s\n</related_message>\n", msg.RelatedMsg))
+		fmt.Fprintf(&b, "<related_message>\n%s\n</related_message>\n", msg.RelatedMsg)
 		b.WriteString("\n---\n")
 	}
 	if msg.Role != "assistant" && strings.TrimSpace(msg.Instructions) != "" {
-		b.WriteString(fmt.Sprintf("<instructions>%s</instructions>\n", msg.Instructions))
+		fmt.Fprintf(&b, "<instructions>%s</instructions>\n", msg.Instructions)
 	}
 	// Assistant messages were sent to the model as raw text; stamping a
 	// timestamp prefix on replay would mutate them between send-time and
@@ -297,10 +297,10 @@ func messageToText(msg models.Message, characterName string) string {
 	// to the summarizer, which reads the field directly.
 	if msg.Role != "assistant" && strings.TrimSpace(msg.Timestamp) != "" {
 		// if strings.TrimSpace(msg.Timestamp) != "" {
-		b.WriteString(fmt.Sprintf("<timestamp>%s</timestamp>\n", msg.Timestamp))
+		fmt.Fprintf(&b, "<timestamp>%s</timestamp>\n", msg.Timestamp)
 	}
 	if msg.Role != "assistant" && strings.TrimSpace(msg.Username) != "" && msg.Username != characterName {
-		b.WriteString(fmt.Sprintf("<username>%s</username>\n", msg.Username))
+		fmt.Fprintf(&b, "<username>%s</username>\n", msg.Username)
 	}
 	if msg.Text != "" {
 		b.WriteString(msg.Text)

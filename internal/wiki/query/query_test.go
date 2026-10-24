@@ -37,9 +37,9 @@ func setupWikiDir(t *testing.T) string {
 }
 
 // setupChatWikiDir creates a chat-specific wiki directory under the given wiki root.
-func setupChatWikiDir(t *testing.T, wikiDir string, chatID int64) string {
+func setupChatWikiDir(t *testing.T, wikiDir string) string {
 	t.Helper()
-	chatDir := filepath.Join(wikiDir, fmt.Sprintf("%d", chatID))
+	chatDir := filepath.Join(wikiDir, "12345")
 	require.NoError(t, os.MkdirAll(chatDir, 0755))
 	return chatDir
 }
@@ -85,7 +85,7 @@ func TestQueryNoWiki(t *testing.T) {
 func TestQueryNoWiki_NoIndexFile(t *testing.T) {
 	wikiDir := setupWikiDir(t)
 	chatID := int64(12345)
-	setupChatWikiDir(t, wikiDir, chatID)
+	setupChatWikiDir(t, wikiDir)
 	// No index.md created
 
 	ctx := ctxWithChatID(chatID)
@@ -98,7 +98,7 @@ func TestQueryNoWiki_NoIndexFile(t *testing.T) {
 func TestQueryEmptyWiki(t *testing.T) {
 	wikiDir := setupWikiDir(t)
 	chatID := int64(12345)
-	chatDir := setupChatWikiDir(t, wikiDir, chatID)
+	chatDir := setupChatWikiDir(t, wikiDir)
 
 	// Index with only header, no data rows
 	writeIndex(t, chatDir, nil)
@@ -173,8 +173,7 @@ func TestQueryParseIndexPaths(t *testing.T) {
 
 func TestQueryMissingPages(t *testing.T) {
 	wikiDir := setupWikiDir(t)
-	chatID := int64(12345)
-	chatDir := setupChatWikiDir(t, wikiDir, chatID)
+	chatDir := setupChatWikiDir(t, wikiDir)
 
 	// Index references two pages, but only one exists
 	writeIndex(t, chatDir, []string{
@@ -292,7 +291,7 @@ func TestQueryMissingChatID(t *testing.T) {
 func TestQueryAllPagesMissing(t *testing.T) {
 	wikiDir := setupWikiDir(t)
 	chatID := int64(12345)
-	chatDir := setupChatWikiDir(t, wikiDir, chatID)
+	chatDir := setupChatWikiDir(t, wikiDir)
 
 	// Index references pages that don't exist
 	writeIndex(t, chatDir, []string{

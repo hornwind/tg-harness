@@ -41,9 +41,9 @@ func (m *mockImageGenClient) Generate(ctx context.Context, prompt, aspectRatio, 
 func (m *mockImageGenClient) Close() {}
 
 // setupTestContext creates a context with a request ID for testing.
-func setupTestContext(t *testing.T) context.Context {
+func setupTestContext() context.Context {
 	ctx := context.Background()
-	chatID := int64(123456789 + time.Now().UnixNano()%1000)
+	chatID := 123456789 + time.Now().UnixNano()%1000
 	requestID := fmt.Sprintf("req_%d_%d", chatID, time.Now().UnixNano())
 	return requeststate.SetRequestIDInContext(ctx, requestID)
 }
@@ -70,12 +70,13 @@ func TestCall_Async_ReturnsAcceptanceMessage(t *testing.T) {
 	tool.client = mockClient
 
 	// Set up context with request ID
-	ctx := setupTestContext(t)
+	ctx := setupTestContext()
 	params := map[string]interface{}{
 		"prompt":      "a beautiful sunset",
 		"aspectRatio": "16:9",
 	}
-	paramsJSON, _ := json.Marshal(params)
+	paramsJSON, err := json.Marshal(params)
+	require.NoError(t, err)
 
 	// Measure time to return
 	start := time.Now()
@@ -116,11 +117,12 @@ func TestCall_Async_GoroutineExecutes(t *testing.T) {
 	tool.client = mockClient
 
 	// Set up context with request ID
-	ctx := setupTestContext(t)
+	ctx := setupTestContext()
 	params := map[string]interface{}{
 		"prompt": "test prompt",
 	}
-	paramsJSON, _ := json.Marshal(params)
+	paramsJSON, err := json.Marshal(params)
+	require.NoError(t, err)
 
 	// Execute - should return immediately
 	result, err := tool.Call(ctx, string(paramsJSON))
@@ -177,11 +179,12 @@ func TestCall_Async_SemaphoreReleased(t *testing.T) {
 			tool.client = mockClient
 
 			// Set up context with request ID
-			ctx := setupTestContext(t)
+			ctx := setupTestContext()
 			params := map[string]interface{}{
 				"prompt": "test prompt",
 			}
-			paramsJSON, _ := json.Marshal(params)
+			paramsJSON, err := json.Marshal(params)
+			require.NoError(t, err)
 
 			// Execute - should return immediately
 			result, err := tool.Call(ctx, string(paramsJSON))
@@ -195,11 +198,12 @@ func TestCall_Async_SemaphoreReleased(t *testing.T) {
 
 			// Verify semaphore is released by attempting to acquire it again
 			// This second call should succeed if the semaphore was properly released
-			ctx2 := setupTestContext(t)
+			ctx2 := setupTestContext()
 			params2 := map[string]interface{}{
 				"prompt": "another test prompt",
 			}
-			params2JSON, _ := json.Marshal(params2)
+			params2JSON, err := json.Marshal(params2)
+			require.NoError(t, err)
 
 			// This should succeed because the first goroutine completed and released the semaphore
 			result2, err2 := tool.Call(ctx2, string(params2JSON))
@@ -247,11 +251,14 @@ func TestCall_Async_NoBlocking(t *testing.T) {
 		go func(index int) {
 			defer wg.Done()
 
-			ctx := setupTestContext(t)
+			ctx := setupTestContext()
 			params := map[string]interface{}{
 				"prompt": fmt.Sprintf("test prompt %d", index),
 			}
-			paramsJSON, _ := json.Marshal(params)
+			paramsJSON, err := json.Marshal(params)
+			if !assert.NoError(t, err) {
+				return
+			}
 
 			start := time.Now()
 			result, err := tool.Call(ctx, string(paramsJSON))
@@ -323,11 +330,12 @@ func TestCall_Async_SequentialExecutions(t *testing.T) {
 	// Execute multiple times sequentially
 	numIterations := 3
 	for i := 0; i < numIterations; i++ {
-		ctx := setupTestContext(t)
+		ctx := setupTestContext()
 		params := map[string]interface{}{
 			"prompt": fmt.Sprintf("test prompt %d", i),
 		}
-		paramsJSON, _ := json.Marshal(params)
+		paramsJSON, err := json.Marshal(params)
+		require.NoError(t, err)
 
 		result, err := tool.Call(ctx, string(paramsJSON))
 
@@ -379,12 +387,13 @@ func TestGoroutineErrorHandling_GenerationFailure(t *testing.T) {
 	tool.client = mockClient
 
 	// Set up context with request ID
-	ctx := setupTestContext(t)
+	ctx := setupTestContext()
 	params := map[string]interface{}{
 		"prompt":      "test prompt",
 		"aspectRatio": "1:1",
 	}
-	paramsJSON, _ := json.Marshal(params)
+	paramsJSON, err := json.Marshal(params)
+	require.NoError(t, err)
 
 	// Execute - should return acceptance message immediately
 	result, err := tool.Call(ctx, string(paramsJSON))
@@ -403,11 +412,12 @@ func TestGoroutineErrorHandling_GenerationFailure(t *testing.T) {
 
 	// CRITICAL: Verify semaphore is released by attempting another call
 	// This second call should succeed if the semaphore was properly released after error
-	ctx2 := setupTestContext(t)
+	ctx2 := setupTestContext()
 	params2 := map[string]interface{}{
 		"prompt": "another test prompt",
 	}
-	params2JSON, _ := json.Marshal(params2)
+	params2JSON, err := json.Marshal(params2)
+	require.NoError(t, err)
 
 	// Replace client with successful mock for second call
 	mockClient2 := &mockImageGenClient{
@@ -447,16 +457,17 @@ func TestGoroutineErrorHandling_SaveFailure(t *testing.T) {
 	tool.client = mockClient
 
 	// Set up context with request ID
-	ctx := setupTestContext(t)
+	ctx := setupTestContext()
 	params := map[string]interface{}{
 		"prompt":      "test prompt",
 		"aspectRatio": "1:1",
 	}
-	paramsJSON, _ := json.Marshal(params)
+	paramsJSON, err := json.Marshal(params)
+	require.NoError(t, err)
 
 	// Make the directory read-only to trigger save failure
 	// This will cause os.WriteFile in saveImage to fail
-	err := os.Chmod(tempDir, 0444) // read-only
+	err = os.Chmod(tempDir, 0444) // read-only
 	require.NoError(t, err, "Should be able to make directory read-only")
 	// Ensure we restore permissions when done
 	defer func() {
@@ -483,11 +494,12 @@ func TestGoroutineErrorHandling_SaveFailure(t *testing.T) {
 	require.NoError(t, err, "Should be able to restore write permissions")
 
 	// CRITICAL: Verify semaphore is released by attempting another call
-	ctx2 := setupTestContext(t)
+	ctx2 := setupTestContext()
 	params2 := map[string]interface{}{
 		"prompt": "another test prompt",
 	}
-	params2JSON, _ := json.Marshal(params2)
+	params2JSON, err := json.Marshal(params2)
+	require.NoError(t, err)
 
 	result2, err2 := tool.Call(ctx2, string(params2JSON))
 
@@ -520,12 +532,13 @@ func TestGoroutineErrorHandling_EnqueueFailure(t *testing.T) {
 	tool.client = mockClient
 
 	// Set up context with request ID
-	ctx := setupTestContext(t)
+	ctx := setupTestContext()
 	params := map[string]interface{}{
 		"prompt":      "test prompt",
 		"aspectRatio": "1:1",
 	}
-	paramsJSON, _ := json.Marshal(params)
+	paramsJSON, err := json.Marshal(params)
+	require.NoError(t, err)
 
 	// Execute - should return acceptance message immediately
 	result, err := tool.Call(ctx, string(paramsJSON))
@@ -543,11 +556,12 @@ func TestGoroutineErrorHandling_EnqueueFailure(t *testing.T) {
 	time.Sleep(10 * time.Millisecond)
 
 	// CRITICAL: Verify semaphore is released by attempting another call
-	ctx2 := setupTestContext(t)
+	ctx2 := setupTestContext()
 	params2 := map[string]interface{}{
 		"prompt": "another test prompt",
 	}
-	params2JSON, _ := json.Marshal(params2)
+	params2JSON, err := json.Marshal(params2)
+	require.NoError(t, err)
 
 	result2, err2 := tool.Call(ctx2, string(params2JSON))
 
@@ -580,12 +594,13 @@ func TestGoroutineErrorHandling_FullSuccessFlow(t *testing.T) {
 	tool.client = mockClient
 
 	// Set up context with request ID
-	ctx := setupTestContext(t)
+	ctx := setupTestContext()
 	params := map[string]interface{}{
 		"prompt":      "beautiful sunset over mountains",
 		"aspectRatio": "16:9",
 	}
-	paramsJSON, _ := json.Marshal(params)
+	paramsJSON, err := json.Marshal(params)
+	require.NoError(t, err)
 
 	// Execute - should return acceptance message immediately
 	result, err := tool.Call(ctx, string(paramsJSON))
@@ -616,11 +631,12 @@ func TestGoroutineErrorHandling_FullSuccessFlow(t *testing.T) {
 	}
 
 	// Verify a second call can succeed
-	ctx2 := setupTestContext(t)
+	ctx2 := setupTestContext()
 	params2 := map[string]interface{}{
 		"prompt": "another test prompt",
 	}
-	params2JSON, _ := json.Marshal(params2)
+	params2JSON, err := json.Marshal(params2)
+	require.NoError(t, err)
 
 	result2, err2 := tool.Call(ctx2, string(params2JSON))
 	require.NoError(t, err2, "Second call should succeed")
@@ -693,11 +709,12 @@ func TestGoroutineErrorHandling_SemaphoreReleasedInAllScenarios(t *testing.T) {
 			}
 
 			// Set up context and execute
-			ctx := setupTestContext(t)
+			ctx := setupTestContext()
 			params := map[string]interface{}{
 				"prompt": "test prompt",
 			}
-			paramsJSON, _ := json.Marshal(params)
+			paramsJSON, err := json.Marshal(params)
+			require.NoError(t, err)
 
 			// Execute - should return acceptance message
 			result, err := tool.Call(ctx, string(paramsJSON))
@@ -805,11 +822,12 @@ func TestGoroutineErrorHandling_NoPanicOnAnyErrorPath(t *testing.T) {
 			}
 
 			// Set up context and execute
-			ctx := setupTestContext(t)
+			ctx := setupTestContext()
 			params := map[string]interface{}{
 				"prompt": fmt.Sprintf("test prompt for %s", scenario.name),
 			}
-			paramsJSON, _ := json.Marshal(params)
+			paramsJSON, err := json.Marshal(params)
+			require.NoError(t, err)
 
 			// This should NOT panic
 			assert.NotPanics(t, func() {

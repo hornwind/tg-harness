@@ -10,9 +10,9 @@ import (
 	"time"
 
 	"github.com/adrianbrad/queue"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
@@ -36,7 +36,7 @@ func observeLogs(t *testing.T) (*zap.Logger, *observer.ObservedLogs) {
 }
 
 // runLLM is a scripted session LLM: sequential responses, optional error,
-// panic, or a block-until-cancelled mode. It records the option set of every
+// panic, or a block-until-canceled mode. It records the option set of every
 // GenerateContent call so option pins can materialize them.
 type runLLM struct {
 	mu           sync.Mutex
@@ -176,7 +176,7 @@ type runHarness struct {
 	chatID int64
 }
 
-func newRunHarness(t *testing.T, chatID int64, llm *runLLM, mutateCfg func(*config.OrchestratorConfig)) *runHarness {
+func newRunHarness(t *testing.T, chatID int64, llm *runLLM) *runHarness {
 	t.Helper()
 
 	rec := &envelopeRecorder{}
@@ -193,9 +193,6 @@ func newRunHarness(t *testing.T, chatID int64, llm *runLLM, mutateCfg func(*conf
 	cfg := config.DefaultOrchestratorConfig()
 	cfg.Compaction.Enabled = false
 	cfg.MaxIterations = 10
-	if mutateCfg != nil {
-		mutateCfg(&cfg)
-	}
 	prev := config.GetConfig()
 	config.SetConfig(&config.Config{Orchestrator: cfg})
 	t.Cleanup(func() { config.SetConfig(prev) })
@@ -211,17 +208,17 @@ func newRunHarness(t *testing.T, chatID int64, llm *runLLM, mutateCfg func(*conf
 	return &runHarness{tool: tool, llm: llm, bridge: bridge, rec: rec, chatID: chatID}
 }
 
-// waitEnvelopes waits for n envelopes with a generous deadline.
-func waitEnvelopes(t *testing.T, rec *envelopeRecorder, n int) []envelope {
+// waitEnvelopes waits for an envelope with a generous deadline.
+func waitEnvelopes(t *testing.T, rec *envelopeRecorder) []envelope {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Since(deadline) < 0 {
-		if got := rec.all(); len(got) >= n {
+		if got := rec.all(); len(got) >= 1 {
 			return got
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
-	t.Fatalf("timed out waiting for %d envelopes, got %d", n, len(rec.all()))
+	t.Fatalf("timed out waiting for an envelope, got %d", len(rec.all()))
 	return nil
 }
 
@@ -248,7 +245,7 @@ func TestRunLoop_HappyPath(t *testing.T) {
 		),
 		finalAnswer("FINAL-ANSWER"),
 	}}
-	h := newRunHarness(t, chatID, llm, nil)
+	h := newRunHarness(t, chatID, llm)
 
 	beforeSessions := sumOrchestratorSessions(t)
 	beforeSuccess := sessionTupleValue("201", "success")
@@ -258,7 +255,7 @@ func TestRunLoop_HappyPath(t *testing.T) {
 	assert.Contains(t, ack, "orch_", "the ack carries the session key")
 	assert.Contains(t, ack, "delivered", "the ack states async delivery")
 
-	envs := waitEnvelopes(t, h.rec, 1)
+	envs := waitEnvelopes(t, h.rec)
 	require.Len(t, h.rec.all(), 1, "exactly one terminal envelope")
 	c := envs[0].carriage
 	assert.False(t, envs[0].toOutputs, "delivered to the chat inputs queue")
@@ -279,7 +276,7 @@ func TestRunLoop_HappyPath(t *testing.T) {
 	// The semaphore slot is free again.
 	entry, ok := h.tool.tryAcquire(chatID)
 	require.True(t, ok)
-	h.tool.release(chatID, entry)
+	h.tool.release(entry)
 
 	// Natural completion records exactly one success outcome.
 	assert.Equal(t, beforeSuccess+1, sessionTupleValue("201", "success"),
@@ -303,11 +300,11 @@ func TestRunLoop_LLMOpts_CarryBackendThinkingMode(t *testing.T) {
 		),
 		finalAnswer("FINAL-ANSWER"),
 	}}
-	h := newRunHarness(t, chatID, llm, nil)
+	h := newRunHarness(t, chatID, llm)
 
 	_, err := h.tool.Call(controlCtx(t, chatID), `{"prompt": "orchestrate the report"}`)
 	require.NoError(t, err)
-	waitEnvelopes(t, h.rec, 1)
+	waitEnvelopes(t, h.rec)
 
 	want := runBackend{}.GetThinkingMode()
 	for i, opts := range llm.optSets() {
@@ -328,7 +325,7 @@ func TestRunLoop_LLMOpts_CarryBackendThinkingMode(t *testing.T) {
 func TestRunLoop_SemaphoreDecline(t *testing.T) {
 	const chatID int64 = 202
 	llm := &runLLM{block: true}
-	h := newRunHarness(t, chatID, llm, nil)
+	h := newRunHarness(t, chatID, llm)
 
 	ack, err := h.tool.Call(controlCtx(t, chatID), `{"prompt": "long work"}`)
 	require.NoError(t, err)
@@ -344,13 +341,13 @@ func TestRunLoop_SemaphoreDecline(t *testing.T) {
 
 	// Unblock the session and let it deliver its stopped envelope.
 	active.cancel()
-	waitEnvelopes(t, h.rec, 1)
+	waitEnvelopes(t, h.rec)
 }
 
 // TestRunLoop_MissingChatID: no chat in request state -> actionable error,
 // no session created.
 func TestRunLoop_MissingChatID(t *testing.T) {
-	h := newRunHarness(t, 203, &runLLM{}, nil)
+	h := newRunHarness(t, 203, &runLLM{})
 
 	out, err := h.tool.Call(t.Context(), `{"prompt": "p"}`)
 	require.Error(t, err)
@@ -362,7 +359,7 @@ func TestRunLoop_MissingChatID(t *testing.T) {
 }
 
 func TestRunLoop_InputValidation(t *testing.T) {
-	h := newRunHarness(t, 204, &runLLM{}, nil)
+	h := newRunHarness(t, 204, &runLLM{})
 
 	_, err := h.tool.Call(controlCtx(t, 204), "not json")
 	require.Error(t, err)
@@ -380,23 +377,23 @@ func TestRunLoop_InputValidation(t *testing.T) {
 func TestRunLoop_FailureEnvelope(t *testing.T) {
 	const chatID int64 = 205
 	llm := &runLLM{err: errors.New("provider exploded mid-run")}
-	h := newRunHarness(t, chatID, llm, nil)
+	h := newRunHarness(t, chatID, llm)
 
 	_, err := h.tool.Call(controlCtx(t, chatID), `{"prompt": "p"}`)
 	require.NoError(t, err)
 
-	envs := waitEnvelopes(t, h.rec, 1)
+	envs := waitEnvelopes(t, h.rec)
 	require.Len(t, h.rec.all(), 1)
 	assert.Contains(t, envs[0].carriage.Msg.Text, "failed")
 	assert.Contains(t, envs[0].carriage.Msg.Text, "provider exploded")
 }
 
-// TestRunLoop_StoppedEnvelope: cancelling the session context mid-run
+// TestRunLoop_StoppedEnvelope: canceling the session context mid-run
 // (as orchestrator_stop would) yields exactly one stopped envelope.
 func TestRunLoop_StoppedEnvelope(t *testing.T) {
 	const chatID int64 = 206
 	llm := &runLLM{block: true}
-	h := newRunHarness(t, chatID, llm, nil)
+	h := newRunHarness(t, chatID, llm)
 
 	beforeSessions := sumOrchestratorSessions(t)
 	beforeStopped := sessionTupleValue("206", "stopped")
@@ -408,7 +405,7 @@ func TestRunLoop_StoppedEnvelope(t *testing.T) {
 	require.True(t, found)
 	s.cancel()
 
-	envs := waitEnvelopes(t, h.rec, 1)
+	envs := waitEnvelopes(t, h.rec)
 	require.Len(t, h.rec.all(), 1)
 	assert.Contains(t, envs[0].carriage.Msg.Text, "was stopped")
 
@@ -427,7 +424,7 @@ func TestRunLoop_StopRacingCompletion(t *testing.T) {
 	// Slow the LLM so the cancel has a real chance to interleave: wrap the
 	// scripted flow with a short sleep.
 	slow := &slowLLM{inner: llm, delay: 30 * time.Millisecond}
-	h := newRunHarness(t, chatID, llm, nil)
+	h := newRunHarness(t, chatID, llm)
 	h.tool.resolveBackend = func() (sessionBackend, error) {
 		return runBackend{llm: slow, ctxLen: 100000, name: "test-backend"}, nil
 	}
@@ -439,7 +436,7 @@ func TestRunLoop_StopRacingCompletion(t *testing.T) {
 	require.True(t, found)
 	time.AfterFunc(10*time.Millisecond, s.cancel)
 
-	envs := waitEnvelopes(t, h.rec, 1)
+	envs := waitEnvelopes(t, h.rec)
 	require.Len(t, h.rec.all(), 1, "exactly one terminal envelope regardless of who wins the race")
 	_ = envs
 }
@@ -511,7 +508,7 @@ func TestFinishRun_Classification(t *testing.T) {
 	for i, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			chatID := int64(300 + i)
-			h := newRunHarness(t, chatID, &runLLM{}, nil)
+			h := newRunHarness(t, chatID, &runLLM{})
 			s := &Session{
 				Key:        newSessionKey(chatID),
 				ChatID:     chatID,
@@ -521,7 +518,7 @@ func TestFinishRun_Classification(t *testing.T) {
 			}
 			h.tool.finishRun(t.Context(), s, tc.resp, tc.err)
 
-			envs := waitEnvelopes(t, h.rec, 1)
+			envs := waitEnvelopes(t, h.rec)
 			text := envs[0].carriage.Msg.Text
 			for _, want := range tc.contains {
 				assert.Contains(t, text, want)
@@ -537,7 +534,7 @@ func TestFinishRun_Classification(t *testing.T) {
 // a no-op.
 func TestDeliver_ExactlyOnce(t *testing.T) {
 	const chatID int64 = 310
-	h := newRunHarness(t, chatID, &runLLM{}, nil)
+	h := newRunHarness(t, chatID, &runLLM{})
 	s := &Session{
 		Key:        newSessionKey(chatID),
 		ChatID:     chatID,
@@ -552,7 +549,7 @@ func TestDeliver_ExactlyOnce(t *testing.T) {
 	h.tool.finishRun(t.Context(), s, finalAnswer("first"), nil)
 	h.tool.finishRun(t.Context(), s, nil, errors.New("second attempt"))
 
-	waitEnvelopes(t, h.rec, 1)
+	waitEnvelopes(t, h.rec)
 	time.Sleep(20 * time.Millisecond)
 	require.Len(t, h.rec.all(), 1, "exactly one terminal envelope per session")
 	assert.Contains(t, h.rec.all()[0].carriage.Msg.Text, "first")
@@ -570,12 +567,12 @@ func TestDeliver_ExactlyOnce(t *testing.T) {
 func TestRunLoop_PanicRecoveredAndCleanup(t *testing.T) {
 	const chatID int64 = 211
 	llm := &runLLM{panicOn: true}
-	h := newRunHarness(t, chatID, llm, nil)
+	h := newRunHarness(t, chatID, llm)
 
 	_, err := h.tool.Call(controlCtx(t, chatID), `{"prompt": "p"}`)
 	require.NoError(t, err)
 
-	envs := waitEnvelopes(t, h.rec, 1)
+	envs := waitEnvelopes(t, h.rec)
 	require.Len(t, h.rec.all(), 1)
 	assert.Contains(t, envs[0].carriage.Msg.Text, "panic recovered")
 
@@ -587,14 +584,14 @@ func TestRunLoop_PanicRecoveredAndCleanup(t *testing.T) {
 
 	entry, ok := h.tool.tryAcquire(chatID)
 	require.True(t, ok, "semaphore must be released after a panicking session")
-	h.tool.release(chatID, entry)
+	h.tool.release(entry)
 }
 
 // TestDeliver_BackpressureFallsBackToOutputs: three full Inputs offers,
 // then the envelope lands on Outputs.
 func TestDeliver_BackpressureFallsBackToOutputs(t *testing.T) {
 	const chatID int64 = 212
-	h := newRunHarness(t, chatID, &runLLM{}, nil)
+	h := newRunHarness(t, chatID, &runLLM{})
 	h.rec.inputFullFor = 3
 
 	s := &Session{
@@ -606,7 +603,7 @@ func TestDeliver_BackpressureFallsBackToOutputs(t *testing.T) {
 	}
 	h.tool.finishRun(t.Context(), s, finalAnswer("fallback"), nil)
 
-	envs := waitEnvelopes(t, h.rec, 1)
+	envs := waitEnvelopes(t, h.rec)
 	require.Len(t, h.rec.all(), 1)
 	assert.True(t, envs[0].toOutputs, "after three full Inputs the envelope goes to Outputs")
 	assert.Equal(t, 3, h.rec.inputsOffered)
@@ -617,7 +614,7 @@ func TestDeliver_BackpressureFallsBackToOutputs(t *testing.T) {
 // without panicking and without an envelope.
 func TestDeliver_BothQueuesFullLogOnly(t *testing.T) {
 	const chatID int64 = 213
-	h := newRunHarness(t, chatID, &runLLM{}, nil)
+	h := newRunHarness(t, chatID, &runLLM{})
 	h.rec.inputFullFor = 1 << 30
 	h.rec.outputsFull = true
 
@@ -648,7 +645,7 @@ func TestRunLoop_FR32Warning(t *testing.T) {
 	// must be installed before the harness builds the tool.
 	_, obs := observeLogs(t)
 
-	h := newRunHarness(t, chatID, llm, nil)
+	h := newRunHarness(t, chatID, llm)
 	h.bridge.schemas = []llms.Tool{
 		{Type: "function", Function: &llms.FunctionDefinition{Name: "websearch"}},
 	}
@@ -656,7 +653,7 @@ func TestRunLoop_FR32Warning(t *testing.T) {
 	_, err := h.tool.Call(controlCtx(t, chatID), `{"prompt": "p"}`)
 	require.NoError(t, err)
 
-	waitEnvelopes(t, h.rec, 1)
+	waitEnvelopes(t, h.rec)
 	warned := false
 	for _, e := range obs.FilterLevelExact(zapcore.WarnLevel).All() {
 		if strings.Contains(e.Message, "no file-read tool") {
@@ -669,7 +666,7 @@ func TestRunLoop_FR32Warning(t *testing.T) {
 // TestRunLoop_BackendMissing: no resolvable backend -> failure envelope.
 func TestRunLoop_BackendMissing(t *testing.T) {
 	const chatID int64 = 215
-	h := newRunHarness(t, chatID, &runLLM{}, nil)
+	h := newRunHarness(t, chatID, &runLLM{})
 	h.tool.resolveBackend = func() (sessionBackend, error) {
 		return nil, errors.New("no AI backend available for orchestration: no backends registered")
 	}
@@ -680,7 +677,7 @@ func TestRunLoop_BackendMissing(t *testing.T) {
 	_, err := h.tool.Call(controlCtx(t, chatID), `{"prompt": "p"}`)
 	require.NoError(t, err)
 
-	envs := waitEnvelopes(t, h.rec, 1)
+	envs := waitEnvelopes(t, h.rec)
 	require.Len(t, h.rec.all(), 1)
 	assert.Contains(t, envs[0].carriage.Msg.Text, "failed")
 	assert.Contains(t, envs[0].carriage.Msg.Text, "no AI backend")
@@ -699,11 +696,11 @@ func TestRunLoop_BackendMissing(t *testing.T) {
 func TestRunLoop_ToolsetExclusion(t *testing.T) {
 	const chatID int64 = 216
 	llm := &runLLM{responses: []*llms.ContentResponse{finalAnswer("done")}}
-	h := newRunHarness(t, chatID, llm, nil)
+	h := newRunHarness(t, chatID, llm)
 
 	_, err := h.tool.Call(controlCtx(t, chatID), `{"prompt": "p"}`)
 	require.NoError(t, err)
-	waitEnvelopes(t, h.rec, 1)
+	waitEnvelopes(t, h.rec)
 
 	h.bridge.mu.Lock()
 	defer h.bridge.mu.Unlock()

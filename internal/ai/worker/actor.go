@@ -103,7 +103,7 @@ func (a *actor) run(ctx context.Context) exitReport {
 				}
 				continue
 			}
-			a.quietPass(ctx)
+			a.quietPass()
 
 		case <-a.mr.triggerCh:
 			// Priority processing for interactive message types. A token
@@ -115,7 +115,7 @@ func (a *actor) run(ctx context.Context) exitReport {
 				}
 				continue
 			}
-			a.quietPass(ctx)
+			a.quietPass()
 
 		case <-checkTimer.C:
 			if a.queue.Inputs.IsEmpty() {
@@ -134,7 +134,7 @@ func (a *actor) run(ctx context.Context) exitReport {
 			rearmTimer(checkTimer, a.mr.backoff)
 
 		case <-a.idleCh:
-			if a.idle(ctx) {
+			if a.idle() {
 				log.WithInt64("chatID", a.chatID).
 					WithAny("generation", a.generation).
 					Info("actor retiring: chat fully idle")
@@ -182,8 +182,8 @@ func (a *actor) exitCanceled() exitReport {
 // quietPass runs when a wake-up found nothing to do. The accumulation read
 // is a bucket access, so it runs only here - on quiet passes with an empty
 // queue and no running turn - never on every poll tick under traffic.
-func (a *actor) quietPass(ctx context.Context) {
-	if a.idle(ctx) {
+func (a *actor) quietPass() {
+	if a.idle() {
 		a.armIdle()
 		return
 	}
@@ -213,17 +213,17 @@ func (a *actor) disarmIdle() {
 // idle is the full retirement predicate: every clause must hold. A chat
 // with a deliverable answer pending is never retired - the answer would be
 // lost outside shutdown.
-func (a *actor) idle(ctx context.Context) bool {
+func (a *actor) idle() bool {
 	return a.queue.Inputs.IsEmpty() &&
 		!a.turnInFlight &&
 		!a.pendingOutput &&
-		!a.hasAccumulation(ctx)
+		!a.hasAccumulation()
 }
 
 // hasAccumulation reports whether any accumulation record exists for the
 // chat. A storage error counts as "has accumulation": retiring on a failed
 // read could drop buffered conversation.
-func (a *actor) hasAccumulation(ctx context.Context) bool {
+func (a *actor) hasAccumulation() bool {
 	cfg := GetConsumerConfig()
 	if cfg == nil || cfg.Repository == nil {
 		return false
@@ -314,7 +314,9 @@ func runChatActor(ctx context.Context, chatID int64, generation uint64, idleTime
 	// (supervisor and actor both derive it), so the wait is bounded.
 	defer func() {
 		if a.inFlight != nil {
-			a.inFlight.Wait()
+			if err := a.inFlight.Wait(); err != nil {
+				log.WithError(err).Debug("in-flight turn finished with error during actor exit")
+			}
 		}
 	}()
 	return a.run(ctx)

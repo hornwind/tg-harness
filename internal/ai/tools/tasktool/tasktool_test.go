@@ -25,12 +25,12 @@ func chatCtx(t *testing.T, chatID int64) context.Context {
 
 // newTestTools opens a temp bbolt repository and returns the four tools
 // over it, in ToolNames order.
-func newTestTools(t *testing.T) ([]langchainTool, *bboltstor.Repository) {
+func newTestTools(t *testing.T) []langchainTool {
 	t.Helper()
 	repo, err := bboltstor.OpenOrCreateRepository(filepath.Join(t.TempDir(), "test.db"), "test")
 	require.NoError(t, err)
 	t.Cleanup(repo.Close)
-	return NewTools(repo), repo
+	return NewTools(repo)
 }
 
 // callTool invokes a tool by name and requires success.
@@ -49,7 +49,7 @@ func callTool(t *testing.T, tools []langchainTool, ctx context.Context, name, in
 }
 
 func TestNewTools_OrderMatchesToolNames(t *testing.T) {
-	tools, _ := newTestTools(t)
+	tools := newTestTools(t)
 	require.Len(t, tools, len(ToolNames))
 	for i, tool := range tools {
 		assert.Equal(t, ToolNames[i], tool.Name())
@@ -58,7 +58,7 @@ func TestNewTools_OrderMatchesToolNames(t *testing.T) {
 }
 
 func TestGet_FullRecord(t *testing.T) {
-	tools, _ := newTestTools(t)
+	tools := newTestTools(t)
 	ctx := chatCtx(t, testChatID)
 
 	callTool(t, tools, ctx, "TaskCreate",
@@ -83,13 +83,13 @@ func TestGet_FullRecord(t *testing.T) {
 }
 
 func TestList_EmptyList(t *testing.T) {
-	tools, _ := newTestTools(t)
+	tools := newTestTools(t)
 	ctx := chatCtx(t, testChatID)
 	assert.Equal(t, `{"tasks":[]}`, callTool(t, tools, ctx, "TaskList", "{}"))
 }
 
 func TestList_SummaryKeysOnly(t *testing.T) {
-	tools, _ := newTestTools(t)
+	tools := newTestTools(t)
 	ctx := chatCtx(t, testChatID)
 	callTool(t, tools, ctx, "TaskCreate",
 		`{"subject":"Summary","description":"Long description","metadata":{"k":"v"}}`)
@@ -115,7 +115,7 @@ func keysOf(m map[string]any) []string {
 }
 
 func TestUpdate_KeyPresence(t *testing.T) {
-	tools, _ := newTestTools(t)
+	tools := newTestTools(t)
 	ctx := chatCtx(t, testChatID)
 	callTool(t, tools, ctx, "TaskCreate",
 		`{"subject":"Original","description":"Original description","metadata":{"a":"1","b":"2"}}`)
@@ -142,7 +142,7 @@ func TestUpdate_KeyPresence(t *testing.T) {
 }
 
 func TestUpdate_DeleteConfirmation(t *testing.T) {
-	tools, _ := newTestTools(t)
+	tools := newTestTools(t)
 	ctx := chatCtx(t, testChatID)
 	callTool(t, tools, ctx, "TaskCreate", `{"subject":"Doomed","description":"Removed"}`)
 
@@ -166,7 +166,7 @@ func callToolErr(t *testing.T, tools []langchainTool, ctx context.Context, name,
 }
 
 func TestTool_NoChatContext(t *testing.T) {
-	tools, _ := newTestTools(t)
+	tools := newTestTools(t)
 	ctx := t.Context() // no request ID -> no chat
 
 	// TaskGet/TaskUpdate need a valid taskId so validation passes and the
@@ -185,7 +185,7 @@ func TestTool_NoChatContext(t *testing.T) {
 }
 
 func TestTool_UnknownTaskID(t *testing.T) {
-	tools, _ := newTestTools(t)
+	tools := newTestTools(t)
 	ctx := chatCtx(t, testChatID)
 
 	_, err := callToolErr(t, tools, ctx, "TaskGet", `{"taskId":"99"}`)
@@ -200,7 +200,7 @@ func TestTool_UnknownTaskID(t *testing.T) {
 }
 
 func TestTool_ErrorMessages(t *testing.T) {
-	tools, _ := newTestTools(t)
+	tools := newTestTools(t)
 	ctx := chatCtx(t, testChatID)
 
 	cases := []struct {
@@ -252,9 +252,10 @@ func TestTool_ErrorMessages(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			toolName := "TaskCreate"
-			if tc.name == "tasklist takes no parameters" {
+			switch tc.name {
+			case "tasklist takes no parameters":
 				toolName = "TaskList"
-			} else if tc.name == "bad status value" || tc.name == "scalar null rejected" || tc.name == "non-string taskId" {
+			case "bad status value", "scalar null rejected", "non-string taskId":
 				toolName = "TaskUpdate"
 			}
 			_, err := callToolErr(t, tools, ctx, toolName, tc.input)
@@ -267,7 +268,7 @@ func TestTool_ErrorMessages(t *testing.T) {
 }
 
 func TestOutputCasing_ToolOutputs(t *testing.T) {
-	tools, _ := newTestTools(t)
+	tools := newTestTools(t)
 	ctx := chatCtx(t, testChatID)
 
 	created := callTool(t, tools, ctx, "TaskCreate",
@@ -337,7 +338,7 @@ func sumToolCalls(t *testing.T, tool string) float64 {
 // need a task create their own first; the per-tool filter keeps those
 // TaskCreate increments out of every other tool's assertions.
 func TestTaskTools_MetricIncrements(t *testing.T) {
-	tools, _ := newTestTools(t)
+	tools := newTestTools(t)
 	ctx := chatCtx(t, 123456)
 
 	t.Run("TaskCreate valid input", func(t *testing.T) {

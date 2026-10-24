@@ -11,8 +11,8 @@ import (
 
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/metrics"
-	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/logging"
 )
 
 // Package logger
@@ -423,7 +423,7 @@ func (t *requestScopedSequentialThinkingTool) executeWithState(ctx context.Conte
 	}
 
 	// Process the thought using the core algorithm
-	result, err := t.processThought(ctx, state, &thoughtData)
+	result, err := t.processThought(state, &thoughtData)
 	if err != nil {
 		return nil, fmt.Errorf("thought processing failed: %w", err)
 	}
@@ -432,13 +432,14 @@ func (t *requestScopedSequentialThinkingTool) executeWithState(ctx context.Conte
 	requestID, _ := requeststate.GetRequestIDFromContext(ctx)
 	if err := t.stateManager.SetState(requestID, t.Name(), state); err != nil {
 		// Log error but don't fail the operation
+		log.WithError(err).Warn("failed to save sequential thinking state")
 	}
 
 	return result, nil
 }
 
 // processThought processes a single thought step using the provided state
-func (t *requestScopedSequentialThinkingTool) processThought(ctx context.Context, state *SequentialThinkingState, input *ThoughtData) (*ThoughtResult, error) {
+func (t *requestScopedSequentialThinkingTool) processThought(state *SequentialThinkingState, input *ThoughtData) (*ThoughtResult, error) {
 	if input == nil {
 		return nil, fmt.Errorf("thought input cannot be nil")
 	}
@@ -624,7 +625,7 @@ func (t *requestScopedSequentialThinkingTool) ProcessThought(ctx context.Context
 	}
 
 	// Process the thought
-	result, err := t.processThought(ctx, state, input)
+	result, err := t.processThought(state, input)
 	if err != nil {
 		return nil, err
 	}
@@ -632,6 +633,7 @@ func (t *requestScopedSequentialThinkingTool) ProcessThought(ctx context.Context
 	// Update state in manager after processing
 	if err := t.stateManager.SetState(requestID, t.Name(), state); err != nil {
 		// Log error but don't fail the operation
+		log.WithError(err).Warn("failed to save sequential thinking state")
 	}
 
 	return result, nil

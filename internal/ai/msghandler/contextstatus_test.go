@@ -13,10 +13,10 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms/openai"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
@@ -35,8 +35,8 @@ const statusPlainBody = `{"id":"chatcmpl-status","object":"chat.completion","cre
 
 const statusBothEmptyBody = `{"id":"chatcmpl-status","object":"chat.completion","created":1700000000,"model":"test-model","choices":[{"index":0,"message":{"role":"assistant","content":null},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":%d}}`
 
-func statusToolCallScript(content, callID, toolName string, totalTokens int) string {
-	return fmt.Sprintf(statusToolCallBody, content, callID, toolName, totalTokens)
+func statusToolCallScript(content, callID string, totalTokens int) string {
+	return fmt.Sprintf(statusToolCallBody, content, callID, "noop_probe", totalTokens)
 }
 
 // newStatusCaptureServer starts an OpenAI-compatible fake that records every
@@ -63,7 +63,7 @@ func newStatusCaptureServer(t *testing.T, scripted ...string) (*httptest.Server,
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		fmt.Fprint(w, scripted[idx])
+		_, _ = fmt.Fprint(w, scripted[idx])
 	}))
 	t.Cleanup(server.Close)
 	return server, func() []string {
@@ -78,7 +78,7 @@ func newFailingServer(t *testing.T) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
-		fmt.Fprint(w, `{"error":{"message":"upstream exploded"}}`)
+		_, _ = fmt.Fprint(w, `{"error":{"message":"upstream exploded"}}`)
 	}))
 	t.Cleanup(server.Close)
 	return server
@@ -248,7 +248,7 @@ func TestMainChatBoundary(t *testing.T) {
 	t.Run("exactly 70 percent stays silent", func(t *testing.T) {
 		mh := newStatusTestHandler(t)
 		server, requests := newStatusCaptureServer(t,
-			statusToolCallScript("null", "model-call-1", "noop_probe", 70000),
+			statusToolCallScript("null", "model-call-1", 70000),
 			fmt.Sprintf(statusPlainBody, "done", 40000),
 		)
 		registerStatusBackend(t, "default", models.ModelPurposeDefault, server.URL, 100000)
@@ -271,7 +271,7 @@ func TestMainChatBoundary(t *testing.T) {
 	t.Run("70.01 percent injects once", func(t *testing.T) {
 		mh := newStatusTestHandler(t)
 		server, requests := newStatusCaptureServer(t,
-			statusToolCallScript("null", "model-call-1", "noop_probe", 70010),
+			statusToolCallScript("null", "model-call-1", 70010),
 			fmt.Sprintf(statusPlainBody, "done", 40000),
 		)
 		registerStatusBackend(t, "default", models.ModelPurposeDefault, server.URL, 100000)
@@ -390,9 +390,9 @@ func TestMainChatTerminalObservation(t *testing.T) {
 func TestMainChatLatestObservation(t *testing.T) {
 	mh := newStatusTestHandler(t)
 	server, requests := newStatusCaptureServer(t,
-		statusToolCallScript("null", "c1", "noop_probe", 71000),
-		statusToolCallScript("null", "c2", "noop_probe", 78000),
-		statusToolCallScript("null", "c3", "noop_probe", 80000),
+		statusToolCallScript("null", "c1", 71000),
+		statusToolCallScript("null", "c2", 78000),
+		statusToolCallScript("null", "c3", 80000),
 		fmt.Sprintf(statusPlainBody, "done", 40000),
 	)
 	registerStatusBackend(t, "default", models.ModelPurposeDefault, server.URL, 100000)
@@ -424,7 +424,7 @@ func TestMainChatLatestObservation(t *testing.T) {
 func TestMainChatHistoryPreserved(t *testing.T) {
 	mh := newStatusTestHandler(t)
 	server, requests := newStatusCaptureServer(t,
-		statusToolCallScript("\"let me check\"", "model-call-1", "noop_probe", 72000),
+		statusToolCallScript("\"let me check\"", "model-call-1", 72000),
 		fmt.Sprintf(statusPlainBody, "done", 40000),
 	)
 	registerStatusBackend(t, "default", models.ModelPurposeDefault, server.URL, 100000)
@@ -473,7 +473,7 @@ func TestHelperLoopsIsolated(t *testing.T) {
 	t.Run("summarization helper binds its own backend capacity", func(t *testing.T) {
 		mh := newStatusTestHandler(t)
 		server, requests := newStatusCaptureServer(t,
-			statusToolCallScript("null", "s1", "noop_probe", 180000),
+			statusToolCallScript("null", "s1", 180000),
 			fmt.Sprintf(statusPlainBody, "summary text", 181000),
 		)
 		registerStatusBackend(t, "summarizer", models.ModelPurposeSummarization, server.URL, 200000)
@@ -495,7 +495,7 @@ func TestHelperLoopsIsolated(t *testing.T) {
 	t.Run("compaction helper shadows the outer binding", func(t *testing.T) {
 		mh := newStatusTestHandler(t)
 		server, requests := newStatusCaptureServer(t,
-			statusToolCallScript("null", "k1", "noop_probe", 160000),
+			statusToolCallScript("null", "k1", 160000),
 			fmt.Sprintf(statusPlainBody, "cleaned context", 161000),
 		)
 		registerStatusBackend(t, "summarizer", models.ModelPurposeSummarization, server.URL, 200000)

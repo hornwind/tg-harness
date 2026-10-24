@@ -69,7 +69,7 @@ func (ms *MetricsServer) Serve() error {
 }
 
 // Shutdown gracefully stops the server, draining in-flight scrapes. The caller
-// must supply a fresh context; do not pass an already-cancelled context or nil.
+// must supply a fresh context; do not pass an already-canceled context or nil.
 func (ms *MetricsServer) Shutdown(ctx context.Context) error {
 	return ms.server.Shutdown(ctx)
 }
