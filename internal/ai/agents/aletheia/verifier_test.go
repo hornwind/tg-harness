@@ -427,15 +427,15 @@ func TestRecoverScoreApproval(t *testing.T) {
 
 // TestVerify_ContextCancellation tests that context cancellation is handled
 func TestVerify_ContextCancellation(t *testing.T) {
-	// Create a cancelled context
+	// Create a canceled context
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	// The context is now cancelled
-	assert.Error(t, ctx.Err(), "Context should be cancelled")
+	// The context is now canceled
+	assert.Error(t, ctx.Err(), "Context should be canceled")
 
 	// Note: The actual Verify() method would use this context when calling
-	// the LLM, and the LLM call would return an error due to the cancelled
+	// the LLM, and the LLM call would return an error due to the canceled
 	// context. The fallback path would then be triggered, returning
 	// defaultReviseOutput instead of an error.
 }

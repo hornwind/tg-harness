@@ -85,11 +85,11 @@ func (mh *MessageHandler) summarizeAndCommit(
 		var err error
 		summary, err = mh.summarizeMessages(ctx, chatID, config.GetConfig().ContextCompactionPrompt, plan.Head)
 		if err != nil {
-			return fmt.Errorf("failed to summarize context before compaction: %w. The summarization step did not complete; compaction was aborted and the chat history was not modified. Retry the tool call, and if it persists inform the user the summarization backend may be unavailable.", err)
+			return fmt.Errorf("failed to summarize context before compaction: %w. The summarization step did not complete; compaction was aborted and the chat history was not modified. Retry the tool call, and if it persists inform the user the summarization backend may be unavailable", err)
 		}
 	}
 	if err := mgr.CommitCompaction(ctx, chatID, summary, plan); err != nil {
-		return fmt.Errorf("context compaction failed at the storage layer: %w. The chat history was not modified. Retry the tool call.", err)
+		return fmt.Errorf("context compaction failed at the storage layer: %w. The chat history was not modified. Retry the tool call", err)
 	}
 	if err := skills.GetLoader().Scan(); err != nil {
 		log.WithError(err).Warn("failed to reload skills after context compaction (non-fatal)")
@@ -110,7 +110,7 @@ func (mh *MessageHandler) contextCompaction(ctx context.Context, chatID int64, p
 	mgr := mh.newCtxManager()
 	plan, err := mgr.PrepareCompaction(ctx, chatID, percentage)
 	if err != nil {
-		return fmt.Errorf("context compaction failed at the storage layer: %w. The chat history was not modified. Retry the tool call.", err)
+		return fmt.Errorf("context compaction failed at the storage layer: %w. The chat history was not modified. Retry the tool call", err)
 	}
 	return mh.summarizeAndCommit(ctx, mgr, chatID, plan)
 }
@@ -255,7 +255,7 @@ func (mh *MessageHandler) contextCompaction(ctx context.Context, chatID int64, p
 
 	// Reset stored tokens to baseline (system prompt estimate)
 	// This ensures next request uses appropriate default parameters
-	if err := mh.storeContextLength(ctx, chatID, 512); err != nil {
+	if err := mh.storeContextLength(chatID, 512); err != nil {
 		log.WithError(err).WithInt64("chatID", chatID).
 			Warn("failed to reset context length after compaction")
 		// Don't fail the compaction - token reset is non-critical
@@ -310,7 +310,11 @@ func (mh *MessageHandler) archiveContextMessages(chatID int64, messages []*model
 		log.WithError(err).WithString("path", path).Warn("failed to open context archive file")
 		return
 	}
-	defer f.Close()
+	defer func() {
+		if err := f.Close(); err != nil {
+			log.WithError(err).WithString("path", path).Warn("failed to close context archive file")
+		}
+	}()
 
 	encoder := json.NewEncoder(f)
 	for _, msg := range messages {
@@ -366,11 +370,11 @@ func (mh *MessageHandler) CompactContextWithPinnedMemory(
 ) error {
 	ctxBkt, err := mh.storage.GetCtxBucket(strconv.FormatInt(chatID, 10))
 	if err != nil {
-		return fmt.Errorf("failed to open chat storage bucket for pinned-memory compaction: %w. The chat history was not modified. Retry the tool call; if it persists, the database may be unavailable.", err)
+		return fmt.Errorf("failed to open chat storage bucket for pinned-memory compaction: %w. The chat history was not modified. Retry the tool call; if it persists, the database may be unavailable", err)
 	}
 	contextFromDB, err := ctxBkt.GetCurrentContext("")
 	if err != nil {
-		return fmt.Errorf("failed to read current chat history before pinned-memory compaction: %w. The chat history was not modified. Retry the tool call.", err)
+		return fmt.Errorf("failed to read current chat history before pinned-memory compaction: %w. The chat history was not modified. Retry the tool call", err)
 	}
 	// Preserve the legacy tool contract: empty history short-circuits before
 	// pinned memory is set or compaction runs. Pinned memory MUST NOT be
@@ -383,7 +387,7 @@ func (mh *MessageHandler) CompactContextWithPinnedMemory(
 	mgr := mh.newCtxManager()
 	plan, err := mgr.CompactContextWithPinnedMemory(ctx, chatID, memory)
 	if err != nil {
-		return fmt.Errorf("failed to prepare pinned-memory compaction at the storage layer: %w. The chat history was not modified. Retry the tool call.", err)
+		return fmt.Errorf("failed to prepare pinned-memory compaction at the storage layer: %w. The chat history was not modified. Retry the tool call", err)
 	}
 	if err := mh.summarizeAndCommit(ctx, mgr, chatID, plan); err != nil {
 		return fmt.Errorf("pinned-memory compaction failed: %w", err)
@@ -605,7 +609,7 @@ func (mh *MessageHandler) summarizeMessagesWithInstructions(
 	// Efficiently concatenate message texts with usernames for context preservation
 	var builder strings.Builder
 	for _, msg := range messages {
-		builder.WriteString(fmt.Sprintf("%s\n", msg.StringForSummarization()))
+		fmt.Fprintf(&builder, "%s\n", msg.StringForSummarization())
 	}
 	conversationText := builder.String()
 

@@ -33,8 +33,11 @@ func TestReadMeta_NonExistent(t *testing.T) {
 func TestReadMeta_ValidJSON(t *testing.T) {
 	dir := t.TempDir()
 	original := &Meta{CompiledFiles: []string{"a.jsonl", "b.jsonl"}}
-	data, _ := json.MarshalIndent(original, "", "  ")
-	os.WriteFile(filepath.Join(dir, "_meta.json"), data, 0644)
+	data, err := json.MarshalIndent(original, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal metadata: %v", err)
+	}
+	_ = os.WriteFile(filepath.Join(dir, "_meta.json"), data, 0644)
 
 	meta, err := ReadMeta(dir)
 	if err != nil {
@@ -50,7 +53,7 @@ func TestReadMeta_ValidJSON(t *testing.T) {
 
 func TestReadMeta_CorruptedJSON(t *testing.T) {
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "_meta.json"), []byte("{bad json"), 0644)
+	_ = os.WriteFile(filepath.Join(dir, "_meta.json"), []byte("{bad json"), 0644)
 
 	meta, err := ReadMeta(dir)
 	if err != nil {
@@ -144,11 +147,11 @@ func TestEnsureWikiDir(t *testing.T) {
 }
 
 func TestFindNewArchives(t *testing.T) {
-	defer os.RemoveAll(filepath.Join(".", "archive"))
+	defer func() { _ = os.RemoveAll(filepath.Join(".", "archive")) }()
 
 	t.Run("empty directory", func(t *testing.T) {
 		dir := filepath.Join(".", "archive", "context_100001")
-		os.MkdirAll(dir, 0755)
+		_ = os.MkdirAll(dir, 0755)
 		meta := &Meta{CompiledFiles: []string{}}
 		files, err := FindNewArchives(100001, meta)
 		if err != nil {
@@ -161,9 +164,9 @@ func TestFindNewArchives(t *testing.T) {
 
 	t.Run("partial compile", func(t *testing.T) {
 		dir := filepath.Join(".", "archive", "context_100002")
-		os.MkdirAll(dir, 0755)
+		_ = os.MkdirAll(dir, 0755)
 		for _, name := range []string{"2026-01-01-000000.jsonl", "2026-01-02-000000.jsonl", "2026-01-03-000000.jsonl"} {
-			os.WriteFile(filepath.Join(dir, name), []byte(""), 0644)
+			_ = os.WriteFile(filepath.Join(dir, name), []byte(""), 0644)
 		}
 		meta := &Meta{CompiledFiles: []string{"2026-01-01-000000.jsonl"}}
 		files, err := FindNewArchives(100002, meta)
@@ -180,8 +183,8 @@ func TestFindNewArchives(t *testing.T) {
 
 	t.Run("all compiled", func(t *testing.T) {
 		dir := filepath.Join(".", "archive", "context_100003")
-		os.MkdirAll(dir, 0755)
-		os.WriteFile(filepath.Join(dir, "2026-01-01-000000.jsonl"), []byte(""), 0644)
+		_ = os.MkdirAll(dir, 0755)
+		_ = os.WriteFile(filepath.Join(dir, "2026-01-01-000000.jsonl"), []byte(""), 0644)
 		meta := &Meta{CompiledFiles: []string{"2026-01-01-000000.jsonl"}}
 		files, err := FindNewArchives(100003, meta)
 		if err != nil {
@@ -216,11 +219,6 @@ func TestLimitFiles(t *testing.T) {
 	t.Run("over max", func(t *testing.T) {
 		var files []string
 		for i := range 15 {
-			files = append(files, filepath.Base(string(rune('a'+i))))
-		}
-		// Just use string names
-		files = nil
-		for i := range 15 {
 			files = append(files, string(rune('a'+i)))
 		}
 		result := limitFiles(files, 10)
@@ -244,7 +242,7 @@ func TestReadArchiveFile(t *testing.T) {
 			lines = append(lines, string(data))
 		}
 		path := filepath.Join(dir, "test.jsonl")
-		os.WriteFile(path, []byte(joinLines(lines)), 0644)
+		_ = os.WriteFile(path, []byte(joinLines(lines)), 0644)
 
 		result, err := readArchiveFile(path)
 		if err != nil {
@@ -267,7 +265,7 @@ func TestReadArchiveFile(t *testing.T) {
 		valid2, _ := json.Marshal(models.Message{ID: 2, Role: "user", Text: "second"})
 		content := fmt.Sprintf("%s\n{bad}\n%s\n", valid1, valid2)
 		path := filepath.Join(dir, "mixed.jsonl")
-		os.WriteFile(path, []byte(content), 0644)
+		_ = os.WriteFile(path, []byte(content), 0644)
 
 		result, err := readArchiveFile(path)
 		if err != nil {
@@ -339,11 +337,11 @@ func TestDetectNewPages(t *testing.T) {
 
 func TestListWikiPages(t *testing.T) {
 	dir := t.TempDir()
-	os.MkdirAll(filepath.Join(dir, "concepts"), 0755)
-	os.MkdirAll(filepath.Join(dir, "memories"), 0755)
-	os.WriteFile(filepath.Join(dir, "concepts", "go.md"), []byte("go"), 0644)
-	os.WriteFile(filepath.Join(dir, "memories", "chat.md"), []byte("chat"), 0644)
-	os.WriteFile(filepath.Join(dir, "index.md"), []byte("idx"), 0644)
+	_ = os.MkdirAll(filepath.Join(dir, "concepts"), 0755)
+	_ = os.MkdirAll(filepath.Join(dir, "memories"), 0755)
+	_ = os.WriteFile(filepath.Join(dir, "concepts", "go.md"), []byte("go"), 0644)
+	_ = os.WriteFile(filepath.Join(dir, "memories", "chat.md"), []byte("chat"), 0644)
+	_ = os.WriteFile(filepath.Join(dir, "index.md"), []byte("idx"), 0644)
 
 	pages, err := listWikiPages(dir)
 	if err != nil {
@@ -402,7 +400,7 @@ func TestBuildUserPrompt(t *testing.T) {
 		indexContent := `| Page | Summary |
 |------|---------|
 | concepts/go.md | Go overview |`
-		os.WriteFile(filepath.Join(wikiDir, "index.md"), []byte(indexContent), 0644)
+		_ = os.WriteFile(filepath.Join(wikiDir, "index.md"), []byte(indexContent), 0644)
 
 		result := buildUserPrompt(msgs, files, wikiDir)
 
@@ -422,11 +420,11 @@ func TestReduceFilesToFit_FullPaths(t *testing.T) {
 
 	// Create wiki dir structure for chatID
 	chatWikiDir := filepath.Join(wikiDir, fmt.Sprintf("%d", chatID))
-	os.MkdirAll(filepath.Join(chatWikiDir, "concepts"), 0755)
-	os.WriteFile(filepath.Join(chatWikiDir, "index.md"), []byte(indexHeader), 0644)
+	_ = os.MkdirAll(filepath.Join(chatWikiDir, "concepts"), 0755)
+	_ = os.WriteFile(filepath.Join(chatWikiDir, "index.md"), []byte(indexHeader), 0644)
 
 	// Create a wiki page with some content
-	os.WriteFile(filepath.Join(chatWikiDir, "concepts", "existing.md"), []byte(strings.Repeat("x", 10000)), 0644)
+	_ = os.WriteFile(filepath.Join(chatWikiDir, "concepts", "existing.md"), []byte(strings.Repeat("x", 10000)), 0644)
 
 	// Create archive files with enough content to trigger reduction
 	files := []string{
@@ -438,8 +436,11 @@ func TestReduceFilesToFit_FullPaths(t *testing.T) {
 		// Each file has ~2000 chars = 500 tokens; budget = 128000*0.8 = 102400 tokens
 		// With a 10k existing page (2500 tokens), need many messages to trigger reduction
 		msg := models.Message{Role: "user", Text: strings.Repeat("a", 2000)}
-		data, _ := json.Marshal(msg)
-		os.WriteFile(filepath.Join(archiveDir, f), append(data, '\n'), 0644)
+		data, err := json.Marshal(msg)
+		if err != nil {
+			t.Fatalf("marshal archive message: %v", err)
+		}
+		_ = os.WriteFile(filepath.Join(archiveDir, f), append(data, '\n'), 0644)
 	}
 
 	t.Run("under budget returns all files", func(t *testing.T) {
@@ -490,7 +491,7 @@ func TestCompileMetaWriteOnlyOnNewPages(t *testing.T) {
 
 		// Write initial meta
 		initial := &Meta{CompiledFiles: []string{"old.jsonl"}}
-		WriteMeta(dir, initial)
+		_ = WriteMeta(dir, initial)
 
 		// Simulate: no new pages written, so AddCompiled + WriteMeta are NOT called
 		// Verify meta stays the same
@@ -539,14 +540,14 @@ func TestRegistryProvider_GetFilteredToolSchemas_ExcludesTools(t *testing.T) {
 func TestRegistryProvider_ProcessToolCall_Delegates(t *testing.T) {
 	registry := tools.GetLangChainToolRegistry()
 	toolName := "test_delegates_tool"
-	registry.RegisterTool(&mockLangChainTool{
+	_ = registry.RegisterTool(&mockLangChainTool{
 		name:        toolName,
 		description: "test",
 		callFunc: func(ctx context.Context, input string) (string, error) {
 			return `{"result":"delegated"}`, nil
 		},
 	})
-	defer registry.RemoveTool(toolName)
+	defer func() { _ = registry.RemoveTool(toolName) }()
 
 	provider := &toolprovider.RegistryProvider{}
 	tc := llms.ToolCall{

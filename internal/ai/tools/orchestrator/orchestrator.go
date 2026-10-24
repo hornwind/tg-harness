@@ -301,7 +301,7 @@ func (t *Tool) Stop() {
 		delete(t.inFlight, chatID)
 		t.log.WithInt64("chat_id", chatID).
 			WithString("session_id", s.Key).
-			Info("cancelled in-flight orchestrator session during shutdown")
+			Info("canceled in-flight orchestrator session during shutdown")
 	}
 	t.inFlightMu.Unlock()
 

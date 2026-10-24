@@ -172,7 +172,7 @@ func (p *AgentPool) Submit(ctx context.Context, task *AgentTask) error {
 
 	// Reject a dead caller context promptly with the correct error.
 	// The stopped flag above handles an actual pool Stop(); this handles
-	// a caller context that is already cancelled or expired.
+	// a caller context that is already canceled or expired.
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
@@ -282,7 +282,7 @@ func (p *AgentPool) Stats() PoolStats {
 // SubmitSync submits a task and waits for the result.
 //
 // The ctx parameter is for the caller's timeout/cancellation.
-// If ctx is cancelled, the task continues running in the pool,
+// If ctx is canceled, the task continues running in the pool,
 // but this method returns ctx.Err() immediately.
 //
 // To cancel the task itself, use pool.Stop().
@@ -292,7 +292,7 @@ func (p *AgentPool) Stats() PoolStats {
 //   - result, error: Task completed with error (check result.Error too)
 //   - nil, ErrInvalidTask: Invalid task configuration
 //   - nil, ErrPoolStopped: Pool has been stopped
-//   - nil, ctx.Err(): Caller context cancelled (task still running)
+//   - nil, ctx.Err(): Caller context canceled (task still running)
 //
 // Example:
 //
@@ -359,7 +359,7 @@ func (p *AgentPool) SubmitSync(ctx context.Context, task *AgentTask) (*AgentResu
 		// Task completed, return result with its error
 		return result, result.Error
 	case <-ctx.Done():
-		// Caller context cancelled
+		// Caller context canceled
 		// Drain the channel in background to prevent memory leak
 		// Task continues running but caller gets ctx.Err()
 		go func() {
@@ -488,7 +488,7 @@ func (p *AgentPool) SubmitGroup(ctx context.Context, tasks []*AgentTask) error {
 // After Stop() is called:
 //   - No new tasks are accepted (Submit returns ErrPoolStopped)
 //   - In-flight and queued accepted tasks run to completion, firing their
-//     callbacks, before the parent context is cancelled
+//     callbacks, before the parent context is canceled
 //
 // Stop() is idempotent and thread-safe. Multiple calls are safe.
 //
@@ -502,7 +502,7 @@ func (p *AgentPool) Stop() {
 	p.stopOnce.Do(func() {
 		p.stopped.Store(true) // Reject new submissions before stopping
 		// Drain before cancel: pond skips the submitted closure (and its
-		// wg.Done) when its context is already cancelled, which would leak
+		// wg.Done) when its context is already canceled, which would leak
 		// WaitGroup slots and hang StopAndWait. pool.Stop is non-blocking,
 		// so wait for the drain in the background.
 		stop := p.pool.Stop()

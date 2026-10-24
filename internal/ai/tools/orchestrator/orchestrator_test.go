@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/metrics"
@@ -51,7 +51,7 @@ func TestSemaphore_DeclineAndActiveKey(t *testing.T) {
 	require.True(t, found)
 	assert.Equal(t, s.Key, active.Key, "the active session key must be retrievable for the decline message")
 
-	tool.release(chatID, entry)
+	tool.release(entry)
 	tool.remove(chatID)
 }
 
@@ -65,12 +65,12 @@ func TestSemaphore_ReleaseThenReacquire(t *testing.T) {
 	entry, ok := tool.tryAcquire(chatID)
 	require.True(t, ok)
 
-	tool.release(chatID, entry)
+	tool.release(entry)
 
 	entry2, ok := tool.tryAcquire(chatID)
 	require.True(t, ok, "re-acquire after release must succeed")
 	assert.Same(t, entry, entry2, "the same chat reuses its semaphore entry")
-	tool.release(chatID, entry2)
+	tool.release(entry2)
 }
 
 // TestSweeper_ReapIdleOld: an idle entry older than the cleanup age is
@@ -284,7 +284,7 @@ func TestAgentTool_MetricIncrements(t *testing.T) {
 	t.Run("session start acks started", func(t *testing.T) {
 		const chatID int64 = 221
 		llm := &runLLM{responses: []*llms.ContentResponse{finalAnswer("matrix done")}}
-		h := newRunHarness(t, chatID, llm, nil)
+		h := newRunHarness(t, chatID, llm)
 
 		beforeTuple := tupleValue("221", "agent", "started")
 		beforeAll := sumToolCalls(t, "agent")
@@ -295,12 +295,12 @@ func TestAgentTool_MetricIncrements(t *testing.T) {
 		assert.Contains(t, ack, "orch_")
 		assert.Equal(t, beforeTuple+1, tupleValue("221", "agent", "started"))
 		assert.Equal(t, beforeAll+1, sumToolCalls(t, "agent"), "exactly one increment per invocation")
-		waitEnvelopes(t, h.rec, 1)
+		waitEnvelopes(t, h.rec)
 	})
 
 	t.Run("second concurrent start declines", func(t *testing.T) {
 		const chatID int64 = 222
-		h := newRunHarness(t, chatID, &runLLM{block: true}, nil)
+		h := newRunHarness(t, chatID, &runLLM{block: true})
 
 		_, err := h.tool.Call(controlCtx(t, chatID), `{"prompt": "long work"}`)
 		require.NoError(t, err)
@@ -319,11 +319,11 @@ func TestAgentTool_MetricIncrements(t *testing.T) {
 		assert.Equal(t, beforeAll+1, sumToolCalls(t, "agent"), "exactly one increment per invocation")
 
 		active.cancel()
-		waitEnvelopes(t, h.rec, 1)
+		waitEnvelopes(t, h.rec)
 	})
 
 	t.Run("malformed JSON", func(t *testing.T) {
-		h := newRunHarness(t, 223, &runLLM{}, nil)
+		h := newRunHarness(t, 223, &runLLM{})
 
 		beforeTuple := tupleValue("223", "agent", "error")
 		beforeAll := sumToolCalls(t, "agent")

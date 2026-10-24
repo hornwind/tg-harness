@@ -8,10 +8,10 @@ import (
 
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/config"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	parameterscaling "github.com/hornwind/tg-harness/pkg/parameter-scaling"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // TestBackendHealthFieldsInitialization verifies that health check fields
@@ -295,7 +295,7 @@ func TestConcurrentHealthStatusAccess(t *testing.T) {
 		// Multiple goroutines updating health status
 		for i := 0; i < numGoroutines; i++ {
 			wg.Add(1)
-			go func(idx int) {
+			go func() {
 				defer wg.Done()
 				for j := 0; j < iterationsPerGoroutine; j++ {
 					// Alternate between success and failure
@@ -305,7 +305,7 @@ func TestConcurrentHealthStatusAccess(t *testing.T) {
 					_ = backend.GetConsecutiveFailures()
 					_ = backend.GetLastHealthCheck()
 				}
-			}(i)
+			}()
 		}
 
 		wg.Wait()
@@ -457,7 +457,7 @@ func TestRegistrySetBackendAvailability(t *testing.T) {
 			go func(idx int) {
 				defer wg.Done()
 				backendName := fmt.Sprintf("backend-%d", idx%10)
-				registry.SetBackendAvailability(backendName, idx%2 == 0)
+				assert.NoError(t, registry.SetBackendAvailability(backendName, idx%2 == 0))
 			}(i)
 		}
 
@@ -882,6 +882,7 @@ func TestGetCapabilities_ReturnsDefensiveCopy(t *testing.T) {
 	first := b.GetCapabilities()
 	first[0] = models.CapabilityVideoUnderstanding
 	first = append(first[:0], models.CapabilityAudioUnderstanding)
+	assert.Equal(t, []models.Capability{models.CapabilityAudioUnderstanding}, first)
 
 	again := b.GetCapabilities()
 	assert.Equal(t,

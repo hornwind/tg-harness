@@ -221,7 +221,9 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 	eg, egCtx := errgroup.WithContext(ctx)
 
 	// Register backends from configuration using new package structure
-	core.FillRegistry(cfg)
+	if err := core.FillRegistry(cfg); err != nil {
+		return fmt.Errorf("failed to register backends: %w", err)
+	}
 
 	// Initialize message handler
 	// Tool factories are registered internally in MessageHandler constructor,
@@ -309,7 +311,7 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 // that is non-fatal to the errgroup. Any serve or bind error is logged and the
 // goroutine returns nil, so a telemetry failure never tears down the bot. On
 // errgroup cancellation the server is shut down with a fresh timeout context
-// (egCtx is already cancelled by then) so in-flight scrapes can finish.
+// (egCtx is already canceled by then) so in-flight scrapes can finish.
 func runMetricsServer(egCtx context.Context, ms *metrics.MetricsServer) error {
 	// Buffered one-slot channel: ListenAndServe sends its error here. Cap 1
 	// guarantees the inner goroutine never blocks if egCtx fires first.
@@ -324,7 +326,7 @@ func runMetricsServer(egCtx context.Context, ms *metrics.MetricsServer) error {
 	case <-egCtx.Done():
 		// Errgroup teardown (another eg.Go returned an error, or a test
 		// injected a cancellation). Use a fresh context: egCtx is already
-		// cancelled, and passing it would abort in-flight scrapes at once.
+		// canceled, and passing it would abort in-flight scrapes at once.
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := ms.Shutdown(shutdownCtx); err != nil {
@@ -333,7 +335,15 @@ func runMetricsServer(egCtx context.Context, ms *metrics.MetricsServer) error {
 				WithError(err).
 				Warn("metrics server shutdown returned error")
 		}
-		<-errCh // Wait for Serve to return after Shutdown so the goroutine exits.
+		// Wait for Serve to return after Shutdown so the goroutine exits.
+		// ErrServerClosed is expected here; a different error still gets
+		// logged rather than silently dropped.
+		if serveErr := <-errCh; serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			logging.GetLogger().
+				WithString("component", "metrics").
+				WithError(serveErr).
+				Warn("metrics server returned error on shutdown")
+		}
 		return nil
 	case err := <-errCh:
 		// Serve returned on its own (bind failure, etc.). ErrServerClosed is
@@ -706,7 +716,7 @@ func (o *routerOptions) imageIntakeHandler(ctx context.Context, c tele.Context, 
 
 	// Context check BEFORE the download (telebot Download is not context-aware).
 	if err := ctx.Err(); err != nil {
-		log.WithError(err).Warn("intake cancelled before download")
+		log.WithError(err).Warn("intake canceled before download")
 		return nil
 	}
 

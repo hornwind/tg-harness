@@ -19,12 +19,12 @@ import (
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/ctxbuild"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms/openai"
 	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
-	"github.com/hornwind/tg-harness/pkg/langchaingo/llms/openai"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
@@ -206,6 +206,19 @@ func TestPrepareSystemPromptMsg_NoAgents(t *testing.T) {
 }
 
 // TestPrepareSystemPromptMsg_EmptySystemPrompt tests error handling for empty system prompt.
+func TestBuildContext_EmptySystemPrompt(t *testing.T) {
+	promptPath := filepath.Join(t.TempDir(), "prompt.txt")
+	require.NoError(t, os.WriteFile(promptPath, nil, 0o644))
+	previous := config.GetConfig()
+	config.SetConfig(&config.Config{MainSystemPromptFilePath: promptPath})
+	t.Cleanup(func() { config.SetConfig(previous) })
+	mh := &MessageHandler{storage: NewMockRepository()}
+
+	messages, err := mh.buildContext(12345, nil)
+	require.ErrorContains(t, err, "system prompt is empty")
+	assert.Nil(t, messages)
+}
+
 func TestPrepareSystemPromptMsg_EmptySystemPrompt(t *testing.T) {
 	msg, err := PrepareSystemPromptMsg("", "", "", "", "", "")
 
@@ -483,7 +496,7 @@ func TestCtxBuild_PendingCompaction_FullPath(t *testing.T) {
 		llmHitCount.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		fmt.Fprint(w, `{
+		_, _ = fmt.Fprint(w, `{
 			"id": "chatcmpl-test",
 			"object": "chat.completion",
 			"created": 1700000000,
@@ -510,13 +523,13 @@ func TestCtxBuild_PendingCompaction_FullPath(t *testing.T) {
 	backendName := "test-summarization-backend"
 	registry := core.GetBackendRegistry()
 	modelCfg := config.ModelConfig{
-		Name:    "test-model",
-		Model:   "test-model",
-		Url:     server.URL,
-		ApiKey:  "test-key",
+		Name:   "test-model",
+		Model:  "test-model",
+		Url:    server.URL,
+		ApiKey: "test-key",
 	}
 	require.NoError(t, registry.RegisterBackend(backendName, modelCfg, true, models.ModelPurposeSummarization, fakeLLM))
-	defer registry.RemoveBackend(backendName)
+	t.Cleanup(func() { assert.NoError(t, registry.RemoveBackend(backendName)) })
 
 	mh := &MessageHandler{storage: repo}
 	msgs, err := mh.ctxBuild(context.Background(), chatID, nil)
@@ -639,7 +652,7 @@ func TestCtxBuild_StaticContextChange_FullPipeline(t *testing.T) {
 		llmHitCount.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		fmt.Fprint(w, `{
+		_, _ = fmt.Fprint(w, `{
 			"id": "chatcmpl-e2e",
 			"object": "chat.completion",
 			"created": 1700000000,
@@ -672,7 +685,7 @@ func TestCtxBuild_StaticContextChange_FullPipeline(t *testing.T) {
 		ApiKey: "test-key",
 	}
 	require.NoError(t, registry.RegisterBackend(backendName, modelCfg, true, models.ModelPurposeSummarization, fakeLLM))
-	defer registry.RemoveBackend(backendName)
+	t.Cleanup(func() { assert.NoError(t, registry.RemoveBackend(backendName)) })
 
 	mh := &MessageHandler{storage: repo}
 	msgs, err := mh.ctxBuild(context.Background(), chatID, nil)

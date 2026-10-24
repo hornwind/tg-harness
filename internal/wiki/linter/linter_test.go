@@ -16,7 +16,9 @@ func setupWikiDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	for _, subdir := range []string{"concepts", "personas", "memories", "connections"} {
-		os.MkdirAll(filepath.Join(dir, subdir), 0755)
+		if err := os.MkdirAll(filepath.Join(dir, subdir), 0755); err != nil {
+			t.Fatalf("failed to create wiki directory: %v", err)
+		}
 	}
 	return dir
 }
@@ -25,7 +27,9 @@ func setupWikiDir(t *testing.T) string {
 func writePage(t *testing.T, wikiDir, relPath, frontmatter, body string) {
 	t.Helper()
 	fullPath := filepath.Join(wikiDir, relPath)
-	os.MkdirAll(filepath.Dir(fullPath), 0755)
+	if err := os.MkdirAll(filepath.Dir(fullPath), 0755); err != nil {
+		t.Fatalf("failed to create page directory: %v", err)
+	}
 	var content string
 	if frontmatter != "" {
 		content = fmt.Sprintf("---\n%s\n---\n%s", frontmatter, body)
@@ -358,9 +362,13 @@ func TestOrphanArchives(t *testing.T) {
 
 	// Create archive directory with a file not in meta
 	archiveDir := filepath.Join(".", "archive", "context_999999")
-	os.MkdirAll(archiveDir, 0755)
-	os.WriteFile(filepath.Join(archiveDir, "untracked.jsonl"), []byte(""), 0644)
-	defer os.RemoveAll(filepath.Join(".", "archive", "context_999999"))
+	if err := os.MkdirAll(archiveDir, 0755); err != nil {
+		t.Fatalf("failed to create archive directory: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(archiveDir, "untracked.jsonl"), []byte(""), 0644); err != nil {
+		t.Fatalf("failed to write untracked archive: %v", err)
+	}
+	defer func() { _ = os.RemoveAll(filepath.Join(".", "archive", "context_999999")) }()
 
 	meta := &Meta{CompiledFiles: []string{}}
 	findings := checkOrphanArchives(chatID, meta)
@@ -381,9 +389,11 @@ func TestOrphanArchives_AllCompiled(t *testing.T) {
 	chatID := int64(999998)
 
 	archiveDir := filepath.Join(".", "archive", "context_999998")
-	os.MkdirAll(archiveDir, 0755)
-	os.WriteFile(filepath.Join(archiveDir, "tracked.jsonl"), []byte(""), 0644)
-	defer os.RemoveAll(filepath.Join(".", "archive", "context_999998"))
+	_ = os.MkdirAll(archiveDir, 0755)
+	if err := os.WriteFile(filepath.Join(archiveDir, "tracked.jsonl"), []byte(""), 0644); err != nil {
+		t.Fatalf("failed to write tracked archive: %v", err)
+	}
+	defer func() { _ = os.RemoveAll(filepath.Join(".", "archive", "context_999998")) }()
 
 	meta := &Meta{CompiledFiles: []string{"tracked.jsonl"}}
 	findings := checkOrphanArchives(chatID, meta)

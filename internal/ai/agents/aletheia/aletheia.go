@@ -86,7 +86,7 @@ func Solve(ctx context.Context, chatID int64, problem string, contextStr string,
 		// 5.1 Cancellation Check (start of each iteration)
 		select {
 		case <-ctx.Done():
-			logger.WithError(ctx.Err()).WithInt("attempt", attempt).Warn("context cancelled during iteration")
+			logger.WithError(ctx.Err()).WithInt("attempt", attempt).Warn("context canceled during iteration")
 			clearAllMemories(generatorAgent, verifierAgent, reviserAgent)
 			return ctx.Err()
 		default:

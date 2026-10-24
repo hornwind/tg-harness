@@ -30,7 +30,7 @@ const (
 // exactly RetryAfter seconds (a wait longer than sendMaxFloodWaitSec is
 // terminal instead) and retries; a server error (status >= 500, however
 // telebot shapes it) retries after sendRetryDelay; anything else -
-// including every 4xx - never retries. All waits are ctx-aware: a cancelled
+// including every 4xx - never retries. All waits are ctx-aware: a canceled
 // context aborts the wait and the part is reported as undelivered. part
 // names the outbound piece for error context (e.g. "text chunk 2 of 3").
 func sendWithRetry(ctx context.Context, part string, fn func() error) error {

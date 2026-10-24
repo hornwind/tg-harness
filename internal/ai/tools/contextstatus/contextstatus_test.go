@@ -53,10 +53,10 @@ func (testRepository) CreateBucket(string) error      { return nil }
 func (testRepository) DeleteBucket(string) error      { return nil }
 func (testRepository) InitContextBucket(string) error { return nil }
 func (testRepository) GetCtxBucket(string) (models.ContextBucket, error) {
-	return nil, nil
+	return nil, nil //nolint:nilnil // unused stub: the real repo errors instead of returning nil
 }
 func (testRepository) GetRunBucket(string) (models.RunBucket, error) {
-	return nil, nil
+	return nil, nil //nolint:nilnil // unused stub: the real repo errors instead of returning nil
 }
 func (testRepository) GetBuckets() ([]string, error)   { return nil, nil }
 func (testRepository) GetTgBuckets() ([]string, error) { return nil, nil }

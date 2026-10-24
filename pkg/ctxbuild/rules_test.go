@@ -177,7 +177,8 @@ func TestRulesToMessages_InjectionFormat(t *testing.T) {
 // is []*models.Message, guarding against accidental type drift.
 func TestRulesToMessages_ProducesModelsMessages(t *testing.T) {
 	idx := &RulesIndex{Rules: []Rule{{Name: "x", Content: "y"}}}
-	var got []*models.Message = rulesToMessages(idx)
+	got := rulesToMessages(idx)
+	var _ []*models.Message = got //nolint:staticcheck // the explicit type is the assertion under test
 	if len(got) != 1 {
 		t.Fatalf("expected 1 message, got %d", len(got))
 	}

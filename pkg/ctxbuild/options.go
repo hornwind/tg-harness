@@ -22,7 +22,7 @@ type Options struct {
 	SkillsDirPath              string
 	AvailableAgents            string
 	WikiIndexPrompt            string
-	ExampleDialogue []models.Message
+	ExampleDialogue            []models.Message
 
 	// EnableMerkleCompaction gates the static-context merkle detection in
 	// Build. When false (default), Build skips detection entirely: no
@@ -77,11 +77,11 @@ func WithCharacterName(name string) Option {
 	}
 }
 
-// WithExampleDialogue sets the example dialogue messages prepended after rules.
-func WithExampleDialogue(dialogue []models.Message) Option {
+// WithExampleDialogue sets the example dialog messages prepended after rules.
+func WithExampleDialogue(dialog []models.Message) Option {
 	return func(o *Options) {
-		if dialogue != nil {
-			o.ExampleDialogue = dialogue
+		if dialog != nil {
+			o.ExampleDialogue = dialog
 		}
 	}
 }

@@ -13,9 +13,9 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/tools/attachfiles"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/config"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms/openai"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/hornwind/tg-harness/pkg/langchaingo/llms/openai"
 )
 
 // TestDrainAttachments covers the drain contract in isolation: silent skip
@@ -95,7 +95,7 @@ func TestHandleImmediateResponse_DrainWiresBothReturnSites(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		fmt.Fprint(w, `{
+		_, _ = fmt.Fprint(w, `{
 			"id": "chatcmpl-drain",
 			"object": "chat.completion",
 			"created": 1700000000,
@@ -127,7 +127,7 @@ func TestHandleImmediateResponse_DrainWiresBothReturnSites(t *testing.T) {
 		ApiKey: "test-key",
 	}
 	require.NoError(t, registry.RegisterBackend("default", modelCfg, true, models.ModelPurposeDefault, fakeLLM))
-	defer registry.RemoveBackend("default")
+	t.Cleanup(func() { assert.NoError(t, registry.RemoveBackend("default")) })
 
 	mgr := requeststate.NewDefaultRequestStateManager()
 	mh := &MessageHandler{storage: NewMockRepository(), stateManager: mgr}

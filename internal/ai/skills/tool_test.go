@@ -80,7 +80,7 @@ func (m *mockContextBucket) StoreAndSwitchContext(prefix string, ctxMsgs []*mode
 }
 
 func (m *mockContextBucket) GetLastMessage(prefix string) (*models.Message, error) {
-	return nil, nil
+	return nil, nil //nolint:nilnil // mirrors the real bucket: nil message with nil error when the context is empty
 }
 
 func (m *mockContextBucket) ShrinkTo(prefix string, keepLastN int) error {
@@ -482,8 +482,8 @@ func TestLoadSkillTool_EphemeralSkill(t *testing.T) {
 // tupleValue returns the current counter value for one exact label tuple.
 // Calling WithLabelValues lazily creates the series at 0, which keeps the
 // before/after delta pattern valid.
-func tupleValue(chatID, tool, result string) float64 {
-	return testutil.ToFloat64(metrics.ToolCallsTotal.WithLabelValues(chatID, tool, result))
+func tupleValue(chatID, result string) float64 {
+	return testutil.ToFloat64(metrics.ToolCallsTotal.WithLabelValues(chatID, "load_skill", result))
 }
 
 // sumLoadSkillCalls sums every tool_calls_total sample whose tool label is
@@ -529,100 +529,100 @@ func TestLoadSkillTool_MetricIncrements(t *testing.T) {
 
 	t.Run("fresh load", func(t *testing.T) {
 		bucket.data = make(map[string][]byte)
-		beforeTuple := tupleValue("123456", "load_skill", "loaded")
+		beforeTuple := tupleValue("123456", "loaded")
 		beforeAll := sumLoadSkillCalls(t)
 
 		_, err := tool.Call(ctx, `{"skill_name": "test-skill"}`)
 
 		require.NoError(t, err)
-		assert.Equal(t, beforeTuple+1, tupleValue("123456", "load_skill", "loaded"))
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "loaded"))
 		assert.Equal(t, beforeAll+1, sumLoadSkillCalls(t), "exactly one increment per invocation")
 	})
 
 	t.Run("second call on already loaded skill", func(t *testing.T) {
 		bucket.data = make(map[string][]byte)
 
-		beforeTuple := tupleValue("123456", "load_skill", "loaded")
+		beforeTuple := tupleValue("123456", "loaded")
 		beforeAll := sumLoadSkillCalls(t)
 		_, err := tool.Call(ctx, `{"skill_name": "test-skill"}`)
 		require.NoError(t, err)
-		assert.Equal(t, beforeTuple+1, tupleValue("123456", "load_skill", "loaded"))
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "loaded"))
 		assert.Equal(t, beforeAll+1, sumLoadSkillCalls(t), "exactly one increment per invocation")
 
-		beforeTuple = tupleValue("123456", "load_skill", "already_loaded")
+		beforeTuple = tupleValue("123456", "already_loaded")
 		beforeAll = sumLoadSkillCalls(t)
 		_, err = tool.Call(ctx, `{"skill_name": "test-skill"}`)
 		require.NoError(t, err)
-		assert.Equal(t, beforeTuple+1, tupleValue("123456", "load_skill", "already_loaded"))
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "already_loaded"))
 		assert.Equal(t, beforeAll+1, sumLoadSkillCalls(t), "exactly one increment per invocation")
 	})
 
 	t.Run("ephemeral skill", func(t *testing.T) {
-		beforeTuple := tupleValue("123456", "load_skill", "ephemeral")
+		beforeTuple := tupleValue("123456", "ephemeral")
 		beforeAll := sumLoadSkillCalls(t)
 
 		_, err := tool.Call(ctx, `{"skill_name": "ephemeral-skill"}`)
 
 		require.NoError(t, err)
-		assert.Equal(t, beforeTuple+1, tupleValue("123456", "load_skill", "ephemeral"))
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "ephemeral"))
 		assert.Equal(t, beforeAll+1, sumLoadSkillCalls(t), "exactly one increment per invocation")
 	})
 
 	t.Run("skill not found", func(t *testing.T) {
-		beforeTuple := tupleValue("123456", "load_skill", "error")
+		beforeTuple := tupleValue("123456", "error")
 		beforeAll := sumLoadSkillCalls(t)
 
 		_, err := tool.Call(ctx, `{"skill_name": "nonexistent"}`)
 
 		require.Error(t, err)
-		assert.Equal(t, beforeTuple+1, tupleValue("123456", "load_skill", "error"))
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "error"))
 		assert.Equal(t, beforeAll+1, sumLoadSkillCalls(t), "exactly one increment per invocation")
 	})
 
 	t.Run("invalid JSON attributes to the real chat", func(t *testing.T) {
-		beforeTuple := tupleValue("123456", "load_skill", "error")
+		beforeTuple := tupleValue("123456", "error")
 		beforeAll := sumLoadSkillCalls(t)
 
 		_, err := tool.Call(ctx, `{invalid json}`)
 
 		require.Error(t, err)
-		assert.Equal(t, beforeTuple+1, tupleValue("123456", "load_skill", "error"))
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "error"))
 		assert.Equal(t, beforeAll+1, sumLoadSkillCalls(t), "exactly one increment per invocation")
 	})
 
 	t.Run("validation failure", func(t *testing.T) {
-		beforeTuple := tupleValue("123456", "load_skill", "error")
+		beforeTuple := tupleValue("123456", "error")
 		beforeAll := sumLoadSkillCalls(t)
 
 		_, err := tool.Call(ctx, `{}`)
 
 		require.Error(t, err)
-		assert.Equal(t, beforeTuple+1, tupleValue("123456", "load_skill", "error"))
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "error"))
 		assert.Equal(t, beforeAll+1, sumLoadSkillCalls(t), "exactly one increment per invocation")
 	})
 
 	t.Run("context canceled", func(t *testing.T) {
 		canceledCtx, cancel := context.WithCancel(ctx)
 		cancel()
-		beforeTuple := tupleValue("123456", "load_skill", "error")
+		beforeTuple := tupleValue("123456", "error")
 		beforeAll := sumLoadSkillCalls(t)
 
 		_, err := tool.Call(canceledCtx, `{"skill_name": "test-skill"}`)
 
 		require.Error(t, err)
-		assert.Equal(t, beforeTuple+1, tupleValue("123456", "load_skill", "error"))
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "error"))
 		assert.Equal(t, beforeAll+1, sumLoadSkillCalls(t), "exactly one increment per invocation")
 	})
 
 	t.Run("bare context labels unknown", func(t *testing.T) {
-		beforeTuple := tupleValue("unknown", "load_skill", "error")
+		beforeTuple := tupleValue("unknown", "error")
 		beforeAll := sumLoadSkillCalls(t)
 
 		_, err := tool.Call(context.Background(), `{"skill_name": "test-skill"}`)
 
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "chat ID not found")
-		assert.Equal(t, beforeTuple+1, tupleValue("unknown", "load_skill", "error"))
+		assert.Equal(t, beforeTuple+1, tupleValue("unknown", "error"))
 		assert.Equal(t, beforeAll+1, sumLoadSkillCalls(t), "exactly one increment per invocation")
 	})
 
@@ -632,13 +632,13 @@ func TestLoadSkillTool_MetricIncrements(t *testing.T) {
 			setErr: errors.New("kv write failed"),
 		}
 		failTool := NewLoadSkillTool(loader, &mockRepository{bucket: failBucket})
-		beforeTuple := tupleValue("123456", "load_skill", "loaded")
+		beforeTuple := tupleValue("123456", "loaded")
 		beforeAll := sumLoadSkillCalls(t)
 
 		_, err := failTool.Call(ctx, `{"skill_name": "test-skill"}`)
 
 		require.NoError(t, err)
-		assert.Equal(t, beforeTuple+1, tupleValue("123456", "load_skill", "loaded"))
+		assert.Equal(t, beforeTuple+1, tupleValue("123456", "loaded"))
 		assert.Equal(t, beforeAll+1, sumLoadSkillCalls(t), "exactly one increment per invocation")
 	})
 }

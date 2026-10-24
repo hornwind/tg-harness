@@ -184,7 +184,7 @@ func (hc *HealthChecker) StartWithConfig() error {
 //
 // The health checker runs a single goroutine that performs health checks on all
 // registered backends at the specified interval. The goroutine can be stopped
-// by calling Stop() or by cancelling the context.
+// by calling Stop() or by canceling the context.
 //
 // Parameters:
 //   - checkInterval: Duration between health check cycles
@@ -251,7 +251,7 @@ func (hc *HealthChecker) run() {
 			hc.performHealthChecks()
 
 		case <-ctx.Done():
-			log.Debugf("health checker context cancelled, stopping goroutine")
+			log.Debugf("health checker context canceled, stopping goroutine")
 			return
 
 		case <-stopCh:
@@ -662,7 +662,7 @@ func (hc *HealthChecker) checkBackend(backendName string) error {
 		select {
 		case <-time.After(backoffDelay):
 		case <-hc.GetContext().Done():
-			return &TimeoutError{Message: "health check cancelled during backoff"}
+			return &TimeoutError{Message: "health check canceled during backoff"}
 		}
 	}
 
@@ -734,7 +734,11 @@ func (hc *HealthChecker) checkBackend(backendName string) error {
 			Warn(errMsg)
 		return &NetworkError{Message: errMsg, Err: err}
 	}
-	defer resp.Body.Close()
+	defer func() {
+		if err := resp.Body.Close(); err != nil {
+			log.WithError(err).WithString("backend", backendName).Warn("failed to close health check response")
+		}
+	}()
 
 	// Check response status code
 	duration := time.Since(startTime)

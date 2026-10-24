@@ -100,7 +100,7 @@ func NewSupervisor(ctx context.Context, opts SupervisorOptions) *Supervisor {
 	}
 	s.idleRetireTimeout = opts.IdleRetireTimeout
 
-	// A cancelled parent enters the same teardown contract as an explicit
+	// A canceled parent enters the same teardown contract as an explicit
 	// Stop: the watcher is not part of wg (it would wait on itself), and it
 	// exits once its own Stop observes the completed teardown.
 	go func() {
@@ -416,7 +416,7 @@ func (s *Supervisor) genericLoop(wctx context.Context, id workerID) error {
 // runJobRequest executes one request's body as a finite pool task, resolves
 // its future exactly once, and acknowledges the submitter as soon as the
 // admission outcome is known. Infrastructure failures (stopped pool, or a
-// queued body skipped on the cancelled pool context) are admission errors;
+// queued body skipped on the canceled pool context) are admission errors;
 // a recovered job panic is a job outcome. The job-result event is telemetry
 // only - it never mutates lifecycle state.
 func (s *Supervisor) runJobRequest(id workerID, req *jobRequest) {
@@ -424,7 +424,7 @@ func (s *Supervisor) runJobRequest(id workerID, req *jobRequest) {
 	task := s.pool.Submit(func() { runErr = req.job(s.ctx) })
 	// finish resolves and reports the request's outcome. The closure's
 	// captured result is read ONLY when the future resolved through the
-	// callback: a context-cancelled future can resolve while the closure
+	// callback: a context-canceled future can resolve while the closure
 	// still runs, so reading runErr then would race the worker.
 	finish := func() {
 		taskErr := task.Wait()
@@ -440,7 +440,7 @@ func (s *Supervisor) runJobRequest(id workerID, req *jobRequest) {
 	select {
 	case <-task.Done():
 		// Resolved at submission time: an infrastructure error (stopped
-		// pool, or a queued body skipped on the cancelled pool context), or
+		// pool, or a queued body skipped on the canceled pool context), or
 		// a job body that finished before the peek. Both decide the
 		// acknowledgment immediately; a recovered panic is a job outcome,
 		// not an admission rejection.

@@ -17,8 +17,8 @@ type mockLangChainTool struct {
 	callFunc    func(ctx context.Context, input string) (string, error)
 }
 
-func (m *mockLangChainTool) Name() string                        { return m.name }
-func (m *mockLangChainTool) Description() string                 { return m.description }
+func (m *mockLangChainTool) Name() string        { return m.name }
+func (m *mockLangChainTool) Description() string { return m.description }
 func (m *mockLangChainTool) Call(ctx context.Context, input string) (string, error) {
 	if m.callFunc != nil {
 		return m.callFunc(ctx, input)
@@ -40,7 +40,7 @@ func (m *mockLangChainTool) GetOpenAISchema() llms.Tool {
 	}
 }
 func (m *mockLangChainTool) ValidateParameters(params map[string]any) error { return nil }
-func (m *mockLangChainTool) HasRequestScopedState() bool                     { return false }
+func (m *mockLangChainTool) HasRequestScopedState() bool                    { return false }
 
 func TestRegistryProvider_GetFilteredToolSchemas_ExcludesTools(t *testing.T) {
 	provider := &RegistryProvider{}
@@ -79,14 +79,20 @@ func TestRegistryProvider_GetFilteredToolSchemas_EmptyExclude(t *testing.T) {
 func TestRegistryProvider_ProcessToolCall_Delegates(t *testing.T) {
 	registry := tools.GetLangChainToolRegistry()
 	toolName := "test_toolprovider_delegates_tool"
-	registry.RegisterTool(&mockLangChainTool{
+	if err := registry.RegisterTool(&mockLangChainTool{
 		name:        toolName,
 		description: "test",
 		callFunc: func(ctx context.Context, input string) (string, error) {
 			return `{"result":"delegated"}`, nil
 		},
-	})
-	defer registry.RemoveTool(toolName)
+	}); err != nil {
+		t.Fatalf("failed to register tool: %v", err)
+	}
+	defer func() {
+		if err := registry.RemoveTool(toolName); err != nil {
+			t.Errorf("failed to remove tool: %v", err)
+		}
+	}()
 
 	provider := &RegistryProvider{}
 	tc := llms.ToolCall{

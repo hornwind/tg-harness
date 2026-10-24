@@ -38,7 +38,7 @@ func New(llm llms.Model, executor ToolExecutor, opts ...Option) *Agent {
 // The agent will recursively call tools until:
 // 1. LLM returns a response with no tool calls
 // 2. Max iterations is reached (returns ErrMaxIterationsExceeded)
-// 3. Context is cancelled
+// 3. Context is canceled
 func (a *Agent) Execute(
 	ctx context.Context,
 	history *[]llms.MessageContent,

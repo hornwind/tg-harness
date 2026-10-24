@@ -16,14 +16,14 @@ import (
 // The mention carriage was still enqueued (the handler ran as the argument),
 // so the only visible symptom was the spurious error log per mention.
 func TestAIStoreHandler_Mention_NoUnsupportedEndpointError(t *testing.T) {
-	o, cap := newBotRouterCapture(t, nil, "mybot", "MyBot")
+	o, cap := newBotRouterCapture(t, nil)
 
 	const mention = "@mybot"
 	c := &fakeCtx{
 		msg: &tele.Message{
 			ID:       100,
 			Text:     mention + " hello",
-			Entities: []tele.MessageEntity{mentionEntity(0, len(mention))},
+			Entities: []tele.MessageEntity{mentionEntity(len(mention))},
 			Sender:   &tele.User{Username: "alice"},
 		},
 		chat: &tele.Chat{ID: 42, Type: tele.ChatSuperGroup},

@@ -248,8 +248,8 @@ func TestImageIntake_CancelledContext_NoDownload(t *testing.T) {
 
 	err := o.imageIntakeHandler(ctx, c, false)
 	require.NoError(t, err)
-	assert.Empty(t, dl.downloadPath, "cancelled context must not trigger a download")
-	assert.Nil(t, cap.last, "cancelled context must not enqueue")
+	assert.Empty(t, dl.downloadPath, "canceled context must not trigger a download")
+	assert.Nil(t, cap.last, "canceled context must not enqueue")
 }
 
 // ---------------------------------------------------------------------------

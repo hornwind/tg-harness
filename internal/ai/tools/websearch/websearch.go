@@ -157,7 +157,7 @@ func (t *WebSearchTool) Call(ctx context.Context, input string) (string, error) 
 
 	var sb strings.Builder
 	for _, r := range results {
-		sb.WriteString(fmt.Sprintf("Title: %s\nDescription: %s\nURL: %s\n\n", r.Title, r.Description, r.URL))
+		fmt.Fprintf(&sb, "Title: %s\nDescription: %s\nURL: %s\n\n", r.Title, r.Description, r.URL)
 	}
 
 	t.log.WithString("query", query).

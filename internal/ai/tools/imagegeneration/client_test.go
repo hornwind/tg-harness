@@ -248,7 +248,7 @@ func TestCheckHealth_Success(t *testing.T) {
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		json.NewEncoder(w).Encode(map[string]string{
+		_ = json.NewEncoder(w).Encode(map[string]string{
 			"status": "ok",
 			"model":  "flux-dev",
 		})
@@ -344,7 +344,7 @@ func TestCheckHealth_MalformedJSON(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte("{invalid json}"))
+		_, _ = w.Write([]byte("{invalid json}"))
 	}))
 	defer ts.Close()
 
@@ -394,7 +394,7 @@ func TestCheckHealth_StatusNotOK(t *testing.T) {
 			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusOK)
-				json.NewEncoder(w).Encode(map[string]string{
+				_ = json.NewEncoder(w).Encode(map[string]string{
 					"status": tt.status,
 					"model":  "flux-dev",
 				})
@@ -419,14 +419,14 @@ func TestCheckHealth_StatusNotOK(t *testing.T) {
 }
 
 // TestCheckHealth_ContextCancellation verifies that CheckHealth respects context
-// cancellation and returns an error when the context is cancelled.
+// cancellation and returns an error when the context is canceled.
 func TestCheckHealth_ContextCancellation(t *testing.T) {
 	// Create test server that delays response
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Sleep longer than the test context timeout
 		time.Sleep(200 * time.Millisecond)
 		w.WriteHeader(http.StatusOK)
-		json.NewEncoder(w).Encode(map[string]string{
+		_ = json.NewEncoder(w).Encode(map[string]string{
 			"status": "ok",
 			"model":  "flux-dev",
 		})
@@ -458,7 +458,7 @@ func TestCheckHealth_Timeout(t *testing.T) {
 		// Sleep longer than DefaultHealthTimeout (5 seconds)
 		time.Sleep(6 * time.Second)
 		w.WriteHeader(http.StatusOK)
-		json.NewEncoder(w).Encode(map[string]string{
+		_ = json.NewEncoder(w).Encode(map[string]string{
 			"status": "ok",
 			"model":  "flux-dev",
 		})
@@ -526,7 +526,7 @@ func TestCheckHealth_WithContext(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		json.NewEncoder(w).Encode(map[string]string{
+		_ = json.NewEncoder(w).Encode(map[string]string{
 			"status": "ok",
 			"model":  "flux-dev",
 		})
@@ -557,7 +557,7 @@ func TestCheckHealth_WithModelField(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		json.NewEncoder(w).Encode(map[string]string{
+		_ = json.NewEncoder(w).Encode(map[string]string{
 			"status": "ok",
 			"model":  expectedModel,
 		})
@@ -586,7 +586,7 @@ func TestCheckHealth_Concurrent(t *testing.T) {
 		atomic.AddInt64(&requestCount, 1)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		json.NewEncoder(w).Encode(map[string]string{
+		_ = json.NewEncoder(w).Encode(map[string]string{
 			"status": "ok",
 			"model":  "flux-dev",
 		})
@@ -694,7 +694,7 @@ func TestGenerate_Success(t *testing.T) {
 				// Return PNG image
 				w.Header().Set("Content-Type", "image/png")
 				w.WriteHeader(http.StatusOK)
-				w.Write(pngData)
+				_, _ = w.Write(pngData)
 			}))
 			defer ts.Close()
 
@@ -819,7 +819,7 @@ func TestGenerate_InvalidContentType(t *testing.T) {
 			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", tt.contentType)
 				w.WriteHeader(http.StatusOK)
-				w.Write([]byte("not a png"))
+				_, _ = w.Write([]byte("not a png"))
 			}))
 			defer ts.Close()
 
@@ -878,7 +878,7 @@ func TestGenerate_BinaryDataIntegrity(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/png")
 		w.WriteHeader(http.StatusOK)
-		w.Write(expectedPNGData)
+		_, _ = w.Write(expectedPNGData)
 	}))
 	defer ts.Close()
 
@@ -902,7 +902,7 @@ func TestGenerate_BinaryDataIntegrity(t *testing.T) {
 }
 
 // TestGenerate_ContextCancellation verifies that Generate respects context
-// cancellation and returns an error when the context is cancelled.
+// cancellation and returns an error when the context is canceled.
 func TestGenerate_ContextCancellation(t *testing.T) {
 	requestReceived := make(chan bool)
 
@@ -912,7 +912,7 @@ func TestGenerate_ContextCancellation(t *testing.T) {
 		time.Sleep(200 * time.Millisecond)
 		w.Header().Set("Content-Type", "image/png")
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte{0x89, 0x50, 0x4E, 0x47})
+		_, _ = w.Write([]byte{0x89, 0x50, 0x4E, 0x47})
 	}))
 	defer ts.Close()
 
@@ -945,7 +945,7 @@ func TestGenerate_Timeout(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 		w.Header().Set("Content-Type", "image/png")
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte{0x89, 0x50, 0x4E, 0x47})
+		_, _ = w.Write([]byte{0x89, 0x50, 0x4E, 0x47})
 	}))
 	defer ts.Close()
 
@@ -996,7 +996,7 @@ func TestGenerate_AllowedAspectRatios(t *testing.T) {
 
 				w.Header().Set("Content-Type", "image/png")
 				w.WriteHeader(http.StatusOK)
-				w.Write([]byte{0x89, 0x50, 0x4E, 0x47})
+				_, _ = w.Write([]byte{0x89, 0x50, 0x4E, 0x47})
 			}))
 			defer ts.Close()
 
@@ -1076,7 +1076,7 @@ func TestGenerate_EdgeCases(t *testing.T) {
 
 				w.Header().Set("Content-Type", "image/png")
 				w.WriteHeader(http.StatusOK)
-				w.Write([]byte{0x89, 0x50, 0x4E, 0x47})
+				_, _ = w.Write([]byte{0x89, 0x50, 0x4E, 0x47})
 			}))
 			defer ts.Close()
 
@@ -1137,7 +1137,7 @@ func TestGenerate_Concurrent(t *testing.T) {
 		atomic.AddInt64(&requestCount, 1)
 		w.Header().Set("Content-Type", "image/png")
 		w.WriteHeader(http.StatusOK)
-		w.Write(pngData)
+		_, _ = w.Write(pngData)
 	}))
 	defer ts.Close()
 
@@ -1190,7 +1190,7 @@ func TestGenerate_RequestBodyFormat(t *testing.T) {
 
 		w.Header().Set("Content-Type", "image/png")
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte{0x89, 0x50, 0x4E, 0x47})
+		_, _ = w.Write([]byte{0x89, 0x50, 0x4E, 0x47})
 	}))
 	defer ts.Close()
 

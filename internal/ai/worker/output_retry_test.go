@@ -185,7 +185,7 @@ func TestOfferWithRetry_CancelDuringRetry_ExitsClean(t *testing.T) {
 		done <- a.offerWithRetry(ctx, &models.Carriage{ChatID: chatID, MsgType: models.MsgTypeResponse})
 	}()
 
-	// Wait for at least two retry stalls before cancelling.
+	// Wait for at least two retry stalls before canceling.
 	for range 2 {
 		select {
 		case <-stalls:
@@ -233,7 +233,7 @@ func TestOfferWithRetry_IntervalCapped(t *testing.T) {
 		}
 	}
 	cancel()
-	<-done
+	assert.ErrorIs(t, <-done, context.Canceled)
 
 	fq.mu.Lock()
 	defer fq.mu.Unlock()
@@ -346,9 +346,9 @@ func TestPendingOutput_BlocksIdleRetirement_EndToEnd(t *testing.T) {
 	// with every other clause idle.
 	pb, _ := newRealQueueActor(t, -9600000008, nil, testIdleRetireTimeout)
 	pb.pendingOutput = true
-	assert.False(t, pb.idle(t.Context()), "pending output must block the idle predicate")
+	assert.False(t, pb.idle(), "pending output must block the idle predicate")
 	pb.pendingOutput = false
-	assert.True(t, pb.idle(t.Context()), "the same actor is idle once the output clears")
+	assert.True(t, pb.idle(), "the same actor is idle once the output clears")
 }
 
 // P5: the stall and drop log lines carry typed fields only (chat identity,
@@ -405,7 +405,7 @@ func TestOfferRetry_Logs_CarryIdentityNotContent(t *testing.T) {
 		}
 	}
 	cancel()
-	<-done
+	assert.ErrorIs(t, <-done, context.Canceled)
 
 	mu.Lock()
 	defer mu.Unlock()

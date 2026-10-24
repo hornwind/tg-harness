@@ -11,13 +11,13 @@ import (
 	"time"
 
 	"github.com/hornwind/tg-harness/pkg/config"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // setupTestConfig initializes configuration for testing
-func setupTestConfig(t *testing.T) {
+func setupTestConfig() {
 	if !config.IsInitialized() {
 		testConfig := &config.Config{
 			TgToken:                  "test_token",
@@ -39,7 +39,7 @@ func setupTestConfig(t *testing.T) {
 
 // TestToolExecutor_ListTools_Success verifies that ListTools returns the list of registered tool names
 func TestToolExecutor_ListTools_Success(t *testing.T) {
-	setupTestConfig(t)
+	setupTestConfig()
 
 	// Setup
 	mockRepo := newMockRepository()
@@ -63,7 +63,7 @@ func TestToolExecutor_ListTools_Success(t *testing.T) {
 
 // TestToolExecutor_ListTools_Consistency verifies ListTools returns consistent results
 func TestToolExecutor_ListTools_Consistency(t *testing.T) {
-	setupTestConfig(t)
+	setupTestConfig()
 
 	mockRepo := newMockRepository()
 	executor, err := NewToolExecutor(mockRepo)
@@ -77,7 +77,6 @@ func TestToolExecutor_ListTools_Consistency(t *testing.T) {
 		currentTools := executor.ListTools()
 
 		if i == 0 {
-			toolNames = currentTools
 			// Sort the first call's results for consistent comparison
 			sortedTools := make([]string, len(currentTools))
 			copy(sortedTools, currentTools)
@@ -98,7 +97,7 @@ func TestToolExecutor_ListTools_Consistency(t *testing.T) {
 
 // TestToolExecutor_GetTool_Success verifies GetTool returns registered tools
 func TestToolExecutor_GetTool_Success(t *testing.T) {
-	setupTestConfig(t)
+	setupTestConfig()
 
 	// Setup
 	mockRepo := newMockRepository()
@@ -126,7 +125,7 @@ func TestToolExecutor_GetTool_Success(t *testing.T) {
 
 // TestToolExecutor_GetTool_UnknownTool verifies GetTool returns error for unknown tool
 func TestToolExecutor_GetTool_UnknownTool(t *testing.T) {
-	setupTestConfig(t)
+	setupTestConfig()
 
 	// Setup
 	mockRepo := newMockRepository()
@@ -146,7 +145,7 @@ func TestToolExecutor_GetTool_UnknownTool(t *testing.T) {
 
 // TestToolExecutor_GetTool_MultipleTools verifies GetTool can retrieve multiple different tools
 func TestToolExecutor_GetTool_MultipleTools(t *testing.T) {
-	setupTestConfig(t)
+	setupTestConfig()
 
 	mockRepo := newMockRepository()
 	executor, err := NewToolExecutor(mockRepo)
@@ -173,7 +172,7 @@ func TestToolExecutor_GetTool_MultipleTools(t *testing.T) {
 
 // TestToolExecutor_GetToolSchemas_Success verifies GetToolSchemas returns OpenAI tool schemas
 func TestToolExecutor_GetToolSchemas_Success(t *testing.T) {
-	setupTestConfig(t)
+	setupTestConfig()
 
 	// Setup
 	mockRepo := newMockRepository()
@@ -209,7 +208,7 @@ func TestToolExecutor_GetToolSchemas_Success(t *testing.T) {
 
 // TestToolExecutor_GetToolSchemas_Consistency verifies GetToolSchemas returns consistent results
 func TestToolExecutor_GetToolSchemas_Consistency(t *testing.T) {
-	setupTestConfig(t)
+	setupTestConfig()
 
 	mockRepo := newMockRepository()
 	executor, err := NewToolExecutor(mockRepo)
@@ -234,7 +233,7 @@ func TestToolExecutor_GetToolSchemas_Consistency(t *testing.T) {
 
 // TestToolExecutor_Delegation_Integration verifies all delegation methods work together correctly
 func TestToolExecutor_Delegation_Integration(t *testing.T) {
-	setupTestConfig(t)
+	setupTestConfig()
 
 	// Setup
 	mockRepo := newMockRepository()
@@ -282,7 +281,7 @@ func TestToolExecutor_Delegation_Integration(t *testing.T) {
 
 // TestToolExecutor_Delegation_Correspondence verifies ListTools, GetTool, and GetToolSchemas are consistent
 func TestToolExecutor_Delegation_Correspondence(t *testing.T) {
-	setupTestConfig(t)
+	setupTestConfig()
 
 	mockRepo := newMockRepository()
 	executor, err := NewToolExecutor(mockRepo)
@@ -331,7 +330,7 @@ func TestToolExecutor_Delegation_Correspondence(t *testing.T) {
 // TestToolExecutor_GetToolSchemas_Delegation verifies that GetToolSchemas properly delegates
 // to the ToolRegistry and returns valid schemas for all default tools
 func TestToolExecutor_GetToolSchemas_Delegation(t *testing.T) {
-	setupTestConfig(t)
+	setupTestConfig()
 
 	// Setup
 	mockRepo := newMockRepository()
@@ -376,7 +375,7 @@ func TestToolExecutor_GetToolSchemas_Delegation(t *testing.T) {
 // TestToolExecutor_GetToolSchemas_EmptyRegistry verifies that GetToolSchemas returns
 // an empty slice when no tools are registered
 func TestToolExecutor_GetToolSchemas_EmptyRegistry(t *testing.T) {
-	setupTestConfig(t)
+	setupTestConfig()
 
 	// Setup: Create executor with default global registry
 	mockRepo := newMockRepository()
@@ -402,7 +401,7 @@ func TestToolExecutor_GetToolSchemas_EmptyRegistry(t *testing.T) {
 // TestToolExecutor_GetToolSchemas_AllToolsIncluded verifies that all registered tools
 // have corresponding schemas, ensuring a one-to-one mapping
 func TestToolExecutor_GetToolSchemas_AllToolsIncluded(t *testing.T) {
-	setupTestConfig(t)
+	setupTestConfig()
 
 	mockRepo := newMockRepository()
 	executor, err := NewToolExecutor(mockRepo)
@@ -473,7 +472,7 @@ func TestToolExecutor_GetToolSchemas_AllToolsIncluded(t *testing.T) {
 // TestToolExecutor_GetToolSchemas_SchemaValidity verifies that each schema has all
 // required fields and valid JSON structure using table-driven testing
 func TestToolExecutor_GetToolSchemas_SchemaValidity(t *testing.T) {
-	setupTestConfig(t)
+	setupTestConfig()
 
 	mockRepo := newMockRepository()
 	executor, err := NewToolExecutor(mockRepo)
@@ -624,7 +623,7 @@ func TestToolExecutor_GetToolSchemas_FactoryResolution(t *testing.T) {
 
 	// Example implementation:
 	/*
-		setupTestConfig(t)
+		setupTestConfig()
 
 		// Register a factory-based tool
 		factoryTool := &mockLangChainTool{
@@ -663,7 +662,7 @@ func TestToolExecutor_GetToolSchemas_FactoryResolution(t *testing.T) {
 
 // TestToolExecutor_ProcessToolCall_Success tests successful tool call processing with JSON
 func TestToolExecutor_ProcessToolCall_Success(t *testing.T) {
-	setupTestConfig(t)
+	setupTestConfig()
 
 	mockRepo := newMockRepository()
 	executor, err := NewToolExecutor(mockRepo)
@@ -700,7 +699,7 @@ func TestToolExecutor_ProcessToolCall_Success(t *testing.T) {
 
 // TestToolExecutor_ProcessToolCall_UnknownTool tests error handling for unknown tool
 func TestToolExecutor_ProcessToolCall_UnknownTool(t *testing.T) {
-	setupTestConfig(t)
+	setupTestConfig()
 
 	mockRepo := newMockRepository()
 	executor, err := NewToolExecutor(mockRepo)
@@ -723,7 +722,7 @@ func TestToolExecutor_ProcessToolCall_UnknownTool(t *testing.T) {
 
 // TestToolExecutor_ProcessToolCall_InvalidJSON tests handling of invalid JSON arguments
 func TestToolExecutor_ProcessToolCall_InvalidJSON(t *testing.T) {
-	setupTestConfig(t)
+	setupTestConfig()
 
 	mockRepo := newMockRepository()
 	executor, err := NewToolExecutor(mockRepo)
@@ -751,7 +750,7 @@ func TestToolExecutor_ProcessToolCall_InvalidJSON(t *testing.T) {
 
 // TestToolExecutor_ProcessToolCall_EmptyArguments tests handling of empty arguments
 func TestToolExecutor_ProcessToolCall_EmptyArguments(t *testing.T) {
-	setupTestConfig(t)
+	setupTestConfig()
 
 	mockRepo := newMockRepository()
 	executor, err := NewToolExecutor(mockRepo)
@@ -994,7 +993,7 @@ func TestLangChainToolRegistry_GetTool_FactoryResolution(t *testing.T) {
 
 	t.Run("factory returns nil - returns error", func(t *testing.T) {
 		factory := func() (LangChainTool, error) {
-			return nil, nil
+			return nil, nil //nolint:nilnil // the case under test: a nil tool with a nil error must be rejected
 		}
 
 		err := registry.RegisterToolFactory("nil_tool", factory)

@@ -88,7 +88,7 @@ func (l *Linter) Call(ctx context.Context, _ string) (string, error) {
 	chatID, ok := requeststate.GetChatIDFromContext(ctx)
 	if !ok {
 		return "", fmt.Errorf(
-			"wiki_linter failed: could not determine chat ID from request context. This tool requires a chat-specific request. Ensure the request context carries a valid request ID.",
+			"wiki_linter failed: could not determine chat ID from request context. This tool requires a chat-specific request. Ensure the request context carries a valid request ID",
 		)
 	}
 
@@ -96,7 +96,7 @@ func (l *Linter) Call(ctx context.Context, _ string) (string, error) {
 	cfg := config.GetConfig()
 	if cfg == nil {
 		return "", fmt.Errorf(
-			"wiki_linter failed: configuration not initialized. Ensure the application config is loaded before calling this tool.",
+			"wiki_linter failed: configuration not initialized. Ensure the application config is loaded before calling this tool",
 		)
 	}
 	wikiDir := cfg.ChatWiki.WikiDir

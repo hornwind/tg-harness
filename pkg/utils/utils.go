@@ -158,17 +158,17 @@ func Reverse(s interface{}) {
 func MessageToStringWithMeta(message models.Message) string {
 	var builder strings.Builder
 	if message.Role != "assistant" && message.RelatedMsg != "" {
-		builder.WriteString(fmt.Sprintf("<related_message>\n%s\n</related_message>\n", message.RelatedMsg))
+		_, _ = fmt.Fprintf(&builder, "<related_message>\n%s\n</related_message>\n", message.RelatedMsg)
 		builder.WriteString("\n---\n")
 	}
 	if message.Role != "assistant" && strings.TrimSpace(message.Instructions) != "" {
-		builder.WriteString(fmt.Sprintf("<instructions>%s</instructions>\n", message.Instructions))
+		_, _ = fmt.Fprintf(&builder, "<instructions>%s</instructions>\n", message.Instructions)
 	}
 	if message.Role != "assistant" && message.Timestamp != "" {
-		builder.WriteString(fmt.Sprintf("<timestamp>%s</timestamp>\n", message.Timestamp))
+		_, _ = fmt.Fprintf(&builder, "<timestamp>%s</timestamp>\n", message.Timestamp)
 	}
 	if message.Role != "assistant" && message.Username != "" && config.GetConfig().CharacterName != message.Username {
-		builder.WriteString(fmt.Sprintf("<username>%s</username>\n", message.Username))
+		fmt.Fprintf(&builder, "<username>%s</username>\n", message.Username)
 	}
 	if message.Text != "" {
 		builder.WriteString(message.Text)

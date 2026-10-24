@@ -90,7 +90,7 @@ func newAckTestEnv(t *testing.T, chatID int64) *ackTestEnv {
 func writeFakeCompletion(w http.ResponseWriter, content string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	fmt.Fprint(w, fmt.Sprintf(`{
+	_, _ = fmt.Fprintf(w, `{
 		"id": "chatcmpl-test",
 		"object": "chat.completion",
 		"created": 1700000000,
@@ -103,7 +103,7 @@ func writeFakeCompletion(w http.ResponseWriter, content string) {
 			}
 		],
 		"usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
-	}`, content))
+	}`, content)
 }
 
 func writeFakeError(w http.ResponseWriter) {
@@ -121,7 +121,7 @@ func (e *ackTestEnv) registerPurposeBackend(name string, purpose models.ModelPur
 	registry := core.GetBackendRegistry()
 	modelCfg := config.ModelConfig{Name: "test-model", Model: "test-model", Url: url, ApiKey: "test-key"}
 	require.NoError(e.t, registry.RegisterBackend(name, modelCfg, true, purpose, fakeLLM))
-	e.t.Cleanup(func() { registry.RemoveBackend(name) })
+	e.t.Cleanup(func() { assert.NoError(e.t, registry.RemoveBackend(name)) })
 }
 
 // registerDefaultBackend registers a working default backend and returns a
