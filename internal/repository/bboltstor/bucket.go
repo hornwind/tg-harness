@@ -19,6 +19,13 @@ type Repository struct {
 	DB *bbolt.DB
 }
 
+// NewRepository wraps an already-open database handle. Use it when the
+// process holds the bbolt DB itself; OpenOrCreateRepository remains the
+// file-opening path.
+func NewRepository(db *bbolt.DB) *Repository {
+	return &Repository{DB: db}
+}
+
 // check interface
 var _ models.Repository = (*Repository)(nil)
 

@@ -271,6 +271,19 @@ func (m *manager) Build(ctx context.Context, chatID int64) (*BuildResult, error)
 	// 6.7 Rules: one <rule> system message per entry, already sorted.
 	allMessages = append(allMessages, rulesToMessages(rulesIdx)...)
 
+	// 6.7.5 Deferred-tool catalog: an injected, pre-rendered display
+	// message. Unhashed and unpersisted: it joins neither the merkle
+	// static-context detection above (no leaf, no compaction trigger) nor
+	// any write-back, so a catalog change alone can never alter stored
+	// state. An empty option value emits nothing, keeping legacy output
+	// byte-identical.
+	if m.opts.ForkToolCatalog != "" {
+		allMessages = append(allMessages, &models.Message{
+			Role: "system",
+			Text: m.opts.ForkToolCatalog,
+		})
+	}
+
 	// 6.8 Example dialog: verbatim, original roles preserved.
 	for i := range m.opts.ExampleDialogue {
 		msg := m.opts.ExampleDialogue[i]

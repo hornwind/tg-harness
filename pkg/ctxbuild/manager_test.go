@@ -1463,3 +1463,141 @@ func TestBuild_FlagOff_CorruptedEnvelope_Ignored(t *testing.T) {
 		t.Errorf("KeyMerkleTree was modified during Build with flag off: got %q want %q", string(after), string(corrupted))
 	}
 }
+
+// --- Deferred-tool catalog emission ---
+
+// TestBuildEmitsCatalogBetweenRulesAndDialogue pins the Build position of
+// the injected catalog message: after every rule message, before the example
+// dialog, verbatim, with the system role.
+func TestBuildEmitsCatalogBetweenRulesAndDialogue(t *testing.T) {
+	rulesDir := t.TempDir()
+	writeRule(t, rulesDir, "a.md", "Rule A body")
+	writeRule(t, rulesDir, "b.md", "Rule B body")
+
+	repo := NewMockRepository()
+	bktRaw, _ := repo.GetCtxBucket("300")
+	bkt := bktRaw.(*MockContextBucket)
+	storeHistory(t, bkt, &models.Message{Role: "user", Text: "hello"})
+
+	dialog := []models.Message{{Role: "user", Text: "example dialog line"}}
+	m := New(repo,
+		WithSystemPrompt("SP"),
+		WithRulesDir(rulesDir),
+		WithExampleDialogue(dialog),
+		WithForkToolCatalog("CATALOG-MARKER"),
+	)
+
+	result, err := m.Build(t.Context(), 300)
+	if err != nil {
+		t.Fatalf("Build error: %v", err)
+	}
+	if result.Status != BuildStatusReady {
+		t.Fatalf("Status = %s, want %s", result.Status, BuildStatusReady)
+	}
+
+	idxRule, idxCatalog, idxDialogue, systemRole := -1, -1, -1, llms.ChatMessageType("")
+	for i, mc := range result.Messages {
+		text := msgContentToText(mc)
+		switch {
+		case text == "SP":
+			systemRole = mc.Role
+		case strings.Contains(text, "Rule B body"):
+			idxRule = i
+		case text == "CATALOG-MARKER":
+			idxCatalog = i
+			if mc.Role != systemRole {
+				t.Errorf("catalog message role = %s, want the system-prompt role %s", mc.Role, systemRole)
+			}
+		case text == "example dialog line":
+			idxDialogue = i
+		}
+	}
+	if idxRule < 0 || idxCatalog < 0 || idxDialogue < 0 {
+		t.Fatalf("missing content: rule=%d catalog=%d dialog=%d", idxRule, idxCatalog, idxDialogue)
+	}
+	if idxRule >= idxCatalog || idxCatalog >= idxDialogue {
+		t.Errorf("catalog must sit after rules and before dialog: rule=%d catalog=%d dialog=%d",
+			idxRule, idxCatalog, idxDialogue)
+	}
+}
+
+// TestCatalogNotPersistedNoMerkleChange pins the display-only contract: a
+// Build with a catalog leaves the stored merkle envelope and the four
+// existing static-context leaves byte-identical, never returns
+// PendingCompaction, and writes nothing new to the bucket.
+func TestCatalogNotPersistedNoMerkleChange(t *testing.T) {
+	rulesDir := t.TempDir()
+	writeRule(t, rulesDir, "a.md", "Rule A body")
+	rulesIdx, _ := loadRulesIndex(rulesDir, nil)
+
+	repo := NewMockRepository()
+	bktRaw, _ := repo.GetCtxBucket("400")
+	bkt := bktRaw.(*MockContextBucket)
+	storeHistory(t, bkt, &models.Message{Role: "user", Text: "history"})
+
+	const systemPrompt = "SP"
+	seedMerkleEnvelope(t, bkt, systemPrompt, "", "", rulesIdx.Rules)
+
+	base := New(repo,
+		WithSystemPrompt(systemPrompt),
+		WithRulesDir(rulesDir),
+		WithEnableMerkleCompaction(true),
+	)
+	baseRes, err := base.Build(t.Context(), 400)
+	if err != nil {
+		t.Fatalf("baseline Build error: %v", err)
+	}
+	if baseRes.Status != BuildStatusReady {
+		t.Fatalf("baseline Status = %s, want %s (static context unchanged)", baseRes.Status, BuildStatusReady)
+	}
+
+	before, err := bkt.Get(KeyMerkleTree)
+	if err != nil {
+		t.Fatalf("read seeded envelope: %v", err)
+	}
+	dataSnapshot := make(map[string][]byte, len(bkt.data))
+	for k, v := range bkt.data {
+		dataSnapshot[k] = v
+	}
+
+	withCatalog := New(repo,
+		WithSystemPrompt(systemPrompt),
+		WithRulesDir(rulesDir),
+		WithEnableMerkleCompaction(true),
+		WithForkToolCatalog("CATALOG-MARKER"),
+	)
+	catRes, err := withCatalog.Build(t.Context(), 400)
+	if err != nil {
+		t.Fatalf("catalog Build error: %v", err)
+	}
+	if catRes.Status != BuildStatusReady {
+		t.Fatalf("catalog Build Status = %s, want %s: a catalog alone must never trigger compaction",
+			catRes.Status, BuildStatusReady)
+	}
+
+	after, err := bkt.Get(KeyMerkleTree)
+	if err != nil {
+		t.Fatalf("read envelope after catalog Build: %v", err)
+	}
+	if string(after) != string(before) {
+		t.Error("the merkle envelope changed when only the catalog option differed")
+	}
+	if len(bkt.data) != len(dataSnapshot) {
+		t.Errorf("the catalog Build wrote %d new keys, want 0 (had %d)", len(bkt.data)-len(dataSnapshot), len(dataSnapshot))
+	}
+
+	// The message lists differ by exactly the one catalog insertion.
+	if len(catRes.Messages) != len(baseRes.Messages)+1 {
+		t.Fatalf("catalog Build returned %d messages, want %d (one insertion)", len(catRes.Messages), len(baseRes.Messages)+1)
+	}
+	inserted := 0
+	for _, mc := range catRes.Messages {
+		if msgContentToText(mc) == "CATALOG-MARKER" {
+			inserted++
+			continue
+		}
+	}
+	if inserted != 1 {
+		t.Errorf("found %d catalog messages, want exactly 1", inserted)
+	}
+}

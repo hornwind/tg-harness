@@ -302,6 +302,10 @@ var queryExcludedTools = []string{
 	"TaskGet",
 	"TaskList",
 	"TaskUpdate",
+	// The deferred-tool discovery pair: wiki agents have no deferred-tool
+	// surface, so the pair never appears in wiki tool declarations.
+	"search_tools",
+	"call_tool",
 }
 
 // spawnQueryAgent creates and runs a lightweight agent for wiki query answering.
@@ -356,6 +360,10 @@ func spawnQueryAgent(
 	// Generate request ID for tool state isolation
 	requestID := requeststate.GenerateRequestID(chatID)
 	ctx = requeststate.SetRequestIDInContext(ctx, requestID)
+	// Wiki agent runs are their own execution surface: every dispatch inside
+	// the child sees the wiki scope, overwriting whatever scope the caller
+	// carried, so surface-excluded tools cannot be reached from here.
+	ctx = requeststate.WithToolScope(ctx, requeststate.ScopeWiki)
 
 	poolResult, err := pool.SubmitSync(ctx, task)
 	if err != nil {

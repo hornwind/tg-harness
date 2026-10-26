@@ -481,7 +481,7 @@ func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, erro
 	var history []llms.MessageContent
 	var mode constructionMode
 	repo := t.executor.GetRepository()
-	ctxManager := ctxwiring.NewManager(repo, false)
+	ctxManager := ctxwiring.NewManager(repo, false, requeststate.ScopeSubagentLeaf)
 	if forkContext {
 		mode, history = t.buildForkContext(ctx, ctxManager, agentContent, skillsToLoad, prompt)
 		log.WithString("subagent_type", subagentType).
@@ -546,6 +546,9 @@ func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, erro
 
 	// 10. Submit to pool with configured timeout
 	ctx = withLeafActor(ctx, subagentType)
+	// Leaf spawn boundary: the subagent's own tool calls run on the leaf
+	// surface, overwriting the scope of whichever surface dispatched it.
+	ctx = requeststate.WithToolScope(ctx, requeststate.ScopeSubagentLeaf)
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 

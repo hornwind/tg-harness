@@ -24,6 +24,17 @@ type Options struct {
 	WikiIndexPrompt            string
 	ExampleDialogue            []models.Message
 
+	// ForkToolCatalog is the pre-rendered deferred-tool catalog system
+	// message Build emits after rules and before the example dialog. It is
+	// display text only: unhashed, unpersisted, no merkle leaf, and never a
+	// compaction trigger. Empty means no catalog message at all.
+	ForkToolCatalog string
+
+	// IsolatedToolCatalog is the catalog BuildMinimal emits between the
+	// skills reminder and the task prompt. Same display-only contract as
+	// ForkToolCatalog; empty means no message.
+	IsolatedToolCatalog string
+
 	// EnableMerkleCompaction gates the static-context merkle detection in
 	// Build. When false (default), Build skips detection entirely: no
 	// envelope reads/writes and no PendingCompaction from static-context
@@ -158,6 +169,29 @@ func WithAvailableAgents(agents string) Option {
 	return func(o *Options) {
 		if agents != "" {
 			o.AvailableAgents = agents
+		}
+	}
+}
+
+// WithForkToolCatalog sets the pre-rendered deferred-tool catalog message
+// Build emits after rules and before the example dialog. The value is
+// injected as display text by the context wiring; an empty value leaves the
+// Build output byte-identical to an option-less manager.
+func WithForkToolCatalog(catalog string) Option {
+	return func(o *Options) {
+		if catalog != "" {
+			o.ForkToolCatalog = catalog
+		}
+	}
+}
+
+// WithIsolatedToolCatalog sets the catalog message BuildMinimal emits
+// between the skills reminder and the task prompt. Empty value skips the
+// message entirely.
+func WithIsolatedToolCatalog(catalog string) Option {
+	return func(o *Options) {
+		if catalog != "" {
+			o.IsolatedToolCatalog = catalog
 		}
 	}
 }

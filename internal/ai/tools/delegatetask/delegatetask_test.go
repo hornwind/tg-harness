@@ -567,7 +567,7 @@ func TestForkContext_PrefixIdentity(t *testing.T) {
 	ctx := contextWithChatID(chatID)
 
 	// Main path: merkle compaction ON, exactly as msghandler wires it.
-	mainMgr := ctxwiring.NewManager(repo, true)
+	mainMgr := ctxwiring.NewManager(repo, true, requeststate.ScopeMain)
 	mainRes, err := mainMgr.Build(ctx, chatID)
 	require.NoError(t, err)
 	require.Equal(t, ctxbuild.BuildStatusReady, mainRes.Status, "precondition: main path must be ready")
@@ -575,7 +575,7 @@ func TestForkContext_PrefixIdentity(t *testing.T) {
 	// Fork path: merkle OFF (read-only, always ready) via buildForkContext.
 	// Unknown agent + no skills => suffix is a single human message.
 	tool := NewDelegateTaskTool(&mockSchemaProvider{repo: repo})
-	forkMgr := ctxwiring.NewManager(repo, false)
+	forkMgr := ctxwiring.NewManager(repo, false, requeststate.ScopeSubagentLeaf)
 	_, full := tool.buildForkContext(ctx, forkMgr, "", nil, "FORK-TASK-PROMPT")
 	require.NotEmpty(t, full)
 
@@ -603,7 +603,7 @@ func TestForkContext_NoBucketWrites(t *testing.T) {
 	repo := &mockRepo{bucket: bkt}
 
 	tool := NewDelegateTaskTool(&mockSchemaProvider{repo: repo})
-	forkMgr := ctxwiring.NewManager(repo, false)
+	forkMgr := ctxwiring.NewManager(repo, false, requeststate.ScopeSubagentLeaf)
 
 	_, hist := tool.buildForkContext(contextWithChatID(5050), forkMgr, "", nil, "prompt")
 	require.NotEmpty(t, hist)
@@ -660,7 +660,7 @@ func TestForkContext_BuildErrorFallback(t *testing.T) {
 	}
 
 	tool := NewDelegateTaskTool(&mockSchemaProvider{repo: repo})
-	forkMgr := ctxwiring.NewManager(repo, false)
+	forkMgr := ctxwiring.NewManager(repo, false, requeststate.ScopeSubagentLeaf)
 
 	obs := captureLogs(t)
 	_, hist := tool.buildForkContext(contextWithChatID(6060), forkMgr, "AGENT-CONTENT", nil, "prompt")
@@ -701,7 +701,7 @@ func TestForkContext_MissingChatIDFallback(t *testing.T) {
 
 	repo := &mockRepo{bucket: newForkBucket()}
 	tool := NewDelegateTaskTool(&mockSchemaProvider{repo: repo})
-	forkMgr := ctxwiring.NewManager(repo, false)
+	forkMgr := ctxwiring.NewManager(repo, false, requeststate.ScopeSubagentLeaf)
 
 	obs := captureLogs(t)
 	// context.Background() carries no request ID -> GetChatIDFromContext false.
@@ -811,7 +811,7 @@ func TestForkContext_SanitizesMalformedToolCallArgs(t *testing.T) {
 	repo := &mockRepo{bucket: bkt}
 
 	tool := NewDelegateTaskTool(&mockSchemaProvider{repo: repo})
-	forkMgr := ctxwiring.NewManager(repo, false)
+	forkMgr := ctxwiring.NewManager(repo, false, requeststate.ScopeSubagentLeaf)
 
 	_, hist := tool.buildForkContext(contextWithChatID(7070), forkMgr, "", nil, "prompt")
 	require.NotEmpty(t, hist)
@@ -852,7 +852,7 @@ func TestIsolatedContext_ExactThreeMessageShape(t *testing.T) {
 	setupForkConfig(t)
 	seedForkSkills(t, map[string]string{"alpha": "ALPHA-BODY", "beta": "BETA-BODY"})
 
-	mgr := ctxwiring.NewManager(nil, false)
+	mgr := ctxwiring.NewManager(nil, false, requeststate.ScopeSubagentLeaf)
 	out := buildIsolatedContext(mgr, "AGENT-SYSTEM-PROMPT", []string{"alpha", "beta"}, "ISOLATED-TASK")
 
 	require.Len(t, out, 3, "isolated context must be exactly 3 messages when reminder is non-empty")
@@ -889,7 +889,7 @@ func TestIsolatedContext_SkillsLocationSentenceAppearsOnce(t *testing.T) {
 	setupForkConfig(t)
 	seedForkSkills(t, map[string]string{"alpha": "ALPHA-BODY", "beta": "BETA-BODY"})
 
-	mgr := ctxwiring.NewManager(nil, false)
+	mgr := ctxwiring.NewManager(nil, false, requeststate.ScopeSubagentLeaf)
 	out := buildIsolatedContext(mgr, "AGENT-PROMPT", []string{"alpha", "beta"}, "task")
 
 	const marker = "Skills are located at"
@@ -914,7 +914,7 @@ func TestIsolatedContext_SkillLoadFailureSkips(t *testing.T) {
 	// "present-skill" exists on disk; "missing-skill" does not.
 	seedForkSkills(t, map[string]string{"present-skill": "PRESENT-BODY"})
 
-	mgr := ctxwiring.NewManager(nil, false)
+	mgr := ctxwiring.NewManager(nil, false, requeststate.ScopeSubagentLeaf)
 	obs := captureLogs(t)
 	out := buildIsolatedContext(mgr, "AGENT-PROMPT", []string{"missing-skill", "present-skill"}, "task")
 
@@ -934,7 +934,7 @@ func TestIsolatedContext_UnknownAgentDefaultPrompt(t *testing.T) {
 	setupForkConfig(t)
 	seedForkSkills(t, map[string]string{"alpha": "ALPHA-BODY"})
 
-	mgr := ctxwiring.NewManager(nil, false)
+	mgr := ctxwiring.NewManager(nil, false, requeststate.ScopeSubagentLeaf)
 	// Mirrors Call's wiring for an unknown agent: systemPromptToUse = default.
 	out := buildIsolatedContext(mgr, defaultSystemPrompt, []string{"alpha"}, "task")
 
@@ -1097,7 +1097,7 @@ func TestBuildForkContext_ReportsForkOnReadyBuild(t *testing.T) {
 	repo := &mockRepo{bucket: bkt}
 
 	tool := NewDelegateTaskTool(&mockSchemaProvider{repo: repo})
-	forkMgr := ctxwiring.NewManager(repo, false)
+	forkMgr := ctxwiring.NewManager(repo, false, requeststate.ScopeSubagentLeaf)
 
 	mode, msgs := tool.buildForkContext(contextWithChatID(4242), forkMgr, "", nil, "FORK-TASK-PROMPT")
 	assert.Equal(t, constructionFork, mode)
@@ -1114,7 +1114,7 @@ func TestBuildForkContext_ReportsIsolatedOnNilRepository(t *testing.T) {
 	seedForkSkills(t, map[string]string{})
 
 	tool := NewDelegateTaskTool(&mockSchemaProvider{})
-	mgr := ctxwiring.NewManager(nil, false)
+	mgr := ctxwiring.NewManager(nil, false, requeststate.ScopeSubagentLeaf)
 
 	mode, msgs := tool.buildForkContext(contextWithChatID(8080), mgr, "", nil, "prompt")
 	assert.Equal(t, constructionIsolated, mode)
@@ -1129,7 +1129,7 @@ func TestBuildForkContext_ReportsIsolatedOnMissingChatID(t *testing.T) {
 
 	repo := &mockRepo{bucket: newForkBucket()}
 	tool := NewDelegateTaskTool(&mockSchemaProvider{repo: repo})
-	forkMgr := ctxwiring.NewManager(repo, false)
+	forkMgr := ctxwiring.NewManager(repo, false, requeststate.ScopeSubagentLeaf)
 
 	mode, msgs := tool.buildForkContext(context.Background(), forkMgr, "", nil, "prompt")
 	assert.Equal(t, constructionIsolated, mode)
@@ -1147,7 +1147,7 @@ func TestBuildForkContext_ReportsIsolatedOnBuildError(t *testing.T) {
 		getBktErr: fmt.Errorf("bucket unreadable: disk on fire"),
 	}
 	tool := NewDelegateTaskTool(&mockSchemaProvider{repo: repo})
-	forkMgr := ctxwiring.NewManager(repo, false)
+	forkMgr := ctxwiring.NewManager(repo, false, requeststate.ScopeSubagentLeaf)
 
 	mode, msgs := tool.buildForkContext(contextWithChatID(9090), forkMgr, "", nil, "prompt")
 	assert.Equal(t, constructionIsolated, mode)

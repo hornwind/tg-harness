@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/hornwind/tg-harness/internal/ai/ctxwiring"
+	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/stretchr/testify/assert"
@@ -169,7 +170,7 @@ func TestBuildLeafRequest_FallbackParity(t *testing.T) {
 
 	repo := &mockRepo{bucket: newForkBucket()}
 	tool := NewDelegateTaskTool(&mockSchemaProvider{repo: repo, tools: seededSortedTools()})
-	forkMgr := ctxwiring.NewManager(repo, false)
+	forkMgr := ctxwiring.NewManager(repo, false, requeststate.ScopeSubagentLeaf)
 
 	// context.Background() carries no chat ID: the fork builder falls back.
 	mode, history := tool.buildForkContext(context.Background(), forkMgr, "", nil, "prompt")

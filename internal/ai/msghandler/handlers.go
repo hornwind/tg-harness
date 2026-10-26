@@ -273,6 +273,8 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 		log.Debug("choice ", i, " content: ", choice.Content)
 	}
 
+	log.Debug("Reasoning content: ", resp.Choices[0].ReasoningContent)
+
 	if historyLenAfter > historyLenBefore {
 		for i := historyLenBefore; i < historyLenAfter; i++ {
 			msgContent := (*historyptr)[i]
