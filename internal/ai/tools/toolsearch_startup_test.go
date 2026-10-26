@@ -552,3 +552,326 @@ func TestStartupNonSerializableBuiltinStaysNativeNoPanic(t *testing.T) {
 	assert.Contains(t, names, "search_tools")
 	assert.Contains(t, names, "call_tool")
 }
+
+// newVisibilityFixture builds the pure listing inputs through the production
+// finalize path: an executor whose registry holds two deferred candidates
+// with pre-resolved summaries, one deferred candidate without (fallback
+// territory), and one eager native. The set is published on the executor so
+// the no-options schema path applies the real deferral split.
+func newVisibilityFixture(t *testing.T) (*ToolExecutor, *toolsearch.DeferredSet) {
+	t.Helper()
+	te := newStartupExecutor(t, "mcp_defer_b", "mcp_defer_a", "mcp_fallback_c", "native_tool")
+
+	cfg := config.ToolSearchConfig{Enabled: true}
+	cands := toolsearch.DeriveCandidates(te, cfg)
+	resolved := toolsearch.ResolvedSummaries{
+		"mcp_defer_a": "Summary A.",
+		"mcp_defer_b": "Summary B.",
+	}
+	set := toolsearch.Finalize(cfg, cands, resolved, nil)
+	require.NotNil(t, set, "the three fitting candidates must form a nonempty FINAL")
+
+	te.activeSet.Store(set)
+	return te, set
+}
+
+// TestVisibilityEntriesActiveMirrorsServedArray pins that the active block is
+// exactly the served no-options schema array's names, name-sorted: the
+// discovery pair included, FINAL members absent.
+func TestVisibilityEntriesActiveMirrorsServedArray(t *testing.T) {
+	te, set := newVisibilityFixture(t)
+
+	schemas := te.GetToolSchemas()
+	entries := visibilityEntries(schemas, set)
+
+	served := make([]string, 0, len(schemas))
+	for _, schema := range schemas {
+		if schema.Function == nil {
+			continue
+		}
+		served = append(served, schema.Function.Name)
+	}
+	slices.Sort(served)
+
+	active := make([]string, 0, len(served))
+	for _, entry := range entries {
+		if entry.kind == visibilityActive {
+			active = append(active, entry.name)
+		}
+	}
+	assert.Equal(t, served, active, "the active block must equal the served array names, sorted")
+	assert.Contains(t, active, "search_tools")
+	assert.Contains(t, active, "call_tool")
+	assert.NotContains(t, active, "mcp_defer_a")
+	assert.NotContains(t, active, "mcp_defer_b")
+	assert.NotContains(t, active, "mcp_fallback_c")
+}
+
+// TestVisibilityEntriesDeferredSortedWithSummaries pins the deferred block:
+// name-sorted FINAL names, each carrying the resolved summary served for it.
+func TestVisibilityEntriesDeferredSortedWithSummaries(t *testing.T) {
+	te, set := newVisibilityFixture(t)
+
+	entries := visibilityEntries(te.GetToolSchemas(), set)
+
+	deferred := make([]visibilityEntry, 0, 3)
+	for _, entry := range entries {
+		if entry.kind == visibilityDeferred {
+			deferred = append(deferred, entry)
+		}
+	}
+	require.Len(t, deferred, 3)
+	assert.Equal(t, "mcp_defer_a", deferred[0].name)
+	assert.Equal(t, "Summary A.", deferred[0].summary)
+	assert.Equal(t, "mcp_defer_b", deferred[1].name)
+	assert.Equal(t, "Summary B.", deferred[1].summary)
+	assert.Equal(t, "mcp_fallback_c", deferred[2].name)
+}
+
+// TestVisibilityEntriesFallbackSummaryWithoutResolution pins the fallback
+// path: a FINAL name absent from the resolved summaries carries the
+// deterministic extraction of its frozen description, not an empty summary.
+func TestVisibilityEntriesFallbackSummaryWithoutResolution(t *testing.T) {
+	te, set := newVisibilityFixture(t)
+
+	entries := visibilityEntries(te.GetToolSchemas(), set)
+
+	var fallback visibilityEntry
+	found := false
+	for _, entry := range entries {
+		if entry.kind == visibilityDeferred && entry.name == "mcp_fallback_c" {
+			fallback = entry
+			found = true
+		}
+	}
+	require.True(t, found, "the fallback candidate must be a deferred entry")
+	assert.Equal(t, "mock tool", fallback.summary,
+		"the deterministic fallback extracts the first sentence of the mock description")
+}
+
+// TestVisibilityEntriesActiveBlockPrecedesDeferred pins the block ordering:
+// every active entry comes before every deferred entry with no interleaving.
+func TestVisibilityEntriesActiveBlockPrecedesDeferred(t *testing.T) {
+	te, set := newVisibilityFixture(t)
+
+	entries := visibilityEntries(te.GetToolSchemas(), set)
+
+	kinds := make([]visibilityKind, 0, len(entries))
+	for _, entry := range entries {
+		kinds = append(kinds, entry.kind)
+	}
+	assert.Equal(t, []visibilityKind{
+		visibilityActive, visibilityActive, visibilityActive,
+		visibilityDeferred, visibilityDeferred, visibilityDeferred,
+	}, kinds, "the active block (native plus pair) must precede the deferred block")
+}
+
+// TestStartupVisibilityListingEmitted pins the emission wiring through the
+// production startup path: after the counts event the seam logs one Info line
+// per tool - the name-sorted active block (native tools plus the discovery
+// pair), then the name-sorted deferred block with each member's resolved
+// summary - every line carrying the toolsearch component field.
+func TestStartupVisibilityListingEmitted(t *testing.T) {
+	startupConfig(t, config.ToolSearchConfig{Enabled: true})
+	newStartupSummaryServer(t, "Generated summary text.")
+	te := newStartupExecutor(t, "mcp_defer_b", "mcp_defer_a", "native_tool")
+
+	logger, logs := captureStartupLogs(t)
+
+	stats, _ := runToolSearchStartup(te, logger)
+	assert.Equal(t, toolsearch.ResolveStats{Generated: 2}, stats,
+		"both deferred candidates must resolve through the scripted backend")
+
+	all := logs.All()
+	countsIdx := -1
+	var listingIdx []int
+	for i, entry := range all {
+		switch entry.Message {
+		case "toolsearch startup completed":
+			countsIdx = i
+		case "active tool", "deferred tool":
+			listingIdx = append(listingIdx, i)
+		}
+	}
+	require.NotEqual(t, -1, countsIdx, "the counts event must stay at the seam")
+	require.NotEmpty(t, listingIdx, "a nonempty FINAL must emit the per-tool listing")
+	require.Less(t, countsIdx, listingIdx[0], "the listing starts after the counts event")
+
+	expected := []struct {
+		message string
+		name    string
+		summary string
+	}{
+		{"active tool", "call_tool", ""},
+		{"active tool", "native_tool", ""},
+		{"active tool", "search_tools", ""},
+		{"deferred tool", "mcp_defer_a", "Generated summary text."},
+		{"deferred tool", "mcp_defer_b", "Generated summary text."},
+	}
+	require.Len(t, listingIdx, len(expected),
+		"three active lines (native plus pair), then two deferred lines")
+	for i, want := range expected {
+		entry := all[listingIdx[i]]
+		assert.Equal(t, want.message, entry.Message)
+		assert.Equal(t, zapcore.InfoLevel, entry.Level)
+		fields := map[string]string{}
+		for _, f := range entry.Context {
+			fields[f.Key] = f.String
+		}
+		assert.Equal(t, "toolsearch", fields["component"])
+		assert.Equal(t, want.name, fields["name"])
+		if want.summary == "" {
+			assert.NotContains(t, fields, "summary", "active lines carry no summary field")
+		} else {
+			assert.Equal(t, want.summary, fields["summary"])
+		}
+	}
+}
+
+// TestStartupVisibilityListingPrecedesBackgroundSpawn pins the placement
+// relative to the background continuation: with deadline-skipped candidates
+// and a resolved backend, every listing line is logged before the spawn
+// marker of the background pass.
+func TestStartupVisibilityListingPrecedesBackgroundSpawn(t *testing.T) {
+	startupConfig(t, config.ToolSearchConfig{Enabled: true})
+	newStartupSummaryServer(t, "Background summary text.")
+	te := newStartupExecutor(t, "mcp_list_bg")
+
+	prevDeadline := startupDeadline
+	startupDeadline = 0
+	t.Cleanup(func() { startupDeadline = prevDeadline })
+
+	logger, logs := captureStartupLogs(t)
+
+	runToolSearchStartup(te, logger)
+
+	all := logs.All()
+	lastListingIdx := -1
+	spawnIdx := -1
+	for i, entry := range all {
+		switch entry.Message {
+		case "active tool", "deferred tool":
+			lastListingIdx = i
+		case "toolsearch background continuation spawned":
+			spawnIdx = i
+		}
+	}
+	require.NotEqual(t, -1, lastListingIdx, "a nonempty FINAL must emit the listing")
+	require.NotEqual(t, -1, spawnIdx,
+		"a skipped candidate with a resolved backend must spawn the continuation")
+	assert.Less(t, lastListingIdx, spawnIdx,
+		"the whole listing precedes the background spawn")
+
+	// The continuation shares the swapped singleton logger, so wait for its
+	// completion marker before cleanup restores the logger.
+	require.Eventually(t, func() bool {
+		return logs.FilterMessage("summary background done").Len() >= 1
+	}, 10*time.Second, 10*time.Millisecond, "the background continuation did not finish within the bounded wait")
+}
+
+// TestStartupVisibilityListingGatedOffWhenFinalEmpty pins the empty-FINAL
+// gate through the production startup path: with the feature enabled but no
+// deferred candidates, no per-tool line is emitted while the counts event
+// still fires with all-zero count fields. Completing the run against the nil
+// published set is itself the no-panic pin for the gate.
+func TestStartupVisibilityListingGatedOffWhenFinalEmpty(t *testing.T) {
+	startupConfig(t, config.ToolSearchConfig{Enabled: true})
+	// A native-only registry derives no candidates, so Finalize publishes nil.
+	te := newStartupExecutor(t, "alpha_builtin")
+
+	logger, logs := captureStartupLogs(t)
+
+	stats, _ := runToolSearchStartup(te, logger)
+
+	assert.Equal(t, toolsearch.ResolveStats{}, stats,
+		"no candidates means nothing to resolve")
+	assert.Zero(t, logs.FilterMessage("active tool").Len(),
+		"an empty FINAL must not emit active lines")
+	assert.Zero(t, logs.FilterMessage("deferred tool").Len(),
+		"an empty FINAL must not emit deferred lines")
+
+	entries := logs.FilterMessage("toolsearch startup completed").All()
+	require.Len(t, entries, 1, "the counts event must keep firing on an empty FINAL")
+	fields := map[string]int64{}
+	for _, f := range entries[0].Context {
+		fields[f.Key] = f.Integer
+	}
+	assert.Equal(t, int64(0), fields["cache_hit"])
+	assert.Equal(t, int64(0), fields["generated"])
+	assert.Equal(t, int64(0), fields["fallback"])
+	assert.Equal(t, int64(0), fields["skipped"])
+	assert.GreaterOrEqual(t, fields["duration_ms"], int64(0))
+}
+
+// TestStartupVisibilityListingSkippedWhenDisabled pins the disabled paths:
+// the early return precedes the counts event and the listing entirely, so a
+// registry holding a deferred candidate still produces no toolsearch startup
+// logs. The nil config root takes the same early return one branch earlier.
+func TestStartupVisibilityListingSkippedWhenDisabled(t *testing.T) {
+	assertNoStartupLogs := func(t *testing.T, logs *observer.ObservedLogs) {
+		t.Helper()
+		assert.Zero(t, logs.FilterMessage("toolsearch startup completed").Len(),
+			"the early return must precede the counts event")
+		assert.Zero(t, logs.FilterMessage("active tool").Len())
+		assert.Zero(t, logs.FilterMessage("deferred tool").Len())
+	}
+
+	t.Run("feature disabled", func(t *testing.T) {
+		startupConfig(t, config.ToolSearchConfig{Enabled: false})
+		te := newStartupExecutor(t, "mcp_defer_tool")
+
+		logger, logs := captureStartupLogs(t)
+
+		stats, _ := runToolSearchStartup(te, logger)
+
+		assert.Equal(t, toolsearch.ResolveStats{}, stats)
+		assertNoStartupLogs(t, logs)
+	})
+
+	t.Run("config root nil", func(t *testing.T) {
+		prev := config.GetConfig()
+		config.SetConfig(nil)
+		t.Cleanup(func() { config.SetConfig(prev) })
+
+		te := newStartupExecutor(t, "mcp_defer_tool")
+
+		logger, logs := captureStartupLogs(t)
+
+		stats, _ := runToolSearchStartup(te, logger)
+
+		assert.Equal(t, toolsearch.ResolveStats{}, stats)
+		assertNoStartupLogs(t, logs)
+	})
+}
+
+// TestStartupVisibilityFallbackSummaryEmitted pins the fallback content at
+// the emission level: with a deferred candidate but no generation backend,
+// the deferred-tool line carries the deterministic extraction of the tool's
+// own description, derived here through the same exported fallback function
+// the published set uses.
+func TestStartupVisibilityFallbackSummaryEmitted(t *testing.T) {
+	startupConfig(t, config.ToolSearchConfig{Enabled: true})
+	// No summary server is installed, so no default backend resolves and the
+	// candidate serves the deterministic fallback.
+	te := newStartupExecutor(t, "mcp_fallback_tool")
+
+	tool, err := te.registry.GetTool("mcp_fallback_tool")
+	require.NoError(t, err)
+	want := toolsearch.DeterministicSummary(tool.Description())
+
+	logger, logs := captureStartupLogs(t)
+
+	stats, _ := runToolSearchStartup(te, logger)
+	assert.Equal(t, toolsearch.ResolveStats{Fallback: 1}, stats,
+		"without a backend the single candidate resolves deterministically")
+
+	entries := logs.FilterMessage("deferred tool").FilterLevelExact(zapcore.InfoLevel).All()
+	require.Len(t, entries, 1, "exactly one deferred line must be emitted for the candidate")
+	fields := map[string]string{}
+	for _, f := range entries[0].Context {
+		fields[f.Key] = f.String
+	}
+	assert.Equal(t, "mcp_fallback_tool", fields["name"])
+	assert.Equal(t, want, fields["summary"],
+		"the deferred line must carry the deterministic fallback summary")
+}

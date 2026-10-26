@@ -1103,6 +1103,27 @@ func runToolSearchStartup(te *ToolExecutor, logger *logging.Logger) (toolsearch.
 		WithInt64("duration_ms", elapsed.Milliseconds()).
 		Info("toolsearch startup completed")
 
+	// Boot listing: one Info line per tool so the active/deferred split is
+	// human-readable. The gate must run before any deferred-name access: the
+	// eligible-names accessor dereferences a nil set, and an empty FINAL is
+	// already reported by the counts above. Reading the served array through
+	// the no-options schema path regenerates the registry schemas once and
+	// adds one adjacent Info line at this seam.
+	if !set.IsEmpty() {
+		for _, entry := range visibilityEntries(te.GetToolSchemas(), set) {
+			if entry.kind == visibilityDeferred {
+				logger.WithString("component", "toolsearch").
+					WithString("name", entry.name).
+					WithString("summary", entry.summary).
+					Info("deferred tool")
+				continue
+			}
+			logger.WithString("component", "toolsearch").
+				WithString("name", entry.name).
+				Info("active tool")
+		}
+	}
+
 	// Deadline-skipped candidates finish in one bounded background pass that
 	// persists cache records for the next restart; the live feature views
 	// stay frozen for the process lifetime and process exit simply drops
@@ -1118,6 +1139,57 @@ func runToolSearchStartup(te *ToolExecutor, logger *logging.Logger) (toolsearch.
 		}()
 	}
 	return stats, elapsed
+}
+
+// visibilityKind distinguishes the two blocks of the boot-time tool listing.
+type visibilityKind string
+
+const (
+	visibilityActive   visibilityKind = "active"
+	visibilityDeferred visibilityKind = "deferred"
+)
+
+// visibilityEntry is one line of the boot-time tool listing: an active tool
+// name, or a deferred tool name with its resolved summary.
+type visibilityEntry struct {
+	kind    visibilityKind
+	name    string
+	summary string // deferred entries only
+}
+
+// visibilityEntries derives the ordered boot-time tool listing from the served
+// schema array and the published deferred set: every served function name
+// (the discovery pair included, FINAL members already removed by the array
+// itself) as the name-sorted active block, then the name-sorted deferred
+// block with each member's resolved summary. The served array is mirrored,
+// never recomputed, so the listing cannot drift from what the executor
+// serves. Callers must pass a non-nil set; the emission site checks the empty
+// gate before calling.
+func visibilityEntries(schemas []llms.Tool, set *toolsearch.DeferredSet) []visibilityEntry {
+	active := make([]string, 0, len(schemas))
+	for _, schema := range schemas {
+		// A schema without a function definition is a legacy passthrough
+		// entry with no name to list.
+		if schema.Function == nil {
+			continue
+		}
+		active = append(active, schema.Function.Name)
+	}
+	slices.Sort(active)
+
+	deferred := set.Eligible(requeststate.ScopeMain)
+	entries := make([]visibilityEntry, 0, len(active)+len(deferred))
+	for _, name := range active {
+		entries = append(entries, visibilityEntry{kind: visibilityActive, name: name})
+	}
+	for _, name := range deferred {
+		entries = append(entries, visibilityEntry{
+			kind:    visibilityDeferred,
+			name:    name,
+			summary: set.Summary(name),
+		})
+	}
+	return entries
 }
 
 // GetTool returns a tool by name from the registry
