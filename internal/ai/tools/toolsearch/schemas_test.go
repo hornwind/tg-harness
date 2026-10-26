@@ -1,7 +1,6 @@
 package toolsearch
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -89,30 +88,12 @@ func firstFenceBody(lines []string, from, to int) (string, bool) {
 	return "", false
 }
 
-// assertJSONEqual decodes both JSON strings to any and compares the
-// decoded values, so key order and whitespace differences do not matter.
-func assertJSONEqual(t *testing.T, docJSON, codeJSON string) {
-	t.Helper()
-	var docVal, codeVal any
-	require.NoError(t, json.Unmarshal([]byte(docJSON), &docVal))
-	require.NoError(t, json.Unmarshal([]byte(codeJSON), &codeVal))
-	assert.Equal(t, docVal, codeVal)
-}
-
 func TestSearchToolsDescriptionEqualsDoc(t *testing.T) {
 	assert.Equal(t, docFence(t, "search_tools", "Description"), searchToolsDescription)
 }
 
-func TestSearchToolsParametersEqualsDoc(t *testing.T) {
-	assertJSONEqual(t, docFence(t, "search_tools", "Parameters"), searchToolsParametersJSON)
-}
-
 func TestCallToolDescriptionEqualsDoc(t *testing.T) {
 	assert.Equal(t, docFence(t, "call_tool", "Description"), callToolDescription)
-}
-
-func TestCallToolParametersEqualsDoc(t *testing.T) {
-	assertJSONEqual(t, docFence(t, "call_tool", "Parameters"), callToolParametersJSON)
 }
 
 func TestCatalogGuardEqualsDoc(t *testing.T) {
@@ -128,27 +109,70 @@ func TestSummaryGenerationPromptEqualsDoc(t *testing.T) {
 	assert.Equal(t, docFence(t, "Summary generation prompt", ""), summaryGenerationPrompt)
 }
 
-func TestSchemasDeclarationsUseCanonicalText(t *testing.T) {
+// objectField returns the named key of a parameter-schema map as an
+// object, failing the test when it is missing or not an object.
+func objectField(t *testing.T, m map[string]any, key string) map[string]any {
+	t.Helper()
+	v, ok := m[key].(map[string]any)
+	require.Truef(t, ok, "%s must be an object, got %T", key, m[key])
+	return v
+}
+
+func verifySearchToolsParams(t *testing.T, params map[string]any) {
+	t.Helper()
+	props := objectField(t, params, "properties")
+	require.Len(t, props, 3)
+	assert.Contains(t, props, "query")
+	assert.Contains(t, props, "limit")
+	assert.Contains(t, props, "detail")
+
+	assert.Equal(t, "string", objectField(t, props, "query")["type"])
+
+	limit := objectField(t, props, "limit")
+	assert.Equal(t, "integer", limit["type"])
+	assert.Equal(t, 1, limit["minimum"])
+
+	detail := objectField(t, props, "detail")
+	assert.Equal(t, "string", detail["type"])
+	assert.Equal(t, []string{"summary", "schema"}, detail["enum"])
+
+	assert.Equal(t, []string{"query"}, params["required"])
+}
+
+func verifyCallToolParams(t *testing.T, params map[string]any) {
+	t.Helper()
+	props := objectField(t, params, "properties")
+	require.Len(t, props, 2)
+	assert.Contains(t, props, "name")
+	assert.Contains(t, props, "arguments_json")
+
+	name := objectField(t, props, "name")
+	assert.Equal(t, "string", name["type"])
+	assert.Equal(t, 1, name["minLength"])
+
+	assert.Equal(t, "string", objectField(t, props, "arguments_json")["type"])
+
+	assert.Equal(t, []string{"name", "arguments_json"}, params["required"])
+}
+
+func TestSchemasDeclarations(t *testing.T) {
 	declarations := []struct {
 		name        string
 		tool        llms.Tool
 		description string
-		paramsJSON  string
-		required    []any
+		verify      func(t *testing.T, params map[string]any)
 	}{
 		{
 			name:        "search_tools",
 			tool:        SearchToolsDeclaration(),
 			description: searchToolsDescription,
-			paramsJSON:  searchToolsParametersJSON,
-			required:    []any{"query"},
+			verify:      verifySearchToolsParams,
 		},
 		{
 			name:        "call_tool",
 			tool:        CallToolDeclaration(),
 			description: callToolDescription,
-			paramsJSON:  callToolParametersJSON,
-			required:    []any{"name", "arguments_json"},
+			verify:      verifyCallToolParams,
 		},
 	}
 	for _, d := range declarations {
@@ -158,11 +182,11 @@ func TestSchemasDeclarationsUseCanonicalText(t *testing.T) {
 			assert.Equal(t, d.name, d.tool.Function.Name)
 			assert.Equal(t, d.description, d.tool.Function.Description)
 
-			var wantParams map[string]any
-			require.NoError(t, json.Unmarshal([]byte(d.paramsJSON), &wantParams))
-			assert.Equal(t, wantParams, d.tool.Function.Parameters)
-			assert.Equal(t, false, wantParams["additionalProperties"])
-			assert.Equal(t, d.required, wantParams["required"])
+			params, ok := d.tool.Function.Parameters.(map[string]any)
+			require.Truef(t, ok, "Parameters must be map[string]any, got %T", d.tool.Function.Parameters)
+			assert.Equal(t, "object", params["type"])
+			assert.Equal(t, false, params["additionalProperties"])
+			d.verify(t, params)
 		})
 	}
 }

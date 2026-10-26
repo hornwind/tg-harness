@@ -1,7 +1,6 @@
 package tasktool
 
 import (
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -187,111 +186,92 @@ Set up task dependencies:
 {"taskId": "2", "addBlockedBy": ["1"]}
 `
 
-// The parameter schemas below are transcribed verbatim from the same
-// document's Parameters blocks, minus the $schema key (documentation
-// metadata, never emitted).
-const taskCreateSchema = `{
-  "type": "object",
-  "properties": {
-    "subject": {
-      "type": "string",
-      "description": "A brief title for the task"
-    },
-    "description": {
-      "type": "string",
-      "description": "What needs to be done"
-    },
-    "metadata": {
-      "type": "object",
-      "description": "Arbitrary metadata to attach to the task",
-      "additionalProperties": {
-        "type": "string"
-      }
-    }
-  },
-  "required": ["subject", "description"],
-  "additionalProperties": false
-}`
-
-const taskGetSchema = `{
-  "type": "object",
-  "properties": {
-    "taskId": {
-      "type": "string",
-      "description": "The ID of the task to retrieve"
-    }
-  },
-  "required": ["taskId"],
-  "additionalProperties": false
-}`
-
-const taskListSchema = `{
-  "type": "object",
-  "properties": {},
-  "additionalProperties": false
-}`
-
-const taskUpdateSchema = `{
-  "type": "object",
-  "properties": {
-    "taskId": {
-      "type": "string",
-      "description": "The ID of the task to update"
-    },
-    "subject": {
-      "type": "string",
-      "description": "New subject for the task"
-    },
-    "description": {
-      "type": "string",
-      "description": "New description for the task"
-    },
-    "status": {
-      "type": "string",
-      "enum": ["pending", "in_progress", "completed", "deleted"],
-      "description": "New status for the task"
-    },
-    "owner": {
-      "type": "string",
-      "description": "New owner for the task"
-    },
-    "metadata": {
-      "type": "object",
-      "description": "Metadata to merge into the task. Set a key to null to delete it",
-      "additionalProperties": {
-        "type": ["string", "null"]
-      }
-    },
-    "addBlocks": {
-      "type": "array",
-      "items": { "type": "string" },
-      "description": "Task IDs that this task blocks"
-    },
-    "addBlockedBy": {
-      "type": "array",
-      "items": { "type": "string" },
-      "description": "Task IDs that block this task"
-    }
-  },
-  "required": ["taskId"],
-  "additionalProperties": false
-}`
-
-// mustParams parses a schema constant once at package init; a malformed
-// constant is a programmer error caught here, naming the tool.
-func mustParams(name, schemaJSON string) map[string]any {
-	var params map[string]any
-	if err := json.Unmarshal([]byte(schemaJSON), &params); err != nil {
-		panic(fmt.Sprintf("tasktool: %s parameters schema constant is not valid JSON: %s", name, err))
-	}
-	return params
-}
-
+// Parameter schemas for the tool calls, sent to providers as
+// llms.FunctionDefinition.Parameters. Package-level so each map is
+// allocated once.
 var (
-	taskCreateSchemaParams = mustParams("TaskCreate", taskCreateSchema)
-	taskGetSchemaParams    = mustParams("TaskGet", taskGetSchema)
-	taskListSchemaParams   = mustParams("TaskList", taskListSchema)
-	taskUpdateSchemaParams = mustParams("TaskUpdate", taskUpdateSchema)
+	taskCreateSchemaParams = map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"subject": map[string]any{
+				"type":        "string",
+				"description": "A brief title for the task",
+			},
+			"description": map[string]any{
+				"type":        "string",
+				"description": "What needs to be done",
+			},
+			"metadata": map[string]any{
+				"type":                 "object",
+				"description":          "Arbitrary metadata to attach to the task",
+				"additionalProperties": map[string]any{"type": "string"},
+			},
+		},
+		"required":             []string{"subject", "description"},
+		"additionalProperties": false,
+	}
+
+	taskGetSchemaParams = map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"taskId": map[string]any{
+				"type":        "string",
+				"description": "The ID of the task to retrieve",
+			},
+		},
+		"required":             []string{"taskId"},
+		"additionalProperties": false,
+	}
+
+	taskListSchemaParams = map[string]any{
+		"type":                 "object",
+		"properties":           map[string]any{},
+		"additionalProperties": false,
+	}
+
+	taskUpdateSchemaParams = map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"taskId": map[string]any{
+				"type":        "string",
+				"description": "The ID of the task to update",
+			},
+			"subject": map[string]any{
+				"type":        "string",
+				"description": "New subject for the task",
+			},
+			"description": map[string]any{
+				"type":        "string",
+				"description": "New description for the task",
+			},
+			"status": map[string]any{
+				"type":        "string",
+				"enum":        []string{"pending", "in_progress", "completed", "deleted"},
+				"description": "New status for the task",
+			},
+			"owner": map[string]any{
+				"type":        "string",
+				"description": "New owner for the task",
+			},
+			"metadata": map[string]any{
+				"type":                 "object",
+				"description":          "Metadata to merge into the task. Set a key to null to delete it",
+				"additionalProperties": map[string]any{"type": []any{"string", "null"}},
+			},
+			"addBlocks": map[string]any{
+				"type":        "array",
+				"items":       map[string]any{"type": "string"},
+				"description": "Task IDs that this task blocks",
+			},
+			"addBlockedBy": map[string]any{
+				"type":        "array",
+				"items":       map[string]any{"type": "string"},
+				"description": "Task IDs that block this task",
+			},
+		},
+		"required":             []string{"taskId"},
+		"additionalProperties": false,
+	}
 )
 
 func openAISchema(name, description string, parameters map[string]any) llms.Tool {
