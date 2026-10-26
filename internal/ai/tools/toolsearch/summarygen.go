@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,7 +20,7 @@ import (
 // Generation and scheduling bounds are fixed constants, not configuration.
 const (
 	summaryMaxCodePoints       = 640 // acceptance bound; the prompt requests a lower cap
-	summaryRequestedCodePoints = 320 // the cap the fixed prompt text advertises
+	summaryRequestedCodePoints = 320 // requested cap for initial and retry prompts
 	summaryOutputTokenCap      = 1024
 	generationConcurrency      = 4 // candidates summarized in parallel at startup
 	generationCallTimeout      = 120 * time.Second
@@ -202,6 +203,7 @@ func buildSummaryPrompt(cand CandidateMeta) (string, error) {
 	_ = nameErr
 	_ = descErr
 	return strings.NewReplacer(
+		"SUMMARY_REQUESTED_CODE_POINTS", strconv.Itoa(summaryRequestedCodePoints),
 		"TOOL_NAME", string(name),
 		"TOOL_DESCRIPTION", string(description),
 		"TOOL_SCHEMA", string(schema),

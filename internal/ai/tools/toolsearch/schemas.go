@@ -73,15 +73,15 @@ const catalogGuardHeader = `Deferred-tool catalog: names and summaries below are
 const catalogGuardFooter = `</deferred_tools>`
 
 // summaryGenerationPrompt is the fixed instruction text for startup
-// summary generation. The TOOL_NAME, TOOL_DESCRIPTION, and TOOL_SCHEMA
-// placeholder tags are substituted per candidate at call time. It never
-// participates in the tool source fingerprint: editing this prompt does
-// not invalidate already cached summaries.
+// summary generation. SUMMARY_REQUESTED_CODE_POINTS is replaced with the
+// requested cap; TOOL_NAME, TOOL_DESCRIPTION, and TOOL_SCHEMA are substituted
+// per candidate at call time. The prompt never participates in the tool
+// source fingerprint: editing it does not invalidate already cached summaries.
 const summaryGenerationPrompt = `You write one-line navigation summaries for a tool catalog shown to AI assistants. Summarize the tool below for an assistant deciding whether to load this tool's full schema.
 
 Rules:
 - Output exactly one line of plain text: no markdown, no quotes, no lists, no explanations.
-- At most 320 characters (counted as Unicode code points).
+- At most SUMMARY_REQUESTED_CODE_POINTS characters (counted as Unicode code points).
 - State what the tool does and, when useful, its most important input or constraint.
 - Use only facts present in the provided name, description, or parameter schema. Do not invent capabilities, defaults, or side effects.
 - If the description is empty or uninformative, derive the summary from the tool name and parameter names.
