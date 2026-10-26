@@ -75,6 +75,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hornwind/tg-harness/internal/ai/agents/aletheia"
@@ -90,16 +91,19 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/tools/scheduler"
 	"github.com/hornwind/tg-harness/internal/ai/tools/sequentialthinking"
 	"github.com/hornwind/tg-harness/internal/ai/tools/tasktool"
+	"github.com/hornwind/tg-harness/internal/ai/tools/toolsearch"
 	"github.com/hornwind/tg-harness/internal/ai/tools/vision"
 	"github.com/hornwind/tg-harness/internal/ai/tools/websearch"
 	"github.com/hornwind/tg-harness/internal/cron"
 	"github.com/hornwind/tg-harness/internal/models"
+	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/hornwind/tg-harness/internal/wiki/linter"
 	"github.com/hornwind/tg-harness/internal/wiki/query"
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	toolstmc "github.com/hornwind/tg-harness/pkg/langchaingo/tools"
 	"github.com/hornwind/tg-harness/pkg/logging"
+	"go.etcd.io/bbolt"
 )
 
 // langchaingoToolAdapter wraps a LangChainTool to implement langchaingo's tools.Tool interface.
@@ -373,7 +377,7 @@ func (tr *LangChainToolRegistry) ListTools() []string {
 	// array is a pure function of the registered set.
 	slices.Sort(toolNames)
 
-	log.Debugf("listed %d tools: %v", len(toolNames), toolNames)
+	// log.Debugf("listed %d tools: %v", len(toolNames), toolNames)
 	return toolNames
 }
 
@@ -455,6 +459,13 @@ type ToolExecutor struct {
 	registry    *LangChainToolRegistry
 	memoryGraph memorygraph.MemoryGraph
 	config      *config.Config
+
+	// activeSet is a per-executor override of the FINAL deferred-tool set:
+	// deferredTools reads it first and falls back to the package-level
+	// active set, which is where production startup publishes via
+	// toolsearch.SetActive. The field exists for per-executor injection
+	// (tests); production never stores into it.
+	activeSet atomic.Pointer[toolsearch.DeferredSet]
 }
 
 // NewToolExecutor creates a new tool executor with the given repository
@@ -487,6 +498,51 @@ func (te *ToolExecutor) SetMemoryGraph(mg memorygraph.MemoryGraph) {
 	log.Info("memory graph implementation set for tool executor")
 }
 
+// deferredTools returns the active deferred-tool set for schema emission:
+// this executor's startup-finalized set when present, otherwise the
+// package-level active set. nil means the feature is inactive and every
+// schema path keeps its legacy byte-identical behavior.
+func (te *ToolExecutor) deferredTools() *toolsearch.DeferredSet {
+	if d := te.activeSet.Load(); d != nil {
+		return d
+	}
+	return toolsearch.ActiveSet()
+}
+
+// deferredSchemas rebuilds the schema array for an active deferred set: the
+// live eager schemas minus FINAL members (registry emission is name-sorted,
+// and filtering preserves that order), with the discovery pair appended
+// deterministically after them. The eager portion is recomputed from the
+// live registry on every call so late handler registrations still appear;
+// only deferred disclosure data comes from the frozen set.
+
+// isDiscoveryPairName reports whether the name is one of the two discovery
+// pair tools whose canonical declarations deferredSchemas appends itself.
+func isDiscoveryPairName(name string) bool {
+	return slices.Contains(discoveryPairOrder, name)
+}
+
+func deferredSchemas(d *toolsearch.DeferredSet, schemas []llms.Tool) []llms.Tool {
+	eager := make([]llms.Tool, 0, len(schemas)+2)
+	for _, schema := range schemas {
+		// A schema without a function definition passes through untouched,
+		// exactly as the legacy path emitted it.
+		if schema.Function == nil {
+			eager = append(eager, schema)
+			continue
+		}
+		// The pair stays registered in the live registry so dispatch by name
+		// keeps working; its canonical declarations are appended after this
+		// loop, so the registry copies are dropped here to keep each name
+		// exactly once in the array.
+		if isDiscoveryPairName(schema.Function.Name) || d.IsDeferred(schema.Function.Name) {
+			continue
+		}
+		eager = append(eager, schema)
+	}
+	return append(eager, d.PairDeclarations()...)
+}
+
 // GetToolSchemas returns tool schemas in OpenAI format with optional filtering.
 // Without options, returns all registered tools (backward compatible).
 // With options, filters tools based on include/exclude criteria.
@@ -513,6 +569,15 @@ func (te *ToolExecutor) SetMemoryGraph(mg memorygraph.MemoryGraph) {
 //	)
 func (te *ToolExecutor) GetToolSchemas(opts ...ToolFilterOption) []llms.Tool {
 	allTools := te.registry.GetOpenAITools()
+
+	// When the deferred-tool feature is active, the eager portion is the
+	// live registry minus FINAL membership with the discovery pair
+	// appended; both retrieval paths filter identically, and the caller
+	// options below still apply after the pair so an explicit exclusion can
+	// remove it. Inactive, the array is untouched.
+	if d := te.deferredTools(); d != nil {
+		allTools = deferredSchemas(d, allTools)
+	}
 
 	// Backward compatibility: no options = return all tools
 	if len(opts) == 0 {
@@ -571,12 +636,55 @@ func (te *ToolExecutor) GetToolSchemas(opts ...ToolFilterOption) []llms.Tool {
 		}
 		result = append(result, tool)
 	}
+	result = orderDiscoveryPairLast(result)
 
 	log.WithInt("filtered_count", len(result)).
 		WithInt("total_count", len(allTools)).
 		Debug("Filtered tool schemas")
 
 	return result
+}
+
+// discoveryPairOrder is the canonical closing order of the discovery pair:
+// the no-options path appends exactly this sequence after the eager
+// natives, so the filtered paths must close with it too or the delegate
+// fork and cron surfaces would diverge from the main array after this
+// function's alphabetical name sort.
+var discoveryPairOrder = []string{"search_tools", "call_tool"}
+
+// orderDiscoveryPairLast moves the discovery pair to the end of a filtered
+// array in canonical order, leaving every other entry's relative order
+// untouched. With the feature inactive no pair names occur and the array is
+// returned as built.
+func orderDiscoveryPairLast(tools []llms.Tool) []llms.Tool {
+	pair := map[string]bool{}
+	for _, name := range discoveryPairOrder {
+		pair[name] = true
+	}
+	hasPair := false
+	for _, tool := range tools {
+		if tool.Function != nil && pair[tool.Function.Name] {
+			hasPair = true
+			break
+		}
+	}
+	if !hasPair {
+		return tools
+	}
+	ordered := make([]llms.Tool, 0, len(tools))
+	for _, tool := range tools {
+		if tool.Function == nil || !pair[tool.Function.Name] {
+			ordered = append(ordered, tool)
+		}
+	}
+	for _, want := range discoveryPairOrder {
+		for _, tool := range tools {
+			if tool.Function != nil && tool.Function.Name == want {
+				ordered = append(ordered, tool)
+			}
+		}
+	}
+	return ordered
 }
 
 // GetFilteredToolSchemas returns tool schemas excluding the specified tool names.
@@ -837,15 +945,203 @@ func (te *ToolExecutor) initializeTools() error {
 		return fmt.Errorf("failed to register tool %s: %w", wikiQuery.Name(), err)
 	}
 	log.Infof("registered wiki query tool: %s", wikiQuery.Name())
-	query.SetToolProvider(te)
+	query.SetToolProvider(NewWikiQueryProvider(te))
+
+	// Deferred-tool finalization runs only after every ordinary registration
+	// above, including the wiki builtins and lazy factory resolution. A
+	// disabled feature is a full no-op: legacy arrays and contexts.
+	runToolSearchStartup(te, log)
 
 	return nil
+}
+
+// wikiQueryProvider adapts a ToolExecutor for the wiki query surface. The
+// schema view is the complete live registry minus the caller-passed
+// exclusions - the pre-deferral-feature wiki behavior - so permitted
+// deferred tools stay visible to wiki agents as eager native
+// declarations. It never engages the deferral-filtered schema path and
+// never appends the discovery pair. Dispatch delegates to the wrapped
+// executor unchanged, preserving its decode-once result handling.
+type wikiQueryProvider struct {
+	executor *ToolExecutor
+}
+
+// NewWikiQueryProvider wraps the executor for injection as the wiki query
+// tool provider at initializeTools time.
+func NewWikiQueryProvider(te *ToolExecutor) *wikiQueryProvider {
+	return &wikiQueryProvider{executor: te}
+}
+
+func (p *wikiQueryProvider) GetFilteredToolSchemas(excludeTools ...string) []llms.Tool {
+	allTools := p.executor.registry.GetOpenAITools()
+	excludeSet := make(map[string]bool, len(excludeTools))
+	for _, name := range excludeTools {
+		excludeSet[name] = true
+	}
+	var filtered []llms.Tool
+	for _, tool := range allTools {
+		if tool.Function != nil && !excludeSet[tool.Function.Name] {
+			filtered = append(filtered, tool)
+		}
+	}
+	return filtered
+}
+
+func (p *wikiQueryProvider) ProcessToolCall(ctx context.Context, toolCall llms.ToolCall) (any, error) {
+	return p.executor.ProcessToolCall(ctx, toolCall)
+}
+
+// dbHolder is the storage surface the summary cache needs. The concrete
+// bbolt repository exposes it; the models.Repository interface does not, so
+// the startup resolves it through a structural assertion.
+type dbHolder interface {
+	GetDB() *bbolt.DB
+}
+
+// registryNameResolver answers the call_tool bridge's registry-membership
+// check over the live registry's resolved name list.
+type registryNameResolver struct {
+	executor *ToolExecutor
+}
+
+func (r registryNameResolver) Resolve(name string) bool {
+	return slices.Contains(r.executor.ListTools(), name)
+}
+
+// pairToolCore is the execution surface both discovery-pair tools expose;
+// pairTool supplies the two registry-shape methods around it. Argument
+// validation lives inside each tool's Call (rejections come back as ok:false
+// result envelopes, never Go errors), and neither tool holds
+// request-scoped state.
+type pairToolCore interface {
+	Name() string
+	Description() string
+	Call(ctx context.Context, input string) (string, error)
+	GetOpenAISchema() llms.Tool
+}
+
+type pairTool struct{ inner pairToolCore }
+
+func (p pairTool) Name() string        { return p.inner.Name() }
+func (p pairTool) Description() string { return p.inner.Description() }
+func (p pairTool) Call(ctx context.Context, input string) (string, error) {
+	return p.inner.Call(ctx, input)
+}
+func (p pairTool) GetOpenAISchema() llms.Tool                        { return p.inner.GetOpenAISchema() }
+func (p pairTool) ValidateParameters(_ map[string]interface{}) error { return nil }
+func (p pairTool) HasRequestScopedState() bool                       { return false }
+
+// startupDeadline bounds the synchronous summary-resolution window. A
+// variable over the package constant solely so the startup smoke test can
+// run the production spawn path with an already-spent window; production
+// always sees the full GenerationStartupDeadline.
+var startupDeadline = toolsearch.GenerationStartupDeadline
+
+// runToolSearchStartup finalizes the deferred-tool feature: derive the
+// candidate list, resolve summaries (cache, generation, deterministic
+// fallback), compute FINAL, publish the active set, and register the
+// discovery pair only when FINAL is nonempty. A search result budget at
+// or below the envelope reserve is restored to the default before FINAL
+// is sized, and the same restored value reaches the runtime tool through
+// the set's effective budget, so FINAL is not emptied and the pair
+// registers.
+func runToolSearchStartup(te *ToolExecutor, logger *logging.Logger) (toolsearch.ResolveStats, time.Duration) {
+	start := time.Now()
+	cfgRoot := config.GetConfig()
+	if cfgRoot == nil {
+		return toolsearch.ResolveStats{}, time.Since(start)
+	}
+	cfg := cfgRoot.GetToolSearchConfig()
+	if cfg == nil || !cfg.Enabled {
+		return toolsearch.ResolveStats{}, time.Since(start)
+	}
+
+	// The summary cache needs the bbolt handle behind the repository. When
+	// the repository does not expose one, summaries resolve with a nil
+	// store: no cache reads, no writes, startup continues normally.
+	var store toolsearch.SummaryStore
+	if holder, ok := te.repo.(dbHolder); ok {
+		store = bboltstor.NewToolSummaryStore(bboltstor.NewRepository(holder.GetDB()))
+	} else {
+		logger.WithString("component", "toolsearch").
+			Warn("tool summary cache unavailable: the repository does not expose a bbolt database; generated summaries will not persist across restarts")
+	}
+
+	// The candidate list is derived exactly once per startup and feeds
+	// summary resolution and finalization identically, so the two cannot
+	// diverge and every derivation warning fires a single time.
+	cands := toolsearch.DeriveCandidates(te, *cfg)
+
+	var gen *toolsearch.SummaryGenerator
+	if llm, ok := toolsearch.ResolveSummaryBackend(); ok {
+		gen = toolsearch.NewSummaryGenerator(llm)
+	}
+	genCtx, cancel := context.WithTimeout(context.Background(), startupDeadline)
+	defer cancel()
+	resolved, stats, skipped := toolsearch.ResolveSummaries(genCtx, store, gen, cands)
+
+	set := toolsearch.Finalize(*cfg, cands, resolved, orchestrator.ExcludedTools())
+	toolsearch.SetActive(set)
+	if !set.IsEmpty() {
+		// The pair registers only here, after finalization, so it can never
+		// become a snapshot candidate (the never-deferrable set already
+		// pins both names regardless).
+		if err := te.registry.RegisterTool(pairTool{inner: toolsearch.NewSearchTool(set, toolsearch.NewLexicalSearcher(), *cfg, set.EffectiveResultBudget())}); err != nil {
+			logger.WithString("component", "toolsearch").WithError(err).Error("failed to register search_tools")
+		}
+		if err := te.registry.RegisterTool(pairTool{inner: toolsearch.NewCallTool(set, te, registryNameResolver{executor: te})}); err != nil {
+			logger.WithString("component", "toolsearch").WithError(err).Error("failed to register call_tool")
+		}
+	}
+
+	elapsed := time.Since(start)
+	logger.WithString("component", "toolsearch").
+		WithInt("cache_hit", stats.CacheHit).
+		WithInt("generated", stats.Generated).
+		WithInt("fallback", stats.Fallback).
+		WithInt("skipped", stats.Skipped).
+		WithInt64("duration_ms", elapsed.Milliseconds()).
+		Info("toolsearch startup completed")
+
+	// Deadline-skipped candidates finish in one bounded background pass that
+	// persists cache records for the next restart; the live feature views
+	// stay frozen for the process lifetime and process exit simply drops
+	// the goroutine.
+	if len(skipped) > 0 && gen != nil {
+		logger.WithString("component", "toolsearch").
+			WithInt("skipped", len(skipped)).
+			Debug("toolsearch background continuation spawned")
+		go func() {
+			bgCtx, bgCancel := context.WithTimeout(context.Background(), toolsearch.GenerationBackgroundDeadline)
+			defer bgCancel()
+			toolsearch.ContinueSkippedSummaries(bgCtx, store, gen, skipped)
+		}()
+	}
+	return stats, elapsed
 }
 
 // GetTool returns a tool by name from the registry
 func (te *ToolExecutor) GetTool(name string) (LangChainTool, error) {
 	return te.registry.GetTool(name)
 }
+
+// GetOpenAISchemas exposes the registry's complete schema list with lazy
+// factories resolved, for the toolsearch registry view.
+func (te *ToolExecutor) GetOpenAISchemas() []llms.Tool {
+	return te.registry.GetOpenAITools()
+}
+
+// GetToolView resolves one tool for the toolsearch registry view. The
+// concrete LangChainTool returned by GetTool is assignable to ToolView, which
+// is why this wrapper exists: Go method return types are invariant, and
+// toolsearch cannot name LangChainTool without an import cycle.
+func (te *ToolExecutor) GetToolView(name string) (toolsearch.ToolView, error) {
+	return te.GetTool(name)
+}
+
+// Compile-time check: the executor is the cycle-free registry view consumed
+// by the toolsearch package.
+var _ toolsearch.RegistryView = (*ToolExecutor)(nil)
 
 // ListTools returns all registered tool names
 func (te *ToolExecutor) ListTools() []string {

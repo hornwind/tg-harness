@@ -16,7 +16,9 @@ import (
 	"strings"
 
 	"github.com/hornwind/tg-harness/internal/ai/agents"
+	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/ai/skills"
+	"github.com/hornwind/tg-harness/internal/ai/tools/toolsearch"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/ctxbuild"
@@ -33,19 +35,24 @@ Work from the instructions in your task message; consult the conversation histor
 Keep a clear picture of what is dispatched, what is pending, and what failed, and finish by delivering a complete final answer.`
 
 // NewManager constructs a ctxbuild.Manager with the exact option set the main
-// conversation path uses, parameterized only by merkle change detection.
+// conversation path uses, parameterized only by merkle change detection and
+// the caller's execution scope.
 //
 // Parameters:
 //   - repo: storage handle (models.Repository, read usage only here)
 //   - enableMerkleCompaction: true for the main path (compaction trigger),
 //     false for subagent forks (Build is then read-only and always ready)
+//   - scope: the caller's isolated-surface scope (main, leaf, cron); it
+//     selects the catalog eligibility BuildMinimal serves, while Build's
+//     fork prefix always renders the main-scope catalog
 //
 // Returns:
 //   - ctxbuild.Manager ready for Build / BuildMinimal
-func NewManager(repo models.Repository, enableMerkleCompaction bool) ctxbuild.Manager {
+func NewManager(repo models.Repository, enableMerkleCompaction bool, scope requeststate.ToolScope) ctxbuild.Manager {
 	return newManager(repo, enableMerkleCompaction,
 		config.GetConfig().MainSystemPromptFilePath,
 		"./rules", // hardcode. TODO: move to config
+		scope,
 	)
 }
 
@@ -53,20 +60,22 @@ func NewManager(repo models.Repository, enableMerkleCompaction bool) ctxbuild.Ma
 // (system prompt file and rules directory) come from the caller instead of
 // the main-bot config. Everything else - available-agents block, skills
 // reminder from the shared skills directory, persisted skills, archive
-// directory, character name - matches NewManager, so BuildMinimal output is
-// assembled with the same wiring discipline as the main path.
+// directory, character name, and the scope-selected catalog - matches
+// NewManager, so BuildMinimal output is assembled with the same wiring
+// discipline as the main path.
 //
 // The orchestrator session path uses isolated BuildMinimal contexts only; a
 // nil repo is acceptable there because BuildMinimal never touches storage
 // (manager construction does not dereference the repo).
-func NewParameterizedManager(repo models.Repository, enableMerkleCompaction bool, systemPromptPath, rulesDir string) ctxbuild.Manager {
-	return newManager(repo, enableMerkleCompaction, systemPromptPath, rulesDir)
+func NewParameterizedManager(repo models.Repository, enableMerkleCompaction bool, systemPromptPath, rulesDir string, scope requeststate.ToolScope) ctxbuild.Manager {
+	return newManager(repo, enableMerkleCompaction, systemPromptPath, rulesDir, scope)
 }
 
 // newManager is the shared construction site: the three context blocks
 // (available agents, skills reminder, persisted skills) plus the ctxbuild
-// option set; only the identity inputs vary between callers.
-func newManager(repo models.Repository, enableMerkleCompaction bool, systemPromptPath, rulesDir string) ctxbuild.Manager {
+// option set; only the identity inputs and the caller's scope vary between
+// callers.
+func newManager(repo models.Repository, enableMerkleCompaction bool, systemPromptPath, rulesDir string, scope requeststate.ToolScope) ctxbuild.Manager {
 	log := logging.GetLogger().WithString("component", "ctxwiring")
 
 	// Step 1: available-agents block. On loader failure behavior matches the
@@ -103,7 +112,19 @@ func newManager(repo models.Repository, enableMerkleCompaction bool, systemPromp
 		persistedContent[skillName] = skill.Content
 	}
 
-	// Step 4: construct with the option set identical to the main path.
+	// Step 4: resolve the deferred-tool catalogs once, here at construction.
+	// A manager built before startup finalization never gains a catalog
+	// later, and one built after keeps that frozen view for its lifetime
+	// (feature views never refresh mid-process). The fork catalog is always
+	// the main-scope rendering so every Build prefix - main, delegate fork,
+	// cron fork - emits a byte-identical catalog; isolated surfaces use
+	// their own scope's eligibility. A nil active set renders both empty,
+	// and empty options leave the output byte-identical to the legacy one.
+	set := toolsearch.ActiveSet()
+	forkCatalog := set.Catalog(requeststate.ScopeMain)
+	isolatedCatalog := set.Catalog(scope)
+
+	// Step 5: construct with the option set identical to the main path.
 	return ctxbuild.New(
 		repo,
 		ctxbuild.WithArchiveDir("./archive"),
@@ -114,6 +135,8 @@ func newManager(repo models.Repository, enableMerkleCompaction bool, systemPromp
 		ctxbuild.WithSkillsReminder(skillReminderMsg),
 		ctxbuild.WithPersistedSkillsContent(persistedContent),
 		ctxbuild.WithEnableMerkleCompaction(enableMerkleCompaction),
+		ctxbuild.WithForkToolCatalog(forkCatalog),
+		ctxbuild.WithIsolatedToolCatalog(isolatedCatalog),
 	)
 }
 

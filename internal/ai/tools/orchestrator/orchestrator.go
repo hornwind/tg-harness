@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -46,6 +47,13 @@ var orchestratorExcludedTools = []string{
 	"orchestrator_status",
 	"orchestrator_stop",
 	"attach_files",
+}
+
+// ExcludedTools returns a clone of the session toolset exclusion list. The
+// deferred-tool scope helper consumes it; the clone keeps callers from
+// mutating the package state.
+func ExcludedTools() []string {
+	return slices.Clone(orchestratorExcludedTools)
 }
 
 // orchestratorFileReadTools backs the containment warning when the session

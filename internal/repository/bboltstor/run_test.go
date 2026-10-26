@@ -1,4 +1,4 @@
-package bboltstor
+package bboltstor_test
 
 import (
 	"path/filepath"
@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/hornwind/tg-harness/internal/cron"
+	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.etcd.io/bbolt"
@@ -16,7 +17,7 @@ func TestContextBucket_CreateRun(t *testing.T) {
 		tempDir := t.TempDir()
 		dbPath := filepath.Join(tempDir, "test.db")
 
-		repo, err := OpenOrCreateRepository(dbPath, "")
+		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
 		require.NoError(t, err)
 		defer repo.Close()
 
@@ -41,7 +42,7 @@ func TestContextBucket_CreateRun(t *testing.T) {
 		tempDir := t.TempDir()
 		dbPath := filepath.Join(tempDir, "test.db")
 
-		repo, err := OpenOrCreateRepository(dbPath, "")
+		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
 		require.NoError(t, err)
 		defer repo.Close()
 
@@ -69,7 +70,7 @@ func TestContextBucket_CreateRun(t *testing.T) {
 		tempDir := t.TempDir()
 		dbPath := filepath.Join(tempDir, "test.db")
 
-		repo, err := OpenOrCreateRepository(dbPath, "")
+		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
 		require.NoError(t, err)
 		defer repo.Close()
 
@@ -99,7 +100,7 @@ func TestContextBucket_GetRun(t *testing.T) {
 		tempDir := t.TempDir()
 		dbPath := filepath.Join(tempDir, "test.db")
 
-		repo, err := OpenOrCreateRepository(dbPath, "")
+		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
 		require.NoError(t, err)
 		defer repo.Close()
 
@@ -130,7 +131,7 @@ func TestContextBucket_GetRun(t *testing.T) {
 		tempDir := t.TempDir()
 		dbPath := filepath.Join(tempDir, "test.db")
 
-		repo, err := OpenOrCreateRepository(dbPath, "")
+		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
 		require.NoError(t, err)
 		defer repo.Close()
 
@@ -147,7 +148,7 @@ func TestContextBucket_UpdateRun(t *testing.T) {
 		tempDir := t.TempDir()
 		dbPath := filepath.Join(tempDir, "test.db")
 
-		repo, err := OpenOrCreateRepository(dbPath, "")
+		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
 		require.NoError(t, err)
 		defer repo.Close()
 
@@ -183,7 +184,7 @@ func TestContextBucket_UpdateRun(t *testing.T) {
 		tempDir := t.TempDir()
 		dbPath := filepath.Join(tempDir, "test.db")
 
-		repo, err := OpenOrCreateRepository(dbPath, "")
+		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
 		require.NoError(t, err)
 		defer repo.Close()
 
@@ -205,7 +206,7 @@ func TestContextBucket_DeleteRun(t *testing.T) {
 		tempDir := t.TempDir()
 		dbPath := filepath.Join(tempDir, "test.db")
 
-		repo, err := OpenOrCreateRepository(dbPath, "")
+		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
 		require.NoError(t, err)
 		defer repo.Close()
 
@@ -235,7 +236,7 @@ func TestContextBucket_DeleteRun(t *testing.T) {
 		tempDir := t.TempDir()
 		dbPath := filepath.Join(tempDir, "test.db")
 
-		repo, err := OpenOrCreateRepository(dbPath, "")
+		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
 		require.NoError(t, err)
 		defer repo.Close()
 
@@ -256,7 +257,7 @@ func TestContextBucket_ListAllRuns(t *testing.T) {
 		tempDir := t.TempDir()
 		dbPath := filepath.Join(tempDir, "test.db")
 
-		repo, err := OpenOrCreateRepository(dbPath, "")
+		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
 		require.NoError(t, err)
 		defer repo.Close()
 
@@ -301,7 +302,7 @@ func TestContextBucket_ListAllRuns(t *testing.T) {
 		tempDir := t.TempDir()
 		dbPath := filepath.Join(tempDir, "test.db")
 
-		repo, err := OpenOrCreateRepository(dbPath, "")
+		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
 		require.NoError(t, err)
 		defer repo.Close()
 
@@ -322,7 +323,7 @@ func TestInitContextBucket_CreatesRunsBucket(t *testing.T) {
 		tempDir := t.TempDir()
 		dbPath := filepath.Join(tempDir, "test.db")
 
-		repo, err := OpenOrCreateRepository(dbPath, "")
+		repo, err := bboltstor.OpenOrCreateRepository(dbPath, "")
 		require.NoError(t, err)
 		defer repo.Close()
 

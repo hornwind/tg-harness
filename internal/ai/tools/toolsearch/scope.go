@@ -1,0 +1,71 @@
+package toolsearch
+
+import (
+	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
+)
+
+// ScopeExclusions returns the tool names excluded from deferred-tool
+// surfaces for one execution scope. Orchestrator exclusions are injected by
+// the caller because importing the orchestrator package from here would
+// close an import cycle. Main (and the value a caller substitutes for a
+// missing scope marker) has no exclusions.
+func ScopeExclusions(scope requeststate.ToolScope, orchestratorExclusions []string) []string {
+	switch scope {
+	case requeststate.ScopeSubagentLeaf, requeststate.ScopeCron:
+		// Cron matches the existing cron guard: the same list the leaf
+		// surfaces use.
+		return lightweight.SubagentExcludedTools
+	case requeststate.ScopeOrchestrator:
+		return orchestratorExclusions
+	case requeststate.ScopeWiki:
+		return wikiScopeExclusions
+	default:
+		return nil
+	}
+}
+
+// wikiScopeExclusions mirrors toolprovider.DefaultExcludedTools. Kept local
+// because toolprovider imports the tools package, which imports this one;
+// the external-test-package pin (scope_external_test.go) fails whenever
+// either list drifts, so changes stay conscious on both sides.
+var wikiScopeExclusions = []string{
+	"delegate_task",
+	"agent",
+	"orchestrator_status",
+	"orchestrator_stop",
+	"aletheia_solve",
+	"mcp_rust-mcp-filesystem_search_files",
+	"mcp_rust-mcp-filesystem_zip_files",
+	"mcp_shell_execute_command",
+	"mcp_shell_list_allowed_commands",
+	"mcp_shell_list_recent_commands",
+	"mcp_lightpanda_goto",
+	"mcp_lightpanda_navigate",
+	"mcp_lightpanda_markdown",
+	"mcp_lightpanda_links",
+	"mcp_lightpanda_evaluate",
+	"mcp_lightpanda_eval",
+	"mcp_lightpanda_semantic_tree",
+	"mcp_lightpanda_nodeDetails",
+	"mcp_lightpanda_interactiveElements",
+	"mcp_lightpanda_structuredData",
+	"mcp_lightpanda_detectForms",
+	"mcp_lightpanda_click",
+	"mcp_lightpanda_fill",
+	"mcp_lightpanda_scroll",
+	"mcp_lightpanda_waitForSelector",
+	"mcp_lightpanda_hover",
+	"mcp_lightpanda_press",
+	"mcp_lightpanda_selectOption",
+	"mcp_lightpanda_setChecked",
+	"mcp_lightpanda_findElement",
+	"TaskCreate",
+	"TaskGet",
+	"TaskList",
+	"TaskUpdate",
+	// The deferred-tool discovery pair: wiki agents have no deferred-tool
+	// surface, so the pair never appears in wiki tool declarations.
+	"search_tools",
+	"call_tool",
+}

@@ -6,6 +6,7 @@ import (
 
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 
+	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/ai/tools"
 	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 )
@@ -40,6 +41,9 @@ func (r *RegistryProvider) ProcessToolCall(ctx context.Context, tc llms.ToolCall
 	if err != nil {
 		return nil, fmt.Errorf("wiki tool provider: tool %q not found", tc.FunctionCall.Name)
 	}
+	// Wiki agent runs are their own execution surface: tools they invoke see
+	// the wiki scope regardless of whatever scope the caller carried.
+	ctx = requeststate.WithToolScope(ctx, requeststate.ScopeWiki)
 	return tool.Call(ctx, tc.FunctionCall.Arguments)
 }
 
@@ -87,4 +91,8 @@ var DefaultExcludedTools = []string{
 	"TaskGet",
 	"TaskList",
 	"TaskUpdate",
+	// The deferred-tool discovery pair: wiki agents have no deferred-tool
+	// surface, so the pair never appears in wiki tool declarations.
+	"search_tools",
+	"call_tool",
 }
