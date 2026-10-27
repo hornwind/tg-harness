@@ -25,14 +25,16 @@ type Options struct {
 	ExampleDialogue            []models.Message
 
 	// ForkToolCatalog is the pre-rendered deferred-tool catalog system
-	// message Build emits after rules and before the example dialog. It is
-	// display text only: unhashed, unpersisted, no merkle leaf, and never a
-	// compaction trigger. Empty means no catalog message at all.
+	// message Build emits after rules and before the example dialog. When
+	// merkle detection is enabled, the same string is hashed as the
+	// tool_catalog leaf, so a catalog change triggers compaction on the next
+	// Build. Empty means no catalog message at all.
 	ForkToolCatalog string
 
 	// IsolatedToolCatalog is the catalog BuildMinimal emits between the
-	// skills reminder and the task prompt. Same display-only contract as
-	// ForkToolCatalog; empty means no message.
+	// skills reminder and the task prompt. It stays display-only and
+	// unhashed: the BuildMinimal path never reads or writes a merkle
+	// envelope. Empty means no message.
 	IsolatedToolCatalog string
 
 	// EnableMerkleCompaction gates the static-context merkle detection in

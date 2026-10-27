@@ -106,11 +106,12 @@ func msgContentToText(mc llms.MessageContent) string {
 }
 
 // seedMerkleEnvelope computes a valid envelope for the given static context
-// components and stores it under KeyMerkleTree, simulating a prior Build's
-// seed write.
-func seedMerkleEnvelope(t *testing.T, bkt *MockContextBucket, systemPrompt, agentReminder, skillsReminder string, rules []Rule) {
+// components (toolCatalog included; pass the manager's ForkToolCatalog value,
+// or "" when the manager sets none) and stores it under KeyMerkleTree,
+// simulating a prior Build's seed write.
+func seedMerkleEnvelope(t *testing.T, bkt *MockContextBucket, systemPrompt, agentReminder, skillsReminder string, rules []Rule, toolCatalog string) {
 	t.Helper()
-	root, leaves, err := computeContextMerkle(systemPrompt, agentReminder, skillsReminder, rules)
+	root, leaves, err := computeContextMerkle(systemPrompt, agentReminder, skillsReminder, rules, toolCatalog)
 	if err != nil {
 		t.Fatalf("computeContextMerkle: %v", err)
 	}
@@ -235,8 +236,8 @@ func TestBuild_SeedCase_WritesBaseline(t *testing.T) {
 	if decodeErr != nil {
 		t.Fatalf("stored envelope does not decode: %v", decodeErr)
 	}
-	if v != 1 {
-		t.Errorf("envelope version = %d, want 1", v)
+	if v != merkleEnvelopeVersionCurrent {
+		t.Errorf("envelope version = %d, want %d", v, merkleEnvelopeVersionCurrent)
 	}
 	if len(root) == 0 {
 		t.Error("envelope root is empty")
@@ -255,7 +256,7 @@ func TestBuild_Changed_ReturnsPendingCompaction(t *testing.T) {
 	storeHistory(t, bkt400, &models.Message{Role: "user", Text: "some history"})
 
 	// Seed a baseline with a different system prompt so detection finds a change.
-	seedMerkleEnvelope(t, bkt400, "OLD-SYSTEM-PROMPT", "", "", nil)
+	seedMerkleEnvelope(t, bkt400, "OLD-SYSTEM-PROMPT", "", "", nil, "")
 
 	m := New(repo,
 		WithSystemPrompt("SP"),
@@ -402,7 +403,7 @@ func TestBuild_CallerIgnoresPending_ReSignals(t *testing.T) {
 	storeHistory(t, bkt1000, &models.Message{Role: "user", Text: "history msg"})
 
 	// Seed a stale envelope with a different system prompt.
-	seedMerkleEnvelope(t, bkt1000, "OLD-SP", "", "", nil)
+	seedMerkleEnvelope(t, bkt1000, "OLD-SP", "", "", nil, "")
 
 	m := New(repo,
 		WithSystemPrompt("SP"),
@@ -1226,7 +1227,7 @@ func TestBuild_Unchanged_ReturnsReady(t *testing.T) {
 
 	// Seed an envelope matching the current options exactly.
 	rulesIdx, _ := loadRulesIndex("", nil)
-	seedMerkleEnvelope(t, bkt, "SP", "agents-list", "skills-reminder", rulesIdx.Rules)
+	seedMerkleEnvelope(t, bkt, "SP", "agents-list", "skills-reminder", rulesIdx.Rules, "")
 
 	result, err := m.Build(t.Context(), 3300)
 	if err != nil {
@@ -1246,7 +1247,7 @@ func TestBuild_Changed_LogsTrigger(t *testing.T) {
 	storeHistory(t, bkt, &models.Message{Role: "user", Text: "history"})
 
 	// Seed an envelope with a different system prompt.
-	seedMerkleEnvelope(t, bkt, "OLD-SP", "", "", nil)
+	seedMerkleEnvelope(t, bkt, "OLD-SP", "", "", nil, "")
 
 	logger, obs := newTestLogger()
 	m := New(repo,
@@ -1284,7 +1285,7 @@ func TestBuild_Changed_RulesCulprit(t *testing.T) {
 	storeHistory(t, bkt, &models.Message{Role: "user", Text: "history"})
 
 	// Seed an envelope with matching system prompt but no rules.
-	seedMerkleEnvelope(t, bkt, "SP", "", "", nil)
+	seedMerkleEnvelope(t, bkt, "SP", "", "", nil, "")
 
 	logger, obs := newTestLogger()
 	m := New(repo,
@@ -1407,7 +1408,7 @@ func TestBuild_FlagOff_SkipsDetection(t *testing.T) {
 
 	// Seed a stale envelope with a different system prompt. With the flag on
 	// this would trigger compaction; with the flag off it must be ignored.
-	seedMerkleEnvelope(t, bkt, "OLD-SYSTEM-PROMPT", "", "", nil)
+	seedMerkleEnvelope(t, bkt, "OLD-SYSTEM-PROMPT", "", "", nil, "")
 	envelopeBefore, _ := bkt.Get(KeyMerkleTree)
 
 	// Flag is OFF (no WithEnableMerkleCompaction: default is false).
@@ -1521,83 +1522,144 @@ func TestBuildEmitsCatalogBetweenRulesAndDialogue(t *testing.T) {
 	}
 }
 
-// TestCatalogNotPersistedNoMerkleChange pins the display-only contract: a
-// Build with a catalog leaves the stored merkle envelope and the four
-// existing static-context leaves byte-identical, never returns
-// PendingCompaction, and writes nothing new to the bucket.
-func TestCatalogNotPersistedNoMerkleChange(t *testing.T) {
-	rulesDir := t.TempDir()
-	writeRule(t, rulesDir, "a.md", "Rule A body")
-	rulesIdx, _ := loadRulesIndex(rulesDir, nil)
-
+// TestBuild_Changed_ToolCatalogCulprit verifies that two managers over one
+// bucket whose ForkToolCatalog option differs (all other inputs identical)
+// produce distinct merkle roots: the first Build seeds the baseline, the
+// second returns PendingCompaction with culprit tool_catalog and a plan
+// envelope recording the new catalog leaf. Mutation-proof: if the
+// tool_catalog leaf were dropped from computation, both managers would
+// compute identical roots and the second Build would stay Ready.
+func TestBuild_Changed_ToolCatalogCulprit(t *testing.T) {
 	repo := NewMockRepository()
-	bktRaw, _ := repo.GetCtxBucket("400")
+	bktRaw, _ := repo.GetCtxBucket("4400")
 	bkt := bktRaw.(*MockContextBucket)
 	storeHistory(t, bkt, &models.Message{Role: "user", Text: "history"})
 
 	const systemPrompt = "SP"
-	seedMerkleEnvelope(t, bkt, systemPrompt, "", "", rulesIdx.Rules)
+	const catalogA = "CATALOG-A"
+	const catalogB = "CATALOG-B"
 
-	base := New(repo,
+	seedManager := New(repo,
 		WithSystemPrompt(systemPrompt),
-		WithRulesDir(rulesDir),
 		WithEnableMerkleCompaction(true),
+		WithForkToolCatalog(catalogA),
 	)
-	baseRes, err := base.Build(t.Context(), 400)
+	seedRes, err := seedManager.Build(t.Context(), 4400)
 	if err != nil {
-		t.Fatalf("baseline Build error: %v", err)
+		t.Fatalf("seed Build error: %v", err)
 	}
-	if baseRes.Status != BuildStatusReady {
-		t.Fatalf("baseline Status = %s, want %s (static context unchanged)", baseRes.Status, BuildStatusReady)
+	if seedRes.Status != BuildStatusReady {
+		t.Fatalf("seed Build Status = %s, want %s (first Build seeds the baseline)",
+			seedRes.Status, BuildStatusReady)
+	}
+	seeded, err := bkt.Get(KeyMerkleTree)
+	if err != nil || len(seeded) == 0 {
+		t.Fatalf("first Build did not seed the merkle baseline: err=%v len=%d", err, len(seeded))
 	}
 
-	before, err := bkt.Get(KeyMerkleTree)
-	if err != nil {
-		t.Fatalf("read seeded envelope: %v", err)
-	}
-	dataSnapshot := make(map[string][]byte, len(bkt.data))
-	for k, v := range bkt.data {
-		dataSnapshot[k] = v
-	}
-
-	withCatalog := New(repo,
+	logger, obs := newTestLogger()
+	changedManager := New(repo,
 		WithSystemPrompt(systemPrompt),
-		WithRulesDir(rulesDir),
 		WithEnableMerkleCompaction(true),
-		WithForkToolCatalog("CATALOG-MARKER"),
+		WithForkToolCatalog(catalogB),
+		WithLogger(logger),
 	)
-	catRes, err := withCatalog.Build(t.Context(), 400)
+	res, err := changedManager.Build(t.Context(), 4400)
 	if err != nil {
-		t.Fatalf("catalog Build error: %v", err)
+		t.Fatalf("Build error: %v", err)
 	}
-	if catRes.Status != BuildStatusReady {
-		t.Fatalf("catalog Build Status = %s, want %s: a catalog alone must never trigger compaction",
-			catRes.Status, BuildStatusReady)
+	if res.Status != BuildStatusPendingCompaction {
+		t.Fatalf("Status = %s, want %s: a catalog change alone must trigger compaction",
+			res.Status, BuildStatusPendingCompaction)
+	}
+	if res.PendingCompaction == nil {
+		t.Fatal("PendingCompaction plan is nil")
 	}
 
-	after, err := bkt.Get(KeyMerkleTree)
-	if err != nil {
-		t.Fatalf("read envelope after catalog Build: %v", err)
+	trigger, ok := logTriggerField(obs)
+	if !ok {
+		t.Fatal("trigger field not found in logs")
 	}
-	if string(after) != string(before) {
-		t.Error("the merkle envelope changed when only the catalog option differed")
-	}
-	if len(bkt.data) != len(dataSnapshot) {
-		t.Errorf("the catalog Build wrote %d new keys, want 0 (had %d)", len(bkt.data)-len(dataSnapshot), len(dataSnapshot))
+	if trigger != "tool_catalog" {
+		t.Errorf("trigger = %q, want %q", trigger, "tool_catalog")
 	}
 
-	// The message lists differ by exactly the one catalog insertion.
-	if len(catRes.Messages) != len(baseRes.Messages)+1 {
-		t.Fatalf("catalog Build returned %d messages, want %d (one insertion)", len(catRes.Messages), len(baseRes.Messages)+1)
+	plan := res.PendingCompaction
+	if len(plan.MerkleEnvelope) == 0 {
+		t.Fatal("plan.MerkleEnvelope is empty/nil -- must carry the new envelope")
 	}
-	inserted := 0
-	for _, mc := range catRes.Messages {
-		if msgContentToText(mc) == "CATALOG-MARKER" {
-			inserted++
-			continue
-		}
+	v, _, planLeaves, decodeErr := decodeMerkleEnvelope(plan.MerkleEnvelope)
+	if decodeErr != nil {
+		t.Fatalf("plan envelope does not decode: %v", decodeErr)
 	}
-	if inserted != 1 {
-		t.Errorf("found %d catalog messages, want exactly 1", inserted)
+	if v != merkleEnvelopeVersionCurrent {
+		t.Fatalf("plan envelope version = %d, want %d", v, merkleEnvelopeVersionCurrent)
+	}
+	_, wantLeaves, computeErr := computeContextMerkle(systemPrompt, "", "", nil, catalogB)
+	if computeErr != nil {
+		t.Fatalf("computeContextMerkle: %v", computeErr)
+	}
+	if string(planLeaves["tool_catalog"]) != string(wantLeaves["tool_catalog"]) {
+		t.Error("plan envelope tool_catalog leaf does not record the changed catalog")
+	}
+}
+
+// TestBuild_LegacyV1Envelope_MigratesToV2 verifies the Build-level v1-to-v2
+// migration and, through the migrated baseline's tool_catalog leaf, that Build
+// feeds the manager's ForkToolCatalog option string into detection. The stored
+// fixture is a hand-crafted legacy envelope literal (four leaves; its contents
+// are never parsed) seeded with non-empty history. Build must return Ready
+// (re-baseline, no compaction) and persist a current-version envelope whose
+// tool_catalog leaf hashes the manager's actual catalog string, not a
+// placeholder: under an empty-string detection input the leaf would hash ""
+// and this assertion fails.
+func TestBuild_LegacyV1Envelope_MigratesToV2(t *testing.T) {
+	repo := NewMockRepository()
+	bktRaw, _ := repo.GetCtxBucket("4300")
+	bkt := bktRaw.(*MockContextBucket)
+	storeHistory(t, bkt, &models.Message{Role: "user", Text: "history"})
+
+	legacyEnvelope := []byte(`{"v":1,"root":"0000000000000000000000000000000000000000000000000000000000000000","leaves":{"system_prompt":"0000000000000000000000000000000000000000000000000000000000000000","agent_reminder":"0000000000000000000000000000000000000000000000000000000000000000","skills_reminder":"0000000000000000000000000000000000000000000000000000000000000000","rules":"0000000000000000000000000000000000000000000000000000000000000000"}}`)
+	if err := bkt.Set(KeyMerkleTree, legacyEnvelope); err != nil {
+		t.Fatalf("seed legacy envelope: %v", err)
+	}
+
+	const catalog = "CATALOG-MARKER"
+	m := New(repo,
+		WithSystemPrompt("SP"),
+		WithEnableMerkleCompaction(true),
+		WithForkToolCatalog(catalog),
+	)
+
+	result, err := m.Build(t.Context(), 4300)
+	if err != nil {
+		t.Fatalf("Build error: %v", err)
+	}
+	if result.Status != BuildStatusReady {
+		t.Fatalf("Status = %s, want %s: a legacy envelope re-baselines without compaction",
+			result.Status, BuildStatusReady)
+	}
+
+	stored, err := bkt.Get(KeyMerkleTree)
+	if err != nil {
+		t.Fatalf("read stored envelope after Build: %v", err)
+	}
+	v, _, storedLeaves, decodeErr := decodeMerkleEnvelope(stored)
+	if decodeErr != nil {
+		t.Fatalf("stored envelope does not decode: %v", decodeErr)
+	}
+	if v != merkleEnvelopeVersionCurrent {
+		t.Fatalf("stored envelope version = %d, want %d after migration", v, merkleEnvelopeVersionCurrent)
+	}
+	if len(storedLeaves) != len(leafNames) {
+		t.Fatalf("stored envelope carries %d leaves, want %d", len(storedLeaves), len(leafNames))
+	}
+
+	_, wantLeaves, computeErr := computeContextMerkle("SP", "", "", nil, catalog)
+	if computeErr != nil {
+		t.Fatalf("computeContextMerkle: %v", computeErr)
+	}
+	if string(storedLeaves["tool_catalog"]) != string(wantLeaves["tool_catalog"]) {
+		t.Error("migrated tool_catalog leaf does not hash the manager's ForkToolCatalog option string")
 	}
 }

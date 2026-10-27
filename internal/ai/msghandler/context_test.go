@@ -2,6 +2,7 @@ package msghandler
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -414,12 +415,22 @@ func setupCtxBuildTest(t *testing.T) (*config.Config, func()) {
 	return testCfg, func() { config.SetConfig(origCfg) }
 }
 
-// staleMerkleEnvelope returns a fixed merkle envelope whose root is guaranteed
-// to differ from any real static-context root, forcing detectContextChange to
-// report a change and Build to return PendingCompaction. The leaf and root
-// values are valid 64-char hex strings so decodeMerkleEnvelope accepts them,
-// but they do not correspond to any real SHA-256 output.
+// staleMerkleEnvelope returns a fixed v2 merkle envelope whose root is
+// guaranteed to differ from any real static-context root, forcing
+// detectContextChange to report a change and Build to return
+// PendingCompaction. The leaf and root values are valid 64-char hex strings so
+// decodeMerkleEnvelope accepts them, but they do not correspond to any real
+// SHA-256 output. The all-zero leaves cannot match a computed leaf, so the
+// root mismatch is guaranteed for any static context.
 func staleMerkleEnvelope() []byte {
+	return []byte(`{"v":2,"root":"0000000000000000000000000000000000000000000000000000000000000000","leaves":{"system_prompt":"0000000000000000000000000000000000000000000000000000000000000000","agent_reminder":"0000000000000000000000000000000000000000000000000000000000000000","skills_reminder":"0000000000000000000000000000000000000000000000000000000000000000","rules":"0000000000000000000000000000000000000000000000000000000000000000","tool_catalog":"0000000000000000000000000000000000000000000000000000000000000000"}}`)
+}
+
+// legacyMerkleEnvelope returns a hand-crafted version-1 envelope (four
+// leaves). The seeding helpers emit v2 envelopes, so any migration test must
+// build its legacy fixture by hand: decode short-circuits on the version
+// field, so the payload beyond "v":1 is never interpreted.
+func legacyMerkleEnvelope() []byte {
 	return []byte(`{"v":1,"root":"0000000000000000000000000000000000000000000000000000000000000000","leaves":{"system_prompt":"0000000000000000000000000000000000000000000000000000000000000000","agent_reminder":"0000000000000000000000000000000000000000000000000000000000000000","skills_reminder":"0000000000000000000000000000000000000000000000000000000000000000","rules":"0000000000000000000000000000000000000000000000000000000000000000"}}`)
 }
 
@@ -455,7 +466,14 @@ func TestCtxBuild_PendingCompaction_EmptyHead_CommitMechanics(t *testing.T) {
 	assert.NotEmpty(t, msgs)
 
 	// CommitCompaction ran: compacted_context was written (empty summary
-	// because Head was empty).
+	// because Head was empty). The bucket Get cannot distinguish a written
+	// empty value from a missing key (missing keys read back as empty), so
+	// prove the write happened through the mock's data map directly: a
+	// not-changed detection (e.g. a migration re-baseline) never writes this
+	// key.
+	mockBkt := bucket.(*MockContextBucket)
+	require.Contains(t, mockBkt.data, ctxbuild.KeyCompactedContext,
+		"CommitCompaction must write compacted_context even for an empty Head")
 	compacted, getErr := bucket.Get(ctxbuild.KeyCompactedContext)
 	require.NoError(t, getErr)
 	assert.Equal(t, "", string(compacted))
@@ -756,6 +774,69 @@ func TestCtxBuild_StatusReady_NoCompaction(t *testing.T) {
 	seedEnvelope, getErr := bucket.Get(ctxbuild.KeyMerkleTree)
 	require.NoError(t, getErr, "seed Build should have written the baseline merkle envelope")
 	assert.NotEmpty(t, seedEnvelope, "baseline merkle envelope must be non-empty")
+}
+
+// TestCtxBuild_LegacyV1Envelope_MigratesWithoutCompaction verifies the caller
+// view of the v1-to-v2 envelope migration: a stored legacy (version 1)
+// envelope with non-empty history must NOT trigger compaction. Build takes
+// the migration branch inside detectContextChange, re-baselines the stored
+// envelope to v2 through the seed guard, and returns Ready, so the request
+// succeeds without any LLM call. The v1 fixture is a hand-crafted literal
+// (legacyMerkleEnvelope) because the seeding helpers emit v2.
+//
+// Discriminators against pre-migration semantics (a v1 envelope compared as a
+// normal envelope): its mismatching root would return PendingCompaction and,
+// with no summarization backend registered, ctxBuild would fail the request
+// with a summarize error; additionally CommitCompaction would write
+// compacted_context. The NoError and key-absence assertions below both fail
+// under those semantics.
+func TestCtxBuild_LegacyV1Envelope_MigratesWithoutCompaction(t *testing.T) {
+	_, cfgCleanup := setupCtxBuildTest(t)
+	defer cfgCleanup()
+
+	chatID := int64(888999000)
+	bucketName := strconv.FormatInt(chatID, 10)
+	repo := NewMockRepository()
+	bucket, err := repo.GetCtxBucket(bucketName)
+	require.NoError(t, err)
+
+	// Two messages: history is non-empty and the compaction split would yield
+	// a non-empty Head, so compare-and-compact semantics would call the
+	// (unregistered) summarization backend.
+	require.NoError(t, bucket.StoreMessages("", []models.Message{
+		{Role: "user", Username: "alice", Text: "first message"},
+		{Role: "assistant", Username: "bot", Text: "second message"},
+	}))
+	require.NoError(t, bucket.Set(ctxbuild.KeyMerkleTree, legacyMerkleEnvelope()))
+
+	mh := &MessageHandler{storage: repo}
+	msgs, err := mh.ctxBuild(t.Context(), chatID, nil)
+
+	// Migration is silent from the caller's perspective: the request succeeds.
+	require.NoError(t, err)
+	require.NotNil(t, msgs)
+	assert.NotEmpty(t, msgs)
+
+	// No compaction ran: compacted_context must be absent. The bucket Get
+	// reads missing keys back as empty, so prove absence through the mock's
+	// data map.
+	mockBkt := bucket.(*MockContextBucket)
+	assert.NotContains(t, mockBkt.data, ctxbuild.KeyCompactedContext,
+		"migration must not run summarizeAndCommit")
+
+	// The stored envelope was re-baselined to v2 with the tool_catalog leaf.
+	migrated, getErr := bucket.Get(ctxbuild.KeyMerkleTree)
+	require.NoError(t, getErr)
+	assert.NotEqual(t, string(legacyMerkleEnvelope()), string(migrated),
+		"the legacy envelope must be replaced by the migration write")
+	var envelope struct {
+		V      int               `json:"v"`
+		Leaves map[string]string `json:"leaves"`
+	}
+	require.NoError(t, json.Unmarshal(migrated, &envelope))
+	assert.Equal(t, 2, envelope.V, "stored envelope must be migrated to version 2")
+	assert.Contains(t, envelope.Leaves, "tool_catalog",
+		"migrated envelope must carry the tool_catalog leaf")
 }
 
 // messageText concatenates the text parts of a MessageContent.

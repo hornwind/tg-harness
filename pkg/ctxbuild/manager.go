@@ -113,8 +113,8 @@ func (m *manager) releaseLock(chatID int64, entry *chatLockEntry) {
 
 // Build assembles the full LLM turn context under the per-chat lock and returns
 // either a ready message list or a pending-compaction signal if the static
-// context (system prompt, agents, skills reminder, or rules) changed since the
-// last Build.
+// context (system prompt, agents, skills reminder, rules, or tool_catalog)
+// changed since the last Build.
 func (m *manager) Build(ctx context.Context, chatID int64) (*BuildResult, error) {
 	// Step 1: acquire per-chat lock (D3).
 	entry := m.acquireLock(chatID)
@@ -168,6 +168,7 @@ func (m *manager) Build(ctx context.Context, chatID int64) (*BuildResult, error)
 			m.opts.AvailableAgents,
 			m.opts.SkillsReminder,
 			rulesIdx.Rules,
+			m.opts.ForkToolCatalog,
 			historyNonEmpty,
 		)
 		if err != nil {
@@ -190,12 +191,14 @@ func (m *manager) Build(ctx context.Context, chatID int64) (*BuildResult, error)
 			}, nil
 		}
 
-		// Seed case: write baseline envelope when no stored envelope exists or
-		// history is empty. Runs under the per-chat lock (entry.mu acquired at
+		// Seed case: write baseline envelope when no stored envelope exists,
+		// history is empty, or the stored envelope is the legacy version being
+		// migrated. Runs under the per-chat lock (entry.mu acquired at
 		// step 1), so concurrent Builds for the same chat cannot double-write.
-		// storedRoot is nil exactly in the seed cases (no stored envelope OR
-		// empty history); detectContextChange always returns a non-nil
-		// newEnvelope on success, so a len-only guard would write on every Build.
+		// storedRoot is nil exactly in these cases (no stored envelope, empty
+		// history, or legacy migration); detectContextChange always returns a
+		// non-nil newEnvelope on success, so a len-only guard would write on
+		// every Build.
 		if storedRoot == nil && len(newEnvelope) > 0 {
 			m.logger.WithInt64("chatID", chatID).Debug("seeding merkle baseline envelope")
 			if err := ctxBkt.Set(KeyMerkleTree, newEnvelope); err != nil {
@@ -272,11 +275,11 @@ func (m *manager) Build(ctx context.Context, chatID int64) (*BuildResult, error)
 	allMessages = append(allMessages, rulesToMessages(rulesIdx)...)
 
 	// 6.7.5 Deferred-tool catalog: an injected, pre-rendered display
-	// message. Unhashed and unpersisted: it joins neither the merkle
-	// static-context detection above (no leaf, no compaction trigger) nor
-	// any write-back, so a catalog change alone can never alter stored
-	// state. An empty option value emits nothing, keeping legacy output
-	// byte-identical.
+	// message. The same option string is hashed as the tool_catalog leaf of
+	// the merkle static-context detection above, so a catalog change between
+	// restarts triggers compaction on the next Build; the envelope write
+	// itself happens in the detection block, not here. An empty option
+	// value emits nothing, keeping legacy output byte-identical.
 	if m.opts.ForkToolCatalog != "" {
 		allMessages = append(allMessages, &models.Message{
 			Role: "system",
