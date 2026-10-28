@@ -63,9 +63,12 @@ func (q *Query) Name() string { return "wiki_query" }
 
 // Description returns the tool description for AI understanding.
 func (q *Query) Description() string {
-	return `Search the wiki knowledge base to answer questions using compiled knowledge.
-Returns a synthesized answer with citations to relevant wiki pages.
-Input should be a natural language question (max 1000 characters).
+	return `Your main access to this chat's long-term memory, stored as compiled wiki knowledge.
+Use it to recall saved facts about people you talk with: names and identities, preferences, interests, and relevant personal context.
+Also recall saved conversations, your shared experiences, prior topics, and decisions.
+Query whenever remembered context would help your reply, even without an explicit request to search.
+Ask a natural language question (max 1000 characters); include a known name or handle and topic or time clues when useful.
+Returns a synthesized answer with citations to relevant wiki pages; covers compiled knowledge, not a complete chat transcript.
 `
 }
 
