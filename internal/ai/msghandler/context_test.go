@@ -944,10 +944,10 @@ func TestCtxBuild_UsesCtxwiringParity(t *testing.T) {
 		assert.Equal(t, messageText(oldRes.Messages[i]), messageText(stripped[i]), "message %d text", i)
 	}
 
-	// Assembly order: system prompt -> pinned memory -> context summary ->
-	// persisted loaded skills -> skills reminder -> live history (agents
-	// metadata is empty and the rules dir is absent in this test setup, so
-	// those sections are skipped).
+	// Assembly order: system prompt -> skills reminder -> persisted loaded
+	// skills -> pinned memory -> context summary -> live history (rules,
+	// agents metadata, and the deferred-tool catalog are absent in this test
+	// setup, so those sections are skipped).
 	var flat strings.Builder
 	for _, mc := range newMsgs {
 		flat.WriteString(messageText(mc))
@@ -956,10 +956,10 @@ func TestCtxBuild_UsesCtxwiringParity(t *testing.T) {
 	flatStr := flat.String()
 	orderedMarkers := []string{
 		"test system prompt",
+		"<system-reminder>",
+		"PERSISTED-CONTENT-MARKER",
 		"PINNED-MARKER",
 		"COMPACTED-MARKER",
-		"PERSISTED-CONTENT-MARKER",
-		"<system-reminder>",
 		"HISTORY-MARKER",
 	}
 	prevIdx := -1
