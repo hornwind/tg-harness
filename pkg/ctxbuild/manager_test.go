@@ -196,9 +196,9 @@ func TestBuild_Success_Ordering(t *testing.T) {
 		t.Fatalf("missing expected content: sp=%d alpha=%d beta=%d dlg=%d hist=%d skill=%d",
 			idxSP, idxAlpha, idxBeta, idxDialogue, idxHistory, idxSkill)
 	}
-	// Skill content now precedes rules, dialog, and history (it is part of
-	// the assembled static context prefix, not a post-history append).
-	if idxSP >= idxSkill || idxSkill >= idxAlpha || idxAlpha >= idxBeta || idxBeta >= idxDialogue || idxDialogue >= idxHistory {
+	// Rules precede the loaded skill in the assembled static context prefix;
+	// both come after the system prompt and before dialog and history.
+	if idxSP >= idxAlpha || idxAlpha >= idxBeta || idxBeta >= idxSkill || idxSkill >= idxDialogue || idxDialogue >= idxHistory {
 		t.Errorf("ordering mismatch:\n  sp=%d\n  skill=%d\n  alpha=%d\n  beta=%d\n  dialog=%d\n  history=%d",
 			idxSP, idxSkill, idxAlpha, idxBeta, idxDialogue, idxHistory)
 	}
@@ -698,9 +698,9 @@ func flattenMessages(msgs []llms.MessageContent) string {
 }
 
 // TestBuild_Ordering_FR1 asserts the full assembly order when every optional
-// section is non-empty: system prompt, pinned memory, compacted context,
-// loaded skills (alphabetical by name), available agents, skills reminder,
-// rules (alphabetical by filename), example dialog, history.
+// section is non-empty: system prompt, rules (file-name order), available
+// agents, skills reminder, loaded skills (alphabetical by name), pinned
+// memory, context summary, example dialog, history.
 func TestBuild_Ordering_FR1(t *testing.T) {
 	rulesDir := t.TempDir()
 	writeRule(t, rulesDir, "alpha.md", "Rule alpha content")
@@ -749,14 +749,14 @@ func TestBuild_Ordering_FR1(t *testing.T) {
 		marker string
 	}{
 		{"system prompt", "BASE-SYSTEM-PROMPT"},
-		{"pinned memory", "PINNED-BODY"},
-		{"compacted context", "COMPACTED-BODY"},
-		{"skill alpha", "SKILL-ALPHA-BODY"},
-		{"skill zeta", "SKILL-ZETA-BODY"},
-		{"available agents", "AGENTS-LIST-MARKER"},
-		{"skills reminder", "SKILLS-REMINDER-MARKER"},
 		{"rule alpha", "Rule alpha content"},
 		{"rule beta", "Rule beta content"},
+		{"available agents", "AGENTS-LIST-MARKER"},
+		{"skills reminder", "SKILLS-REMINDER-MARKER"},
+		{"skill alpha", "SKILL-ALPHA-BODY"},
+		{"skill zeta", "SKILL-ZETA-BODY"},
+		{"pinned memory", "PINNED-BODY"},
+		{"compacted context", "COMPACTED-BODY"},
 		{"example dialog", "EXAMPLE-DIALOG-MARKER"},
 		{"history", "HISTORY-MARKER"},
 	}
