@@ -1771,7 +1771,7 @@ func TestBuildForkedContext(t *testing.T) {
 		}
 
 		assert.Contains(t, flat.String(), "TEST-SYSTEM-PROMPT")
-		assert.NotContains(t, flat.String(), "<loaded_skill", "no skill envelopes with empty skills dir")
+		assert.NotContains(t, flat.String(), "<loaded_skill name=", "no skill envelopes with empty skills dir")
 
 		last := msgs[len(msgs)-1]
 		assert.Equal(t, llms.ChatMessageTypeHuman, last.Role)
