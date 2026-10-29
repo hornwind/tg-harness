@@ -2,6 +2,7 @@ package skills
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -164,6 +165,77 @@ func TestSkillLoader_Scan(t *testing.T) {
 		assert.Contains(t, meta.FilePath, "duplicate-name-b",
 			"Later skill should overwrite earlier one with same name")
 	})
+
+	t.Run("skips invalid skill name", func(t *testing.T) {
+		loader := &SkillLoader{
+			registry:  &SkillRegistry{},
+			SkillsDir: "../../../tests/fixtures/skills",
+		}
+		err := loader.Scan()
+		require.NoError(t, err)
+
+		_, ok := loader.registry.Get("My Skill!")
+		assert.False(t, ok, "Should not load skill with a name the load_skill grammar rejects")
+
+		_, ok = loader.registry.Get("valid-skill")
+		assert.True(t, ok, "Valid fixtures should still be loaded")
+	})
+}
+
+func TestSkillLoader_ScanNameGrammar_Boundaries(t *testing.T) {
+	tests := []struct {
+		label     string
+		name      string // fixture frontmatter name
+		wantFound bool
+	}{
+		{"exactly 64 chars is kept", strings.Repeat("a", 64), true},
+		{"65 chars is skipped", strings.Repeat("a", 65), false},
+		{"space is skipped", "name with space", false},
+		{"exclamation mark is skipped", "name!", false},
+		{"cyrillic is skipped", strings.Repeat("я", 40), false}, // fails regex and exceeds 64 bytes
+		{"all allowed classes is kept", "A-b_C-9", true},
+	}
+
+	loader := &SkillLoader{
+		registry:  &SkillRegistry{},
+		SkillsDir: "../../../tests/fixtures/skills",
+	}
+	require.NoError(t, loader.Scan())
+
+	for _, tt := range tests {
+		t.Run(tt.label, func(t *testing.T) {
+			_, ok := loader.registry.Get(tt.name)
+			assert.Equal(t, tt.wantFound, ok, "registry lookup for %q", tt.name)
+		})
+	}
+}
+
+func TestSkillLoader_Scan_AllNamesPassToolGrammar(t *testing.T) {
+	loader := &SkillLoader{
+		registry:  &SkillRegistry{},
+		SkillsDir: "../../../tests/fixtures/skills",
+	}
+	require.NoError(t, loader.Scan())
+
+	for _, m := range loader.GetMeta() {
+		assert.True(t, isValidSkillName(m.Name),
+			"every registered name must pass the load_skill grammar: %q", m.Name)
+	}
+}
+
+func TestParseSkillFile_InvalidNameError(t *testing.T) {
+	loader := &SkillLoader{
+		registry:  &SkillRegistry{},
+		SkillsDir: "../../../tests/fixtures/skills",
+	}
+	_, err := loader.parseSkillFile("../../../tests/fixtures/skills/invalid-name/SKILL.md")
+	require.Error(t, err)
+
+	assert.Contains(t, err.Error(), "My Skill!", "error must name the offending value")
+	assert.Contains(t, err.Error(), "^[a-zA-Z0-9_-]+$", "error must state the violated charset rule")
+	// Scan's warn site is the path carrier; the parse error itself must stay path-free
+	assert.NotContains(t, err.Error(), "SKILL.md")
+	assert.NotContains(t, err.Error(), "invalid-name")
 }
 
 func TestSkillLoader_GetMeta(t *testing.T) {
@@ -391,5 +463,17 @@ This is the body content.`
 		full := "Just content without frontmatter"
 		body := extractContent(full)
 		assert.Equal(t, full, body)
+	})
+
+	t.Run("mirrors scan regex when frontmatter value contains ---", func(t *testing.T) {
+		full := "---\nname: fm-dashes\ndescription: a---b\n---\n\n## Body\nReal body."
+		body := extractContent(full)
+		assert.Equal(t, "## Body\nReal body.", body) // not "b\n---\n\n## Body\nReal body."
+		assert.NotContains(t, body, "name:")
+	})
+
+	t.Run("keeps later --- thematic breaks in the body", func(t *testing.T) {
+		full := "---\nname: t\ndescription: d\n---\n\nIntro\n\n---\n\nAfter break"
+		assert.Contains(t, extractContent(full), "---")
 	})
 }

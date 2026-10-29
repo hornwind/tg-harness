@@ -106,11 +106,12 @@ func msgContentToText(mc llms.MessageContent) string {
 }
 
 // seedMerkleEnvelope computes a valid envelope for the given static context
-// components and stores it under KeyMerkleTree, simulating a prior Build's
-// seed write.
-func seedMerkleEnvelope(t *testing.T, bkt *MockContextBucket, systemPrompt, agentReminder, skillsReminder string, rules []Rule) {
+// components (toolCatalog included; pass the manager's ForkToolCatalog value,
+// or "" when the manager sets none) and stores it under KeyMerkleTree,
+// simulating a prior Build's seed write.
+func seedMerkleEnvelope(t *testing.T, bkt *MockContextBucket, systemPrompt, agentReminder, skillsReminder string, rules []Rule, toolCatalog string) {
 	t.Helper()
-	root, leaves, err := computeContextMerkle(systemPrompt, agentReminder, skillsReminder, rules)
+	root, leaves, err := computeContextMerkle(systemPrompt, agentReminder, skillsReminder, rules, toolCatalog)
 	if err != nil {
 		t.Fatalf("computeContextMerkle: %v", err)
 	}
@@ -195,9 +196,9 @@ func TestBuild_Success_Ordering(t *testing.T) {
 		t.Fatalf("missing expected content: sp=%d alpha=%d beta=%d dlg=%d hist=%d skill=%d",
 			idxSP, idxAlpha, idxBeta, idxDialogue, idxHistory, idxSkill)
 	}
-	// Skill content now precedes rules, dialog, and history (it is part of
-	// the assembled static context prefix, not a post-history append).
-	if idxSP >= idxSkill || idxSkill >= idxAlpha || idxAlpha >= idxBeta || idxBeta >= idxDialogue || idxDialogue >= idxHistory {
+	// Rules precede the loaded skill in the assembled static context prefix;
+	// both come after the system prompt and before dialog and history.
+	if idxSP >= idxAlpha || idxAlpha >= idxBeta || idxBeta >= idxSkill || idxSkill >= idxDialogue || idxDialogue >= idxHistory {
 		t.Errorf("ordering mismatch:\n  sp=%d\n  skill=%d\n  alpha=%d\n  beta=%d\n  dialog=%d\n  history=%d",
 			idxSP, idxSkill, idxAlpha, idxBeta, idxDialogue, idxHistory)
 	}
@@ -235,8 +236,8 @@ func TestBuild_SeedCase_WritesBaseline(t *testing.T) {
 	if decodeErr != nil {
 		t.Fatalf("stored envelope does not decode: %v", decodeErr)
 	}
-	if v != 1 {
-		t.Errorf("envelope version = %d, want 1", v)
+	if v != merkleEnvelopeVersionCurrent {
+		t.Errorf("envelope version = %d, want %d", v, merkleEnvelopeVersionCurrent)
 	}
 	if len(root) == 0 {
 		t.Error("envelope root is empty")
@@ -255,7 +256,7 @@ func TestBuild_Changed_ReturnsPendingCompaction(t *testing.T) {
 	storeHistory(t, bkt400, &models.Message{Role: "user", Text: "some history"})
 
 	// Seed a baseline with a different system prompt so detection finds a change.
-	seedMerkleEnvelope(t, bkt400, "OLD-SYSTEM-PROMPT", "", "", nil)
+	seedMerkleEnvelope(t, bkt400, "OLD-SYSTEM-PROMPT", "", "", nil, "")
 
 	m := New(repo,
 		WithSystemPrompt("SP"),
@@ -402,7 +403,7 @@ func TestBuild_CallerIgnoresPending_ReSignals(t *testing.T) {
 	storeHistory(t, bkt1000, &models.Message{Role: "user", Text: "history msg"})
 
 	// Seed a stale envelope with a different system prompt.
-	seedMerkleEnvelope(t, bkt1000, "OLD-SP", "", "", nil)
+	seedMerkleEnvelope(t, bkt1000, "OLD-SP", "", "", nil, "")
 
 	m := New(repo,
 		WithSystemPrompt("SP"),
@@ -697,9 +698,9 @@ func flattenMessages(msgs []llms.MessageContent) string {
 }
 
 // TestBuild_Ordering_FR1 asserts the full assembly order when every optional
-// section is non-empty: system prompt, pinned memory, compacted context,
-// loaded skills (alphabetical by name), available agents, skills reminder,
-// rules (alphabetical by filename), example dialog, history.
+// section is non-empty: system prompt, rules (file-name order), available
+// agents, skills reminder, loaded skills (alphabetical by name), pinned
+// memory, context summary, example dialog, history.
 func TestBuild_Ordering_FR1(t *testing.T) {
 	rulesDir := t.TempDir()
 	writeRule(t, rulesDir, "alpha.md", "Rule alpha content")
@@ -748,14 +749,14 @@ func TestBuild_Ordering_FR1(t *testing.T) {
 		marker string
 	}{
 		{"system prompt", "BASE-SYSTEM-PROMPT"},
-		{"pinned memory", "PINNED-BODY"},
-		{"compacted context", "COMPACTED-BODY"},
-		{"skill alpha", "SKILL-ALPHA-BODY"},
-		{"skill zeta", "SKILL-ZETA-BODY"},
-		{"available agents", "AGENTS-LIST-MARKER"},
-		{"skills reminder", "SKILLS-REMINDER-MARKER"},
 		{"rule alpha", "Rule alpha content"},
 		{"rule beta", "Rule beta content"},
+		{"available agents", "AGENTS-LIST-MARKER"},
+		{"skills reminder", "SKILLS-REMINDER-MARKER"},
+		{"skill alpha", "SKILL-ALPHA-BODY"},
+		{"skill zeta", "SKILL-ZETA-BODY"},
+		{"pinned memory", "PINNED-BODY"},
+		{"compacted context", "COMPACTED-BODY"},
 		{"example dialog", "EXAMPLE-DIALOG-MARKER"},
 		{"history", "HISTORY-MARKER"},
 	}
@@ -1226,7 +1227,7 @@ func TestBuild_Unchanged_ReturnsReady(t *testing.T) {
 
 	// Seed an envelope matching the current options exactly.
 	rulesIdx, _ := loadRulesIndex("", nil)
-	seedMerkleEnvelope(t, bkt, "SP", "agents-list", "skills-reminder", rulesIdx.Rules)
+	seedMerkleEnvelope(t, bkt, "SP", "agents-list", "skills-reminder", rulesIdx.Rules, "")
 
 	result, err := m.Build(t.Context(), 3300)
 	if err != nil {
@@ -1246,7 +1247,7 @@ func TestBuild_Changed_LogsTrigger(t *testing.T) {
 	storeHistory(t, bkt, &models.Message{Role: "user", Text: "history"})
 
 	// Seed an envelope with a different system prompt.
-	seedMerkleEnvelope(t, bkt, "OLD-SP", "", "", nil)
+	seedMerkleEnvelope(t, bkt, "OLD-SP", "", "", nil, "")
 
 	logger, obs := newTestLogger()
 	m := New(repo,
@@ -1284,7 +1285,7 @@ func TestBuild_Changed_RulesCulprit(t *testing.T) {
 	storeHistory(t, bkt, &models.Message{Role: "user", Text: "history"})
 
 	// Seed an envelope with matching system prompt but no rules.
-	seedMerkleEnvelope(t, bkt, "SP", "", "", nil)
+	seedMerkleEnvelope(t, bkt, "SP", "", "", nil, "")
 
 	logger, obs := newTestLogger()
 	m := New(repo,
@@ -1407,7 +1408,7 @@ func TestBuild_FlagOff_SkipsDetection(t *testing.T) {
 
 	// Seed a stale envelope with a different system prompt. With the flag on
 	// this would trigger compaction; with the flag off it must be ignored.
-	seedMerkleEnvelope(t, bkt, "OLD-SYSTEM-PROMPT", "", "", nil)
+	seedMerkleEnvelope(t, bkt, "OLD-SYSTEM-PROMPT", "", "", nil, "")
 	envelopeBefore, _ := bkt.Get(KeyMerkleTree)
 
 	// Flag is OFF (no WithEnableMerkleCompaction: default is false).
@@ -1461,5 +1462,204 @@ func TestBuild_FlagOff_CorruptedEnvelope_Ignored(t *testing.T) {
 	after, _ := bkt.Get(KeyMerkleTree)
 	if string(after) != string(corrupted) {
 		t.Errorf("KeyMerkleTree was modified during Build with flag off: got %q want %q", string(after), string(corrupted))
+	}
+}
+
+// --- Deferred-tool catalog emission ---
+
+// TestBuildEmitsCatalogBetweenRulesAndDialogue pins the Build position of
+// the injected catalog message: after every rule message, before the example
+// dialog, verbatim, with the system role.
+func TestBuildEmitsCatalogBetweenRulesAndDialogue(t *testing.T) {
+	rulesDir := t.TempDir()
+	writeRule(t, rulesDir, "a.md", "Rule A body")
+	writeRule(t, rulesDir, "b.md", "Rule B body")
+
+	repo := NewMockRepository()
+	bktRaw, _ := repo.GetCtxBucket("300")
+	bkt := bktRaw.(*MockContextBucket)
+	storeHistory(t, bkt, &models.Message{Role: "user", Text: "hello"})
+
+	dialog := []models.Message{{Role: "user", Text: "example dialog line"}}
+	m := New(repo,
+		WithSystemPrompt("SP"),
+		WithRulesDir(rulesDir),
+		WithExampleDialogue(dialog),
+		WithForkToolCatalog("CATALOG-MARKER"),
+	)
+
+	result, err := m.Build(t.Context(), 300)
+	if err != nil {
+		t.Fatalf("Build error: %v", err)
+	}
+	if result.Status != BuildStatusReady {
+		t.Fatalf("Status = %s, want %s", result.Status, BuildStatusReady)
+	}
+
+	idxRule, idxCatalog, idxDialogue, systemRole := -1, -1, -1, llms.ChatMessageType("")
+	for i, mc := range result.Messages {
+		text := msgContentToText(mc)
+		switch {
+		case text == "SP":
+			systemRole = mc.Role
+		case strings.Contains(text, "Rule B body"):
+			idxRule = i
+		case text == "CATALOG-MARKER":
+			idxCatalog = i
+			if mc.Role != systemRole {
+				t.Errorf("catalog message role = %s, want the system-prompt role %s", mc.Role, systemRole)
+			}
+		case text == "example dialog line":
+			idxDialogue = i
+		}
+	}
+	if idxRule < 0 || idxCatalog < 0 || idxDialogue < 0 {
+		t.Fatalf("missing content: rule=%d catalog=%d dialog=%d", idxRule, idxCatalog, idxDialogue)
+	}
+	if idxRule >= idxCatalog || idxCatalog >= idxDialogue {
+		t.Errorf("catalog must sit after rules and before dialog: rule=%d catalog=%d dialog=%d",
+			idxRule, idxCatalog, idxDialogue)
+	}
+}
+
+// TestBuild_Changed_ToolCatalogCulprit verifies that two managers over one
+// bucket whose ForkToolCatalog option differs (all other inputs identical)
+// produce distinct merkle roots: the first Build seeds the baseline, the
+// second returns PendingCompaction with culprit tool_catalog and a plan
+// envelope recording the new catalog leaf. Mutation-proof: if the
+// tool_catalog leaf were dropped from computation, both managers would
+// compute identical roots and the second Build would stay Ready.
+func TestBuild_Changed_ToolCatalogCulprit(t *testing.T) {
+	repo := NewMockRepository()
+	bktRaw, _ := repo.GetCtxBucket("4400")
+	bkt := bktRaw.(*MockContextBucket)
+	storeHistory(t, bkt, &models.Message{Role: "user", Text: "history"})
+
+	const systemPrompt = "SP"
+	const catalogA = "CATALOG-A"
+	const catalogB = "CATALOG-B"
+
+	seedManager := New(repo,
+		WithSystemPrompt(systemPrompt),
+		WithEnableMerkleCompaction(true),
+		WithForkToolCatalog(catalogA),
+	)
+	seedRes, err := seedManager.Build(t.Context(), 4400)
+	if err != nil {
+		t.Fatalf("seed Build error: %v", err)
+	}
+	if seedRes.Status != BuildStatusReady {
+		t.Fatalf("seed Build Status = %s, want %s (first Build seeds the baseline)",
+			seedRes.Status, BuildStatusReady)
+	}
+	seeded, err := bkt.Get(KeyMerkleTree)
+	if err != nil || len(seeded) == 0 {
+		t.Fatalf("first Build did not seed the merkle baseline: err=%v len=%d", err, len(seeded))
+	}
+
+	logger, obs := newTestLogger()
+	changedManager := New(repo,
+		WithSystemPrompt(systemPrompt),
+		WithEnableMerkleCompaction(true),
+		WithForkToolCatalog(catalogB),
+		WithLogger(logger),
+	)
+	res, err := changedManager.Build(t.Context(), 4400)
+	if err != nil {
+		t.Fatalf("Build error: %v", err)
+	}
+	if res.Status != BuildStatusPendingCompaction {
+		t.Fatalf("Status = %s, want %s: a catalog change alone must trigger compaction",
+			res.Status, BuildStatusPendingCompaction)
+	}
+	if res.PendingCompaction == nil {
+		t.Fatal("PendingCompaction plan is nil")
+	}
+
+	trigger, ok := logTriggerField(obs)
+	if !ok {
+		t.Fatal("trigger field not found in logs")
+	}
+	if trigger != "tool_catalog" {
+		t.Errorf("trigger = %q, want %q", trigger, "tool_catalog")
+	}
+
+	plan := res.PendingCompaction
+	if len(plan.MerkleEnvelope) == 0 {
+		t.Fatal("plan.MerkleEnvelope is empty/nil -- must carry the new envelope")
+	}
+	v, _, planLeaves, decodeErr := decodeMerkleEnvelope(plan.MerkleEnvelope)
+	if decodeErr != nil {
+		t.Fatalf("plan envelope does not decode: %v", decodeErr)
+	}
+	if v != merkleEnvelopeVersionCurrent {
+		t.Fatalf("plan envelope version = %d, want %d", v, merkleEnvelopeVersionCurrent)
+	}
+	_, wantLeaves, computeErr := computeContextMerkle(systemPrompt, "", "", nil, catalogB)
+	if computeErr != nil {
+		t.Fatalf("computeContextMerkle: %v", computeErr)
+	}
+	if string(planLeaves["tool_catalog"]) != string(wantLeaves["tool_catalog"]) {
+		t.Error("plan envelope tool_catalog leaf does not record the changed catalog")
+	}
+}
+
+// TestBuild_LegacyV1Envelope_MigratesToV2 verifies the Build-level v1-to-v2
+// migration and, through the migrated baseline's tool_catalog leaf, that Build
+// feeds the manager's ForkToolCatalog option string into detection. The stored
+// fixture is a hand-crafted legacy envelope literal (four leaves; its contents
+// are never parsed) seeded with non-empty history. Build must return Ready
+// (re-baseline, no compaction) and persist a current-version envelope whose
+// tool_catalog leaf hashes the manager's actual catalog string, not a
+// placeholder: under an empty-string detection input the leaf would hash ""
+// and this assertion fails.
+func TestBuild_LegacyV1Envelope_MigratesToV2(t *testing.T) {
+	repo := NewMockRepository()
+	bktRaw, _ := repo.GetCtxBucket("4300")
+	bkt := bktRaw.(*MockContextBucket)
+	storeHistory(t, bkt, &models.Message{Role: "user", Text: "history"})
+
+	legacyEnvelope := []byte(`{"v":1,"root":"0000000000000000000000000000000000000000000000000000000000000000","leaves":{"system_prompt":"0000000000000000000000000000000000000000000000000000000000000000","agent_reminder":"0000000000000000000000000000000000000000000000000000000000000000","skills_reminder":"0000000000000000000000000000000000000000000000000000000000000000","rules":"0000000000000000000000000000000000000000000000000000000000000000"}}`)
+	if err := bkt.Set(KeyMerkleTree, legacyEnvelope); err != nil {
+		t.Fatalf("seed legacy envelope: %v", err)
+	}
+
+	const catalog = "CATALOG-MARKER"
+	m := New(repo,
+		WithSystemPrompt("SP"),
+		WithEnableMerkleCompaction(true),
+		WithForkToolCatalog(catalog),
+	)
+
+	result, err := m.Build(t.Context(), 4300)
+	if err != nil {
+		t.Fatalf("Build error: %v", err)
+	}
+	if result.Status != BuildStatusReady {
+		t.Fatalf("Status = %s, want %s: a legacy envelope re-baselines without compaction",
+			result.Status, BuildStatusReady)
+	}
+
+	stored, err := bkt.Get(KeyMerkleTree)
+	if err != nil {
+		t.Fatalf("read stored envelope after Build: %v", err)
+	}
+	v, _, storedLeaves, decodeErr := decodeMerkleEnvelope(stored)
+	if decodeErr != nil {
+		t.Fatalf("stored envelope does not decode: %v", decodeErr)
+	}
+	if v != merkleEnvelopeVersionCurrent {
+		t.Fatalf("stored envelope version = %d, want %d after migration", v, merkleEnvelopeVersionCurrent)
+	}
+	if len(storedLeaves) != len(leafNames) {
+		t.Fatalf("stored envelope carries %d leaves, want %d", len(storedLeaves), len(leafNames))
+	}
+
+	_, wantLeaves, computeErr := computeContextMerkle("SP", "", "", nil, catalog)
+	if computeErr != nil {
+		t.Fatalf("computeContextMerkle: %v", computeErr)
+	}
+	if string(storedLeaves["tool_catalog"]) != string(wantLeaves["tool_catalog"]) {
+		t.Error("migrated tool_catalog leaf does not hash the manager's ForkToolCatalog option string")
 	}
 }

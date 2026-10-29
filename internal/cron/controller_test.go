@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/hornwind/tg-harness/internal/ai/ctxwiring"
+	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/ai/skills"
 	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/internal/models"
@@ -1770,7 +1771,7 @@ func TestBuildForkedContext(t *testing.T) {
 		}
 
 		assert.Contains(t, flat.String(), "TEST-SYSTEM-PROMPT")
-		assert.NotContains(t, flat.String(), "<loaded_skill", "no skill envelopes with empty skills dir")
+		assert.NotContains(t, flat.String(), "<loaded_skill name=", "no skill envelopes with empty skills dir")
 
 		last := msgs[len(msgs)-1]
 		assert.Equal(t, llms.ChatMessageTypeHuman, last.Role)
@@ -2054,7 +2055,7 @@ func TestBuildIsolatedContext(t *testing.T) {
 		run := &models.Run{ID: "iso1", ChatID: 123, Prompt: "do the thing"}
 
 		systemPrompt := ctrl.resolveIsolatedSystemPrompt(run)
-		mgr := ctxwiring.NewManager(repo, false)
+		mgr := ctxwiring.NewManager(repo, false, requeststate.ScopeCron)
 		msgs := mgr.BuildMinimal(systemPrompt, run.Prompt)
 
 		require.Len(t, msgs, 3)
@@ -2088,7 +2089,7 @@ func TestBuildIsolatedContext(t *testing.T) {
 		run := &models.Run{ID: "iso3", ChatID: 456, Agent: "my-agent", Prompt: "run it"}
 
 		systemPrompt := ctrl.resolveIsolatedSystemPrompt(run)
-		mgr := ctxwiring.NewManager(repo, false)
+		mgr := ctxwiring.NewManager(repo, false, requeststate.ScopeCron)
 		msgs := mgr.BuildMinimal(systemPrompt, run.Prompt)
 
 		require.NotEmpty(t, msgs)
@@ -2136,7 +2137,7 @@ func TestBuildIsolatedContext(t *testing.T) {
 		run := &models.Run{ID: "iso5", ChatID: 999, Prompt: "fallback"}
 
 		systemPrompt := ctrl.resolveIsolatedSystemPrompt(run)
-		mgr := ctxwiring.NewManager(repo, false)
+		mgr := ctxwiring.NewManager(repo, false, requeststate.ScopeCron)
 		msgs := mgr.BuildMinimal(systemPrompt, run.Prompt)
 
 		require.NotEmpty(t, msgs)

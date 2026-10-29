@@ -15,25 +15,30 @@
 //
 // At startup, the SkillLoader scans all SKILL.md files and caches metadata
 // (name, description) in memory. This metadata is injected into the system prompt
-// AFTER the </pinned_memory> block, allowing the AI to discover available skills
-// without consuming context with full skill content.
+// BEFORE the <pinned_memory> block, allowing the AI to discover available skills
+// without consuming context with full skill content. The full Build order is:
+// rules, agents, skills reminder, loaded-skill envelopes, tool catalog, pinned
+// memory, summary, examples, history.
 //
-// Example metadata format injected into system prompt:
+// Example metadata format injected into the system prompt:
 //
-//	<available_skills>
+//	<system-reminder>
 //	- example-skill: Brief description of what this skill does
 //	- another-skill: Description of another available skill
-//	</available_skills>
+//	</system-reminder>
 //
 // **Layer 2: On-Demand Content Loading**
 //
 // When the AI determines it needs detailed skill instructions, it calls the
-// load_skill tool. The full skill content is read from disk and returned.
-// The skill name is persisted in the chat's ContextBucket KV storage.
+// load_skill tool. The skill body is read from disk and returned without the
+// frontmatter block. The skill name is persisted in the chat's ContextBucket
+// KV storage.
 //
-// On subsequent requests within the same chat, loaded skills are injected as
-// separate system messages at the END of context history, ensuring the AI
-// maintains access to relevant skill instructions throughout the conversation.
+// There is no end-of-history re-injection: the tool response (with the skill
+// content) is stored in history and replayed until compaction removes it. The
+// loaded_skills KV stores names only, is written by the tool, and is cleared
+// by compaction; after compaction the model re-loads the skill from disk via
+// the reminder's guidance.
 //
 // # Skill File Format
 //
@@ -86,20 +91,21 @@
 // When a skill is loaded via the load_skill tool, its name is stored in the
 // chat's ContextBucket KV storage under the "loaded_skills" key.
 //
-// Example of persistence with models.Repository:
-//
-//	// Get loaded skills for a chat
-//	loaded := skills.GetLoadedSkills(ctx, repo, chatID)
-//	fmt.Printf("Loaded skills: %v\n", loaded.Skills)
-//
-//	// Add a newly loaded skill
-//	loaded.Skills = append(loaded.Skills, "example-skill")
-//	skills.SaveLoadedSkills(ctx, repo, chatID, loaded)
+// The actual write path is the tool's own read-modify-write of the names
+// array (persistLoadedSkill); the KV is write-only in production. A repeat
+// load serves a pointer stub; the consecutive load returns the full body
+// (self-heal).
 //
 // During context compaction (summarizeMessages), loaded skills are cleared from
 // KV storage and Scan() is called to reload skills from disk. This allows the
 // system to pick up any file changes since startup and ensures the AI has access
 // to the most current skill definitions.
+//
+// The skills reminder stays a merkle detection leaf by design: Scan runs only
+// at startup and post-compaction, so a listing change forcing PendingCompaction
+// is the correct rebuild case. This only applies in gated deployments
+// (enableMerkleCompaction defaults to false, pkg/config/config.go:344-346;
+// the gate is pkg/ctxbuild/manager.go:158).
 //
 // # Concurrency Model
 //
@@ -118,10 +124,10 @@
 //
 // The skills package integrates with the existing AI processing pipeline:
 //
-//  1. System Prompt Construction - Metadata injected after </pinned_memory>
+//  1. System Prompt Construction - Metadata injected before <pinned_memory>
 //  2. Tool Registration - load_skill tool registered with LangChainToolRegistry
 //  3. Tool Execution - Handled via ToolExecutor with repository access
-//  4. Context Injection - Loaded skills appended as system messages
+//  4. Context Injection - Skill content stored in history via the tool response
 //  5. Context Rotation - Skills cleared and re-scanned during compaction
 //
 // # Key Types

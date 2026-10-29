@@ -147,6 +147,15 @@ func (l *SkillLoader) parseSkillFile(path string) (*SkillMeta, error) {
 		return nil, fmt.Errorf("missing required field 'description'")
 	}
 
+	// Name must satisfy the load_skill tool's grammar: a skill that is listed
+	// but whose name the tool would reject can never be loaded.
+	if !isValidSkillName(meta.Name) {
+		return nil, fmt.Errorf(
+			"invalid skill name %q: must match ^[a-zA-Z0-9_-]+$ and be at most 64 characters",
+			meta.Name,
+		)
+	}
+
 	// Truncate description if too long
 	if len(meta.Description) > maxDescriptionLength {
 		log.WithString("skillName", meta.Name).
@@ -220,13 +229,14 @@ func (l *SkillLoader) GetSkillMeta(name string) *SkillMeta {
 
 // extractContent removes YAML frontmatter and returns just the body content.
 // This is useful when you want only the skill instructions without metadata.
+// Mirrors the Scan-time frontmatterRegex so frontmatter values containing
+// "---" cannot trick the strip into serving metadata as body.
 func extractContent(fullContent string) string {
-	// Find the end of frontmatter (second ---)
-	parts := strings.SplitN(fullContent, "---", 3)
-	if len(parts) < 3 {
+	match := frontmatterRegex.FindStringIndex(fullContent)
+	if match == nil {
 		return strings.TrimSpace(fullContent)
 	}
-	return strings.TrimSpace(parts[2])
+	return strings.TrimSpace(fullContent[match[1]:])
 }
 
 // ListAvailable returns skill metadata for skills not in the loaded list.

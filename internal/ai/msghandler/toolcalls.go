@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/hornwind/tg-harness/internal/ai/parallel"
+	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
@@ -22,6 +23,13 @@ type toolCallProcessor interface {
 // propagate: they become error ToolCallResponses for the LLM, exactly as in
 // the previous sequential implementation.
 func executeSingleToolCall(ctx context.Context, processor toolCallProcessor, toolCall llms.ToolCall) llms.MessageContent {
+	// Main-turn dispatch is the outermost tool surface: bind Main only when
+	// no scope marker is present so a context that already carries one keeps
+	// it.
+	if _, ok := requeststate.ToolScopeFromContext(ctx); !ok {
+		ctx = requeststate.WithToolScope(ctx, requeststate.ScopeMain)
+	}
+
 	log.WithString("toolName", toolCall.FunctionCall.Name).
 		WithString("toolCallID", toolCall.ID).
 		Debug("Executing tool call")

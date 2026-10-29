@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -11,7 +12,9 @@ import (
 	"go.uber.org/zap/zapcore"
 
 	"github.com/hornwind/tg-harness/internal/ai/agents"
+	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/ai/skills"
+	"github.com/hornwind/tg-harness/internal/ai/tools/toolsearch"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/ctxbuild"
@@ -257,7 +260,7 @@ func TestNewManager_PersistedSkillContentAppears(t *testing.T) {
 	repo := newTestRepository()
 	seedHistory(t, repo, "42", &models.Message{Role: "user", Text: "hello"})
 
-	mgr := NewManager(repo, false)
+	mgr := NewManager(repo, false, requeststate.ScopeSubagentLeaf)
 	res, err := mgr.Build(t.Context(), 42)
 	if err != nil {
 		t.Fatalf("Build error: %v", err)
@@ -291,7 +294,7 @@ func TestNewManager_PersistedSkillLoadFailureSkips(t *testing.T) {
 	repo := newTestRepository()
 	seedHistory(t, repo, "43", &models.Message{Role: "user", Text: "hello"})
 
-	mgr := NewManager(repo, false)
+	mgr := NewManager(repo, false, requeststate.ScopeSubagentLeaf)
 	res, err := mgr.Build(t.Context(), 43)
 	if err != nil {
 		t.Fatalf("Build error: %v", err)
@@ -301,7 +304,7 @@ func TestNewManager_PersistedSkillLoadFailureSkips(t *testing.T) {
 	}
 
 	for _, mc := range res.Messages {
-		if strings.Contains(msgText(mc), "<loaded_skill") {
+		if strings.Contains(msgText(mc), "<loaded_skill name=") {
 			t.Errorf("loaded_skill message present despite skill load failure:\n%s", msgText(mc))
 		}
 	}
@@ -354,7 +357,7 @@ func TestNewManager_ParityWithMsghandlerWiring(t *testing.T) {
 		ctxbuild.WithPersistedSkillsContent(map[string]string{}),
 		ctxbuild.WithEnableMerkleCompaction(false),
 	)
-	newManager := NewManager(repo, false)
+	newManager := NewManager(repo, false, requeststate.ScopeSubagentLeaf)
 
 	oldRes, err := oldManager.Build(t.Context(), 44)
 	if err != nil {
@@ -404,7 +407,7 @@ func TestNewManager_EmptyAlwaysLoadedSkills_NoInjection(t *testing.T) {
 		repo := newTestRepository()
 		seedHistory(t, repo, "46", &models.Message{Role: "user", Text: "hello"})
 
-		mgr := NewManager(repo, false)
+		mgr := NewManager(repo, false, requeststate.ScopeSubagentLeaf)
 		res, err := mgr.Build(t.Context(), 46)
 		if err != nil {
 			t.Fatalf("Build error: %v", err)
@@ -413,7 +416,7 @@ func TestNewManager_EmptyAlwaysLoadedSkills_NoInjection(t *testing.T) {
 			t.Fatalf("Status = %s, want %s", res.Status, ctxbuild.BuildStatusReady)
 		}
 		for _, mc := range res.Messages {
-			if strings.Contains(msgText(mc), "<loaded_skill") {
+			if strings.Contains(msgText(mc), "<loaded_skill name=") {
 				t.Errorf("loaded_skill message present despite empty always-loaded list:\n%s", msgText(mc))
 			}
 		}
@@ -447,7 +450,7 @@ func TestNewManager_AlwaysLoadedSkills_DuplicateNamesCollapse(t *testing.T) {
 	repo := newTestRepository()
 	seedHistory(t, repo, "47", &models.Message{Role: "user", Text: "hello"})
 
-	mgr := NewManager(repo, false)
+	mgr := NewManager(repo, false, requeststate.ScopeSubagentLeaf)
 	res, err := mgr.Build(t.Context(), 47)
 	if err != nil {
 		t.Fatalf("Build error: %v", err)
@@ -476,7 +479,7 @@ func TestNewManager_AlwaysLoadedSkills_EmptyStringEntrySkipped(t *testing.T) {
 	repo := newTestRepository()
 	seedHistory(t, repo, "48", &models.Message{Role: "user", Text: "hello"})
 
-	mgr := NewManager(repo, false)
+	mgr := NewManager(repo, false, requeststate.ScopeSubagentLeaf)
 	res, err := mgr.Build(t.Context(), 48)
 	if err != nil {
 		t.Fatalf("Build error: %v", err)
@@ -485,7 +488,7 @@ func TestNewManager_AlwaysLoadedSkills_EmptyStringEntrySkipped(t *testing.T) {
 		t.Fatalf("Status = %s, want %s", res.Status, ctxbuild.BuildStatusReady)
 	}
 	for _, mc := range res.Messages {
-		if strings.Contains(msgText(mc), "<loaded_skill") {
+		if strings.Contains(msgText(mc), "<loaded_skill name=") {
 			t.Errorf("loaded_skill message present despite unresolvable empty-string name:\n%s", msgText(mc))
 		}
 	}
@@ -513,7 +516,7 @@ func TestNewManager_MerkleFlagPropagation(t *testing.T) {
 	repo := newTestRepository()
 	seedHistory(t, repo, "45", &models.Message{Role: "user", Text: "history"})
 
-	mgr := NewManager(repo, false)
+	mgr := NewManager(repo, false, requeststate.ScopeSubagentLeaf)
 	res, err := mgr.Build(t.Context(), 45)
 	if err != nil {
 		t.Fatalf("Build error: %v", err)
@@ -526,3 +529,102 @@ func TestNewManager_MerkleFlagPropagation(t *testing.T) {
 		t.Error("PendingCompaction must be nil when merkle is disabled")
 	}
 }
+
+// TestNewManagerCatalogFrozenAtConstruction pins the chosen snapshot
+// timing: the deferred-tool catalogs are resolved once at Manager
+// construction, so a mid-process finalization never changes what an
+// already-built Manager emits; only a Manager constructed afterwards sees
+// the new catalog.
+func TestNewManagerCatalogFrozenAtConstruction(t *testing.T) {
+	setupTestConfig(t)
+
+	before := NewManager(nil, false, requeststate.ScopeSubagentLeaf)
+	if hasCatalog(before.BuildMinimal("sys", "task")) {
+		t.Error("a manager built before finalization never gains a catalog")
+	}
+
+	set := finalizeWiringSet(t)
+	t.Cleanup(func() { toolsearch.SetActive(nil) })
+	toolsearch.SetActive(set)
+
+	if hasCatalog(before.BuildMinimal("sys", "task")) {
+		t.Error("the already-built manager keeps its frozen catalog-free view")
+	}
+
+	after := NewManager(nil, false, requeststate.ScopeSubagentLeaf)
+	contents := after.BuildMinimal("sys", "task")
+	catalog := toolsearch.RenderCatalog(set, requeststate.ScopeSubagentLeaf)
+	idx := -1
+	for i, mc := range contents {
+		if msgText(mc) == catalog {
+			idx = i
+		}
+	}
+	if idx < 1 || idx != len(contents)-2 {
+		t.Errorf("a manager built after finalization must carry the catalog right before the task prompt, got index %d of %d", idx, len(contents))
+	}
+	if toolsearch.RenderCatalog(set, requeststate.ScopeMain) != catalog {
+		t.Error("the guard set keeps leaf and main catalogs identical")
+	}
+}
+
+// hasCatalog reports whether any message carries a rendered catalog block.
+func hasCatalog(contents []llms.MessageContent) bool {
+	for _, mc := range contents {
+		if strings.Contains(msgText(mc), "<deferred_tools>") {
+			return true
+		}
+	}
+	return false
+}
+
+// finalizeWiringSet builds a one-member FINAL set for catalog wiring tests.
+func finalizeWiringSet(t *testing.T) *toolsearch.DeferredSet {
+	t.Helper()
+	view := &wiringFixtureView{tools: []llms.Tool{{
+		Type:     "function",
+		Function: &llms.FunctionDefinition{Name: "mcp_wiring_one", Description: "wiring fixture"},
+	}}}
+	cfg := config.ToolSearchConfig{Enabled: true}
+	set := toolsearch.Finalize(cfg, toolsearch.DeriveCandidates(view, cfg), toolsearch.ResolvedSummaries{}, nil)
+	if set == nil {
+		t.Fatal("finalization produced no set for the wiring fixture")
+	}
+	return set
+}
+
+// wiringFixtureView is the minimal registry view finalization consumes.
+type wiringFixtureView struct{ tools []llms.Tool }
+
+func (v *wiringFixtureView) ListTools() []string {
+	names := make([]string, 0, len(v.tools))
+	for _, schema := range v.tools {
+		if schema.Function != nil {
+			names = append(names, schema.Function.Name)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+func (v *wiringFixtureView) GetOpenAISchemas() []llms.Tool { return v.tools }
+
+func (v *wiringFixtureView) GetToolView(name string) (toolsearch.ToolView, error) {
+	for _, schema := range v.tools {
+		if schema.Function != nil && schema.Function.Name == name {
+			return wiringFixtureTool{tool: schema}, nil
+		}
+	}
+	return nil, fmt.Errorf("wiring fixture registry has no tool %q", name)
+}
+
+type wiringFixtureTool struct{ tool llms.Tool }
+
+func (t wiringFixtureTool) Description() string {
+	if t.tool.Function == nil {
+		return ""
+	}
+	return t.tool.Function.Description
+}
+
+func (t wiringFixtureTool) GetOpenAISchema() llms.Tool { return t.tool }

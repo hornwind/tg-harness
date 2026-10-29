@@ -113,8 +113,8 @@ func (m *manager) releaseLock(chatID int64, entry *chatLockEntry) {
 
 // Build assembles the full LLM turn context under the per-chat lock and returns
 // either a ready message list or a pending-compaction signal if the static
-// context (system prompt, agents, skills reminder, or rules) changed since the
-// last Build.
+// context (system prompt, agents, skills reminder, rules, or tool_catalog)
+// changed since the last Build.
 func (m *manager) Build(ctx context.Context, chatID int64) (*BuildResult, error) {
 	// Step 1: acquire per-chat lock (D3).
 	entry := m.acquireLock(chatID)
@@ -153,7 +153,7 @@ func (m *manager) Build(ctx context.Context, chatID int64) (*BuildResult, error)
 
 	// Step 5: merkle static-context change detection (gated). The detection
 	// block only runs when EnableMerkleCompaction is true. The history read
-	// here is local to the gate (only historyNonEmpty is consumed); step 6.9
+	// here is local to the gate (only historyNonEmpty is consumed); step 6.10
 	// performs its own independent read for message assembly.
 	if m.opts.EnableMerkleCompaction {
 		history, err := ctxBkt.GetCurrentContext("")
@@ -168,6 +168,7 @@ func (m *manager) Build(ctx context.Context, chatID int64) (*BuildResult, error)
 			m.opts.AvailableAgents,
 			m.opts.SkillsReminder,
 			rulesIdx.Rules,
+			m.opts.ForkToolCatalog,
 			historyNonEmpty,
 		)
 		if err != nil {
@@ -190,12 +191,14 @@ func (m *manager) Build(ctx context.Context, chatID int64) (*BuildResult, error)
 			}, nil
 		}
 
-		// Seed case: write baseline envelope when no stored envelope exists or
-		// history is empty. Runs under the per-chat lock (entry.mu acquired at
+		// Seed case: write baseline envelope when no stored envelope exists,
+		// history is empty, or the stored envelope is the legacy version being
+		// migrated. Runs under the per-chat lock (entry.mu acquired at
 		// step 1), so concurrent Builds for the same chat cannot double-write.
-		// storedRoot is nil exactly in the seed cases (no stored envelope OR
-		// empty history); detectContextChange always returns a non-nil
-		// newEnvelope on success, so a len-only guard would write on every Build.
+		// storedRoot is nil exactly in these cases (no stored envelope, empty
+		// history, or legacy migration); detectContextChange always returns a
+		// non-nil newEnvelope on success, so a len-only guard would write on
+		// every Build.
 		if storedRoot == nil && len(newEnvelope) > 0 {
 			m.logger.WithInt64("chatID", chatID).Debug("seeding merkle baseline envelope")
 			if err := ctxBkt.Set(KeyMerkleTree, newEnvelope); err != nil {
@@ -223,23 +226,26 @@ func (m *manager) Build(ctx context.Context, chatID int64) (*BuildResult, error)
 		Text: systemPrompt,
 	})
 
-	// 6.2 Pinned memory (skip when empty; never emit lone wrapper tags).
-	if len(pinnedMemory) > 0 {
+	// 6.2 Rules: one <rule> system message per entry, already sorted.
+	allMessages = append(allMessages, rulesToMessages(rulesIdx)...)
+
+	// 6.3 Available agents (skip when empty).
+	if m.opts.AvailableAgents != "" {
 		allMessages = append(allMessages, &models.Message{
 			Role: "system",
-			Text: fmt.Sprintf("<pinned_memory>\n%s\n</pinned_memory>", string(pinnedMemory)),
+			Text: fmt.Sprintf("<available_agents>\n%s\n</available_agents>", m.opts.AvailableAgents),
 		})
 	}
 
-	// 6.3 Compacted context (skip when empty).
-	if len(compactedContext) > 0 {
+	// 6.4 Skills reminder (verbatim, skip when empty; caller already wraps it).
+	if m.opts.SkillsReminder != "" {
 		allMessages = append(allMessages, &models.Message{
 			Role: "system",
-			Text: fmt.Sprintf("<context_summary>\n%s\n</context_summary>", string(compactedContext)),
+			Text: m.opts.SkillsReminder,
 		})
 	}
 
-	// 6.4 Loaded skills: alphabetical by name, skip empty bodies, read-only
+	// 6.5 Loaded skills: alphabetical by name, skip empty bodies, read-only
 	// iteration over the caller's map.
 	for _, name := range slices.Sorted(maps.Keys(m.opts.PersistedSkillsContent)) {
 		body := m.opts.PersistedSkillsContent[name]
@@ -252,33 +258,43 @@ func (m *manager) Build(ctx context.Context, chatID int64) (*BuildResult, error)
 		})
 	}
 
-	// 6.5 Available agents (skip when empty).
-	if m.opts.AvailableAgents != "" {
+	// 6.6 Deferred-tool catalog: an injected, pre-rendered display
+	// message. The same option string is hashed as the tool_catalog leaf of
+	// the merkle static-context detection above, so a catalog change between
+	// restarts triggers compaction on the next Build; the envelope write
+	// itself happens in the detection block, not here. An empty option
+	// value emits nothing, keeping legacy output byte-identical.
+	if m.opts.ForkToolCatalog != "" {
 		allMessages = append(allMessages, &models.Message{
 			Role: "system",
-			Text: fmt.Sprintf("<available_agents>\n%s\n</available_agents>", m.opts.AvailableAgents),
+			Text: m.opts.ForkToolCatalog,
 		})
 	}
 
-	// 6.6 Skills reminder (verbatim, skip when empty; caller already wraps it).
-	if m.opts.SkillsReminder != "" {
+	// 6.7 Pinned memory (skip when empty; never emit lone wrapper tags).
+	if len(pinnedMemory) > 0 {
 		allMessages = append(allMessages, &models.Message{
 			Role: "system",
-			Text: m.opts.SkillsReminder,
+			Text: fmt.Sprintf("<pinned_memory>\n%s\n</pinned_memory>", string(pinnedMemory)),
 		})
 	}
 
-	// 6.7 Rules: one <rule> system message per entry, already sorted.
-	allMessages = append(allMessages, rulesToMessages(rulesIdx)...)
+	// 6.8 Compacted context (skip when empty).
+	if len(compactedContext) > 0 {
+		allMessages = append(allMessages, &models.Message{
+			Role: "system",
+			Text: fmt.Sprintf("<context_summary>\n%s\n</context_summary>", string(compactedContext)),
+		})
+	}
 
-	// 6.8 Example dialog: verbatim, original roles preserved.
+	// 6.9 Example dialog: verbatim, original roles preserved.
 	for i := range m.opts.ExampleDialogue {
 		msg := m.opts.ExampleDialogue[i]
 		allMessages = append(allMessages, &msg)
 	}
 
-	// 6.9 Live DB history (oldest-first). Drop any stale persisted
-	// skills-reminder entry: Build emits a fresh copy at step 6.6, so a
+	// 6.10 Live DB history (oldest-first). Drop any stale persisted
+	// skills-reminder entry: Build emits a fresh copy at step 6.4, so a
 	// persisted copy with identical text would be duplicated. Content-based
 	// filter (Text equality plus Role=="system" for safety) -- not Username,
 	// because Username="system_reminder" is shared with the wiki-index

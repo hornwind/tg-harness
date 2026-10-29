@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
@@ -110,9 +111,18 @@ func TestLoadSkillTool_Interface(t *testing.T) {
 	})
 
 	t.Run("Description", func(t *testing.T) {
-		desc := tool.Description()
-		assert.Contains(t, desc, "skill")
-		assert.Contains(t, desc, "skill_name")
+		expected := `Load a skill by name to get its full instructions.
+
+A skill is a reusable knowledge module for a specific kind of task. The skills available in this
+conversation are listed in the skills system-reminder, one name and description per line.
+
+Call this tool when the current task matches a listed skill's description, or when the user names
+a skill, before taking task actions. Do not call it for a skill whose content is already in the
+conversation.
+
+Parameters:
+- skill_name: the exact skill name from the skills list`
+		assert.Equal(t, expected, tool.Description())
 	})
 
 	t.Run("HasRequestScopedState", func(t *testing.T) {
@@ -124,6 +134,14 @@ func TestLoadSkillTool_Interface(t *testing.T) {
 		assert.Equal(t, "function", schema.Type)
 		assert.Equal(t, "load_skill", schema.Function.Name)
 		assert.NotNil(t, schema.Function.Parameters)
+		assert.Equal(t, tool.Description(), schema.Function.Description)
+		params, ok := schema.Function.Parameters.(map[string]any)
+		require.True(t, ok)
+		properties, ok := params["properties"].(map[string]any)
+		require.True(t, ok)
+		skillName, ok := properties["skill_name"].(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, "The exact skill name from the skills list.", skillName["description"])
 	})
 }
 
@@ -236,13 +254,120 @@ func TestLoadSkillTool_Call_Success(t *testing.T) {
 		input := `{"skill_name": "test-skill"}`
 		// First call
 		_, _ = tool.Call(ctx, input)
-		// Second call
+		// Second call serves the pointer stub: no body
+		stub, err := tool.Call(ctx, input)
+		assert.NoError(t, err)
+		assert.Contains(t, stub, "already loaded")
+		assert.NotContains(t, stub, "This is test content")
+		// Third call self-heals with the full body
 		result, err := tool.Call(ctx, input)
-
 		assert.NoError(t, err)
 		assert.Contains(t, result, "already loaded")
 		assert.Contains(t, result, "This is test content")
 	})
+}
+
+func TestLoadSkillTool_Call_StripsFrontmatter(t *testing.T) {
+	loader := &mockSkillLoader{
+		skills: map[string]*Skill{
+			"test-skill": {
+				SkillMeta: SkillMeta{Name: "test-skill", Description: "Test"},
+				Content:   "---\nname: test-skill\ndescription: Test\n---\n\n## Body\nSecret body text.",
+			},
+			"ephemeral-skill": {
+				SkillMeta: SkillMeta{Name: "ephemeral-skill", Description: "Test", Ephemeral: true},
+				Content:   "---\nname: ephemeral-skill\ndescription: Test\n---\n\n## Body\nSecret body text.",
+			},
+		},
+	}
+
+	bucket := &mockContextBucket{data: make(map[string][]byte)}
+	repo := &mockRepository{bucket: bucket}
+
+	tool := NewLoadSkillTool(loader, repo)
+
+	// Create context with chatID using requeststate pattern
+	ctx := context.Background()
+	requestID := requeststate.GenerateRequestID(123456)
+	ctx = requeststate.SetRequestIDInContext(ctx, requestID)
+
+	t.Run("first load returns body without frontmatter", func(t *testing.T) {
+		// Reset bucket
+		bucket.data = make(map[string][]byte)
+
+		result, err := tool.Call(ctx, `{"skill_name": "test-skill"}`)
+
+		assert.NoError(t, err)
+		assert.Contains(t, result, "loaded successfully")
+		assert.Contains(t, result, "Secret body text")
+		assert.NotContains(t, result, "description: Test")
+		assert.NotContains(t, result, "name: test-skill")
+	})
+
+	t.Run("already loaded returns body without frontmatter", func(t *testing.T) {
+		// Reset bucket
+		bucket.data = make(map[string][]byte)
+
+		input := `{"skill_name": "test-skill"}`
+		// First call primes the KV entry so the second reports already loaded
+		_, _ = tool.Call(ctx, input)
+		// Second call serves the pointer stub: no body, no frontmatter
+		stub, err := tool.Call(ctx, input)
+		assert.NoError(t, err)
+		assert.Contains(t, stub, "already loaded")
+		assert.NotContains(t, stub, "Secret body text")
+		assert.NotContains(t, stub, "description: Test")
+		// Third call self-heals with the stripped body
+		result, err := tool.Call(ctx, input)
+		assert.NoError(t, err)
+		assert.Contains(t, result, "already loaded")
+		assert.Contains(t, result, "Secret body text")
+		assert.NotContains(t, result, "description: Test")
+	})
+
+	t.Run("ephemeral load returns body without frontmatter", func(t *testing.T) {
+		// Reset bucket
+		bucket.data = make(map[string][]byte)
+
+		result, err := tool.Call(ctx, `{"skill_name": "ephemeral-skill"}`)
+
+		assert.NoError(t, err)
+		assert.Contains(t, result, "ephemeral - not persisted")
+		assert.Contains(t, result, "Secret body text")
+		assert.NotContains(t, result, "description: Test")
+
+		// Verify KV storage does NOT contain the skill
+		data := bucket.data["loaded_skills"]
+		assert.Nil(t, data, "ephemeral skill should not be persisted to KV storage")
+	})
+}
+
+func TestLoadSkillTool_Call_EmptyBodyAfterStrip(t *testing.T) {
+	loader := &mockSkillLoader{
+		skills: map[string]*Skill{
+			"empty-body": {
+				SkillMeta: SkillMeta{Name: "empty-body", Description: "e"},
+				Content:   "---\nname: empty-body\ndescription: e\n---\n",
+			},
+		},
+	}
+
+	bucket := &mockContextBucket{data: make(map[string][]byte)}
+	tool := NewLoadSkillTool(loader, &mockRepository{bucket: bucket})
+
+	ctx := context.Background()
+	requestID := requeststate.GenerateRequestID(123456)
+	ctx = requeststate.SetRequestIDInContext(ctx, requestID)
+
+	result, err := tool.Call(ctx, `{"skill_name": "empty-body"}`)
+
+	assert.NoError(t, err)
+	assert.Contains(t, result, "loaded successfully")
+	assert.Contains(t, result, "empty-body")
+
+	_, body, found := strings.Cut(result, "Content:\n\n")
+	require.True(t, found)
+	assert.Empty(t, body, "content section should be empty when the skill is frontmatter-only")
 }
 
 func TestLoadSkillTool_Call_Errors(t *testing.T) {
@@ -476,6 +601,263 @@ func TestLoadSkillTool_EphemeralSkill(t *testing.T) {
 		// Verify KV storage still empty after multiple loads
 		data := bucket.data["loaded_skills"]
 		assert.Nil(t, data, "ephemeral skill should not be persisted after multiple loads")
+	})
+}
+
+// seedLoadedSkills pre-seeds the chat's loaded_skills KV entry so the next
+// load of each named skill reports already loaded.
+func seedLoadedSkills(t *testing.T, bucket *mockContextBucket, skillNames ...string) {
+	t.Helper()
+	data, err := json.Marshal(LoadedSkills{Skills: skillNames})
+	require.NoError(t, err)
+	bucket.data["loaded_skills"] = data
+}
+
+// classifyStubResponse maps a load_skill response to its serve class by
+// marker substring: "stub" for the pointer stub, "body" for any full-body
+// serve. The stub marker is "reminder"; the body marker is "Content:" with a
+// capital C (the stub only carries lowercase "the content:"). "already
+// loaded" appears in BOTH classes and is NOT a valid classifier.
+func classifyStubResponse(result string) string {
+	switch {
+	case strings.Contains(result, "reminder"):
+		return "stub"
+	case strings.Contains(result, "Content:"):
+		return "body"
+	default:
+		return "other"
+	}
+}
+
+func TestLoadSkillTool_StubResponse(t *testing.T) {
+	loader := &mockSkillLoader{
+		skills: map[string]*Skill{
+			"test-skill": {
+				SkillMeta: SkillMeta{Name: "test-skill", Description: "Test"},
+				Content:   "---\nname: test-skill\ndescription: Test\n---\n\n## Test Skill\nThis is test content.",
+			},
+			"ephemeral-skill": {
+				SkillMeta: SkillMeta{Name: "ephemeral-skill", Description: "Test", Ephemeral: true},
+				Content:   "## Ephemeral\nEphemeral body text.",
+			},
+		},
+	}
+
+	ctx := context.Background()
+	requestID := requeststate.GenerateRequestID(123456)
+	ctx = requeststate.SetRequestIDInContext(ctx, requestID)
+
+	t.Run("KV hit serves stub without body", func(t *testing.T) {
+		bucket := &mockContextBucket{data: make(map[string][]byte)}
+		tool := NewLoadSkillTool(loader, &mockRepository{bucket: bucket})
+		seedLoadedSkills(t, bucket, "test-skill")
+
+		result, err := tool.Call(ctx, `{"skill_name": "test-skill"}`)
+
+		assert.NoError(t, err)
+		assert.Contains(t, result, "already loaded")
+		assert.NotContains(t, result, "Content:")
+		assert.NotContains(t, result, "description:")
+		assert.NotContains(t, result, "This is test content")
+	})
+
+	t.Run("KV cleared by compaction serves full body", func(t *testing.T) {
+		bucket := &mockContextBucket{data: make(map[string][]byte)}
+		tool := NewLoadSkillTool(loader, &mockRepository{bucket: bucket})
+		seedLoadedSkills(t, bucket, "test-skill")
+
+		stub, err := tool.Call(ctx, `{"skill_name": "test-skill"}`)
+		require.NoError(t, err)
+		assert.Equal(t, "stub", classifyStubResponse(stub))
+
+		// Compaction clears loaded_skills: the next load takes the first-load
+		// path and serves the full stripped body again.
+		bucket.data = make(map[string][]byte)
+
+		result, err := tool.Call(ctx, `{"skill_name": "test-skill"}`)
+		require.NoError(t, err)
+		assert.Contains(t, result, "loaded successfully")
+		assert.Contains(t, result, "This is test content")
+		assert.NotContains(t, result, "description: Test")
+	})
+
+	t.Run("ephemeral path writes no KV and never stubs", func(t *testing.T) {
+		bucket := &mockContextBucket{data: make(map[string][]byte)}
+		tool := NewLoadSkillTool(loader, &mockRepository{bucket: bucket})
+
+		for range 2 {
+			result, err := tool.Call(ctx, `{"skill_name": "ephemeral-skill"}`)
+			assert.NoError(t, err)
+			assert.Contains(t, result, "ephemeral - not persisted")
+			assert.NotContains(t, result, "already loaded")
+		}
+
+		assert.Nil(t, bucket.data["loaded_skills"], "ephemeral loads must not write loaded_skills")
+	})
+}
+
+func TestLoadSkillTool_SelfHeal(t *testing.T) {
+	loader := &mockSkillLoader{
+		skills: map[string]*Skill{
+			"test-skill": {
+				SkillMeta: SkillMeta{Name: "test-skill", Description: "Test"},
+				Content:   "## Test Skill\nThis is test content.",
+			},
+		},
+	}
+
+	ctx := context.Background()
+	requestID := requeststate.GenerateRequestID(123456)
+	ctx = requeststate.SetRequestIDInContext(ctx, requestID)
+
+	input := `{"skill_name": "test-skill"}`
+
+	t.Run("stub body stub alternation on pre-seeded KV", func(t *testing.T) {
+		bucket := &mockContextBucket{data: make(map[string][]byte)}
+		tool := NewLoadSkillTool(loader, &mockRepository{bucket: bucket})
+		seedLoadedSkills(t, bucket, "test-skill")
+
+		classes := make([]string, 4)
+		for i := range classes {
+			result, err := tool.Call(ctx, input)
+			require.NoError(t, err)
+			classes[i] = classifyStubResponse(result)
+		}
+
+		assert.Equal(t, []string{"stub", "body", "stub", "body"}, classes)
+	})
+
+	t.Run("fresh instance over same KV recovers like a restart", func(t *testing.T) {
+		bucket := &mockContextBucket{data: make(map[string][]byte)}
+		repo := &mockRepository{bucket: bucket}
+		seedLoadedSkills(t, bucket, "test-skill")
+
+		toolA := NewLoadSkillTool(loader, repo)
+		stub, err := toolA.Call(ctx, input)
+		require.NoError(t, err)
+		assert.Equal(t, "stub", classifyStubResponse(stub))
+
+		// New tool over the same KV: the in-process mark is gone, so the
+		// first call stubs again (the false stub a restart produces), and
+		// the second self-heals with the full body.
+		toolB := NewLoadSkillTool(loader, repo)
+		stubAgain, err := toolB.Call(ctx, input)
+		require.NoError(t, err)
+		assert.Equal(t, "stub", classifyStubResponse(stubAgain))
+
+		body, err := toolB.Call(ctx, input)
+		require.NoError(t, err)
+		assert.Equal(t, "body", classifyStubResponse(body))
+		assert.Contains(t, body, "was already loaded. Content:")
+		assert.Contains(t, body, "This is test content")
+	})
+}
+
+func TestLoadSkillTool_ConcurrentBurst(t *testing.T) {
+	loader := &mockSkillLoader{
+		skills: map[string]*Skill{
+			"test-skill": {
+				SkillMeta: SkillMeta{Name: "test-skill", Description: "Test"},
+				Content:   "## Test Skill\nThis is test content.",
+			},
+		},
+	}
+	bucket := &mockContextBucket{data: make(map[string][]byte)}
+	tool := NewLoadSkillTool(loader, &mockRepository{bucket: bucket})
+	seedLoadedSkills(t, bucket, "test-skill")
+
+	ctx := context.Background()
+	requestID := requeststate.GenerateRequestID(123456)
+	ctx = requeststate.SetRequestIDInContext(ctx, requestID)
+
+	input := `{"skill_name": "test-skill"}`
+
+	const callers = 2
+	results := make([]string, callers)
+	errs := make([]error, callers)
+	var wg sync.WaitGroup
+	for i := range callers {
+		wg.Go(func() {
+			results[i], errs[i] = tool.Call(ctx, input)
+		})
+	}
+	wg.Wait()
+
+	// Atomic check-and-mark: exactly one stub and one body, in any order.
+	// "No two consecutive stubs" is not asserted here - that holds for
+	// serialized per-chat sequences only and is covered by the alternation
+	// subtest.
+	var stubs, bodies int
+	for i := range callers {
+		assert.NoError(t, errs[i])
+		switch classifyStubResponse(results[i]) {
+		case "stub":
+			stubs++
+		case "body":
+			bodies++
+		}
+	}
+	assert.Equal(t, 1, stubs, "exactly one stub response, results: %v", results)
+	assert.Equal(t, 1, bodies, "exactly one body response, results: %v", results)
+}
+
+func TestLoadSkillTool_StubLifecycle(t *testing.T) {
+	loader := &mockSkillLoader{
+		skills: map[string]*Skill{
+			"test-skill": {
+				SkillMeta: SkillMeta{Name: "test-skill", Description: "Test"},
+				Content:   "## Test Skill\nThis is test content.",
+			},
+		},
+	}
+
+	ctx := context.Background()
+	requestID := requeststate.GenerateRequestID(123456)
+	ctx = requeststate.SetRequestIDInContext(ctx, requestID)
+
+	input := `{"skill_name": "test-skill"}`
+
+	t.Run("B4 repeat lifecycle: KV present means stub exactly", func(t *testing.T) {
+		bucket := &mockContextBucket{data: make(map[string][]byte)}
+		tool := NewLoadSkillTool(loader, &mockRepository{bucket: bucket})
+		seedLoadedSkills(t, bucket, "test-skill")
+
+		// Scripted call sequence and its expected serve classes: the first
+		// repeat serves the stub (full body NOT re-sent), the second
+		// self-heals.
+		script := []string{input, input}
+		want := []string{"stub", "body"}
+		got := make([]string, len(script))
+		for i, in := range script {
+			result, err := tool.Call(ctx, in)
+			require.NoError(t, err)
+			got[i] = classifyStubResponse(result)
+		}
+		assert.Equal(t, want, got)
+	})
+
+	t.Run("B5 post-compaction: full body once, immediate second call stubs", func(t *testing.T) {
+		bucket := &mockContextBucket{data: make(map[string][]byte)}
+		tool := NewLoadSkillTool(loader, &mockRepository{bucket: bucket})
+		seedLoadedSkills(t, bucket, "test-skill")
+
+		stub, err := tool.Call(ctx, input)
+		require.NoError(t, err)
+		assert.Equal(t, "stub", classifyStubResponse(stub))
+
+		// Compaction clears loaded_skills between the stub and its self-heal.
+		bucket.data = make(map[string][]byte)
+
+		body, err := tool.Call(ctx, input)
+		require.NoError(t, err)
+		assert.Equal(t, "body", classifyStubResponse(body))
+		assert.Contains(t, body, "loaded successfully")
+
+		// The immediate repeat stubs: the first-load serve cleared the
+		// outstanding mark and re-wrote the KV entry.
+		again, err := tool.Call(ctx, input)
+		require.NoError(t, err)
+		assert.Equal(t, "stub", classifyStubResponse(again))
 	})
 }
 
