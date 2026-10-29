@@ -66,15 +66,17 @@ func (t *loadSkillTool) Name() string {
 
 // Description returns the tool description for AI understanding.
 func (t *loadSkillTool) Description() string {
-	return `Load a skill by name to access its full content and instructions.
+	return `Load a skill by name to get its full instructions.
 
-A skill is a reusable knowledge module that provides specialized capabilities.
-Once loaded, the skill content will be available in future messages.
+A skill is a reusable knowledge module for a specific kind of task. The skills available in this
+conversation are listed in the skills system-reminder, one name and description per line.
+
+Call this tool when the current task matches a listed skill's description, or when the user names
+a skill, before taking task actions. Do not call it for a skill whose content is already in the
+conversation.
 
 Parameters:
-- skill_name: The name of the skill to load (e.g., "context7-docs", "triz")
-
-Use this tool when you need specialized knowledge or capabilities that are available as skills.`
+- skill_name: the exact skill name from the skills list`
 }
 
 // HasRequestScopedState indicates this tool does not maintain request-scoped state.
@@ -113,7 +115,7 @@ func (t *loadSkillTool) GetOpenAISchema() llms.Tool {
 				"properties": map[string]any{
 					"skill_name": map[string]any{
 						"type":        "string",
-						"description": "The name of the skill to load",
+						"description": "The exact skill name from the skills list.",
 					},
 				},
 				"required": []string{"skill_name"},

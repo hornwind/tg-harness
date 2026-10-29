@@ -110,9 +110,18 @@ func TestLoadSkillTool_Interface(t *testing.T) {
 	})
 
 	t.Run("Description", func(t *testing.T) {
-		desc := tool.Description()
-		assert.Contains(t, desc, "skill")
-		assert.Contains(t, desc, "skill_name")
+		expected := `Load a skill by name to get its full instructions.
+
+A skill is a reusable knowledge module for a specific kind of task. The skills available in this
+conversation are listed in the skills system-reminder, one name and description per line.
+
+Call this tool when the current task matches a listed skill's description, or when the user names
+a skill, before taking task actions. Do not call it for a skill whose content is already in the
+conversation.
+
+Parameters:
+- skill_name: the exact skill name from the skills list`
+		assert.Equal(t, expected, tool.Description())
 	})
 
 	t.Run("HasRequestScopedState", func(t *testing.T) {
@@ -124,6 +133,14 @@ func TestLoadSkillTool_Interface(t *testing.T) {
 		assert.Equal(t, "function", schema.Type)
 		assert.Equal(t, "load_skill", schema.Function.Name)
 		assert.NotNil(t, schema.Function.Parameters)
+		assert.Equal(t, tool.Description(), schema.Function.Description)
+		params, ok := schema.Function.Parameters.(map[string]any)
+		require.True(t, ok)
+		properties, ok := params["properties"].(map[string]any)
+		require.True(t, ok)
+		skillName, ok := properties["skill_name"].(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, "The exact skill name from the skills list.", skillName["description"])
 	})
 }
 
