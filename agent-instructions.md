@@ -103,11 +103,11 @@ Other frontmatter fields are ignored. The body after the frontmatter holds the i
 ### How skills load
 
 1. The system lists all skills with name and description in a reminder message.
-2. The agent calls `load_skill` with the skill name when it needs the skill.
+2. Before acting on a task that matches a listed description or names a skill, the agent calls `load_skill` with the exact name in `skill_name`, then follows the returned instructions. The listing contains summaries only.
 3. The tool returns the full `SKILL.md` content.
 4. The skill content stays in the context as part of the conversation history.
 5. Context compaction replaces old history with a summary. A loaded skill can disappear with it.
-6. Only permanently loaded skills (see the next section) return after compaction. The agent can call `load_skill` again at any time.
+6. Only permanently loaded skills (see the next section) return after compaction. Do not load a skill whose full content is already in the conversation, including a `<loaded_skill>` message. If the content is gone and still needed, call `load_skill` again.
 
 ### Permanently loaded skills
 
