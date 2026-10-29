@@ -229,13 +229,14 @@ func (l *SkillLoader) GetSkillMeta(name string) *SkillMeta {
 
 // extractContent removes YAML frontmatter and returns just the body content.
 // This is useful when you want only the skill instructions without metadata.
+// Mirrors the Scan-time frontmatterRegex so frontmatter values containing
+// "---" cannot trick the strip into serving metadata as body.
 func extractContent(fullContent string) string {
-	// Find the end of frontmatter (second ---)
-	parts := strings.SplitN(fullContent, "---", 3)
-	if len(parts) < 3 {
+	match := frontmatterRegex.FindStringIndex(fullContent)
+	if match == nil {
 		return strings.TrimSpace(fullContent)
 	}
-	return strings.TrimSpace(parts[2])
+	return strings.TrimSpace(fullContent[match[1]:])
 }
 
 // ListAvailable returns skill metadata for skills not in the loaded list.

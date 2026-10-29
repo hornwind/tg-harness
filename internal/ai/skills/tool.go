@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
+	"sync"
 
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/metrics"
@@ -31,6 +32,14 @@ const (
 	resultEphemeral     metrics.ToolResult = "ephemeral"
 )
 
+// stubMessageFormat is the pointer stub served when a repeat load hits the
+// loaded_skills KV and no stub is outstanding for the (chat, skill) pair.
+// Every claim holds on all stub paths, including false stubs (leaf subagent
+// KV write, crash window, restart): the recovery sentence covers the restart
+// case, where the immediate retry can repeat this reminder once before the
+// self-heal serve returns the content.
+const stubMessageFormat = "Skill '%s' was already loaded for this chat. This is a reminder, not the content: the full instructions are in the earlier load_skill result in this conversation. If that content is no longer available (for example after context rotation), call load_skill with this skill's name again - the next call returns the full content; if it repeats this reminder instead, one more call returns it."
+
 // Repository interface for dependency injection.
 // This is a local interface that matches models.Repository.GetCtxBucket.
 // Using a local interface allows decoupling from the full models.Repository
@@ -45,17 +54,29 @@ type skillGetter interface {
 	GetSkill(name string) (*Skill, error)
 }
 
+// stubKey identifies the outstanding-mark carrier: one mark per chat and skill.
+type stubKey struct {
+	chatID    int64
+	skillName string
+}
+
 // loadSkillTool implements the load_skill LangChain tool.
 type loadSkillTool struct {
 	loader skillGetter
 	repo   Repository
+
+	// stubMu guards stubOutstanding: the tool instance is shared across chats
+	// and Calls run concurrently on worker goroutines.
+	stubMu          sync.Mutex
+	stubOutstanding map[stubKey]struct{}
 }
 
 // NewLoadSkillTool creates a new load_skill tool instance.
 func NewLoadSkillTool(loader skillGetter, repo Repository) *loadSkillTool {
 	return &loadSkillTool{
-		loader: loader,
-		repo:   repo,
+		loader:          loader,
+		repo:            repo,
+		stubOutstanding: make(map[stubKey]struct{}),
 	}
 }
 
@@ -164,6 +185,9 @@ func (t *loadSkillTool) Call(ctx context.Context, input string) (string, error) 
 		return "", &ToolExecutionError{ToolName: t.Name(), Err: err}
 	}
 
+	// Body without frontmatter: the model never needs the metadata block.
+	body := extractContent(skill.Content)
+
 	// 5. Get chatID from context
 	chatID, exists := requeststate.GetChatIDFromContext(ctx)
 	if !exists {
@@ -180,7 +204,7 @@ func (t *loadSkillTool) Call(ctx context.Context, input string) (string, error) 
 			Info("ephemeral skill loaded (not persisted)")
 
 		result = resultEphemeral
-		return fmt.Sprintf("Skill '%s' loaded (ephemeral - not persisted). Content:\n\n%s", skillName, skill.Content), nil
+		return fmt.Sprintf("Skill '%s' loaded (ephemeral - not persisted). Content:\n\n%s", skillName, body), nil
 	}
 
 	alreadyLoaded, err := t.persistLoadedSkill(chatID, skillName)
@@ -194,16 +218,54 @@ func (t *loadSkillTool) Call(ctx context.Context, input string) (string, error) 
 
 	// 7. Return skill content
 	if alreadyLoaded {
-		result = resultAlreadyLoaded
-		return fmt.Sprintf("Skill '%s' was already loaded. Content:\n\n%s", skillName, skill.Content), nil
+		result = resultAlreadyLoaded // metric unchanged for BOTH stub and self-heal serve
+		if t.takeStubTurn(chatID, skillName) {
+			log.WithInt64("chatID", chatID).
+				WithString("skillName", skillName).
+				Info("skill already loaded, serving pointer stub")
+			return fmt.Sprintf(stubMessageFormat, skillName), nil
+		}
+		log.WithInt64("chatID", chatID).
+			WithString("skillName", skillName).
+			Info("skill already loaded, self-healing with full content")
+		return fmt.Sprintf("Skill '%s' was already loaded. Content:\n\n%s", skillName, body), nil
 	}
+
+	t.clearStub(chatID, skillName) // first-load body serve invalidates any outstanding mark
 
 	log.WithInt64("chatID", chatID).
 		WithString("skillName", skillName).
 		Info("skill loaded successfully")
 
 	result = resultLoaded
-	return fmt.Sprintf("Skill '%s' loaded successfully. Content:\n\n%s", skillName, skill.Content), nil
+	return fmt.Sprintf("Skill '%s' loaded successfully. Content:\n\n%s", skillName, body), nil
+}
+
+// takeStubTurn atomically decides this call's direction for the (chat, skill) pair.
+// true  -> no stub was outstanding: serve the stub and mark it outstanding.
+// false -> a stub was outstanding: serve the full body and clear the mark (self-heal).
+// One mutex section per decision guarantees two concurrent same-skill loads can
+// never both serve the stub.
+func (t *loadSkillTool) takeStubTurn(chatID int64, skillName string) bool {
+	t.stubMu.Lock()
+	defer t.stubMu.Unlock()
+	key := stubKey{chatID: chatID, skillName: skillName}
+	if _, outstanding := t.stubOutstanding[key]; outstanding {
+		delete(t.stubOutstanding, key)
+		return false
+	}
+	t.stubOutstanding[key] = struct{}{}
+	return true
+}
+
+// clearStub drops any outstanding mark after a full-body serve: the model has
+// just received the content, so the next repeat load stubs again. Without this,
+// a mark left over from a pre-compaction stub would serve a redundant body
+// after the post-compaction first load.
+func (t *loadSkillTool) clearStub(chatID int64, skillName string) {
+	t.stubMu.Lock()
+	defer t.stubMu.Unlock()
+	delete(t.stubOutstanding, stubKey{chatID: chatID, skillName: skillName})
 }
 
 // persistLoadedSkill saves the skill name to the chat's KV storage.
