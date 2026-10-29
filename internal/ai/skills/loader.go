@@ -147,6 +147,15 @@ func (l *SkillLoader) parseSkillFile(path string) (*SkillMeta, error) {
 		return nil, fmt.Errorf("missing required field 'description'")
 	}
 
+	// Name must satisfy the load_skill tool's grammar: a skill that is listed
+	// but whose name the tool would reject can never be loaded.
+	if !isValidSkillName(meta.Name) {
+		return nil, fmt.Errorf(
+			"invalid skill name %q: must match ^[a-zA-Z0-9_-]+$ and be at most 64 characters",
+			meta.Name,
+		)
+	}
+
 	// Truncate description if too long
 	if len(meta.Description) > maxDescriptionLength {
 		log.WithString("skillName", meta.Name).
