@@ -17,6 +17,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/skills"
 	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/internal/models"
+	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/hornwind/tg-harness/pkg/ctxbuild"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	agent "github.com/hornwind/tg-harness/pkg/lightweight-agent"
@@ -300,6 +301,12 @@ func (c *Controller) recoverRunningRuns() {
 		default:
 		}
 
+		// Application-owned roots are not chat buckets; initializing
+		// context state inside them would corrupt their namespace.
+		if bboltstor.IsReservedApplicationRoot(bucketName) {
+			continue
+		}
+
 		runBucket, err := c.repo.GetRunBucket(bucketName)
 		if err != nil {
 			continue
@@ -429,6 +436,12 @@ func (c *Controller) reconcile() {
 	}
 
 	for _, bucketName := range buckets {
+		// Application-owned roots are not chat buckets; initializing
+		// context state inside them would corrupt their namespace.
+		if bboltstor.IsReservedApplicationRoot(bucketName) {
+			continue
+		}
+
 		runBucket, err := c.repo.GetRunBucket(bucketName)
 		if err != nil {
 			controllerLog.WithString("bucket", bucketName).WithError(err).
@@ -572,7 +585,7 @@ func (c *Controller) processSubagentFlow(run *models.Run, runBucket models.RunBu
 		}
 		history = forked
 	} else {
-		mgr := ctxwiring.NewManager(c.repo, false)
+		mgr := ctxwiring.NewManager(c.repo, false, requeststate.ScopeCron)
 		history = mgr.BuildMinimal(c.resolveIsolatedSystemPrompt(run), run.Prompt)
 	}
 
@@ -613,7 +626,12 @@ func (c *Controller) processSubagentFlow(run *models.Run, runBucket models.RunBu
 
 	// Generate request ID for tool state isolation
 	requestID := requeststate.GenerateRequestID(run.ChatID)
-	taskCtx := requeststate.SetRequestIDInContext(c.ctx, requestID)
+	// Both history branches execute on this one run-scoped context, so the
+	// cron surface is bound once here.
+	taskCtx := requeststate.WithToolScope(
+		requeststate.SetRequestIDInContext(c.ctx, requestID),
+		requeststate.ScopeCron,
+	)
 
 	// Submit to AgentExecutor (injected dependency)
 	if err := c.agentExecutor.Submit(taskCtx, task); err != nil {
@@ -736,7 +754,7 @@ func (c *Controller) observeSubagentDuration(run *models.Run, result *AgentResul
 // A Build error or an unexpected non-Ready status fails the run: no fallback
 // context is built.
 func (c *Controller) buildForkedContext(ctx context.Context, run *models.Run) ([]llms.MessageContent, error) {
-	mgr := ctxwiring.NewManager(c.repo, false)
+	mgr := ctxwiring.NewManager(c.repo, false, requeststate.ScopeCron)
 
 	result, err := mgr.Build(ctx, run.ChatID)
 	if err != nil {
@@ -939,6 +957,12 @@ func (c *Controller) archiveOldRuns() {
 	}
 
 	for _, bucketName := range buckets {
+		// Application-owned roots are not chat buckets; initializing
+		// context state inside them would corrupt their namespace.
+		if bboltstor.IsReservedApplicationRoot(bucketName) {
+			continue
+		}
+
 		runBucket, err := c.repo.GetRunBucket(bucketName)
 		if err != nil {
 			controllerLog.WithString("bucket", bucketName).WithError(err).

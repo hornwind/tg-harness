@@ -532,7 +532,7 @@ func TestCommitCompaction_WritesMerkleEnvelope(t *testing.T) {
 		t.Fatalf("PrepareCompaction: %v", err)
 	}
 
-	root, leaves, err := computeContextMerkle("SP", "", "", nil)
+	root, leaves, err := computeContextMerkle("SP", "", "", nil, "")
 	if err != nil {
 		t.Fatalf("computeContextMerkle: %v", err)
 	}
@@ -602,7 +602,7 @@ func TestCommitCompaction_EnvelopeWriteFailure_NonFatal(t *testing.T) {
 		logger: logger,
 	}
 
-	root, leaves, err := computeContextMerkle("SP", "", "", nil)
+	root, leaves, err := computeContextMerkle("SP", "", "", nil, "")
 	if err != nil {
 		t.Fatalf("computeContextMerkle: %v", err)
 	}
@@ -649,7 +649,7 @@ func TestCommitCompaction_NoDoubleCompaction(t *testing.T) {
 	// Pre-seed a stale merkle envelope so Build's merkle gate detects a root
 	// mismatch and returns PendingCompaction on the first call. Built from
 	// deliberately different static-context components than the manager uses.
-	staleRoot, staleLeaves, err := computeContextMerkle("STALE_SYSTEM_PROMPT", "", "", nil)
+	staleRoot, staleLeaves, err := computeContextMerkle("STALE_SYSTEM_PROMPT", "", "", nil, "")
 	if err != nil {
 		t.Fatalf("compute stale merkle root: %v", err)
 	}

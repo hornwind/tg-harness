@@ -85,9 +85,16 @@ func resolveHandler() (chatHandler, error) {
 	return cfg.Handler, nil
 }
 
-// genericFailureReplyText is the only user-visible text for failed
-// user-addressed turns. Internal error details stay in the log.
+// genericFailureReplyText is the user-visible text for failed user-addressed
+// turns when no cause error is available (the defensive nil-carriage path).
+// When a cause exists, the reply embeds its root cause via
+// failureReplyWithCauseFormat.
 const genericFailureReplyText = "Sorry - I could not process that message. Please try again later."
+
+// failureReplyWithCauseFormat renders the failure reply when the handler
+// returned an error: the root cause explains the rejection (e.g. a
+// content-policy 400) better than a generic retry hint.
+const failureReplyWithCauseFormat = "Sorry - I could not process that message: %s"
 
 // Global consumer configuration
 var consumerConfig *ConsumerConfig
@@ -250,13 +257,14 @@ func (mr *MessageRuler) msgRuler(ctx context.Context) error {
 		answerCarriage, err := handler.HandleReplyResponse(ctx, mr.chatID, carriage)
 		if err != nil {
 			// A failed turn must not look completed: no reset, no nil offer.
-			// The user addressed the bot directly, so they get one generic
-			// failure reply; details stay in this log line.
+			// The user addressed the bot directly, so they get one failure
+			// reply carrying the root cause; the full chain stays in this
+			// log line.
 			log.WithInt64("chatID", mr.chatID).
 				WithString("msgType", string(carriage.MsgType)).
 				WithError(err).
 				Warn("reply handling failed")
-			if offerErr := mr.offerFailureReply(ctx, carriage); offerErr != nil {
+			if offerErr := mr.offerFailureReply(ctx, carriage, err); offerErr != nil {
 				// The turn error stays primary; the delivery failure rides
 				// along so both remain observable.
 				return errors.Join(err, offerErr)
@@ -267,7 +275,7 @@ func (mr *MessageRuler) msgRuler(ctx context.Context) error {
 			// Defensive: a (nil, nil) return is a handler contract violation;
 			// treat it as a failed turn rather than offering nil.
 			log.WithInt64("chatID", mr.chatID).Warn("reply handler returned no carriage")
-			if offerErr := mr.offerFailureReply(ctx, carriage); offerErr != nil {
+			if offerErr := mr.offerFailureReply(ctx, carriage, nil); offerErr != nil {
 				return errors.Join(fmt.Errorf("reply handler returned no carriage for chat %d", mr.chatID), offerErr)
 			}
 			return fmt.Errorf("reply handler returned no carriage for chat %d", mr.chatID)
@@ -789,16 +797,35 @@ func (mr *MessageRuler) cleanupAccumulation(ctx context.Context, handler chatHan
 	return handler.CleanupAccumulation(ctx, mr.chatID)
 }
 
-// offerFailureReply builds the generic failure carriage for a reply/mention
-// turn whose handler failed. ReplyTo is preserved so the failure lands as a
-// reply to the triggering message.
-func (mr *MessageRuler) offerFailureReply(ctx context.Context, trigger *models.Carriage) error {
+// rootCause unwraps the error chain to its deepest cause. The handler path
+// wraps with %w via fmt.Errorf, so a plain Unwrap loop suffices; a joined
+// error stops the loop and is shown as-is (graceful, never fails).
+func rootCause(err error) error {
+	for {
+		unwrapped := errors.Unwrap(err)
+		if unwrapped == nil {
+			return err
+		}
+		err = unwrapped
+	}
+}
+
+// offerFailureReply builds the failure carriage for a reply/mention turn
+// whose handler failed. A non-nil cause embeds its root cause in the
+// user-visible text; a nil cause (the defensive nil-carriage path, where no
+// error object exists) falls back to the generic text. ReplyTo is preserved
+// so the failure lands as a reply to the triggering message.
+func (mr *MessageRuler) offerFailureReply(ctx context.Context, trigger *models.Carriage, cause error) error {
+	text := genericFailureReplyText
+	if cause != nil {
+		text = fmt.Sprintf(failureReplyWithCauseFormat, rootCause(cause))
+	}
 	reply := &models.Carriage{
 		ChatID:    mr.chatID,
 		ReplyTo:   trigger.ReplyTo,
 		MsgType:   models.MsgTypeReplyResponse,
 		Recipient: trigger.Recipient,
-		Msg:       models.NewMessage(true, 0, "", "assistant", genericFailureReplyText, "", ""),
+		Msg:       models.NewMessage(true, 0, "", "assistant", text, "", ""),
 	}
 	return mr.deliver(ctx, reply)
 }

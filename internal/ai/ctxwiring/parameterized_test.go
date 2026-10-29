@@ -12,6 +12,7 @@ import (
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
 
+	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/ai/skills"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/config"
@@ -125,7 +126,7 @@ func TestParameterizedManager_BuildMinimalIdentity(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(rulesDir, "z_rule.md"), []byte("RULE-Z"), 0o644))
 
 	// A nil repo is acceptable: BuildMinimal never touches storage.
-	mgr := NewParameterizedManager(nil, false, promptPath, rulesDir)
+	mgr := NewParameterizedManager(nil, false, promptPath, rulesDir, requeststate.ScopeOrchestrator)
 
 	assembled := AssembleSystemPrompt(promptPath, rulesDir)
 	assert.Contains(t, assembled, "ORCHESTRATOR-IDENTITY")
@@ -156,8 +157,8 @@ func TestParameterizedManager_SharedBlocksMatchMainPath(t *testing.T) {
 	setupTestConfig(t)
 	seedSkills(t, map[string]string{"alpha": "ALPHA-BODY"})
 
-	mainMgr := NewManager(nil, false)
-	parMgr := NewParameterizedManager(nil, false, "any-prompt-path", "any-rules-dir")
+	mainMgr := NewManager(nil, false, requeststate.ScopeMain)
+	parMgr := NewParameterizedManager(nil, false, "any-prompt-path", "any-rules-dir", requeststate.ScopeOrchestrator)
 
 	a := mainMgr.BuildMinimal("X", "T")
 	b := parMgr.BuildMinimal("X", "T")
@@ -180,9 +181,9 @@ func TestParameterizedManager_DefaultsMatchMainPathByteForByte(t *testing.T) {
 	repoPar := newTestRepository()
 	seedHistory(t, repoPar, "77", &models.Message{Role: "user", Text: "PARITY-HISTORY-MARKER"})
 
-	mainMgr := NewManager(repoMain, false)
+	mainMgr := NewManager(repoMain, false, requeststate.ScopeMain)
 	parMgr := NewParameterizedManager(repoPar, false,
-		config.GetConfig().MainSystemPromptFilePath, "./rules")
+		config.GetConfig().MainSystemPromptFilePath, "./rules", requeststate.ScopeMain)
 
 	a, err := mainMgr.Build(t.Context(), 77)
 	require.NoError(t, err)

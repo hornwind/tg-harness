@@ -122,10 +122,17 @@ func FormatSkillsMetadata(skillMeta []SkillMeta) string {
 }
 
 const skillsReminderTemplate = `<system-reminder>
-The following skills are available for use with the Skill tool:
-Skills are located at {{ .SkillsPath }}/<skill-name>/SKILL.md. To use a skill, call the load_skill tool with the skill_name parameter. Each skill directory may contain additional files beyond SKILL.md.
+The following skills are available. Each line lists a skill name and a short description.
+Skills are located at {{ .SkillsPath }}/<skill-name>/SKILL.md.
 
 {{ .SkillsList }}
+
+Working with skills:
+- Before acting on a task that matches a skill's description, or that names a skill, call the load_skill tool with the skill_name parameter, then follow the returned instructions.
+- The list above contains summaries only. Do not infer or follow a skill's instructions before you load it.
+- If a skill's full content is already in this conversation (an earlier load_skill result or a <loaded_skill> block), do not load it again.
+- After context rotation, earlier skill content is removed from the conversation. If you still need a skill whose content is gone, call load_skill again.
+- If a load fails because the skill name was not found, the error lists the available skill names; retry with one of those exact names.
 </system-reminder>`
 
 // RenderSkillsReminder renders the skills system_reminder message using a Go template.

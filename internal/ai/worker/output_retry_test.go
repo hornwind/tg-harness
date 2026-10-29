@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -417,7 +418,7 @@ func TestOfferRetry_Logs_CarryIdentityNotContent(t *testing.T) {
 	assert.ErrorIs(t, drops[0].err, context.Canceled)
 }
 
-// A failed reply turn retains and retries the generic failure carriage but
+// A failed reply turn retains and retries the failure carriage but
 // still returns the ORIGINAL handler error once delivery succeeds; success
 // state is untouched.
 func TestOfferWithRetry_FailedReply_PreservesHandlerError(t *testing.T) {
@@ -466,11 +467,11 @@ func TestOfferWithRetry_FailedReply_PreservesHandlerError(t *testing.T) {
 	for range realQueueCapacity {
 		c, err := q.Outputs.Get()
 		require.NoError(t, err)
-		if c.Msg != nil && c.Msg.Text == genericFailureReplyText {
+		if c.Msg != nil && c.Msg.Text == fmt.Sprintf(failureReplyWithCauseFormat, handlerErr) {
 			failure++
 		}
 	}
-	assert.Equal(t, 1, failure, "exactly one generic failure reply delivered")
+	assert.Equal(t, 1, failure, "exactly one failure reply delivered")
 }
 
 // The summary route (sendSummaryAnswer -> sendResponseToQueue -> deliver)

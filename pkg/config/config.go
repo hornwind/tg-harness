@@ -338,6 +338,9 @@ type Config struct {
 	// Disabled by default; when enabled, requires network-layer protection.
 	Metrics MetricsConfig `yaml:"metrics" mapstructure:"metrics"`
 
+	// ToolSearch deferred-tool discovery configuration
+	ToolSearch ToolSearchConfig `yaml:"toolsearch" mapstructure:"toolsearch"`
+
 	// EnableMerkleCompaction gates the static-context merkle detection in
 	// ctxbuild.Build. Default false: Build skips merkle detection entirely.
 	EnableMerkleCompaction bool `yaml:"enableMerkleCompaction"`
@@ -395,6 +398,7 @@ var (
 		Orchestrator: DefaultOrchestratorConfig(),
 		DelegateTask: DefaultDelegateTaskConfig(),
 		Metrics:      DefaultMetricsConfig(),
+		ToolSearch:   DefaultToolSearchConfig(),
 	}
 
 	// Global config instance with thread-safe access
@@ -600,6 +604,14 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("metrics.enabled", defaultConfig.Metrics.Enabled)
 	v.SetDefault("metrics.addr", defaultConfig.Metrics.Addr)
 	v.SetDefault("metrics.path", defaultConfig.Metrics.Path)
+
+	// ToolSearch defaults
+	v.SetDefault("toolsearch.enabled", defaultConfig.ToolSearch.Enabled)
+	v.SetDefault("toolsearch.always_eager", defaultConfig.ToolSearch.AlwaysEager)
+	v.SetDefault("toolsearch.extra_deferred", defaultConfig.ToolSearch.ExtraDeferred)
+	v.SetDefault("toolsearch.search_limit", defaultConfig.ToolSearch.SearchLimit)
+	v.SetDefault("toolsearch.schema_budget_bytes", defaultConfig.ToolSearch.SchemaBudgetBytes)
+	v.SetDefault("toolsearch.search_result_budget_bytes", defaultConfig.ToolSearch.SearchResultBudgetBytes)
 }
 
 func SetFlags(cmd *cobra.Command) {

@@ -18,7 +18,6 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/tools/contextcompaction"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
-	"github.com/hornwind/tg-harness/internal/wiki/pipeline"
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/contextstatus"
 	"github.com/hornwind/tg-harness/pkg/ctxbuild"
@@ -45,7 +44,6 @@ type MessageHandler struct {
 	toolExecutor *tools.ToolExecutor
 	// state manager for request-scoped disposable tools
 	stateManager requeststate.RequestStateManager
-	// TODO: add ctxbuild manager
 }
 
 func NewMessageHandler(storage models.Repository) *MessageHandler {
@@ -85,9 +83,10 @@ func NewMessageHandler(storage models.Repository) *MessageHandler {
 
 		// Set PostCompileFunc on wiki pipeline singleton to store wiki index
 		// as a system_reminder message after successful compilation.
-		pipeline.Get().PostCompileFunc = func(chatID int64) {
-			appendWikiIndexToContext(handlerStorage.storage, chatID)
-		}
+		// Temporarily disabled
+		// pipeline.Get().PostCompileFunc = func(chatID int64) {
+		// 	appendWikiIndexToContext(handlerStorage.storage, chatID)
+		// }
 	})
 	return handlerStorage
 }
@@ -272,6 +271,8 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 	for i, choice := range resp.Choices {
 		log.Debug("choice ", i, " content: ", choice.Content)
 	}
+
+	log.Debug("Reasoning content: ", resp.Choices[0].ReasoningContent)
 
 	if historyLenAfter > historyLenBefore {
 		for i := historyLenBefore; i < historyLenAfter; i++ {

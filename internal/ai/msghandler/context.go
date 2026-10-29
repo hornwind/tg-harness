@@ -12,6 +12,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/agents"
 	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/ai/ctxwiring"
+	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/ai/skills"
 	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/internal/models"
@@ -108,7 +109,7 @@ func (mh *MessageHandler) calculateScaledParameters(chatID int64, backend *core.
 }
 
 func (mh *MessageHandler) ctxBuild(ctx context.Context, chatID int64, injectEphemeralSkills []string) ([]llms.MessageContent, error) {
-	ctxManager := ctxwiring.NewManager(mh.storage, config.GetConfig().EnableMerkleCompaction)
+	ctxManager := ctxwiring.NewManager(mh.storage, config.GetConfig().EnableMerkleCompaction, requeststate.ScopeMain)
 
 	buldResult, err := ctxManager.Build(ctx, chatID)
 	if err != nil {

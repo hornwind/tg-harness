@@ -138,13 +138,20 @@ func (t *Tool) runSession(ctx context.Context, s *Session, taskPrompt string, cf
 		}
 	}()
 
+	// Session spawn boundary: everything the session agent executes - its
+	// direct tool calls and intercepted delegate_task dispatches - runs on
+	// the orchestrator surface; a dispatched leaf overwrites the scope with
+	// its own.
+	ctx = requeststate.WithToolScope(ctx, requeststate.ScopeOrchestrator)
+
 	// Orchestrator identity: the prompt file plus rule files in sorted
 	// order; an unreadable prompt degrades to the built-in default.
 	systemPrompt := ctxwiring.AssembleSystemPrompt(cfg.SystemPromptFile, cfg.RulesDir)
 
 	// Isolated three-message context; the parameterized manager keeps the
-	// skills reminder and other shared blocks identical to the main path.
-	mgr := ctxwiring.NewParameterizedManager(t.bridge.GetRepository(), false, cfg.SystemPromptFile, cfg.RulesDir)
+	// skills reminder and other shared blocks identical to the main path,
+	// with the catalog selected for the orchestrator's own eligibility.
+	mgr := ctxwiring.NewParameterizedManager(t.bridge.GetRepository(), false, cfg.SystemPromptFile, cfg.RulesDir, requeststate.ScopeOrchestrator)
 	history := mgr.BuildMinimal(systemPrompt, taskPrompt)
 
 	backend, err := t.resolveBackend()
