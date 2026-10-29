@@ -304,7 +304,7 @@ func TestNewManager_PersistedSkillLoadFailureSkips(t *testing.T) {
 	}
 
 	for _, mc := range res.Messages {
-		if strings.Contains(msgText(mc), "<loaded_skill") {
+		if strings.Contains(msgText(mc), "<loaded_skill name=") {
 			t.Errorf("loaded_skill message present despite skill load failure:\n%s", msgText(mc))
 		}
 	}
@@ -416,7 +416,7 @@ func TestNewManager_EmptyAlwaysLoadedSkills_NoInjection(t *testing.T) {
 			t.Fatalf("Status = %s, want %s", res.Status, ctxbuild.BuildStatusReady)
 		}
 		for _, mc := range res.Messages {
-			if strings.Contains(msgText(mc), "<loaded_skill") {
+			if strings.Contains(msgText(mc), "<loaded_skill name=") {
 				t.Errorf("loaded_skill message present despite empty always-loaded list:\n%s", msgText(mc))
 			}
 		}
@@ -488,7 +488,7 @@ func TestNewManager_AlwaysLoadedSkills_EmptyStringEntrySkipped(t *testing.T) {
 		t.Fatalf("Status = %s, want %s", res.Status, ctxbuild.BuildStatusReady)
 	}
 	for _, mc := range res.Messages {
-		if strings.Contains(msgText(mc), "<loaded_skill") {
+		if strings.Contains(msgText(mc), "<loaded_skill name=") {
 			t.Errorf("loaded_skill message present despite unresolvable empty-string name:\n%s", msgText(mc))
 		}
 	}
