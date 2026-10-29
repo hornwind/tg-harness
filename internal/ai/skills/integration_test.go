@@ -110,7 +110,7 @@ Test content here.
 
 	loader := &SkillLoader{
 		registry:  &SkillRegistry{},
-		skillsDir: tempDir,
+		SkillsDir: tempDir,
 	}
 	require.NoError(t, loader.Scan())
 
@@ -180,7 +180,7 @@ description: `+s.description+`
 
 	loader := &SkillLoader{
 		registry:  &SkillRegistry{},
-		skillsDir: tempDir,
+		SkillsDir: tempDir,
 	}
 	require.NoError(t, loader.Scan())
 
@@ -231,7 +231,7 @@ func TestContextRotationCleanup(t *testing.T) {
 func TestErrorRecovery(t *testing.T) {
 	loader := &SkillLoader{
 		registry:  &SkillRegistry{},
-		skillsDir: "/nonexistent",
+		SkillsDir: "/nonexistent",
 	}
 	// Empty registry - Scan handles missing directory gracefully
 
