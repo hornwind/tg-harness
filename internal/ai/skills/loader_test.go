@@ -464,4 +464,16 @@ This is the body content.`
 		body := extractContent(full)
 		assert.Equal(t, full, body)
 	})
+
+	t.Run("mirrors scan regex when frontmatter value contains ---", func(t *testing.T) {
+		full := "---\nname: fm-dashes\ndescription: a---b\n---\n\n## Body\nReal body."
+		body := extractContent(full)
+		assert.Equal(t, "## Body\nReal body.", body) // not "b\n---\n\n## Body\nReal body."
+		assert.NotContains(t, body, "name:")
+	})
+
+	t.Run("keeps later --- thematic breaks in the body", func(t *testing.T) {
+		full := "---\nname: t\ndescription: d\n---\n\nIntro\n\n---\n\nAfter break"
+		assert.Contains(t, extractContent(full), "---")
+	})
 }
