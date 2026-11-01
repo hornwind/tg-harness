@@ -1,7 +1,7 @@
 # OpenAI Telegram Bot Makefile
 # Includes comprehensive test targets for core business logic
 
-.PHONY: help build test test-unit test-integration test-concurrent test-all test-race test-benchmark coverage clean lint run
+.PHONY: help build test test-unit test-integration test-concurrent test-all test-race test-benchmark  coverage clean lint run
 
 # Default target
 help: ## Show this help message
@@ -83,6 +83,10 @@ test-benchmark-memory: ## Run benchmarks with memory profiling
 	go test ./... -bench=. -benchmem -memprofile=mem.prof -run=^$$ -timeout=300s
 	@echo "Memory profile generated: mem.prof"
 
+# Fuzz targets
+# The trailing 2>&1 also forces make to route the line through the shell:
+# make's optimized direct exec of the go binary fails with permission
+# denied under WSL2, while shell-mediated exec works.
 # Coverage targets
 coverage: ## Generate comprehensive coverage report
 	@echo "Generating comprehensive coverage report..."
