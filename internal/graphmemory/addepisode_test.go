@@ -1,0 +1,1471 @@
+package graphmemory
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/hornwind/tg-harness/internal/graphmemory/driver"
+	"github.com/hornwind/tg-harness/internal/graphmemory/embedder"
+	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
+	"github.com/hornwind/tg-harness/internal/graphmemory/graphlog"
+	"github.com/hornwind/tg-harness/internal/graphmemory/llm"
+	"github.com/hornwind/tg-harness/internal/graphmemory/models"
+	"github.com/hornwind/tg-harness/internal/graphmemory/search"
+)
+
+// Scripted scenario environment: a fake LLM answering from the committed
+// parity corpus (never a live call), a deterministic fake embedder, a fake
+// searcher and recording stores asserting write order. Nothing touches a
+// server; the root driver is a pure construction on an unused address.
+
+const testGroupID = "fixturegroup"
+
+type fixedClock struct{ at time.Time }
+
+func (c fixedClock) Now() time.Time { return c.at }
+
+type sequenceUUIDs struct{ next atomic.Int64 }
+
+func (s *sequenceUUIDs) NewUUID() (string, error) {
+	return fmt.Sprintf("00000000-0000-4000-8000-%012d", s.next.Add(1)), nil
+}
+
+type countingLogger struct {
+	mu     sync.Mutex
+	warns  []string
+	fields [][]graphlog.Field
+}
+
+func (l *countingLogger) Info(msg string, fields ...graphlog.Field) {}
+func (l *countingLogger) Warn(msg string, fields ...graphlog.Field) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.warns = append(l.warns, msg)
+	l.fields = append(l.fields, fields)
+}
+func (l *countingLogger) Error(msg string, fields ...graphlog.Field) {}
+
+func (l *countingLogger) warnCount() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.warns)
+}
+
+// hasWarnWith reports whether any warn carried the key/value pair.
+func (l *countingLogger) hasWarnWith(key, value string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, fields := range l.fields {
+		for _, f := range fields {
+			if f.Key == key && f.Value == value {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+type llmCall struct {
+	Schema string
+	Tier   llm.Tier
+	User   string
+}
+
+type scriptedLLM struct {
+	mu        sync.Mutex
+	responses map[string]string
+	calls     []llmCall
+	fail      func(call llmCall, index int) error
+	before    func(call llmCall, index int)
+	// respond scripts per-call responses (keyed on the recorded call,
+	// e.g. by prompt content) ahead of the static schema map.
+	respond func(call llmCall) (string, bool)
+	// gateSchema and gateCount hold calls of one schema until that many
+	// have arrived, so a scenario proves its peak rather than racing the
+	// scheduler; a timeout releases stragglers so a regression fails the
+	// peak assertion instead of hanging.
+	gateSchema  string
+	gateCount   int
+	gateArrived atomic.Int64
+	inFlight    atomic.Int64
+	peak        atomic.Int64
+}
+
+func (s *scriptedLLM) Generate(_ context.Context, tier llm.Tier, messages []llm.Message, schema *llm.Schema) (string, error) {
+	s.mu.Lock()
+	call := llmCall{Schema: schema.Name, Tier: tier}
+	if len(messages) > 1 {
+		call.User = messages[1].Text
+	}
+	s.calls = append(s.calls, call)
+	index := len(s.calls) - 1
+	s.mu.Unlock()
+
+	current := s.inFlight.Add(1)
+	for {
+		peak := s.peak.Load()
+		if current <= peak || s.peak.CompareAndSwap(peak, current) {
+			break
+		}
+	}
+	defer s.inFlight.Add(-1)
+
+	if schema.Name == s.gateSchema && s.gateCount > 0 {
+		s.gateArrived.Add(1)
+		deadline := time.Now().Add(10 * time.Second)
+		for s.gateArrived.Load() < int64(s.gateCount) && time.Now().Before(deadline) {
+			time.Sleep(200 * time.Microsecond)
+		}
+	}
+
+	if s.before != nil {
+		s.before(call, index)
+	}
+	if s.fail != nil {
+		if err := s.fail(call, index); err != nil {
+			return "", err
+		}
+	}
+	if s.respond != nil {
+		if response, ok := s.respond(call); ok {
+			return response, nil
+		}
+	}
+	s.mu.Lock()
+	response, ok := s.responses[schema.Name]
+	s.mu.Unlock()
+	if !ok {
+		return "", grapherr.QueryError("scripted-llm", fmt.Errorf(
+			"no scripted response for schema %q; add one to the scenario", schema.Name))
+	}
+	return response, nil
+}
+
+func (s *scriptedLLM) callList() []llmCall {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.calls)
+}
+
+func (s *scriptedLLM) schemaOrder() []string {
+	calls := s.callList()
+	order := make([]string, len(calls))
+	for i, call := range calls {
+		order[i] = call.Schema
+	}
+	return order
+}
+
+func (s *scriptedLLM) peakInFlight() int64 { return s.peak.Load() }
+
+type fakeEmbedder struct {
+	fail     func(texts []string) error
+	inFlight atomic.Int64
+	peak     atomic.Int64
+}
+
+func (f *fakeEmbedder) EmbedBatch(_ context.Context, texts []string) ([][]float32, error) {
+	current := f.inFlight.Add(1)
+	for {
+		peak := f.peak.Load()
+		if current <= peak || f.peak.CompareAndSwap(peak, current) {
+			break
+		}
+	}
+	defer f.inFlight.Add(-1)
+
+	if f.fail != nil {
+		if err := f.fail(texts); err != nil {
+			return nil, err
+		}
+	}
+	out := make([][]float32, len(texts))
+	for i, text := range texts {
+		out[i] = vectorFor(text)
+	}
+	return out, nil
+}
+
+// vectorFor derives a deterministic 4-float unit vector from the text, so
+// identical inputs embed identically across runs.
+func vectorFor(text string) []float32 {
+	var hash uint64
+	for _, b := range []byte(text) {
+		hash = hash*131 + uint64(b)
+	}
+	vec := make([]float32, 4)
+	var norm float64
+	for i := range vec {
+		hash = hash*6364136223846793005 + 1442695040888963407
+		vec[i] = float32(int64(hash>>33)%1000) / 1000
+		norm += float64(vec[i]) * float64(vec[i])
+	}
+	if norm == 0 {
+		vec[0] = 1
+		return vec
+	}
+	for i := range vec {
+		vec[i] = float32(float64(vec[i]) / norm)
+	}
+	return vec
+}
+
+type searcherCall struct {
+	HasEndpointFilter bool
+	QueryText         string
+}
+
+type fakeSearcher struct {
+	mu         sync.Mutex
+	calls      []searcherCall
+	candidates func(method search.Method, q search.Query, hasEndpointFilter bool) ([]search.Candidate, error)
+}
+
+func (f *fakeSearcher) EdgeCandidates(_ context.Context, method search.Method, q search.Query, _ int, _ float64, filter *search.EdgeSearchFilter) ([]search.Candidate, error) {
+	hasFilter := filter != nil && filter.AnySet()
+	f.mu.Lock()
+	f.calls = append(f.calls, searcherCall{HasEndpointFilter: hasFilter, QueryText: q.Text})
+	f.mu.Unlock()
+	if f.candidates != nil {
+		return f.candidates(method, q, hasFilter)
+	}
+	return nil, nil
+}
+
+// recordingStores implements the four repository interfaces over one
+// recorder, capturing the cross-repo write order and an in-memory graph.
+type recordingStores struct {
+	mu        sync.Mutex
+	order     []string
+	episodes  map[string]models.EpisodicNode
+	entities  map[string]models.EntityNode
+	edges     map[string]models.EntityEdge
+	mentions  []models.MentionsEdge
+	nextEdges []models.NextEpisodeEdge
+	hasEdges  []models.HasEpisodeEdge
+	sagas     map[string]models.SagaNode
+	sagaOrder []string
+}
+
+func newRecordingStores() *recordingStores {
+	return &recordingStores{
+		episodes: map[string]models.EpisodicNode{},
+		entities: map[string]models.EntityNode{},
+		edges:    map[string]models.EntityEdge{},
+		sagas:    map[string]models.SagaNode{},
+	}
+}
+
+func (r *recordingStores) record(kind string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.order = append(r.order, kind)
+}
+
+func (r *recordingStores) writeOrder() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.order)
+}
+
+func (r *recordingStores) getEpisode(uuid string) (models.EpisodicNode, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	episode, ok := r.episodes[uuid]
+	return episode, ok
+}
+
+func (r *recordingStores) savedMentions() []models.MentionsEdge {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.mentions)
+}
+
+func (r *recordingStores) savedEdges() []models.EntityEdge {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]models.EntityEdge, 0, len(r.edges))
+	for _, edge := range r.edges {
+		out = append(out, edge)
+	}
+	return out
+}
+
+func (r *recordingStores) saga(name string) (models.SagaNode, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	saga, ok := r.sagas[name]
+	return saga, ok
+}
+
+func (r *recordingStores) sagaCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.sagas)
+}
+
+func (r *recordingStores) GetByUUID(_ context.Context, uuid string) (models.EpisodicNode, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	episode, ok := r.episodes[uuid]
+	if !ok {
+		return models.EpisodicNode{}, &grapherr.Error{
+			Kind: grapherr.KindQuery,
+			Op:   "episode-get",
+			Detail: fmt.Sprintf(
+				"episode node %s not found; it may have been deleted. Verify the identifier and retry, or list by group ID to see what remains",
+				uuid),
+		}
+	}
+	return episode, nil
+}
+
+func (r *recordingStores) GetByUUIDs(_ context.Context, uuids []string) ([]models.EpisodicNode, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []models.EpisodicNode
+	for _, uuid := range uuids {
+		if episode, ok := r.episodes[uuid]; ok {
+			out = append(out, episode)
+		}
+	}
+	return out, nil
+}
+
+func (r *recordingStores) SaveBatch(_ context.Context, episodes []models.EpisodicNode) error {
+	r.record("episode")
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, episode := range episodes {
+		r.episodes[episode.UUID] = episode
+	}
+	return nil
+}
+
+func (r *recordingStores) SaveEntityNodes(_ context.Context, nodes []models.EntityNode) error {
+	r.record("entity")
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, node := range nodes {
+		r.entities[node.UUID] = node
+	}
+	return nil
+}
+
+func (r *recordingStores) GetEntityNodesByUUIDs(_ context.Context, uuids []string) ([]models.EntityNode, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []models.EntityNode
+	for _, uuid := range uuids {
+		if node, ok := r.entities[uuid]; ok {
+			out = append(out, node)
+		}
+	}
+	return out, nil
+}
+
+func (r *recordingStores) SaveEntityEdgeBatch(_ context.Context, edges []models.EntityEdge) error {
+	r.record("relates")
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, edge := range edges {
+		r.edges[edge.UUID] = edge
+	}
+	return nil
+}
+
+func (r *recordingStores) SaveMentionsBatch(_ context.Context, edges []models.MentionsEdge) error {
+	r.record("mentions")
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.mentions = append(r.mentions, edges...)
+	return nil
+}
+
+func (r *recordingStores) SaveNextEpisodeBatch(_ context.Context, edges []models.NextEpisodeEdge) error {
+	r.record("next-episode")
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.nextEdges = append(r.nextEdges, edges...)
+	return nil
+}
+
+func (r *recordingStores) SaveHasEpisodeBatch(_ context.Context, edges []models.HasEpisodeEdge) error {
+	r.record("has-episode")
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.hasEdges = append(r.hasEdges, edges...)
+	return nil
+}
+
+// SaveEpisodeGetOrUpdate mirrors the store primitive: the stored episode's
+// name and content win; only the entity-edge list moves forward.
+func (r *recordingStores) SaveEpisodeGetOrUpdate(_ context.Context, episode models.EpisodicNode) (models.EpisodicNode, error) {
+	r.mu.Lock()
+	stored, found := r.episodes[episode.UUID]
+	r.mu.Unlock()
+	effective := episode
+	if found {
+		stored.EntityEdges = episode.EntityEdges
+		effective = stored
+	}
+	r.record("episode")
+	r.mu.Lock()
+	r.episodes[effective.UUID] = effective
+	r.mu.Unlock()
+	return effective, nil
+}
+
+func (r *recordingStores) GetEntityEdgeByUUIDs(_ context.Context, uuids []string) ([]models.EntityEdge, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []models.EntityEdge
+	for _, uuid := range uuids {
+		if edge, ok := r.edges[uuid]; ok {
+			out = append(out, edge)
+		}
+	}
+	return out, nil
+}
+
+func (r *recordingStores) SaveSaga(_ context.Context, saga models.SagaNode) error {
+	r.record("saga")
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.sagas[saga.Name] = saga
+	return nil
+}
+
+type priorEpisodeCall struct {
+	Reference time.Time
+	Source    models.SourceKind
+	Limit     int
+}
+
+// fakeQueries scripts the store lookups beyond repository CRUD.
+type fakeQueries struct {
+	mu             sync.Mutex
+	priorCalls     []priorEpisodeCall
+	priorResult    []models.EpisodicNode
+	nameCandidates map[string][]models.EntityNode // normalized name -> candidates
+	similarity     func(vector []float32) []models.EntityNode
+	sagasByName    map[string]models.SagaNode
+	sagaPrev       map[string]string // saga uuid -> previous episode uuid
+}
+
+func (f *fakeQueries) priorEpisodes(_ context.Context, _ *driver.GraphView, reference time.Time, source models.SourceKind, limit int) ([]models.EpisodicNode, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.priorCalls = append(f.priorCalls, priorEpisodeCall{Reference: reference, Source: source, Limit: limit})
+	return slices.Clone(f.priorResult), nil
+}
+
+func (f *fakeQueries) nodesByNames(_ context.Context, _ *driver.GraphView, names []string, _ string) ([]models.EntityNode, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []models.EntityNode
+	for _, name := range names {
+		out = append(out, f.nameCandidates[normalizeNameExact(name)]...)
+	}
+	return out, nil
+}
+
+func (f *fakeQueries) nodeSimilarity(_ context.Context, _ *driver.GraphView, vector []float32, _ string, _ int, _ float64) ([]models.EntityNode, error) {
+	if f.similarity == nil {
+		return nil, nil
+	}
+	return f.similarity(vector), nil
+}
+
+func (f *fakeQueries) sagaByName(_ context.Context, _ *driver.GraphView, name, _ string) (models.SagaNode, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	saga, ok := f.sagasByName[name]
+	return saga, ok, nil
+}
+
+func (f *fakeQueries) sagaPreviousEpisode(_ context.Context, _ *driver.GraphView, sagaUUID, _ string) (string, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	uuid, ok := f.sagaPrev[sagaUUID]
+	return uuid, ok, nil
+}
+
+func (f *fakeQueries) priorCallLog() []priorEpisodeCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.priorCalls)
+}
+
+type scriptedEnv struct {
+	t          *testing.T
+	g          *GraphMemory
+	llm        *scriptedLLM
+	emb        embedder.Embedder // usually *fakeEmbedder; bulk tests wrap it
+	store      *recordingStores
+	queries    *fakeQueries
+	searcher   *fakeSearcher
+	log        *countingLogger
+	uuids      *sequenceUUIDs
+	root       *driver.Root
+	commQ      *fakeCommunityQueries // community store-lookup fakes (see communities_test.go)
+	commStores *fakeCommunityStores  // community write fakes
+}
+
+type envOption func(*scriptedEnv)
+
+func withConfig(mutate func(*Config)) envOption {
+	return func(env *scriptedEnv) {
+		cfg := env.baseConfig()
+		mutate(cfg)
+		env.rebuild(*cfg)
+	}
+}
+
+// baseConfig is the default scenario configuration; rebuild reinstantiates
+// the orchestrator after an option mutated it.
+func (env *scriptedEnv) baseConfig() *Config {
+	return &Config{
+		GroupID:                testGroupID,
+		StoreRawEpisodeContent: true,
+		Logger:                 env.log,
+		Clock:                  fixedClock{at: time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)},
+		UUIDs:                  env.uuids,
+	}
+}
+
+func (env *scriptedEnv) rebuild(cfg Config) {
+	env.t.Helper()
+	g, err := New(env.root, env.llm, env.emb, nil, cfg)
+	if err != nil {
+		env.t.Fatalf("New: %v", err)
+	}
+	env.wire(g)
+	env.g = g
+}
+
+func (env *scriptedEnv) wire(g *GraphMemory) {
+	g.repos = func(*driver.GraphView) repoBundle {
+		return repoBundle{
+			episodes:       env.store,
+			entities:       nodeRepoAdapter{env.store},
+			edges:          env.store,
+			sagas:          sagaRepoAdapter{env.store},
+			communityNodes: env.commStores,
+			memberships:    env.commStores,
+		}
+	}
+	g.queries = env.queries
+	g.communities = env.commQ
+	g.newSearcher = func(*driver.GraphView, string) (search.Searcher, error) {
+		return env.searcher, nil
+	}
+}
+
+// nodeRepoAdapter and sagaRepoAdapter widen the recorder to the exact
+// interface shapes the pipeline consumes.
+type nodeRepoAdapter struct{ r *recordingStores }
+
+func (a nodeRepoAdapter) SaveBatch(ctx context.Context, nodes []models.EntityNode) error {
+	return a.r.SaveEntityNodes(ctx, nodes)
+}
+func (a nodeRepoAdapter) GetByUUIDs(ctx context.Context, uuids []string) ([]models.EntityNode, error) {
+	return a.r.GetEntityNodesByUUIDs(ctx, uuids)
+}
+
+type sagaRepoAdapter struct{ r *recordingStores }
+
+func (a sagaRepoAdapter) Save(ctx context.Context, saga models.SagaNode) error {
+	return a.r.SaveSaga(ctx, saga)
+}
+
+// corpusResponse loads one committed corpus case and returns its input
+// (or response, for the attributes corpus) serialized back to JSON, the
+// scripted response text. Inputs may be objects or raw strings; negative
+// parser-fixture cases carry strings.
+func corpusResponse(t *testing.T, file, caseID string) string {
+	t.Helper()
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatalf("read corpus %s: %v", file, err)
+	}
+	var parsed struct {
+		Cases []struct {
+			ID       string          `json:"id"`
+			Input    json.RawMessage `json:"input"`
+			Response json.RawMessage `json:"response"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		t.Fatalf("parse corpus %s: %v", file, err)
+	}
+	for _, c := range parsed.Cases {
+		if c.ID != caseID {
+			continue
+		}
+		if len(c.Input) > 0 {
+			return string(c.Input)
+		}
+		if len(c.Response) > 0 {
+			return string(c.Response)
+		}
+		t.Fatalf("corpus case %q in %s carries neither input nor response", caseID, file)
+	}
+	t.Fatalf("corpus case %q not found in %s", caseID, file)
+	return ""
+}
+
+const corpusModels = "testdata/parity/extraction/response_models.json"
+const corpusAttrs = "testdata/parity/extraction/attributes.json"
+
+// newScriptedEnv builds the default add_two_stage-shaped scenario: node
+// and edge extraction from the parity corpus, no store candidates, no
+// search hits.
+func newScriptedEnv(t *testing.T, opts ...envOption) *scriptedEnv {
+	t.Helper()
+	root, err := driver.New(driver.Config{
+		Addr:            "unused-local",
+		VectorDimension: 4,
+		Metric:          "cosine",
+		ConnectTimeout:  time.Second,
+		ReadTimeout:     time.Second,
+		WriteTimeout:    time.Second,
+		QueryTimeout:    time.Second,
+	})
+	if err != nil {
+		t.Fatalf("driver.New: %v", err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+
+	env := &scriptedEnv{
+		t:    t,
+		root: root,
+		llm: &scriptedLLM{responses: map[string]string{
+			"ExtractedEntities":  corpusResponse(t, corpusModels, "nodes_valid"),
+			"ExtractedEdges":     corpusResponse(t, corpusModels, "edges_valid"),
+			"EdgeTimestamps":     corpusResponse(t, corpusModels, "ts_naive"),
+			"NodeResolutions":    corpusResponse(t, corpusModels, "dedupe_nodes_no_duplicates"),
+			"EdgeDuplicate":      corpusResponse(t, corpusModels, "dedupe_edges_none"),
+			"SummarizedEntities": corpusResponse(t, corpusModels, "summaries_valid"),
+		}},
+		emb:        &fakeEmbedder{},
+		store:      newRecordingStores(),
+		queries:    &fakeQueries{nameCandidates: map[string][]models.EntityNode{}, sagasByName: map[string]models.SagaNode{}, sagaPrev: map[string]string{}},
+		commQ:      newFakeCommunityQueries(),
+		commStores: newFakeCommunityStores(),
+		log:        &countingLogger{},
+		uuids:      &sequenceUUIDs{},
+	}
+	env.searcher = &fakeSearcher{}
+	env.rebuild(*env.baseConfig())
+	for _, opt := range opts {
+		opt(env)
+	}
+	return env
+}
+
+func (env *scriptedEnv) request() AddEpisodeRequest {
+	reference := time.Date(2026, 2, 1, 8, 30, 0, 123456000, time.UTC)
+	return AddEpisodeRequest{
+		Name:              "episode-1",
+		Content:           "Lin: I parked my bicycle at Vondelpark last Tuesday.",
+		Source:            models.SourceMessage,
+		SourceDescription: "fixture conversation",
+		ReferenceTime:     &reference,
+	}
+}
+
+func (env *scriptedEnv) add() (*AddEpisodeResult, error) {
+	return env.g.AddEpisode(env.t.Context(), env.request())
+}
+
+func requireNoError(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestAddEpisodeStepOrder(t *testing.T) {
+	t.Parallel()
+
+	t.Run("two_stage_default", func(t *testing.T) {
+		t.Parallel()
+		env := newScriptedEnv(t)
+		res, err := env.add()
+		requireNoError(t, err)
+		got := env.llm.schemaOrder()
+		want := []string{"ExtractedEntities", "ExtractedEdges"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("LLM call order = %v, want %v", got, want)
+		}
+		if len(res.Nodes) != 4 {
+			t.Fatalf("nodes = %d (Lin, Tomas plus two materialized endpoints), want 4", len(res.Nodes))
+		}
+		if len(res.Edges) != 2 {
+			t.Fatalf("edges = %d, want 2", len(res.Edges))
+		}
+	})
+
+	t.Run("timestamps_attributes_summaries", func(t *testing.T) {
+		t.Parallel()
+		env := newScriptedEnv(t, withConfig(func(c *Config) {
+			c.CustomEntityTypes = map[string][]models.FieldDescriptor{
+				"Person": {{Name: "sector", Type: models.FieldString}},
+			}
+		}))
+		env.llm.responses["ExtractedEntities"] = `{"extracted_entities":[
+			{"name":"Lin Zhao","entity_type_id":0,"episode_indices":[0]},
+			{"name":"Tomás Janssen","entity_type_id":1,"episode_indices":[0]},
+			{"name":"Vondelpark","entity_type_id":0,"episode_indices":[0]}]}`
+		// One edge without extracted bounds (timestamp prompt fires) whose
+		// endpoints leave Tomás fact-free (summary prompt fires).
+		env.llm.responses["ExtractedEdges"] = `{"edges":[
+			{"source_entity_name":"Lin Zhao","target_entity_name":"Vondelpark","relation_type":"PARKED_AT","fact":"Lin Zhao parked her bicycle at Vondelpark","episode_indices":[0]}]}`
+		env.llm.responses["Person"] = `{"sector":"cycling"}`
+		env.llm.responses["SummarizedEntities"] = `{"summaries":[{"name":"Tomás Janssen","summary":"Neighbor of Lin Zhao."}]}`
+
+		_, err := env.add()
+		requireNoError(t, err)
+		got := env.llm.schemaOrder()
+		want := []string{"ExtractedEntities", "ExtractedEdges", "EdgeTimestamps", "Person", "SummarizedEntities"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("LLM call order = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("zero_nodes_zero_mentions", func(t *testing.T) {
+		t.Parallel()
+		env := newScriptedEnv(t)
+		env.llm.responses["ExtractedEntities"] = `{"extracted_entities":[]}`
+		env.llm.responses["ExtractedEdges"] = `{"edges":[]}`
+		res, err := env.add()
+		requireNoError(t, err)
+		if len(res.Nodes) != 0 || len(res.Edges) != 0 {
+			t.Fatalf("zero-extraction produced nodes=%d edges=%d, want 0/0", len(res.Nodes), len(res.Edges))
+		}
+		if len(res.EpisodicEdges) != 0 {
+			t.Fatalf("zero nodes produced %d MENTIONS edges, want 0", len(res.EpisodicEdges))
+		}
+		if mentions := env.store.savedMentions(); len(mentions) != 0 {
+			t.Fatalf("zero nodes persisted %d MENTIONS edges, want 0", len(mentions))
+		}
+	})
+
+	t.Run("reference_time_required", func(t *testing.T) {
+		t.Parallel()
+		env := newScriptedEnv(t)
+		req := env.request()
+		req.ReferenceTime = nil
+		_, err := env.g.AddEpisode(t.Context(), req)
+		if err == nil {
+			t.Fatal("nil ReferenceTime must fail")
+		}
+		ge, ok := errors.AsType[*grapherr.Error](err)
+		if !ok || ge.Kind != grapherr.KindValidation {
+			t.Fatalf("nil ReferenceTime error kind = %+v, want Validation", err)
+		}
+		if !strings.Contains(err.Error(), "ReferenceTime") {
+			t.Fatalf("error must name the parameter: %v", err)
+		}
+		if got := env.llm.schemaOrder(); len(got) != 0 {
+			t.Fatalf("rejected call reached the LLM: %v", got)
+		}
+	})
+}
+
+func TestAddEpisodePriorContextWindow10(t *testing.T) {
+	t.Parallel()
+
+	t.Run("window_default", func(t *testing.T) {
+		t.Parallel()
+		env := newScriptedEnv(t)
+		_, err := env.add()
+		requireNoError(t, err)
+		calls := env.queries.priorCallLog()
+		if len(calls) != 1 {
+			t.Fatalf("prior-episode queries = %d, want 1", len(calls))
+		}
+		if calls[0].Limit != 10 {
+			t.Fatalf("window limit = %d, want 10", calls[0].Limit)
+		}
+		if calls[0].Source != models.SourceMessage {
+			t.Fatalf("window source filter = %q, want the request source", calls[0].Source)
+		}
+	})
+
+	t.Run("explicit_previous_uuids", func(t *testing.T) {
+		t.Parallel()
+		env := newScriptedEnv(t)
+		requireNoError(t, env.store.SaveBatch(t.Context(), []models.EpisodicNode{{
+			UUID: "aaaa0000-0000-4000-8000-00000000000a",
+			Name: "episode-0", GroupID: testGroupID, Source: models.SourceMessage,
+			Content: "earlier turn", ValidAt: time.Date(2026, 1, 15, 10, 0, 0, 0, time.UTC),
+			CreatedAt: time.Date(2026, 1, 15, 10, 0, 0, 0, time.UTC),
+		}}))
+		req := env.request()
+		req.PreviousEpisodeUUIDs = []string{"aaaa0000-0000-4000-8000-00000000000a"}
+		_, err := env.g.AddEpisode(t.Context(), req)
+		requireNoError(t, err)
+		if calls := env.queries.priorCallLog(); len(calls) != 0 {
+			t.Fatalf("explicit previous UUIDs still ran the window query %d times", len(calls))
+		}
+		if got := env.llm.callList(); len(got) == 0 || !strings.Contains(got[0].Schema, "ExtractedEntities") {
+			t.Fatalf("extraction did not run: %v", got)
+		}
+	})
+}
+
+func TestAddEpisodeReAddGetOrUpdate(t *testing.T) {
+	t.Parallel()
+	env := newScriptedEnv(t)
+
+	first, err := env.add()
+	requireNoError(t, err)
+	storedEdges := first.Episode.EntityEdges
+	if len(storedEdges) != 2 {
+		t.Fatalf("first add entity_edges = %d, want 2", len(storedEdges))
+	}
+	firstMentions := env.store.savedMentions()
+	if len(firstMentions) != 4 {
+		t.Fatalf("first add MENTIONS = %d, want 4", len(firstMentions))
+	}
+
+	// Re-add: caller name and content are discarded, entity_edges are
+	// replaced, fresh MENTIONS UUIDs are created.
+	env.llm.responses["ExtractedEdges"] = `{"edges":[
+		{"source_entity_name":"Lin Zhao","target_entity_name":"Vondelpark","relation_type":"PARKED_AT","fact":"Lin Zhao parked her bicycle at Vondelpark","episode_indices":[0]}]}`
+	req := env.request()
+	req.EpisodeUUID = &first.Episode.UUID
+	req.Name = "caller-renamed"
+	req.Content = "caller-rewritten content"
+	second, err := env.g.AddEpisode(t.Context(), req)
+	requireNoError(t, err)
+
+	if second.Episode.Name == "caller-renamed" || second.Episode.Content == "caller-rewritten content" {
+		t.Fatalf("re-add adopted caller name/content: %+v", second.Episode)
+	}
+	if second.Episode.Name != first.Episode.Name {
+		t.Fatalf("re-add name = %q, want stored %q", second.Episode.Name, first.Episode.Name)
+	}
+	if len(second.Episode.EntityEdges) != 1 || second.Episode.EntityEdges[0] != second.Edges[0].UUID {
+		t.Fatalf("re-add entity_edges = %v, want exactly the new extraction's single edge %s", second.Episode.EntityEdges, second.Edges[0].UUID)
+	}
+	if slices.Equal(second.Episode.EntityEdges, storedEdges) {
+		t.Fatalf("re-add kept the old entity_edges %v; they must be replaced", storedEdges)
+	}
+	secondMentions := env.store.savedMentions()
+	if len(secondMentions) != 4+3 {
+		t.Fatalf("re-add MENTIONS total = %d, want 4 first add + 3 fresh (extraction now yields 3 nodes)", len(secondMentions))
+	}
+	for _, fresh := range secondMentions[4:] {
+		for _, old := range firstMentions {
+			if fresh.UUID == old.UUID {
+				t.Fatalf("re-add reused MENTIONS UUID %s; fresh UUIDs are required", fresh.UUID)
+			}
+		}
+	}
+	stored, ok := env.store.getEpisode(first.Episode.UUID)
+	if !ok {
+		t.Fatal("re-add lost the stored episode")
+	}
+	if !slices.Equal(stored.EntityEdges, second.Episode.EntityEdges) {
+		t.Fatalf("stored entity_edges %v differ from returned %v", stored.EntityEdges, second.Episode.EntityEdges)
+	}
+
+	t.Run("unknown_uuid_is_error", func(t *testing.T) {
+		t.Parallel()
+		env := newScriptedEnv(t)
+		missing := "eeee0000-0000-4000-8000-00000000000e"
+		req := env.request()
+		req.EpisodeUUID = &missing
+		_, err := env.g.AddEpisode(t.Context(), req)
+		if err == nil {
+			t.Fatal("re-add of an unknown UUID must fail")
+		}
+		if !strings.Contains(err.Error(), missing) {
+			t.Fatalf("error must name the UUID: %v", err)
+		}
+	})
+}
+
+func TestAddEpisodeSelfLoopRule(t *testing.T) {
+	t.Parallel()
+	env := newScriptedEnv(t)
+	existing := models.EntityNode{
+		UUID: "cccc0000-0000-4000-8000-00000000000c", GroupID: testGroupID,
+		Name: "Lin Zhao", Labels: []string{"Entity"},
+		CreatedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+	}
+	// "Lin Zhao" resolves through its exact-name candidate; "Lin Z." only
+	// through the semantic candidates, escalating to the LLM dedupe.
+	env.queries.nameCandidates[normalizeNameExact("Lin Zhao")] = []models.EntityNode{existing}
+	env.queries.similarity = func([]float32) []models.EntityNode { return []models.EntityNode{existing} }
+	env.llm.responses["ExtractedEntities"] = `{"extracted_entities":[
+		{"name":"Lin Zhao","entity_type_id":0,"episode_indices":[0]},
+		{"name":"Lin Z.","entity_type_id":0,"episode_indices":[0]}]}`
+	// Two distinct extracted endpoints collapse onto one resolved node
+	// (dropped), plus one edge extracted self-referencing from the start
+	// (kept).
+	env.llm.responses["ExtractedEdges"] = `{"edges":[
+		{"source_entity_name":"Lin Zhao","target_entity_name":"Lin Z.","relation_type":"KNOWS","fact":"Lin Zhao knows Lin Z.","episode_indices":[0]},
+		{"source_entity_name":"Lin Zhao","target_entity_name":"Lin Zhao","relation_type":"RIDES","fact":"Lin Zhao rides a bicycle","episode_indices":[0]}]}`
+	// The dedupe prompt carries only the unresolved node, as relative id 0.
+	env.llm.responses["NodeResolutions"] = `{"entity_resolutions":[
+		{"id":0,"name":"Lin Z.","duplicate_candidate_id":0}]}`
+
+	res, err := env.add()
+	requireNoError(t, err)
+	if len(res.Edges) != 1 {
+		t.Fatalf("edges = %d, want only the extracted self-loop", len(res.Edges))
+	}
+	kept := res.Edges[0]
+	if kept.SourceNodeUUID != existing.UUID || kept.TargetNodeUUID != existing.UUID {
+		t.Fatalf("kept edge endpoints = %s/%s, want the resolved node on both", kept.SourceNodeUUID, kept.TargetNodeUUID)
+	}
+	if kept.Fact != "Lin Zhao rides a bicycle" {
+		t.Fatalf("kept edge fact = %q, want the extracted self-referencing fact", kept.Fact)
+	}
+}
+
+func TestAddEpisodeInvalidatedEdgeClassification(t *testing.T) {
+	t.Parallel()
+	env := newScriptedEnv(t)
+	env.llm.responses["ExtractedEntities"] = `{"extracted_entities":[
+		{"name":"Lin Zhao","entity_type_id":0,"episode_indices":[0]},
+		{"name":"Vondelpark","entity_type_id":0,"episode_indices":[0]}]}`
+	env.llm.responses["ExtractedEdges"] = `{"edges":[
+		{"source_entity_name":"Lin Zhao","target_entity_name":"Vondelpark","relation_type":"PARKED_AT","fact":"Lin Zhao parks her bicycle at Vondelpark","valid_at":"2026-02-10T00:00:00Z","episode_indices":[0]}]}`
+
+	sourceUUID := "cccc0000-0000-4000-8000-00000000000c"
+	targetUUID := "dddd0000-0000-4000-8000-00000000000d"
+	janFirst := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	existingEdge := models.EntityEdge{
+		UUID: "eeee0000-0000-4000-8000-00000000000e", GroupID: testGroupID,
+		SourceNodeUUID: sourceUUID, TargetNodeUUID: targetUUID,
+		Name: "PARKED_AT", Fact: "Lin Zhao parked her bicycle at Vondelpark",
+		Episodes:  []string{"aaaa0000-0000-4000-8000-00000000000a"},
+		ValidAt:   &janFirst,
+		CreatedAt: janFirst,
+	}
+	env.store.edges[existingEdge.UUID] = existingEdge
+	env.searcher.candidates = func(_ search.Method, _ search.Query, hasEndpointFilter bool) ([]search.Candidate, error) {
+		// The pair-filtered search finds nothing (no duplicate); the
+		// unfiltered search surfaces the old fact as an invalidation
+		// candidate.
+		if hasEndpointFilter {
+			return nil, nil
+		}
+		return []search.Candidate{{UUID: existingEdge.UUID, Score: 0.9}}, nil
+	}
+	// The old fact is the only invalidation candidate: continuous idx 0.
+	env.llm.responses["EdgeDuplicate"] = `{"duplicate_facts":[],"contradicted_facts":[0]}`
+
+	res, err := env.add()
+	requireNoError(t, err)
+	if len(res.Edges) != 2 {
+		t.Fatalf("edges = %d, want resolved + invalidated", len(res.Edges))
+	}
+	var invalidated []models.EntityEdge
+	for _, edge := range res.Edges {
+		if edge.UUID == existingEdge.UUID {
+			invalidated = append(invalidated, edge)
+		}
+	}
+	if len(invalidated) != 1 {
+		t.Fatalf("invalidated edge %s missing from the result", existingEdge.UUID)
+	}
+	got := invalidated[0]
+	if got.InvalidAt == nil || !got.InvalidAt.Equal(time.Date(2026, 2, 10, 0, 0, 0, 0, time.UTC)) {
+		t.Fatalf("invalidated edge invalid_at = %v, want the new edge's start", got.InvalidAt)
+	}
+	if got.ExpiredAt == nil {
+		t.Fatal("invalidated edge must be expired")
+	}
+	saved := false
+	for _, edge := range env.store.savedEdges() {
+		if edge.UUID == existingEdge.UUID && edge.ExpiredAt != nil {
+			saved = true
+		}
+	}
+	if !saved {
+		t.Fatal("the invalidated edge was not persisted with its new bounds")
+	}
+}
+
+func TestAddEpisodePersistenceOrder(t *testing.T) {
+	t.Parallel()
+	env := newScriptedEnv(t)
+	_, err := env.add()
+	requireNoError(t, err)
+	order := env.store.writeOrder()
+	want := []string{"episode", "entity", "mentions", "relates"}
+	if !slices.Equal(order, want) {
+		t.Fatalf("persistence order = %v, want %v", order, want)
+	}
+}
+
+func TestAddEpisodeBlankContentWhenRawDisabled(t *testing.T) {
+	t.Parallel()
+	env := newScriptedEnv(t, withConfig(func(c *Config) {
+		c.StoreRawEpisodeContent = false
+	}))
+	res, err := env.add()
+	requireNoError(t, err)
+	if res.Episode.Content != "" {
+		t.Fatalf("returned episode content = %q, want blank", res.Episode.Content)
+	}
+	stored, ok := env.store.getEpisode(res.Episode.UUID)
+	if !ok {
+		t.Fatal("episode not persisted")
+	}
+	if stored.Content != "" {
+		t.Fatalf("persisted episode content = %q, want blank", stored.Content)
+	}
+}
+
+func TestAddEpisodeSagaEdgesAndWatermarks(t *testing.T) {
+	t.Parallel()
+	env := newScriptedEnv(t, withConfig(func(c *Config) {
+		c.Saga = &SagaInput{Name: "amsterdam-trip"}
+	}))
+	first, err := env.add()
+	requireNoError(t, err)
+
+	saga, ok := env.store.saga("amsterdam-trip")
+	if !ok {
+		t.Fatal("saga node not created")
+	}
+	if saga.FirstEpisodeUUID != first.Episode.UUID || saga.LastEpisodeUUID != first.Episode.UUID {
+		t.Fatalf("watermarks = %s/%s, want the first episode on both", saga.FirstEpisodeUUID, saga.LastEpisodeUUID)
+	}
+	if len(env.store.hasEdges) != 1 {
+		t.Fatalf("HAS_EPISODE writes = %d, want 1", len(env.store.hasEdges))
+	}
+	if len(env.store.nextEdges) != 0 {
+		t.Fatalf("first saga episode chained from %d predecessors, want 0", len(env.store.nextEdges))
+	}
+
+	// Second episode: the saga resolves by name and chains through
+	// NEXT_EPISODE.
+	env.queries.sagasByName["amsterdam-trip"] = saga
+	env.queries.sagaPrev[saga.UUID] = first.Episode.UUID
+	second, err := env.add()
+	requireNoError(t, err)
+
+	saga, ok = env.store.saga("amsterdam-trip")
+	if !ok {
+		t.Fatal("saga node lost")
+	}
+	if saga.FirstEpisodeUUID != first.Episode.UUID {
+		t.Fatalf("first watermark moved to %s", saga.FirstEpisodeUUID)
+	}
+	if saga.LastEpisodeUUID != second.Episode.UUID {
+		t.Fatalf("last watermark = %s, want %s", saga.LastEpisodeUUID, second.Episode.UUID)
+	}
+	if len(env.store.nextEdges) != 1 || env.store.nextEdges[0].SourceNodeUUID != first.Episode.UUID || env.store.nextEdges[0].TargetNodeUUID != second.Episode.UUID {
+		t.Fatalf("NEXT_EPISODE chain = %+v, want first -> second", env.store.nextEdges)
+	}
+	if env.store.sagaCount() != 1 {
+		t.Fatalf("saga count = %d, want the single get-or-created saga", env.store.sagaCount())
+	}
+}
+
+func TestAddEpisodeUpdateCommunitiesDefaultFalse(t *testing.T) {
+	t.Parallel()
+
+	t.Run("default_off", func(t *testing.T) {
+		t.Parallel()
+		env := newScriptedEnv(t)
+		res, err := env.add()
+		requireNoError(t, err)
+		if len(res.Communities) != 0 || len(res.CommunityEdges) != 0 {
+			t.Fatalf("default add returned communities = %d/%d, want 0/0", len(res.Communities), len(res.CommunityEdges))
+		}
+	})
+
+	t.Run("flag_without_seam_stays_empty", func(t *testing.T) {
+		t.Parallel()
+		env := newScriptedEnv(t)
+		req := env.request()
+		on := true
+		req.UpdateCommunities = &on
+		res, err := env.g.AddEpisode(t.Context(), req)
+		requireNoError(t, err)
+		if len(res.Communities) != 0 || len(res.CommunityEdges) != 0 {
+			t.Fatalf("community update without the wiring returned %d/%d, want 0/0", len(res.Communities), len(res.CommunityEdges))
+		}
+	})
+
+	t.Run("seam_receives_episode_and_nodes", func(t *testing.T) {
+		t.Parallel()
+		env := newScriptedEnv(t)
+		var gotEpisode string
+		var gotNodes int
+		env.g.updateCommunities = func(_ context.Context, _ *driver.GraphView, episode *models.EpisodicNode, nodes []models.EntityNode) ([]models.CommunityNode, []models.CommunityMembershipEdge, error) {
+			gotEpisode = episode.UUID
+			gotNodes = len(nodes)
+			return []models.CommunityNode{{UUID: "comm-1", GroupID: testGroupID}},
+				[]models.CommunityMembershipEdge{{UUID: "memb-1", GroupID: testGroupID}}, nil
+		}
+		req := env.request()
+		on := true
+		req.UpdateCommunities = &on
+		res, err := env.g.AddEpisode(t.Context(), req)
+		requireNoError(t, err)
+		if gotEpisode != res.Episode.UUID {
+			t.Fatalf("seam episode = %s, want %s", gotEpisode, res.Episode.UUID)
+		}
+		if gotNodes != len(res.Nodes) {
+			t.Fatalf("seam nodes = %d, want %d", gotNodes, len(res.Nodes))
+		}
+		if len(res.Communities) != 1 || len(res.CommunityEdges) != 1 {
+			t.Fatalf("community results = %d/%d, want the seam's 1/1", len(res.Communities), len(res.CommunityEdges))
+		}
+	})
+}
+
+func TestAddEpisodeTierRoutingAtCallSites(t *testing.T) {
+	t.Parallel()
+	env := newScriptedEnv(t, withConfig(func(c *Config) {
+		c.CustomEntityTypes = map[string][]models.FieldDescriptor{
+			"Person": {{Name: "sector", Type: models.FieldString}},
+		}
+	}))
+	env.llm.responses["ExtractedEntities"] = `{"extracted_entities":[
+		{"name":"Lin Zhao","entity_type_id":0,"episode_indices":[0]},
+		{"name":"Tomás Janssen","entity_type_id":1,"episode_indices":[0]},
+		{"name":"Vondelpark","entity_type_id":0,"episode_indices":[0]}]}`
+	env.llm.responses["ExtractedEdges"] = `{"edges":[
+		{"source_entity_name":"Lin Zhao","target_entity_name":"Vondelpark","relation_type":"PARKED_AT","fact":"Lin Zhao parked her bicycle at Vondelpark","episode_indices":[0]}]}`
+	env.llm.responses["Person"] = `{"sector":"cycling"}`
+	env.llm.responses["SummarizedEntities"] = `{"summaries":[{"name":"Tomás Janssen","summary":"Neighbor of Lin Zhao."}]}`
+
+	_, err := env.add()
+	requireNoError(t, err)
+	calls := env.llm.callList()
+	wantTiers := map[string]llm.Tier{
+		"ExtractedEntities":  llm.TierDefault,
+		"ExtractedEdges":     llm.TierDefault,
+		"EdgeTimestamps":     llm.TierSmall,
+		"Person":             llm.TierSmall, // node attributes
+		"SummarizedEntities": llm.TierSmall, // node batch summaries
+	}
+	for _, call := range calls {
+		want, ok := wantTiers[call.Schema]
+		if !ok {
+			t.Fatalf("unexpected schema %q in %v", call.Schema, calls)
+		}
+		if call.Tier != want {
+			t.Fatalf("schema %q served by tier %d, want %d", call.Schema, call.Tier, want)
+		}
+	}
+	for schema := range wantTiers {
+		found := false
+		for _, call := range calls {
+			if call.Schema == schema {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("schema %q never called: %v", schema, calls)
+		}
+	}
+	// Edge dedupe routing: drive one call through the invalidation path.
+	env2 := newScriptedEnv(t)
+	env2.llm.responses["ExtractedEntities"] = `{"extracted_entities":[{"name":"Lin Zhao","entity_type_id":0,"episode_indices":[0]}]}`
+	env2.llm.responses["ExtractedEdges"] = `{"edges":[{"source_entity_name":"Lin Zhao","target_entity_name":"Lin Zhao","relation_type":"RIDES","fact":"Lin Zhao rides a bicycle","episode_indices":[0]}]}`
+	old := models.EntityEdge{
+		UUID: "eeee0000-0000-4000-8000-00000000000e", GroupID: testGroupID,
+		SourceNodeUUID: "cccc0000-0000-4000-8000-00000000000c",
+		TargetNodeUUID: "dddd0000-0000-4000-8000-00000000000d",
+		Name:           "RELATES_TO", Fact: "something else", CreatedAt: time.Now(),
+	}
+	env2.store.edges[old.UUID] = old
+	env2.searcher.candidates = func(_ search.Method, _ search.Query, hasEndpointFilter bool) ([]search.Candidate, error) {
+		if hasEndpointFilter {
+			return nil, nil
+		}
+		return []search.Candidate{{UUID: old.UUID}}, nil
+	}
+	if _, err := env2.add(); err != nil {
+		t.Fatalf("add: %v", err)
+	}
+	var dedupeTier *llm.Tier
+	for _, call := range env2.llm.callList() {
+		if call.Schema == "EdgeDuplicate" {
+			tier := call.Tier
+			dedupeTier = &tier
+		}
+	}
+	if dedupeTier == nil || *dedupeTier != llm.TierSmall {
+		t.Fatalf("edge dedupe tier = %v, want small", dedupeTier)
+	}
+}
+
+func TestAddEpisodeFanOutBoundedPerSite(t *testing.T) {
+	t.Parallel()
+
+	// Twelve edges whose dedupe all hit the LLM: the per-edge fan-out
+	// high-water must stay at the configured bound.
+	const bound = 5
+	env := newScriptedEnv(t, withConfig(func(c *Config) {
+		c.MaxCoroutines = bound
+	}))
+	var edgeJSON strings.Builder
+	edgeJSON.WriteString(`{"edges":[`)
+	for i := range 12 {
+		if i > 0 {
+			edgeJSON.WriteString(",")
+		}
+		fmt.Fprintf(&edgeJSON,
+			`{"source_entity_name":"Lin Zhao","target_entity_name":"Vondelpark %d","relation_type":"RELATES_TO","fact":"fact number %d","episode_indices":[0]}`, i, i)
+	}
+	edgeJSON.WriteString(`]}`)
+	env.llm.responses["ExtractedEntities"] = `{"extracted_entities":[{"name":"Lin Zhao","entity_type_id":0,"episode_indices":[0]}]}`
+	env.llm.responses["ExtractedEdges"] = edgeJSON.String()
+	old := models.EntityEdge{
+		UUID: "eeee0000-0000-4000-8000-00000000000e", GroupID: testGroupID,
+		SourceNodeUUID: "cccc0000-0000-4000-8000-00000000000c",
+		TargetNodeUUID: "dddd0000-0000-4000-8000-00000000000d",
+		Name:           "RELATES_TO", Fact: "old fact", CreatedAt: time.Now(),
+	}
+	env.store.edges[old.UUID] = old
+	env.searcher.candidates = func(_ search.Method, _ search.Query, hasEndpointFilter bool) ([]search.Candidate, error) {
+		if hasEndpointFilter {
+			return nil, nil
+		}
+		return []search.Candidate{{UUID: old.UUID}}, nil
+	}
+	if _, err := env.add(); err != nil {
+		t.Fatalf("add: %v", err)
+	}
+	if peak := env.llm.peakInFlight(); peak > bound {
+		t.Fatalf("LLM concurrency peak = %d, want <= %d", peak, bound)
+	}
+
+	t.Run("serial_limit_one_still_correct", func(t *testing.T) {
+		t.Parallel()
+		serial := newScriptedEnv(t, withConfig(func(c *Config) {
+			c.MaxCoroutines = 1
+		}))
+		serial.llm.responses = maps.Clone(env.llm.responses)
+		res, err := serial.add()
+		if err != nil {
+			t.Fatalf("serial add: %v", err)
+		}
+		if len(res.Edges) != 12 {
+			t.Fatalf("serial run edges = %d, want 12", len(res.Edges))
+		}
+	})
+}
+
+func TestAddEpisodeFirstChronologicalError(t *testing.T) {
+	t.Parallel()
+	env := newScriptedEnv(t)
+	env.llm.responses["ExtractedEntities"] = `{"extracted_entities":[{"name":"Lin Zhao","entity_type_id":0,"episode_indices":[0]}]}`
+	env.llm.responses["ExtractedEdges"] = `{"edges":[
+		{"source_entity_name":"Lin Zhao","target_entity_name":"Vondelpark","relation_type":"RELATES_TO","fact":"fact a","episode_indices":[0]},
+		{"source_entity_name":"Lin Zhao","target_entity_name":"Rijksmuseum","relation_type":"RELATES_TO","fact":"fact b","episode_indices":[0]}]}`
+	old := models.EntityEdge{
+		UUID: "eeee0000-0000-4000-8000-00000000000e", GroupID: testGroupID,
+		SourceNodeUUID: "cccc0000-0000-4000-8000-00000000000c",
+		TargetNodeUUID: "dddd0000-0000-4000-8000-00000000000d",
+		Name:           "RELATES_TO", Fact: "old fact", CreatedAt: time.Now(),
+	}
+	env.store.edges[old.UUID] = old
+	env.searcher.candidates = func(_ search.Method, _ search.Query, hasEndpointFilter bool) ([]search.Candidate, error) {
+		if hasEndpointFilter {
+			return nil, nil
+		}
+		return []search.Candidate{{UUID: old.UUID}}, nil
+	}
+
+	// The edge-dedupe call for the first edge blocks until the second
+	// edge's call has already failed, then fails itself: the
+	// chronologically first error is the second one, and that is what the
+	// pipeline must report.
+	secondFailed := make(chan struct{})
+	seen := atomic.Int64{}
+	env.llm.fail = func(call llmCall, _ int) error {
+		if call.Schema != "EdgeDuplicate" {
+			return nil
+		}
+		index := seen.Add(1)
+		if index == 2 {
+			close(secondFailed)
+			return errors.New("second edge failed first")
+		}
+		<-secondFailed
+		return errors.New("first edge failed later")
+	}
+	_, err := env.add()
+	if err == nil {
+		t.Fatal("expected the dedupe failure to fail the add")
+	}
+	if !strings.Contains(err.Error(), "second edge failed first") {
+		t.Fatalf("returned error = %v, want the chronologically first failure", err)
+	}
+}
+
+func TestAddEpisodeDeterministicOrdering(t *testing.T) {
+	t.Parallel()
+	run := func() string {
+		env := newScriptedEnv(t)
+		res, err := env.add()
+		requireNoError(t, err)
+		var uuids []string
+		uuids = append(uuids, res.Episode.UUID)
+		for _, edge := range res.EpisodicEdges {
+			uuids = append(uuids, edge.UUID)
+		}
+		for _, node := range res.Nodes {
+			uuids = append(uuids, node.UUID)
+		}
+		for _, edge := range res.Edges {
+			uuids = append(uuids, edge.UUID)
+		}
+		for _, node := range res.Nodes {
+			uuids = append(uuids, node.Name)
+		}
+		for _, edge := range res.Edges {
+			uuids = append(uuids, edge.Fact)
+		}
+		return fmt.Sprintf("%v", uuids)
+	}
+	first := run()
+	second := run()
+	if first != second {
+		t.Fatalf("two identical scripted runs diverged:\n%s\n%s", first, second)
+	}
+}
+
+func TestAddEpisodeLogAndSkipSites(t *testing.T) {
+	t.Parallel()
+	env := newScriptedEnv(t)
+	env.llm.responses["ExtractedEntities"] = `{"extracted_entities":[
+		{"name":"Marisol Beckett","entity_type_id":0,"episode_indices":[0]},
+		{"name":"Belmont Arts Center","entity_type_id":0,"episode_indices":[0]}]}`
+	// Unparseable extracted valid_at: the edge survives without a start
+	// bound and the warn lands in the logger.
+	env.llm.responses["ExtractedEdges"] = corpusResponse(t, corpusModels, "edges_unparseable_timestamp")
+	env.llm.responses["EdgeTimestamps"] = corpusResponse(t, corpusModels, "ts_unparseable")
+	env.llm.responses["SummarizedEntities"] = `{"summaries":[{"name":"Nobody Real","summary":"never applied"}]}`
+
+	res, err := env.add()
+	requireNoError(t, err)
+	if len(res.Edges) != 1 {
+		t.Fatalf("edges = %d, want the one valid fact", len(res.Edges))
+	}
+	if res.Edges[0].ValidAt != nil {
+		t.Fatalf("edge valid_at = %v, want nil after both parse failures", res.Edges[0].ValidAt)
+	}
+	if warns := env.log.warnCount(); warns < 2 {
+		t.Fatalf("log-and-skip warns = %d, want at least the timestamp skip and the unknown-summary skip", warns)
+	}
+	for _, node := range res.Nodes {
+		if node.Summary == "never applied" {
+			t.Fatal("summary for an unknown entity must not be applied")
+		}
+	}
+}
+
+func TestAddEpisodeRequiredAbsentAttributeRaises(t *testing.T) {
+	t.Parallel()
+	env := newScriptedEnv(t, withConfig(func(c *Config) {
+		c.CustomEntityTypes = map[string][]models.FieldDescriptor{
+			"OrganizationModel": {
+				{Name: "industry", Type: models.FieldString, Required: true},
+				{Name: "phones", Type: models.FieldStringArray},
+				{Name: "sector", Type: models.FieldString},
+			},
+		}
+	}))
+	env.llm.responses["ExtractedEntities"] = `{"extracted_entities":[
+		{"name":"Lin Zhao","entity_type_id":0,"episode_indices":[0]},
+		{"name":"Tomás Janssen","entity_type_id":1,"episode_indices":[0]},
+		{"name":"Vondelpark","entity_type_id":0,"episode_indices":[0]}]}`
+	env.llm.responses["ExtractedEdges"] = `{"edges":[]}`
+	// The corpus response omits the required industry field.
+	env.llm.responses["OrganizationModel"] = corpusResponse(t, corpusAttrs, "attrs_omits_fields__overlay")
+
+	_, err := env.add()
+	if err == nil {
+		t.Fatal("a required custom field arriving absent must fail the add")
+	}
+	ge, ok := errors.AsType[*grapherr.Error](err)
+	if !ok || ge.Kind != grapherr.KindValidation {
+		t.Fatalf("error = %v, want a Validation-kind failure", err)
+	}
+	if !strings.Contains(err.Error(), "industry") {
+		t.Fatalf("error must name the required field: %v", err)
+	}
+	if order := env.store.writeOrder(); len(order) != 0 {
+		t.Fatalf("failed add persisted %v; nothing may be written", order)
+	}
+}
+
+func TestAddEpisodeEmptySummaryRoutesToSummaryLLM(t *testing.T) {
+	t.Parallel()
+
+	// One fact-free node: its summary stays empty, so the summary prompt
+	// must fire. Upstream skips that LLM only when no episode exists at
+	// all; an episode with empty content still routes the node through.
+	for _, tc := range []struct {
+		name    string
+		content string
+	}{
+		{name: "empty_episode_content", content: ""},
+		{name: "non_empty_episode_content", content: "Lin: I parked my bicycle at Vondelpark last Tuesday."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := newScriptedEnv(t)
+			env.llm.responses["ExtractedEntities"] = `{"extracted_entities":[{"name":"Lin Zhao","entity_type_id":0,"episode_indices":[0]}]}`
+			env.llm.responses["ExtractedEdges"] = `{"edges":[]}`
+			env.llm.responses["SummarizedEntities"] = `{"summaries":[]}`
+			req := env.request()
+			req.Content = tc.content
+			_, err := env.g.AddEpisode(t.Context(), req)
+			requireNoError(t, err)
+			if order := env.llm.schemaOrder(); !slices.Contains(order, "SummarizedEntities") {
+				t.Fatalf("LLM calls = %v, want the summary prompt for an empty-summary node", order)
+			}
+		})
+	}
+}
+
+func TestAddEpisodeTimestampCallFailureWarnsAndSkips(t *testing.T) {
+	t.Parallel()
+	env := newScriptedEnv(t)
+	// One edge without extracted bounds: the timestamp prompt fires for it.
+	env.llm.responses["ExtractedEdges"] = `{"edges":[
+		{"source_entity_name":"Lin Zhao","target_entity_name":"Vondelpark","relation_type":"RELATES_TO","fact":"Lin Zhao parked her bicycle at Vondelpark","episode_indices":[0]}]}`
+	env.llm.fail = func(call llmCall, _ int) error {
+		if call.Schema == "EdgeTimestamps" {
+			return fmt.Errorf("timestamp model unavailable")
+		}
+		return nil
+	}
+	res, err := env.add()
+	requireNoError(t, err)
+	if len(res.Edges) != 1 {
+		t.Fatalf("edges = %d, want the add to succeed with the one fact", len(res.Edges))
+	}
+	if res.Edges[0].ValidAt != nil || res.Edges[0].InvalidAt != nil {
+		t.Fatal("a failed timestamp call must leave the edge undated")
+	}
+	if !env.log.hasWarnWith("edge_uuid", res.Edges[0].UUID) {
+		t.Fatal("the timestamp failure must warn carrying the edge uuid")
+	}
+}

@@ -1,0 +1,52 @@
+{
+  "cases": [
+    {
+      "fact": "Lin Zhao parked her bicycle at Vondelpark",
+      "valid_at_input": "2026-01-20T09:30:00Z",
+      "invalid_at_input": null,
+      "reference_time": "2026-01-15T10:00:00+00:00",
+      "expected_valid_at": "2026-01-20T09:30:00+00:00",
+      "expected_invalid_at": null
+    },
+    {
+      "fact": "Lin Zhao parked her bicycle at Vondelpark",
+      "valid_at_input": "2026-01-20",
+      "invalid_at_input": "2026-02-15",
+      "reference_time": "2026-01-15T10:00:00+00:00",
+      "expected_valid_at": "2026-01-20T00:00:00+00:00",
+      "expected_invalid_at": "2026-02-15T00:00:00+00:00"
+    },
+    {
+      "fact": "Tomás Janssen borrowed a bicycle from Lin Zhao",
+      "valid_at_input": "2026-01-20T11:30:00+02:00",
+      "invalid_at_input": "2026-02-15T00:00:00.500000Z",
+      "reference_time": "2026-01-15T10:00:00+00:00",
+      "expected_valid_at": "2026-01-20T09:30:00+00:00",
+      "expected_invalid_at": "2026-02-15T00:00:00.500000+00:00"
+    },
+    {
+      "fact": "Lin Zhao will move to Utrecht on December 25, 2026",
+      "valid_at_input": "2026-12-25T00:00:00Z",
+      "invalid_at_input": null,
+      "reference_time": "2026-01-15T10:00:00+00:00",
+      "expected_valid_at": "2026-01-15T10:00:00+00:00",
+      "expected_invalid_at": null
+    },
+    {
+      "fact": "Marisol Beckett teaches ceramics",
+      "valid_at_input": "around mid-January",
+      "invalid_at_input": "eventually",
+      "reference_time": "2026-01-15T10:00:00+00:00",
+      "expected_valid_at": null,
+      "expected_invalid_at": null
+    },
+    {
+      "fact": "Marisol Beckett teaches ceramics",
+      "valid_at_input": null,
+      "invalid_at_input": null,
+      "reference_time": "2026-01-15T10:00:00+00:00",
+      "expected_valid_at": null,
+      "expected_invalid_at": null
+    }
+  ]
+}

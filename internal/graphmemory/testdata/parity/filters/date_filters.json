@@ -1,0 +1,241 @@
+{
+  "keying": "parameters are keyed {field}_{or_group_index}_{and_index} and every reference in the query text uses the same full key; a parameter is bound (possibly null) for every value-operator occurrence; null-check operators bind nothing",
+  "cases": [
+    {
+      "id": "single_group_single_comparison",
+      "input": {
+        "valid_at": [
+          [
+            {
+              "date": "2026-01-20T09:30:00+00:00",
+              "operator": ">"
+            }
+          ]
+        ]
+      },
+      "expected_filter_queries": [
+        "((e.valid_at > $valid_at_0_0))"
+      ],
+      "expected_filter_params": {
+        "valid_at_0_0": "2026-01-20T09:30:00+00:00"
+      }
+    },
+    {
+      "id": "single_group_and_chain",
+      "input": {
+        "valid_at": [
+          [
+            {
+              "date": "2026-01-01T00:00:00+00:00",
+              "operator": ">="
+            },
+            {
+              "date": "2026-06-01T00:00:00+00:00",
+              "operator": "<"
+            },
+            {
+              "date": null,
+              "operator": "IS NOT NULL"
+            }
+          ]
+        ]
+      },
+      "expected_filter_queries": [
+        "((e.valid_at >= $valid_at_0_0) AND (e.valid_at < $valid_at_0_1) AND (e.valid_at IS NOT NULL))"
+      ],
+      "expected_filter_params": {
+        "valid_at_0_0": "2026-01-01T00:00:00+00:00",
+        "valid_at_0_1": "2026-06-01T00:00:00+00:00"
+      }
+    },
+    {
+      "id": "two_groups_two_value_operators",
+      "input": {
+        "valid_at": [
+          [
+            {
+              "date": "2026-01-20T09:30:00+00:00",
+              "operator": ">"
+            }
+          ],
+          [
+            {
+              "date": "2026-06-01T00:00:00+00:00",
+              "operator": "<"
+            }
+          ]
+        ]
+      },
+      "expected_filter_queries": [
+        "((e.valid_at > $valid_at_0_0) OR (e.valid_at < $valid_at_1_0))"
+      ],
+      "expected_filter_params": {
+        "valid_at_0_0": "2026-01-20T09:30:00+00:00",
+        "valid_at_1_0": "2026-06-01T00:00:00+00:00"
+      }
+    },
+    {
+      "id": "two_groups_mixed_operators",
+      "input": {
+        "valid_at": [
+          [
+            {
+              "date": "2026-01-20T09:30:00+00:00",
+              "operator": "="
+            },
+            {
+              "date": null,
+              "operator": "IS NULL"
+            }
+          ],
+          [
+            {
+              "date": null,
+              "operator": "IS NOT NULL"
+            }
+          ]
+        ]
+      },
+      "expected_filter_queries": [
+        "((e.valid_at = $valid_at_0_0) AND (e.valid_at IS NULL) OR (e.valid_at IS NOT NULL))"
+      ],
+      "expected_filter_params": {
+        "valid_at_0_0": "2026-01-20T09:30:00+00:00"
+      }
+    },
+    {
+      "id": "two_groups_absent_date_on_value_operator",
+      "input": {
+        "valid_at": [
+          [
+            {
+              "date": null,
+              "operator": "<>"
+            }
+          ],
+          [
+            {
+              "date": "2026-06-01T00:00:00+00:00",
+              "operator": "<="
+            }
+          ]
+        ]
+      },
+      "expected_filter_queries": [
+        "((e.valid_at <> $valid_at_0_0) OR (e.valid_at <= $valid_at_1_0))"
+      ],
+      "expected_filter_params": {
+        "valid_at_0_0": null,
+        "valid_at_1_0": "2026-06-01T00:00:00+00:00"
+      }
+    },
+    {
+      "id": "three_groups",
+      "input": {
+        "valid_at": [
+          [
+            {
+              "date": "2026-01-01T00:00:00+00:00",
+              "operator": ">"
+            }
+          ],
+          [
+            {
+              "date": "2026-04-01T00:00:00+00:00",
+              "operator": ">"
+            }
+          ],
+          [
+            {
+              "date": "2026-07-01T00:00:00+00:00",
+              "operator": ">"
+            }
+          ]
+        ]
+      },
+      "expected_filter_queries": [
+        "((e.valid_at > $valid_at_0_0) OR (e.valid_at > $valid_at_1_0) OR (e.valid_at > $valid_at_2_0))"
+      ],
+      "expected_filter_params": {
+        "valid_at_0_0": "2026-01-01T00:00:00+00:00",
+        "valid_at_1_0": "2026-04-01T00:00:00+00:00",
+        "valid_at_2_0": "2026-07-01T00:00:00+00:00"
+      }
+    },
+    {
+      "id": "all_four_fields",
+      "input": {
+        "valid_at": [
+          [
+            {
+              "date": "2026-01-01T00:00:00+00:00",
+              "operator": ">"
+            }
+          ]
+        ],
+        "invalid_at": [
+          [
+            {
+              "date": null,
+              "operator": "IS NULL"
+            }
+          ]
+        ],
+        "created_at": [
+          [
+            {
+              "date": "2026-01-15T10:00:00+00:00",
+              "operator": ">="
+            },
+            {
+              "date": "2026-02-15T10:00:00+00:00",
+              "operator": "<="
+            }
+          ]
+        ],
+        "expired_at": [
+          [
+            {
+              "date": null,
+              "operator": "IS NOT NULL"
+            }
+          ]
+        ]
+      },
+      "expected_filter_queries": [
+        "((e.valid_at > $valid_at_0_0))",
+        "((e.invalid_at IS NULL))",
+        "((e.created_at >= $created_at_0_0) AND (e.created_at <= $created_at_0_1))",
+        "((e.expired_at IS NOT NULL))"
+      ],
+      "expected_filter_params": {
+        "valid_at_0_0": "2026-01-01T00:00:00+00:00",
+        "created_at_0_0": "2026-01-15T10:00:00+00:00",
+        "created_at_0_1": "2026-02-15T10:00:00+00:00"
+      }
+    },
+    {
+      "id": "empty_group_list",
+      "input": {
+        "valid_at": []
+      },
+      "expected_filter_queries": [
+        "()"
+      ],
+      "expected_filter_params": {}
+    },
+    {
+      "id": "empty_inner_group",
+      "input": {
+        "valid_at": [
+          [],
+          []
+        ]
+      },
+      "expected_filter_queries": [
+        "( OR )"
+      ],
+      "expected_filter_params": {}
+    }
+  ]
+}

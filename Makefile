@@ -1,7 +1,7 @@
 # OpenAI Telegram Bot Makefile
 # Includes comprehensive test targets for core business logic
 
-.PHONY: help build test test-unit test-integration test-concurrent test-all test-race test-benchmark  coverage clean lint run
+.PHONY: help build test test-unit test-integration test-concurrent test-all test-race test-benchmark fuzz coverage clean lint run
 
 # Default target
 help: ## Show this help message
@@ -87,6 +87,14 @@ test-benchmark-memory: ## Run benchmarks with memory profiling
 # The trailing 2>&1 also forces make to route the line through the shell:
 # make's optimized direct exec of the go binary fails with permission
 # denied under WSL2, while shell-mediated exec works.
+fuzz: ## Run the graphmemory boundary fuzz targets briefly (seed corpora also run in normal test mode)
+	@echo "Running fuzz targets briefly..."
+	go test -run '^FuzzToParam$$' -fuzz='^FuzzToParam$$' -fuzztime=5s ./internal/graphmemory/driver/ 2>&1
+	go test -run '^FuzzToParamComposite$$' -fuzz='^FuzzToParamComposite$$' -fuzztime=5s ./internal/graphmemory/driver/ 2>&1
+	go test -run '^FuzzAssertLabel$$' -fuzz='^FuzzAssertLabel$$' -fuzztime=5s ./internal/graphmemory/driver/ 2>&1
+	go test -run '^FuzzValidateLabel$$' -fuzz='^FuzzValidateLabel$$' -fuzztime=5s ./internal/graphmemory/models/ 2>&1
+	go test -run '^FuzzValidateGroupID$$' -fuzz='^FuzzValidateGroupID$$' -fuzztime=5s ./internal/graphmemory/models/ 2>&1
+
 # Coverage targets
 coverage: ## Generate comprehensive coverage report
 	@echo "Generating comprehensive coverage report..."

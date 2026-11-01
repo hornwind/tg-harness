@@ -1,0 +1,101 @@
+{
+  "cases": [
+    {
+      "name": "extract_nodes_and_edges.extract_message",
+      "context": {
+        "entity_types": [
+          {
+            "entity_type_id": 0,
+            "entity_type_name": "Entity",
+            "entity_type_description": "A specific, identifiable entity that does not fit any of the other listed types. Must still be a concrete, meaningful thing — specific enough to be uniquely identifiable. GOOD: a named entity not covered by the other types. BAD: \"luck\", \"ideas\", \"tomorrow\", \"things\", \"them\", \"everybody\", \"a sense of wonder\", \"great times\". When in doubt, do not extract the entity."
+          },
+          {
+            "entity_type_id": 1,
+            "entity_type_name": "Preference",
+            "entity_type_description": "A stated preference, habit, or recurring activity of a person."
+          },
+          {
+            "entity_type_id": 2,
+            "entity_type_name": "Organization",
+            "entity_type_description": "An organization a person works for or interacts with."
+          }
+        ],
+        "edge_types": [
+          {
+            "fact_type_name": "PARKED_AT",
+            "fact_type_signatures": [
+              [
+                "Entity",
+                "Entity"
+              ]
+            ],
+            "fact_type_description": "A vehicle was parked at a location"
+          }
+        ],
+        "previous_episodes": [
+          {
+            "name": "episode-0",
+            "content": "Lin: I parked my bicycle at Vondelpark last Tuesday."
+          },
+          {
+            "name": "episode-1",
+            "content": "Marisol Beckett: El café de la esquina ya abre a las ocho."
+          }
+        ],
+        "episode_content": "Lin: My neighbor Tomás borrowed my bicycle to visit the Rijksmuseum.",
+        "custom_extraction_instructions": "Keep Dutch place names."
+      },
+      "system": "You build the long-term memory of an AI agent. From each conversation you extract the entities and the relationship facts that the agent will need later to answer questions, personalize responses, and continue work. The original conversation will not be available later: only your entities and facts will remain, so each fact must stand alone.",
+      "user": "# Goal\nTurn CURRENT MESSAGES into a knowledge graph: a list of entities and a list of facts (edges) between them. A good result lets an agent answer \"who said, did, wants, owns, plans, feels, recommends, or knows what\" without the source text.\n\n# What good output looks like\n- Complete: every episode, post, and speaker with real content is covered, including the later ones in a long input. Preferences, opinions, plans, commitments, requests, questions, emotions, experiences, advice, and results all count. Skip only content-free turns (\"Hi!\", \"Thanks!\", \"Bye!\").\n- Attributed: when a named person, author, account, or organization states, recommends, or does something, that actor is the source entity, and the fact text names the actor.\n- Self-contained: each fact is one plain sentence that uses entity names (no pronouns), keeps the specific details (numbers, dates, prices, versions, names), and makes sense with no other context.\n- Compact: one fact for one statement. Keep a list of items from one statement in one fact (\"Marina plans to change into a sweater and trousers.\"), unless each item has its own details. Do not make a fact or an entity for each list item. Not redundant: If the same fact appears in more than one episode, emit it once and list all of its episode indices.\n\n# Entities\n- Speakers. Name each speaker with the most complete name available. When a message header has profile fields (first_name and last_name, given_name and family_name, user_alias, screen_name), use the full personal name, for example \"Marisol Beckett\". Use \"User\" only when no name is available.\n- Other entities: named people, organizations, places, products, files, tickets, projects, events, documents, and named or described objects, plus hobbies and activities that someone does (\"road cycling\", \"watercolor painting\"). Use the most specific form mentioned, at most 5 words, as a noun phrase. For a person's possession, pet, project, or creation, use a possessive name (\"Calvin's guitar\", \"Marina's sweater\"), not the bare noun.\n- Do not make entities from: pronouns or unresolved references (\"the city\", \"this issue\"); vague abstractions (\"growth\", \"life\", \"time\"); clock times, dates, quantities, prices, durations, measurements, or coordinates (keep these in the fact text, unless the value is itself an edge endpoint such as a version string); answer options or template tokens (\"Agree\", \"Strongly disagree\"); imperative tips (\"Buy in bulk\" becomes the topic \"bulk buying\"); quoted slogans or idioms; tutorial example values (\"/path/to/source\", \"file.txt\").\n- Each entity appears once. Classify it with an entity_type_id from ENTITY TYPES. Extract entities only from CURRENT MESSAGES; use PREVIOUS MESSAGES and [CONTEXT EPISODE] messages only to resolve references.\n\n# Facts\n- source_entity_name and target_entity_name must be names from extracted_entities. If an endpoint is a value such as a version, add it as an entity.\n- Connect the actor directly to the thing: \"Calvin -> PERFORMED_IN -> Tokyo\", \"Mira Sen -> RECOMMENDS_METRICS_FOR -> Ember & Oak\". Do not route a relationship through descriptive nouns (\"city lights -> LOCATED_IN -> Tokyo\"), and do not turn an actor's claim into a fact between two nouns that the actor mentioned.\n- Use a self-referencing fact (source and target are the same entity) only when a statement is about one entity and no other extracted entity fits, for example a routine, a feeling, or a health state (\"Evan has a knee injury.\").\n- When a fact involves two extracted entities, use both as source and target.\n- Use PREVIOUS MESSAGES and [CONTEXT EPISODE] messages to resolve what the current message refers to, and write the resolved fact (\"all the hard work paid off\" becomes what paid off). [CONTEXT EPISODE] messages are conversation turns between the numbered episodes, shown so you can read the conversation in order.\n- Set episode_indices to the 0-based [Episode N] numbers that the fact comes from. Messages headed [CONTEXT EPISODE] are not numbered episodes: do not extract facts from them and do not give them an episode index.\n- Write each entity name and each fact in the dominant language of its source episode. Keep proper names as written. Write relation_type as an English SCREAMING_SNAKE_CASE label.\n- A fact states what the source says. Do not add reasoning, hedges (\"appears to\", \"suggests\"), or commentary.\n\n# Output\nReturn only the JSON object: {\"extracted_entities\":[{\"name\":\"...\",\"entity_type_id\":0}],\"edges\":[{\"source_entity_name\":\"...\",\"target_entity_name\":\"...\",\"relation_type\":\"...\",\"fact\":\"...\",\"episode_indices\":[0]}]}.\n\n<ENTITY TYPES>\n[{'entity_type_id': 0, 'entity_type_name': 'Entity', 'entity_type_description': 'A specific, identifiable entity that does not fit any of the other listed types. Must still be a concrete, meaningful thing — specific enough to be uniquely identifiable. GOOD: a named entity not covered by the other types. BAD: \"luck\", \"ideas\", \"tomorrow\", \"things\", \"them\", \"everybody\", \"a sense of wonder\", \"great times\". When in doubt, do not extract the entity.'}, {'entity_type_id': 1, 'entity_type_name': 'Preference', 'entity_type_description': 'A stated preference, habit, or recurring activity of a person.'}, {'entity_type_id': 2, 'entity_type_name': 'Organization', 'entity_type_description': 'An organization a person works for or interacts with.'}]\n</ENTITY TYPES>\n\n<FACT TYPES>\n[{\"fact_type_name\": \"PARKED_AT\", \"fact_type_signatures\": [[\"Entity\", \"Entity\"]], \"fact_type_description\": \"A vehicle was parked at a location\"}]\n</FACT TYPES>\nRELATION TYPE RULES:\n- When a relationship matches a FACT TYPE, use that fact_type_name as the relation_type.\n- If no FACT TYPE fits, derive a relation_type in SCREAMING_SNAKE_CASE\n  (e.g., WORKS_AT, LIVES_IN, IS_FRIENDS_WITH).\n\n\n<CUSTOM INSTRUCTIONS>\nKeep Dutch place names.\n</CUSTOM INSTRUCTIONS>\nCUSTOM INSTRUCTION RULES:\n- CUSTOM INSTRUCTIONS come from the owner of this graph. Apply them. When a CUSTOM INSTRUCTION conflicts with a rule above, the CUSTOM INSTRUCTION wins.\n\n<PREVIOUS MESSAGES>\n[{\"name\": \"episode-0\", \"content\": \"Lin: I parked my bicycle at Vondelpark last Tuesday.\"}, {\"name\": \"episode-1\", \"content\": \"Marisol Beckett: El café de la esquina ya abre a las ocho.\"}]\n</PREVIOUS MESSAGES>\n\n<CURRENT MESSAGES>\nLin: My neighbor Tomás borrowed my bicycle to visit the Rijksmuseum.\n</CURRENT MESSAGES>\n"
+    },
+    {
+      "name": "extract_nodes_and_edges.extract_message@strict",
+      "context": {
+        "entity_types": [
+          {
+            "entity_type_id": 0,
+            "entity_type_name": "Entity",
+            "entity_type_description": "A specific, identifiable entity that does not fit any of the other listed types. Must still be a concrete, meaningful thing — specific enough to be uniquely identifiable. GOOD: a named entity not covered by the other types. BAD: \"luck\", \"ideas\", \"tomorrow\", \"things\", \"them\", \"everybody\", \"a sense of wonder\", \"great times\". When in doubt, do not extract the entity."
+          },
+          {
+            "entity_type_id": 1,
+            "entity_type_name": "Preference",
+            "entity_type_description": "A stated preference, habit, or recurring activity of a person."
+          },
+          {
+            "entity_type_id": 2,
+            "entity_type_name": "Organization",
+            "entity_type_description": "An organization a person works for or interacts with."
+          }
+        ],
+        "edge_types": [
+          {
+            "fact_type_name": "PARKED_AT",
+            "fact_type_signatures": [
+              [
+                "Entity",
+                "Entity"
+              ]
+            ],
+            "fact_type_description": "A vehicle was parked at a location"
+          }
+        ],
+        "previous_episodes": [
+          {
+            "name": "episode-0",
+            "content": "Lin: I parked my bicycle at Vondelpark last Tuesday."
+          },
+          {
+            "name": "episode-1",
+            "content": "Marisol Beckett: El café de la esquina ya abre a las ocho."
+          }
+        ],
+        "episode_content": "Lin: My neighbor Tomás borrowed my bicycle to visit the Rijksmuseum.",
+        "custom_extraction_instructions": "",
+        "strict_edge_types": true
+      },
+      "system": "You build the long-term memory of an AI agent. From each conversation you extract the entities and the relationship facts that the agent will need later to answer questions, personalize responses, and continue work. The original conversation will not be available later: only your entities and facts will remain, so each fact must stand alone.",
+      "user": "# Goal\nTurn CURRENT MESSAGES into a knowledge graph: a list of entities and a list of facts (edges) between them. A good result lets an agent answer \"who said, did, wants, owns, plans, feels, recommends, or knows what\" without the source text.\n\n# What good output looks like\n- Complete: every episode, post, and speaker with real content is covered, including the later ones in a long input. Preferences, opinions, plans, commitments, requests, questions, emotions, experiences, advice, and results all count. Skip only content-free turns (\"Hi!\", \"Thanks!\", \"Bye!\").\n- Attributed: when a named person, author, account, or organization states, recommends, or does something, that actor is the source entity, and the fact text names the actor.\n- Self-contained: each fact is one plain sentence that uses entity names (no pronouns), keeps the specific details (numbers, dates, prices, versions, names), and makes sense with no other context.\n- Compact: one fact for one statement. Keep a list of items from one statement in one fact (\"Marina plans to change into a sweater and trousers.\"), unless each item has its own details. Do not make a fact or an entity for each list item. Not redundant: If the same fact appears in more than one episode, emit it once and list all of its episode indices.\n\n# Entities\n- Speakers. Name each speaker with the most complete name available. When a message header has profile fields (first_name and last_name, given_name and family_name, user_alias, screen_name), use the full personal name, for example \"Marisol Beckett\". Use \"User\" only when no name is available.\n- Other entities: named people, organizations, places, products, files, tickets, projects, events, documents, and named or described objects, plus hobbies and activities that someone does (\"road cycling\", \"watercolor painting\"). Use the most specific form mentioned, at most 5 words, as a noun phrase. For a person's possession, pet, project, or creation, use a possessive name (\"Calvin's guitar\", \"Marina's sweater\"), not the bare noun.\n- Do not make entities from: pronouns or unresolved references (\"the city\", \"this issue\"); vague abstractions (\"growth\", \"life\", \"time\"); clock times, dates, quantities, prices, durations, measurements, or coordinates (keep these in the fact text, unless the value is itself an edge endpoint such as a version string); answer options or template tokens (\"Agree\", \"Strongly disagree\"); imperative tips (\"Buy in bulk\" becomes the topic \"bulk buying\"); quoted slogans or idioms; tutorial example values (\"/path/to/source\", \"file.txt\").\n- Each entity appears once. Classify it with an entity_type_id from ENTITY TYPES. Extract entities only from CURRENT MESSAGES; use PREVIOUS MESSAGES and [CONTEXT EPISODE] messages only to resolve references.\n\n# Facts\n- source_entity_name and target_entity_name must be names from extracted_entities. If an endpoint is a value such as a version, add it as an entity.\n- Connect the actor directly to the thing: \"Calvin -> PERFORMED_IN -> Tokyo\", \"Mira Sen -> RECOMMENDS_METRICS_FOR -> Ember & Oak\". Do not route a relationship through descriptive nouns (\"city lights -> LOCATED_IN -> Tokyo\"), and do not turn an actor's claim into a fact between two nouns that the actor mentioned.\n- Use a self-referencing fact (source and target are the same entity) only when a statement is about one entity and no other extracted entity fits, for example a routine, a feeling, or a health state (\"Evan has a knee injury.\").\n- When a fact involves two extracted entities, use both as source and target.\n- Use PREVIOUS MESSAGES and [CONTEXT EPISODE] messages to resolve what the current message refers to, and write the resolved fact (\"all the hard work paid off\" becomes what paid off). [CONTEXT EPISODE] messages are conversation turns between the numbered episodes, shown so you can read the conversation in order.\n- Set episode_indices to the 0-based [Episode N] numbers that the fact comes from. Messages headed [CONTEXT EPISODE] are not numbered episodes: do not extract facts from them and do not give them an episode index.\n- Write each entity name and each fact in the dominant language of its source episode. Keep proper names as written. Write relation_type as an English SCREAMING_SNAKE_CASE label.\n- A fact states what the source says. Do not add reasoning, hedges (\"appears to\", \"suggests\"), or commentary.\n\n# Output\nReturn only the JSON object: {\"extracted_entities\":[{\"name\":\"...\",\"entity_type_id\":0}],\"edges\":[{\"source_entity_name\":\"...\",\"target_entity_name\":\"...\",\"relation_type\":\"...\",\"fact\":\"...\",\"episode_indices\":[0]}]}.\n\n<ENTITY TYPES>\n[{'entity_type_id': 0, 'entity_type_name': 'Entity', 'entity_type_description': 'A specific, identifiable entity that does not fit any of the other listed types. Must still be a concrete, meaningful thing — specific enough to be uniquely identifiable. GOOD: a named entity not covered by the other types. BAD: \"luck\", \"ideas\", \"tomorrow\", \"things\", \"them\", \"everybody\", \"a sense of wonder\", \"great times\". When in doubt, do not extract the entity.'}, {'entity_type_id': 1, 'entity_type_name': 'Preference', 'entity_type_description': 'A stated preference, habit, or recurring activity of a person.'}, {'entity_type_id': 2, 'entity_type_name': 'Organization', 'entity_type_description': 'An organization a person works for or interacts with.'}]\n</ENTITY TYPES>\n\n<FACT TYPES>\n[{\"fact_type_name\": \"PARKED_AT\", \"fact_type_signatures\": [[\"Entity\", \"Entity\"]], \"fact_type_description\": \"A vehicle was parked at a location\"}]\n</FACT TYPES>\nRELATION TYPE RULES:\n- Use one of the provided fact_type_name values as the relation_type.\n- If a relationship does not match any FACT TYPE, skip it. Do not derive a new relation_type.\n\n\n<PREVIOUS MESSAGES>\n[{\"name\": \"episode-0\", \"content\": \"Lin: I parked my bicycle at Vondelpark last Tuesday.\"}, {\"name\": \"episode-1\", \"content\": \"Marisol Beckett: El café de la esquina ya abre a las ocho.\"}]\n</PREVIOUS MESSAGES>\n\n<CURRENT MESSAGES>\nLin: My neighbor Tomás borrowed my bicycle to visit the Rijksmuseum.\n</CURRENT MESSAGES>\n"
+    }
+  ]
+}

@@ -1,0 +1,163 @@
+{
+  "rank_const": 1,
+  "rule": "score(u) = sum over lists of 1/(index+1); sort descending by score, stable on first-seen insertion order (ties are exact and asserted exactly; numeric tolerance does not apply to tie order)",
+  "cases": [
+    {
+      "id": "single_list",
+      "lists": [
+        [
+          "a",
+          "b",
+          "c"
+        ]
+      ],
+      "min_score": 0,
+      "expected_uuids": [
+        "a",
+        "b",
+        "c"
+      ],
+      "expected_scores": [
+        1.0,
+        0.5,
+        0.3333333333333333
+      ]
+    },
+    {
+      "id": "two_lists_overlap_tie",
+      "lists": [
+        [
+          "a",
+          "b",
+          "c"
+        ],
+        [
+          "c",
+          "b",
+          "a"
+        ]
+      ],
+      "min_score": 0,
+      "expected_uuids": [
+        "a",
+        "c",
+        "b"
+      ],
+      "expected_scores": [
+        1.3333333333333333,
+        1.3333333333333333,
+        1.0
+      ]
+    },
+    {
+      "id": "three_lists",
+      "lists": [
+        [
+          "a",
+          "b"
+        ],
+        [
+          "b",
+          "c"
+        ],
+        [
+          "c",
+          "a"
+        ]
+      ],
+      "min_score": 0,
+      "expected_uuids": [
+        "a",
+        "b",
+        "c"
+      ],
+      "expected_scores": [
+        1.5,
+        1.5,
+        1.5
+      ]
+    },
+    {
+      "id": "duplicate_within_list",
+      "lists": [
+        [
+          "a",
+          "a",
+          "b"
+        ]
+      ],
+      "min_score": 0,
+      "expected_uuids": [
+        "a",
+        "b"
+      ],
+      "expected_scores": [
+        1.5,
+        0.3333333333333333
+      ]
+    },
+    {
+      "id": "empty_lists",
+      "lists": [
+        [],
+        []
+      ],
+      "min_score": 0,
+      "expected_uuids": [],
+      "expected_scores": []
+    },
+    {
+      "id": "single_empty_list",
+      "lists": [
+        []
+      ],
+      "min_score": 0,
+      "expected_uuids": [],
+      "expected_scores": []
+    },
+    {
+      "id": "min_score_filter",
+      "lists": [
+        [
+          "a",
+          "b",
+          "c"
+        ],
+        [
+          "c",
+          "b",
+          "a"
+        ]
+      ],
+      "min_score": 1.1,
+      "expected_uuids": [
+        "a",
+        "c"
+      ],
+      "expected_scores": [
+        1.3333333333333333,
+        1.3333333333333333
+      ]
+    },
+    {
+      "id": "disjoint_lists",
+      "lists": [
+        [
+          "a"
+        ],
+        [
+          "b"
+        ]
+      ],
+      "min_score": 0,
+      "expected_uuids": [
+        "a",
+        "b"
+      ],
+      "expected_scores": [
+        1.0,
+        1.0
+      ]
+    }
+  ]
+}
