@@ -1,0 +1,1385 @@
+package graphmemory
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/hornwind/tg-harness/internal/graphmemory/driver"
+	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
+	"github.com/hornwind/tg-harness/internal/graphmemory/models"
+	"github.com/hornwind/tg-harness/internal/graphmemory/search"
+)
+
+// fakeEpisodeHelpers scripts the episode-helpers seam over the recording
+// store's shared graph state, so removals mutate the same in-memory graph
+// the pipeline's writes build on. The episode delete mirrors the pinned
+// detach semantics: the episode's incident MENTIONS, NEXT_EPISODE and
+// HAS_EPISODE edges die with it, and nothing is relinked.
+type fakeEpisodeHelpers struct {
+	store *recordingStores
+}
+
+func newFakeEpisodeHelpers(store *recordingStores) *fakeEpisodeHelpers {
+	return &fakeEpisodeHelpers{store: store}
+}
+
+// mentionedNodes returns one RAW row per MENTIONS edge, deliberately
+// without deduplication: the pinned query collapses duplicates
+// server-side through RETURN DISTINCT, and the production consume path
+// mirrors that collapse, so the scripted seam must surface raw duplicate
+// rows to keep that behavior under test.
+func (f *fakeEpisodeHelpers) mentionedNodes(_ context.Context, _ *driver.GraphView, episodeUUIDs []string) ([]models.EntityNode, error) {
+	f.store.mu.Lock()
+	defer f.store.mu.Unlock()
+	episodeSet := make(map[string]struct{}, len(episodeUUIDs))
+	for _, uuid := range episodeUUIDs {
+		episodeSet[uuid] = struct{}{}
+	}
+	var out []models.EntityNode
+	for _, mention := range f.store.mentions {
+		if _, attributed := episodeSet[mention.SourceNodeUUID]; !attributed {
+			continue
+		}
+		node, ok := f.store.entities[mention.TargetNodeUUID]
+		if !ok {
+			continue
+		}
+		out = append(out, node)
+	}
+	return out, nil
+}
+
+func (f *fakeEpisodeHelpers) nodeEpisodeCount(_ context.Context, _ *driver.GraphView, nodeUUID string) (int, error) {
+	f.store.mu.Lock()
+	defer f.store.mu.Unlock()
+	// Counts MENTIONS edges, not distinct episodes: a replayed episode
+	// with duplicated MENTIONS inflates the count exactly like the pinned
+	// count(*) query.
+	count := 0
+	for _, mention := range f.store.mentions {
+		if mention.TargetNodeUUID == nodeUUID {
+			count++
+		}
+	}
+	return count, nil
+}
+
+// episodesByNode returns one RAW row per MENTIONS edge, without
+// deduplication, mirroring what the store emits before the pinned
+// DISTINCT collapses it.
+func (f *fakeEpisodeHelpers) episodesByNode(_ context.Context, _ *driver.GraphView, nodeUUID string) ([]models.EpisodicNode, error) {
+	f.store.mu.Lock()
+	defer f.store.mu.Unlock()
+	var out []models.EpisodicNode
+	for _, mention := range f.store.mentions {
+		if mention.TargetNodeUUID != nodeUUID {
+			continue
+		}
+		episode, ok := f.store.episodes[mention.SourceNodeUUID]
+		if !ok {
+			continue
+		}
+		out = append(out, episode)
+	}
+	return out, nil
+}
+
+func (f *fakeEpisodeHelpers) deleteEntityEdges(_ context.Context, _ *driver.GraphView, uuids []string) error {
+	f.store.record("edge-delete")
+	f.store.mu.Lock()
+	defer f.store.mu.Unlock()
+	for _, uuid := range uuids {
+		delete(f.store.edges, uuid)
+	}
+	return nil
+}
+
+func (f *fakeEpisodeHelpers) deleteEntityNodes(_ context.Context, _ *driver.GraphView, uuids []string) error {
+	f.store.record("node-delete")
+	f.store.mu.Lock()
+	defer f.store.mu.Unlock()
+	for _, uuid := range uuids {
+		delete(f.store.entities, uuid)
+	}
+	return nil
+}
+
+func (f *fakeEpisodeHelpers) deleteEpisode(_ context.Context, _ *driver.GraphView, uuid string) error {
+	f.store.record("episode-delete")
+	f.store.mu.Lock()
+	defer f.store.mu.Unlock()
+	delete(f.store.episodes, uuid)
+	// The detach removes the episode node and its MENTIONS edges; the
+	// removal flow itself never touches the saga-chain records, so the
+	// scripted store keeps them as dangling references into the deleted
+	// episode - exactly the preserved hole the no-relinking assertions
+	// observe. (The production statement is the pinned DETACH DELETE,
+	// which physically kills every incident edge; the flow performs no
+	// chain repair either way.)
+	mentions := f.store.mentions[:0]
+	for _, mention := range f.store.mentions {
+		if mention.SourceNodeUUID != uuid && mention.TargetNodeUUID != uuid {
+			mentions = append(mentions, mention)
+		}
+	}
+	f.store.mentions = mentions
+	return nil
+}
+
+func (f *fakeEpisodeHelpers) retrieveEpisodes(_ context.Context, view *driver.GraphView, reference time.Time, lastN int, source *models.SourceKind, saga *string) ([]models.EpisodicNode, error) {
+	f.store.mu.Lock()
+	defer f.store.mu.Unlock()
+	var sagaUUID string
+	if saga != nil {
+		if found, ok := f.store.sagas[*saga]; ok {
+			sagaUUID = found.UUID
+		}
+	}
+	members := make(map[string]struct{})
+	if saga != nil {
+		for _, edge := range f.store.hasEdges {
+			if edge.SourceNodeUUID == sagaUUID {
+				members[edge.TargetNodeUUID] = struct{}{}
+			}
+		}
+	}
+	var matches []models.EpisodicNode
+	for _, episode := range f.store.episodes {
+		if episode.GroupID != view.GroupID() {
+			continue
+		}
+		if episode.ValidAt.After(reference) {
+			continue
+		}
+		if saga != nil {
+			if _, member := members[episode.UUID]; !member {
+				continue
+			}
+		}
+		if source != nil && episode.Source != *source {
+			continue
+		}
+		matches = append(matches, episode)
+	}
+	slices.SortFunc(matches, func(a, b models.EpisodicNode) int {
+		if !a.ValidAt.Equal(b.ValidAt) {
+			return b.ValidAt.Compare(a.ValidAt)
+		}
+		return b.CreatedAt.Compare(a.CreatedAt)
+	})
+	if lastN >= 0 && len(matches) > lastN {
+		matches = matches[:lastN]
+	}
+	slices.Reverse(matches)
+	return matches, nil
+}
+
+// helperEnvFake widens the scripted queries seam with the episode-helper
+// operations; installing it exercises the same interface upgrade the
+// production seam resolution performs.
+type helperEnvFake struct {
+	*fakeQueries
+	*fakeEpisodeHelpers
+}
+
+// newHelpersEnv builds the scripted env with the episode-helpers seam
+// installed over the shared store.
+func newHelpersEnv(t *testing.T) *scriptedEnv {
+	t.Helper()
+	env := newScriptedEnv(t)
+	env.g.queries = helperEnvFake{env.queries, newFakeEpisodeHelpers(env.store)}
+	return env
+}
+
+// Seed and read helpers over the recording store's in-memory graph. The
+// seeds write the maps directly so the write-order log only carries what
+// the operation under test actually wrote.
+
+var helperTimeBase = time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)
+
+func helperSeedEpisode(store *recordingStores, uuid string, validAt time.Time, entityEdges ...string) {
+	episode := models.EpisodicNode{
+		UUID:        uuid,
+		GroupID:     testGroupID,
+		Name:        fmt.Sprintf("name of %s", uuid),
+		Source:      models.SourceText,
+		Content:     fmt.Sprintf("content of %s", uuid),
+		ValidAt:     validAt,
+		CreatedAt:   validAt,
+		EntityEdges: entityEdges,
+	}
+	store.mu.Lock()
+	store.episodes[uuid] = episode
+	store.mu.Unlock()
+}
+
+func helperSeedNode(store *recordingStores, uuid, name, summary string) models.EntityNode {
+	node := models.EntityNode{
+		UUID:      uuid,
+		GroupID:   testGroupID,
+		Name:      name,
+		Summary:   summary,
+		CreatedAt: helperTimeBase,
+	}
+	store.mu.Lock()
+	store.entities[uuid] = node
+	store.mu.Unlock()
+	return node
+}
+
+func helperSeedEdge(store *recordingStores, edge models.EntityEdge) {
+	store.mu.Lock()
+	store.edges[edge.UUID] = edge
+	store.mu.Unlock()
+}
+
+func helperSeedMention(store *recordingStores, episodeUUID, nodeUUID string) {
+	store.mu.Lock()
+	store.mentions = append(store.mentions, models.MentionsEdge{
+		UUID:           fmt.Sprintf("mention-%s-%d", episodeUUID, len(store.mentions)),
+		GroupID:        testGroupID,
+		SourceNodeUUID: episodeUUID,
+		TargetNodeUUID: nodeUUID,
+		CreatedAt:      helperTimeBase,
+	})
+	store.mu.Unlock()
+}
+
+func helperSeedNextEdge(store *recordingStores, uuid, from, to string) {
+	store.mu.Lock()
+	store.nextEdges = append(store.nextEdges, models.NextEpisodeEdge{
+		UUID: uuid, GroupID: testGroupID, SourceNodeUUID: from, TargetNodeUUID: to, CreatedAt: helperTimeBase,
+	})
+	store.mu.Unlock()
+}
+
+func helperSeedHasEpisodeEdge(store *recordingStores, sagaUUID, episodeUUID string) {
+	store.mu.Lock()
+	store.hasEdges = append(store.hasEdges, models.HasEpisodeEdge{
+		UUID: fmt.Sprintf("has-%s-%s", sagaUUID, episodeUUID), GroupID: testGroupID,
+		SourceNodeUUID: sagaUUID, TargetNodeUUID: episodeUUID, CreatedAt: helperTimeBase,
+	})
+	store.mu.Unlock()
+}
+
+func helperSeedSaga(store *recordingStores, saga models.SagaNode) {
+	store.mu.Lock()
+	store.sagas[saga.Name] = saga
+	store.mu.Unlock()
+}
+
+func helperStoredNode(store *recordingStores, uuid string) (models.EntityNode, bool) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	node, ok := store.entities[uuid]
+	return node, ok
+}
+
+func helperStoredEdge(store *recordingStores, uuid string) (models.EntityEdge, bool) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	edge, ok := store.edges[uuid]
+	return edge, ok
+}
+
+func helperStoredEpisode(store *recordingStores, uuid string) bool {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	_, ok := store.episodes[uuid]
+	return ok
+}
+
+func helperNextEdges(store *recordingStores) []models.NextEpisodeEdge {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	return slices.Clone(store.nextEdges)
+}
+
+func helperRemovals(q *fakeCommunityQueries) []string {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return slices.Clone(q.removals)
+}
+
+func opFirstIndex(order []string, op string) int {
+	for i, entry := range order {
+		if entry == op {
+			return i
+		}
+	}
+	return -1
+}
+
+// removalScenario seeds the canonical removal fixture: one removed
+// episode attributing a shared edge (also supported by a second episode)
+// and an orphan edge, over a node that dies with the episode and a node
+// that survives. A third edge sits in the episode's persisted list but is
+// attributed only to the other episode.
+type removalScenario struct {
+	env        *scriptedEnv
+	removedAt  time.Time
+	otherAt    time.Time
+	sharedEdge models.EntityEdge
+}
+
+func newRemovalScenario(t *testing.T) *removalScenario {
+	t.Helper()
+	env := newHelpersEnv(t)
+	scenario := &removalScenario{
+		env:       env,
+		removedAt: helperTimeBase,
+		otherAt:   helperTimeBase.Add(24 * time.Hour),
+	}
+	store := env.store
+	helperSeedEpisode(store, "ep-removed", scenario.removedAt, "edge-shared", "edge-orphan", "edge-foreign", "edge-stale")
+	helperSeedEpisode(store, "ep-other", scenario.otherAt, "edge-shared")
+	helperSeedNode(store, "node-a", "node-a", "summary of node-a")
+	helperSeedNode(store, "node-b", "node-b", "summary of node-b")
+	helperSeedMention(store, "ep-removed", "node-a")
+	helperSeedMention(store, "ep-removed", "node-b")
+	helperSeedMention(store, "ep-other", "node-b")
+	shared := helperTimeBase.Add(2 * time.Hour)
+	scenario.sharedEdge = models.EntityEdge{
+		UUID: "edge-shared", GroupID: testGroupID,
+		SourceNodeUUID: "node-a", TargetNodeUUID: "node-b",
+		Name: "SUPPORTS", Fact: "node-a supports node-b",
+		Episodes: []string{"ep-removed", "ep-other"}, ValidAt: &shared,
+	}
+	helperSeedEdge(store, scenario.sharedEdge)
+	helperSeedEdge(store, models.EntityEdge{
+		UUID: "edge-orphan", GroupID: testGroupID,
+		SourceNodeUUID: "node-b", TargetNodeUUID: "node-a",
+		Name: "ORPHANS", Fact: "node-b orphans node-a",
+		Episodes: []string{"ep-removed"}, ValidAt: &shared,
+	})
+	helperSeedEdge(store, models.EntityEdge{
+		UUID: "edge-foreign", GroupID: testGroupID,
+		SourceNodeUUID: "node-b", TargetNodeUUID: "node-b",
+		Name: "FOREIGN", Fact: "node-b stands alone",
+		Episodes: []string{"ep-other"}, ValidAt: &shared,
+	})
+	// A stale edge in the episode's list carrying no attribution at all:
+	// the episode never attributed it, so the removal leaves it alone.
+	helperSeedEdge(store, models.EntityEdge{
+		UUID: "edge-stale", GroupID: testGroupID,
+		SourceNodeUUID: "node-b", TargetNodeUUID: "node-b",
+		Name: "STALE", Fact: "a stale edge with no attribution",
+		Episodes: nil, ValidAt: &shared,
+	})
+	env.llm.responses["SummarizedEntities"] = `{"summaries":[{"name":"node-b","summary":"rebuilt summary of node-b"}]}`
+	return scenario
+}
+
+func TestRemoveEpisodeCleanupOrder(t *testing.T) {
+	t.Parallel()
+	scenario := newRemovalScenario(t)
+	env := scenario.env
+
+	requireNoError(t, env.g.RemoveEpisode(t.Context(), "ep-removed"))
+
+	order := env.store.writeOrder()
+	// Exactly one shared-edge save (the non-attributing edge in the
+	// episode's list must not be rewritten), then the three deletes, then
+	// the one surviving node's rebuild save.
+	if want := []string{"relates", "edge-delete", "node-delete", "episode-delete", "entity"}; !slices.Equal(order, want) {
+		t.Fatalf("write order = %v, want the pinned sequence %v", order, want)
+	}
+	relates, edgeDelete, nodeDelete, episodeDelete, entitySave :=
+		opFirstIndex(order, "relates"), opFirstIndex(order, "edge-delete"),
+		opFirstIndex(order, "node-delete"), opFirstIndex(order, "episode-delete"),
+		opFirstIndex(order, "entity")
+	if relates >= edgeDelete || edgeDelete >= nodeDelete || nodeDelete >= episodeDelete || episodeDelete >= entitySave {
+		t.Fatal("unreachable: the exact-sequence check above already pinned the order")
+	}
+
+	// The shared edge keeps the other episode's attribution, regained a
+	// fact embedding for the save, and was never invalidated.
+	shared, ok := helperStoredEdge(env.store, "edge-shared")
+	if !ok {
+		t.Fatal("the shared edge must survive the removal")
+	}
+	if !slices.Equal(shared.Episodes, []string{"ep-other"}) {
+		t.Fatalf("shared edge episodes = %v, want [ep-other]", shared.Episodes)
+	}
+	if shared.FactEmbedding == nil {
+		t.Fatal("the shared edge must regain its fact embedding before the save")
+	}
+	if shared.InvalidAt != nil {
+		t.Fatalf("the remove path never sets invalid_at, got %v", shared.InvalidAt)
+	}
+
+	// Orphan edge hard-deleted; the foreign edge in the episode's list
+	// stays untouched because the episode never attributed it.
+	if _, ok := helperStoredEdge(env.store, "edge-orphan"); ok {
+		t.Fatal("the orphaned edge must be hard-deleted from the graph")
+	}
+	foreign, ok := helperStoredEdge(env.store, "edge-foreign")
+	if !ok || !slices.Equal(foreign.Episodes, []string{"ep-other"}) {
+		t.Fatalf("the non-attributing edge must stay untouched, got ok=%v episodes=%v", ok, foreign.Episodes)
+	}
+	if stale, ok := helperStoredEdge(env.store, "edge-stale"); !ok || len(stale.Episodes) != 0 {
+		t.Fatalf("the attribution-free stale edge must stay untouched, got ok=%v episodes=%v", ok, stale.Episodes)
+	}
+
+	if _, ok := helperStoredNode(env.store, "node-a"); ok {
+		t.Fatal("the only-this-episode node must be deleted")
+	}
+	if helperStoredEpisode(env.store, "ep-removed") {
+		t.Fatal("the removed episode must be deleted")
+	}
+	survivor, ok := helperStoredNode(env.store, "node-b")
+	if !ok {
+		t.Fatal("the node shared with another episode must survive")
+	}
+	if survivor.Summary != "rebuilt summary of node-b" {
+		t.Fatalf("survivor summary = %q, want the rebuilt summary", survivor.Summary)
+	}
+	if survivor.NameEmbedding == nil {
+		t.Fatal("the surviving node's save must carry a regenerated name embedding")
+	}
+}
+
+func TestRemoveEpisodeDetachesSagaEdgesWithoutRelinking(t *testing.T) {
+	t.Parallel()
+	env := newHelpersEnv(t)
+	store := env.store
+	// The removal performs no chain repair: the surviving episode's
+	// NEXT_EPISODE keeps referencing the removed episode (a dangling
+	// reference once the episode node is gone) and no A->C bypass edge
+	// appears. The assertions below pin that hole.
+	helperSeedEpisode(store, "ep-a", helperTimeBase)
+	helperSeedEpisode(store, "ep-b", helperTimeBase.Add(time.Hour))
+	helperSeedEpisode(store, "ep-c", helperTimeBase.Add(2*time.Hour))
+	helperSeedNextEdge(store, "next-a-b", "ep-a", "ep-b")
+	helperSeedNextEdge(store, "next-b-c", "ep-b", "ep-c")
+
+	requireNoError(t, env.g.RemoveEpisode(t.Context(), "ep-b"))
+
+	next := helperNextEdges(store)
+	aIndex := slices.IndexFunc(next, func(edge models.NextEpisodeEdge) bool {
+		return edge.SourceNodeUUID == "ep-a"
+	})
+	if aIndex < 0 {
+		t.Fatal("ep-a's NEXT_EPISODE edge must still exist after removing the middle episode")
+	}
+	if aEdge := next[aIndex]; aEdge.TargetNodeUUID != "ep-b" {
+		t.Fatalf("ep-a's NEXT_EPISODE must keep referencing the removed episode (dangling), got target %s", aEdge.TargetNodeUUID)
+	}
+	if slices.ContainsFunc(next, func(edge models.NextEpisodeEdge) bool {
+		return edge.SourceNodeUUID == "ep-a" && edge.TargetNodeUUID == "ep-c"
+	}) {
+		t.Fatal("no new ep-a to ep-c edge may appear: the chain is never relinked")
+	}
+	if helperStoredEpisode(store, "ep-b") {
+		t.Fatal("the removed episode must be gone")
+	}
+	if !helperStoredEpisode(store, "ep-a") {
+		t.Fatal("the neighboring episode must remain")
+	}
+}
+
+func TestRemoveEpisodeLeavesWatermarksDangling(t *testing.T) {
+	t.Parallel()
+	env := newHelpersEnv(t)
+	store := env.store
+	// The removed episode is both the saga's first and last episode; the
+	// pinned removal never touches saga watermarks, so both references
+	// stay dangling by design.
+	saga := models.SagaNode{
+		UUID: "saga-1", GroupID: testGroupID, Name: "the-saga",
+		CreatedAt: helperTimeBase, FirstEpisodeUUID: "ep-b", LastEpisodeUUID: "ep-b",
+	}
+	helperSeedSaga(store, saga)
+	helperSeedEpisode(store, "ep-a", helperTimeBase)
+	helperSeedEpisode(store, "ep-b", helperTimeBase.Add(time.Hour))
+	helperSeedHasEpisodeEdge(store, saga.UUID, "ep-a")
+	helperSeedHasEpisodeEdge(store, saga.UUID, "ep-b")
+
+	requireNoError(t, env.g.RemoveEpisode(t.Context(), "ep-b"))
+
+	after, ok := store.saga("the-saga")
+	if !ok {
+		t.Fatal("the saga node must survive the removal")
+	}
+	if after != saga {
+		t.Fatalf("saga watermarks must stay untouched (dangling by design), got %+v want %+v", after, saga)
+	}
+	if slices.Contains(env.store.writeOrder(), "saga") {
+		t.Fatalf("the remove path never writes sagas, got order %v", env.store.writeOrder())
+	}
+}
+
+func TestRemoveEpisodeCommunityUntouched(t *testing.T) {
+	t.Parallel()
+	scenario := newRemovalScenario(t)
+	env := scenario.env
+
+	community := models.CommunityNode{
+		UUID: "community-1", GroupID: testGroupID, Name: "community one",
+		Summary: "community summary", CreatedAt: helperTimeBase,
+	}
+	membership := models.CommunityMembershipEdge{
+		UUID: "membership-1", GroupID: testGroupID,
+		SourceNodeUUID: "community-1", TargetNodeUUID: "node-b", CreatedAt: helperTimeBase,
+	}
+	env.commStores.communities = append(env.commStores.communities, community)
+	env.commStores.memberships = append(env.commStores.memberships, membership)
+	before, err := json.Marshal(struct {
+		Communities []models.CommunityNode           `json:"communities"`
+		Memberships []models.CommunityMembershipEdge `json:"memberships"`
+	}{env.commStores.savedCommunities(), env.commStores.savedMemberships()})
+	requireNoError(t, err)
+
+	requireNoError(t, env.g.RemoveEpisode(t.Context(), "ep-removed"))
+
+	after, err := json.Marshal(struct {
+		Communities []models.CommunityNode           `json:"communities"`
+		Memberships []models.CommunityMembershipEdge `json:"memberships"`
+	}{env.commStores.savedCommunities(), env.commStores.savedMemberships()})
+	requireNoError(t, err)
+	if string(before) != string(after) {
+		t.Fatalf("community state must stay byte-identical across a removal\nbefore: %s\nafter:  %s", before, after)
+	}
+	if ops := env.commQ.opLog(); len(ops) != 0 {
+		t.Fatalf("the remove path must not query communities, got %v", ops)
+	}
+}
+
+func TestRemoveEpisodeOrphanedEdgesHardDeleted(t *testing.T) {
+	t.Parallel()
+	env := newHelpersEnv(t)
+	store := env.store
+	at := helperTimeBase.Add(3 * time.Hour)
+	helperSeedEpisode(store, "ep-solo", at, "edge-solo")
+	helperSeedNode(store, "node-solo", "node-solo", "solo summary")
+	helperSeedMention(store, "ep-solo", "node-solo")
+	helperSeedEdge(store, models.EntityEdge{
+		UUID: "edge-solo", GroupID: testGroupID,
+		SourceNodeUUID: "node-solo", TargetNodeUUID: "node-solo",
+		Name: "SELF", Fact: "node-solo relates to itself",
+		Episodes: []string{"ep-solo"}, ValidAt: &at,
+	})
+
+	requireNoError(t, env.g.RemoveEpisode(t.Context(), "ep-solo"))
+
+	if _, ok := helperStoredEdge(store, "edge-solo"); ok {
+		t.Fatal("the orphaned RELATES_TO edge must be gone from the graph")
+	}
+	if order := env.store.writeOrder(); slices.Contains(order, "relates") {
+		t.Fatalf("a hard delete must not write the orphan back, got order %v", order)
+	}
+	if _, ok := helperStoredNode(store, "node-solo"); ok {
+		t.Fatal("the only-mention node dies with its episode")
+	}
+}
+
+// batchCountingLLM counts per-node summary-batch calls by the node name
+// in the prompt and answers with a summary carrying the batch index.
+type batchCountingLLM struct {
+	mu     sync.Mutex
+	calls  map[string]int
+	answer func(name string, batch int) string
+}
+
+func (b *batchCountingLLM) respond(call llmCall) (string, bool) {
+	if call.Schema != "SummarizedEntities" {
+		return "", false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	name := "unknown"
+	for _, candidate := range []string{"Alpha", "Beta"} {
+		if strings.Contains(call.User, candidate) {
+			name = candidate
+		}
+	}
+	b.calls[name]++
+	return b.answer(name, b.calls[name]), true
+}
+
+func (b *batchCountingLLM) count(name string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.calls[name]
+}
+
+func TestRemoveEpisodeSummaryRebuildBatchesOf10EpisodesPerNode(t *testing.T) {
+	t.Parallel()
+	env := newHelpersEnv(t)
+	store := env.store
+
+	// Alpha survives with 25 remaining episodes (3 batches: 10, 10, 5),
+	// Beta with 1 (a single batch), Gamma with 0: its two MENTIONS edges
+	// both come from the removed episode, so the edge count (not distinct
+	// episodes) keeps it alive while nothing remains to summarize.
+	helperSeedEpisode(store, "ep-removed", helperTimeBase)
+	helperSeedNode(store, "node-alpha", "Alpha", "alpha before")
+	helperSeedNode(store, "node-beta", "Beta", "beta before")
+	helperSeedNode(store, "node-gamma", "Gamma", "gamma before")
+	helperSeedMention(store, "ep-removed", "node-alpha")
+	helperSeedMention(store, "ep-removed", "node-beta")
+	helperSeedMention(store, "ep-removed", "node-gamma")
+	helperSeedMention(store, "ep-removed", "node-gamma")
+	for i := range 26 {
+		uuid := fmt.Sprintf("ep-%02d", i)
+		validAt := helperTimeBase.Add(time.Duration(i+2) * time.Hour)
+		helperSeedEpisode(store, uuid, validAt)
+		helperSeedMention(store, uuid, "node-alpha")
+		if i == 0 {
+			helperSeedMention(store, uuid, "node-beta")
+		}
+	}
+	// The batch unit is episodes: sorted remaining episodes for Alpha are
+	// ep-00..ep-25 (ep-removed excluded), so batch one carries ep-00
+	// through ep-09 and never ep-10.
+	batches := &batchCountingLLM{calls: map[string]int{}, answer: func(name string, batch int) string {
+		return fmt.Sprintf(`{"summaries":[{"name":%q,"summary":"%s batch %d"}]}`, name, name, batch)
+	}}
+	env.llm.respond = batches.respond
+	env.llm.gateSchema = "SummarizedEntities"
+	env.llm.gateCount = 2
+
+	requireNoError(t, env.g.RemoveEpisode(t.Context(), "ep-removed"))
+
+	if got := batches.count("Alpha"); got != 3 {
+		t.Fatalf("Alpha rebuild LLM calls = %d, want 3 (25 episodes in batches of 10)", got)
+	}
+	if got := batches.count("Beta"); got != 1 {
+		t.Fatalf("Beta rebuild LLM calls = %d, want 1", got)
+	}
+	if got := batches.count("unknown"); got != 0 {
+		t.Fatalf("Gamma must rebuild with zero LLM calls (no remaining episodes), got %d", got)
+	}
+	alpha, ok := helperStoredNode(store, "node-alpha")
+	if !ok || alpha.Summary != "Alpha batch 3" {
+		t.Fatalf("Alpha summary = %q ok=%v, want the final batch's output", alpha.Summary, ok)
+	}
+	beta, ok := helperStoredNode(store, "node-beta")
+	if !ok || beta.Summary != "Beta batch 1" {
+		t.Fatalf("Beta summary = %q ok=%v, want the single batch's output", beta.Summary, ok)
+	}
+	gamma, ok := helperStoredNode(store, "node-gamma")
+	if !ok {
+		t.Fatal("Gamma survives its episode's removal")
+	}
+	if gamma.Summary != "" {
+		t.Fatalf("Gamma's summary restarts empty with no episodes to rebuild from, got %q", gamma.Summary)
+	}
+	if gamma.NameEmbedding == nil {
+		t.Fatal("Gamma is still saved with a regenerated name embedding")
+	}
+	if peak := env.llm.peakInFlight(); peak < 2 {
+		t.Fatalf("surviving nodes must rebuild concurrently (peak in flight = %d), want at least 2", peak)
+	}
+
+	// Batch composition: the first Alpha call carries episodes ep-00
+	// through ep-09 and nothing later.
+	firstAlpha := -1
+	for i, call := range env.llm.callList() {
+		if call.Schema == "SummarizedEntities" && strings.Contains(call.User, "Alpha") {
+			firstAlpha = i
+			break
+		}
+	}
+	if firstAlpha < 0 {
+		t.Fatal("no Alpha summary call was recorded")
+	}
+	user := env.llm.callList()[firstAlpha].User
+	for _, want := range []string{"content of ep-00", "content of ep-09"} {
+		if !strings.Contains(user, want) {
+			t.Fatalf("the first batch prompt must carry %s", want)
+		}
+	}
+	if strings.Contains(user, "content of ep-10") {
+		t.Fatal("the first batch must stop at ten episodes")
+	}
+}
+
+func TestRemoveEpisodeRebuildFailureSwallowed(t *testing.T) {
+	t.Parallel()
+	env := newHelpersEnv(t)
+	store := env.store
+	helperSeedEpisode(store, "ep-removed", helperTimeBase)
+	helperSeedEpisode(store, "ep-other", helperTimeBase.Add(time.Hour))
+	helperSeedNode(store, "node-alpha", "Alpha", "alpha before")
+	helperSeedNode(store, "node-beta", "Beta", "beta before")
+	for _, pair := range [][2]string{{"ep-removed", "node-alpha"}, {"ep-removed", "node-beta"}, {"ep-other", "node-alpha"}, {"ep-other", "node-beta"}} {
+		helperSeedMention(store, pair[0], pair[1])
+	}
+	env.llm.responses["SummarizedEntities"] = `{"summaries":[{"name":"Alpha","summary":"alpha rebuilt"}]}`
+	env.llm.fail = func(call llmCall, _ int) error {
+		if call.Schema == "SummarizedEntities" && strings.Contains(call.User, "Beta") {
+			return grapherr.QueryError("scripted-llm", errors.New("summary generation failed"))
+		}
+		return nil
+	}
+
+	// The pinned contract swallows per-node rebuild failures: the removal
+	// itself still succeeds.
+	if err := env.g.RemoveEpisode(t.Context(), "ep-removed"); err != nil {
+		t.Fatalf("rebuild failure is swallowed upstream: RemoveEpisode succeeds, got %v", err)
+	}
+
+	beta, ok := helperStoredNode(store, "node-beta")
+	if !ok || beta.Summary != "beta before" {
+		t.Fatalf("the failed node's stored summary must keep its prior value, got %q ok=%v", beta.Summary, ok)
+	}
+	if beta.NameEmbedding != nil {
+		t.Fatal("the failed node must not be re-saved (a successful rebuild would have embedded its name)")
+	}
+	alpha, ok := helperStoredNode(store, "node-alpha")
+	if !ok || alpha.Summary != "alpha rebuilt" {
+		t.Fatalf("the healthy node rebuilds normally, got %q ok=%v", alpha.Summary, ok)
+	}
+	if !env.log.hasWarnWith("node_uuid", "node-beta") {
+		t.Fatal("the swallowed failure must be logged against the failing node")
+	}
+}
+
+func TestRemoveEpisodeMissingUUID(t *testing.T) {
+	t.Parallel()
+	env := newHelpersEnv(t)
+
+	err := env.g.RemoveEpisode(t.Context(), "ep-nobody")
+	requireQueryKind(t, err)
+	if !strings.Contains(err.Error(), "ep-nobody") {
+		t.Fatalf("the error must name the missing episode: %v", err)
+	}
+}
+
+func TestAddTripletFullFlow(t *testing.T) {
+	t.Parallel()
+
+	t.Run("dedupe_invalidation_and_conflict", func(t *testing.T) {
+		t.Parallel()
+		env := newHelpersEnv(t)
+		store := env.store
+
+		stored := helperSeedNode(store, "node-src", "Amsterdam", "stored summary")
+		if stored.UUID == "" {
+			t.Fatal("seed node needs a UUID")
+		}
+		// An unrelated stored edge reusing the caller's edge UUID with
+		// different endpoints: saving over it is forbidden.
+		helperSeedEdge(store, models.EntityEdge{
+			UUID: "edge-1", GroupID: testGroupID,
+			SourceNodeUUID: "node-x", TargetNodeUUID: "node-y",
+			Name: "OTHER", Fact: "an unrelated stored fact", Episodes: []string{"ep-old"},
+		})
+		march := helperTimeBase.Add(90 * 24 * time.Hour)
+		february := helperTimeBase.Add(60 * 24 * time.Hour)
+		// The target endpoint is new, so its UUID comes from the injected
+		// sequence source: the first draw of this call.
+		newTargetUUID := "00000000-0000-4000-8000-000000000001"
+		helperSeedEdge(store, models.EntityEdge{
+			UUID: "edge-r1", GroupID: testGroupID,
+			SourceNodeUUID: "node-src", TargetNodeUUID: newTargetUUID,
+			Name: "HOSTS", Fact: "Amsterdam hosts a famous museum",
+			Episodes: []string{"ep-old"}, ValidAt: &march,
+		})
+		helperSeedEdge(store, models.EntityEdge{
+			UUID: "edge-x1", GroupID: testGroupID,
+			SourceNodeUUID: "node-p", TargetNodeUUID: "node-q",
+			Name: "CLOSED", Fact: "The museum closed for renovation",
+			Episodes: []string{"ep-old"}, ValidAt: &february,
+		})
+		env.searcher.candidates = func(_ search.Method, _ search.Query, hasEndpointFilter bool) ([]search.Candidate, error) {
+			if hasEndpointFilter {
+				return []search.Candidate{{UUID: "edge-r1"}}, nil
+			}
+			return []search.Candidate{{UUID: "edge-r1"}, {UUID: "edge-x1"}}, nil
+		}
+		env.llm.responses["EdgeDuplicate"] = `{"duplicate_facts":[0],"contradicted_facts":[1]}`
+
+		source := models.EntityNode{
+			UUID: "node-src", GroupID: testGroupID, Name: "Amsterdam",
+			Summary: "caller summary", Labels: []string{"City"},
+			Attributes: models.Attributes{"population": int64(900000)},
+		}
+		target := models.EntityNode{GroupID: testGroupID, Name: "Rotterdam"}
+		edge := models.EntityEdge{
+			UUID: "edge-1", GroupID: testGroupID, Name: "HOSTS",
+			Fact: "Amsterdam hosts the Rijksmuseum", Episodes: []string{"ep-caller"},
+		}
+
+		res, err := env.g.AddTriplet(t.Context(), source, target, edge, nil)
+		requireNoError(t, err)
+
+		// Stored endpoint wins, carrying the caller's merged payload and
+		// a regenerated embedding (store loads carry none).
+		if len(res.Nodes) != 2 {
+			t.Fatalf("result nodes = %d, want 2", len(res.Nodes))
+		}
+		gotSource := res.Nodes[0]
+		if gotSource.UUID != "node-src" || gotSource.Summary != "caller summary" {
+			t.Fatalf("source endpoint = %+v, want the stored node with the caller summary", gotSource)
+		}
+		if gotSource.Attributes["population"] != int64(900000) || !slices.Contains(gotSource.Labels, "City") {
+			t.Fatalf("caller attributes and labels must merge over the resolved node, got %+v", gotSource)
+		}
+		if gotSource.NameEmbedding == nil {
+			t.Fatal("saved nodes must carry name embeddings")
+		}
+		gotTarget := res.Nodes[1]
+		if gotTarget.UUID != newTargetUUID {
+			t.Fatalf("new endpoint UUID = %s, want the injected sequence UUID %s", gotTarget.UUID, newTargetUUID)
+		}
+
+		if len(res.Edges) != 2 {
+			t.Fatalf("result edges = %d, want the resolved duplicate plus the invalidated edge", len(res.Edges))
+		}
+		resolved := res.Edges[0]
+		if resolved.UUID != "edge-r1" {
+			t.Fatalf("resolved edge = %s, want the stored duplicate edge-r1", resolved.UUID)
+		}
+		dedupeUUID := "00000000-0000-4000-8000-000000000003"
+		for _, uuid := range []string{"ep-caller", dedupeUUID} {
+			if !slices.Contains(resolved.Episodes, uuid) {
+				t.Fatalf("the resolved edge must carry the caller attribution and the synthetic episode %s, got %v", uuid, resolved.Episodes)
+			}
+		}
+		invalidated := res.Edges[1]
+		if invalidated.UUID != "edge-x1" || invalidated.InvalidAt == nil || invalidated.ExpiredAt == nil {
+			t.Fatalf("the contradicted edge must be invalidated, got %+v", invalidated)
+		}
+		if !invalidated.InvalidAt.Equal(march) {
+			t.Fatalf("invalidation bound = %v, want the resolved edge's validity start %v", invalidated.InvalidAt, march)
+		}
+		for _, uuid := range []string{"edge-r1", "edge-x1"} {
+			saved, ok := helperStoredEdge(store, uuid)
+			if !ok || saved.FactEmbedding == nil {
+				t.Fatalf("edge %s must be saved with a fact embedding (ok=%v)", uuid, ok)
+			}
+		}
+		conflict, ok := helperStoredEdge(store, "edge-1")
+		if !ok || conflict.SourceNodeUUID != "node-x" {
+			t.Fatalf("the colliding stored edge must remain untouched, got ok=%v edge=%+v", ok, conflict)
+		}
+		if _, ok := helperStoredEdge(store, "00000000-0000-4000-8000-000000000002"); ok {
+			t.Fatal("the regenerated edge UUID must not be saved when the duplicate wins")
+		}
+		if helperStoredEpisode(store, dedupeUUID) {
+			t.Fatal("the synthetic dedupe episode is never persisted")
+		}
+		if slices.Contains(store.writeOrder(), "episode") {
+			t.Fatalf("no episode write may happen, got %v", store.writeOrder())
+		}
+		env.searcher.mu.Lock()
+		calls := slices.Clone(env.searcher.calls)
+		env.searcher.mu.Unlock()
+		// The hybrid recipe runs two methods per search, so each of the
+		// pair-scoped and the graph-wide search contributes two calls.
+		if len(calls) != 4 || !calls[0].HasEndpointFilter || !calls[1].HasEndpointFilter || calls[2].HasEndpointFilter || calls[3].HasEndpointFilter {
+			t.Fatalf("the duplicate search must run pair-scoped then graph-wide, got %+v", calls)
+		}
+		if got := env.llm.schemaOrder(); !slices.Equal(got, []string{"EdgeDuplicate"}) {
+			t.Fatalf("the object flow runs only the dedupe prompt, got %v", got)
+		}
+	})
+
+	t.Run("new_endpoints_timestamps_and_uuids", func(t *testing.T) {
+		t.Parallel()
+		env := newHelpersEnv(t)
+		store := env.store
+		env.llm.responses["EdgeTimestamps"] = `{"valid_at":"2026-02-01T08:30:00Z","invalid_at":""}`
+
+		source := models.EntityNode{GroupID: testGroupID, Name: "Utrecht"}
+		target := models.EntityNode{GroupID: testGroupID, Name: "Eindhoven"}
+		edge := models.EntityEdge{
+			GroupID: testGroupID, Name: "CONNECTS", Fact: "Utrecht connects to Eindhoven",
+		}
+		res, err := env.g.AddTriplet(t.Context(), source, target, edge, nil)
+		requireNoError(t, err)
+
+		for i, node := range res.Nodes {
+			want := fmt.Sprintf("00000000-0000-4000-8000-%012d", i+1)
+			if node.UUID != want {
+				t.Fatalf("node %d UUID = %s, want the injected sequence UUID %s", i, node.UUID, want)
+			}
+			if _, ok := helperStoredNode(store, node.UUID); !ok {
+				t.Fatalf("new endpoint %s must be created and saved", node.UUID)
+			}
+		}
+		if len(res.Edges) != 1 {
+			t.Fatalf("result edges = %d, want 1", len(res.Edges))
+		}
+		saved := res.Edges[0]
+		if saved.UUID != "00000000-0000-4000-8000-000000000003" {
+			t.Fatalf("edge UUID = %s, want the third injected UUID (after both endpoints)", saved.UUID)
+		}
+		if saved.ValidAt == nil || !saved.ValidAt.Equal(time.Date(2026, 2, 1, 8, 30, 0, 0, time.UTC)) {
+			t.Fatalf("an undated new edge extracts its bounds, got %+v", saved.ValidAt)
+		}
+		// Episode provenance only joins an edge when the dedupe resolves
+		// onto a stored duplicate; a brand-new edge keeps the caller's
+		// attribution untouched.
+		if len(saved.Episodes) != 0 {
+			t.Fatalf("a new edge keeps the caller's attribution, got %v", saved.Episodes)
+		}
+		if got := env.llm.schemaOrder(); !slices.Equal(got, []string{"EdgeTimestamps"}) {
+			t.Fatalf("a duplicate-free add runs only the timestamp prompt, got %v", got)
+		}
+	})
+
+	t.Run("source_equals_target_accepted", func(t *testing.T) {
+		t.Parallel()
+		env := newHelpersEnv(t)
+		// The pinned flow raises no self-loop rejection; one entity
+		// resolved onto both endpoints yields the loop exactly as any
+		// other pair would.
+		node := helperSeedNode(env.store, "node-obo", "Ouroboros", "self reference")
+		edge := models.EntityEdge{GroupID: testGroupID, Name: "SELF", Fact: "Ouroboros bites its tail"}
+		res, err := env.g.AddTriplet(t.Context(), node, node, edge, nil)
+		requireNoError(t, err)
+		if res.Edges[0].SourceNodeUUID != "node-obo" || res.Edges[0].TargetNodeUUID != "node-obo" {
+			t.Fatalf("a self-loop keeps both endpoints on the one entity, got %+v", res.Edges[0])
+		}
+	})
+
+	t.Run("empty_names_rejected", func(t *testing.T) {
+		t.Parallel()
+		env := newHelpersEnv(t)
+		edge := models.EntityEdge{GroupID: testGroupID, Name: "X", Fact: "f"}
+		if _, err := env.g.AddTriplet(t.Context(), models.EntityNode{Name: " ", GroupID: testGroupID}, models.EntityNode{Name: "B", GroupID: testGroupID}, edge, nil); err == nil {
+			t.Fatal("a blank source name must be rejected")
+		} else {
+			ge, ok := errors.AsType[*grapherr.Error](err)
+			if !ok || ge.Kind != grapherr.KindValidation {
+				t.Fatalf("blank name error kind = %+v, want Validation", err)
+			}
+		}
+		if _, err := env.g.AddTriplet(t.Context(), models.EntityNode{Name: "A", GroupID: testGroupID}, models.EntityNode{Name: "", GroupID: testGroupID}, edge, nil); err == nil {
+			t.Fatal("an empty target name must be rejected")
+		}
+		if order := env.store.writeOrder(); len(order) != 0 {
+			t.Fatalf("rejected triplets write nothing, got %v", order)
+		}
+		if got := env.llm.schemaOrder(); len(got) != 0 {
+			t.Fatalf("rejected triplets never reach the LLM, got %v", got)
+		}
+	})
+}
+
+// TestAddTripletSamePairEndpointFilter pins the endpoint-pair semantics of
+// AddTriplet's duplicate search: only same-pair edges in either
+// orientation may win the dedupe, self-loops on either endpoint of a
+// distinct requested pair cannot replace the triplet, and requested
+// endpoints that are equal keep self-loop candidates.
+func TestAddTripletSamePairEndpointFilter(t *testing.T) {
+	t.Parallel()
+
+	t.Run("self_loop_cannot_replace_distinct_pair", func(t *testing.T) {
+		t.Parallel()
+		env := newScriptedEnv(t)
+		store := env.store
+		helperSeedNode(store, "node-src", "Amsterdam", "stored summary")
+		newTargetUUID := "00000000-0000-4000-8000-000000000001"
+		selfLoop := models.EntityEdge{
+			UUID: "edge-self", GroupID: testGroupID,
+			SourceNodeUUID: "node-src", TargetNodeUUID: "node-src",
+			Name: "SELF", Fact: "Amsterdam surrounds itself",
+			Episodes: []string{"ep-old"},
+		}
+		helperSeedEdge(store, selfLoop)
+		env.searcher.candidates = func(_ search.Method, _ search.Query, _ bool) ([]search.Candidate, error) {
+			return []search.Candidate{{UUID: "edge-self"}}, nil
+		}
+		// The response names the self-loop as duplicate id 0: without the
+		// same-pair filter it would win; with it, the id falls outside the
+		// (empty) related list and the requested a->b edge survives.
+		env.llm.responses["EdgeDuplicate"] = `{"duplicate_facts":[0],"contradicted_facts":[]}`
+
+		res, err := env.g.AddTriplet(t.Context(),
+			models.EntityNode{UUID: "node-src", GroupID: testGroupID, Name: "Amsterdam"},
+			models.EntityNode{GroupID: testGroupID, Name: "Rotterdam"},
+			models.EntityEdge{UUID: "edge-new", GroupID: testGroupID, Name: "HOSTS",
+				Fact: "Amsterdam hosts the Rijksmuseum"},
+			nil)
+		requireNoError(t, err)
+
+		resolved := res.Edges[0]
+		if resolved.UUID != "edge-new" ||
+			resolved.SourceNodeUUID != "node-src" || resolved.TargetNodeUUID != newTargetUUID {
+			t.Fatalf("resolved edge = %+v, want the requested a->b triplet, never the self-loop", resolved)
+		}
+		if saved, ok := helperStoredEdge(store, "edge-new"); !ok || saved.TargetNodeUUID != newTargetUUID {
+			t.Fatalf("the requested edge must be stored on the requested pair, got ok=%v edge=%+v", ok, saved)
+		}
+		untouched, ok := helperStoredEdge(store, "edge-self")
+		if !ok || !slices.Equal(untouched.Episodes, []string{"ep-old"}) || untouched.ExpiredAt != nil {
+			t.Fatalf("the self-loop must stay untouched, got ok=%v edge=%+v", ok, untouched)
+		}
+	})
+
+	t.Run("reverse_orientation_candidate_remains", func(t *testing.T) {
+		t.Parallel()
+		env := newScriptedEnv(t)
+		store := env.store
+		helperSeedNode(store, "node-src", "Amsterdam", "stored summary")
+		newTargetUUID := "00000000-0000-4000-8000-000000000001"
+		helperSeedEdge(store, models.EntityEdge{
+			UUID: "edge-rev", GroupID: testGroupID,
+			SourceNodeUUID: newTargetUUID, TargetNodeUUID: "node-src",
+			Name: "HOSTED_BY", Fact: "Rotterdam is hosted by Amsterdam",
+			Episodes: []string{"ep-old"},
+		})
+		env.searcher.candidates = func(_ search.Method, _ search.Query, _ bool) ([]search.Candidate, error) {
+			return []search.Candidate{{UUID: "edge-rev"}}, nil
+		}
+		env.llm.responses["EdgeDuplicate"] = `{"duplicate_facts":[0],"contradicted_facts":[]}`
+
+		res, err := env.g.AddTriplet(t.Context(),
+			models.EntityNode{UUID: "node-src", GroupID: testGroupID, Name: "Amsterdam"},
+			models.EntityNode{GroupID: testGroupID, Name: "Rotterdam"},
+			models.EntityEdge{UUID: "edge-new", GroupID: testGroupID, Name: "HOSTS",
+				Fact: "Amsterdam hosts the Rijksmuseum"},
+			nil)
+		requireNoError(t, err)
+
+		// The reverse orientation is the same pair: the stored duplicate
+		// still wins the dedupe.
+		if res.Edges[0].UUID != "edge-rev" {
+			t.Fatalf("resolved edge = %s, want the stored reverse-orientation duplicate edge-rev", res.Edges[0].UUID)
+		}
+	})
+
+	t.Run("requested_endpoints_equal_keeps_self_loop_duplicate", func(t *testing.T) {
+		t.Parallel()
+		env := newScriptedEnv(t)
+		store := env.store
+		helperSeedNode(store, "node-obo", "Ouroboros", "self reference")
+		helperSeedEdge(store, models.EntityEdge{
+			UUID: "edge-obo-self", GroupID: testGroupID,
+			SourceNodeUUID: "node-obo", TargetNodeUUID: "node-obo",
+			Name: "SELF", Fact: "Ouroboros bites its tail",
+			Episodes: []string{"ep-old"},
+		})
+		env.searcher.candidates = func(_ search.Method, _ search.Query, _ bool) ([]search.Candidate, error) {
+			return []search.Candidate{{UUID: "edge-obo-self"}}, nil
+		}
+		node := models.EntityNode{UUID: "node-obo", GroupID: testGroupID, Name: "Ouroboros"}
+
+		res, err := env.g.AddTriplet(t.Context(), node, node, models.EntityEdge{
+			GroupID: testGroupID, Name: "SELF", Fact: "Ouroboros bites its tail",
+			Episodes: []string{"ep-caller"},
+		}, nil)
+		requireNoError(t, err)
+
+		// A requested a->a triplet dedupes onto the stored a->a fact: the
+		// verbatim reuse keeps the stored edge with the added provenance.
+		if res.Edges[0].UUID != "edge-obo-self" {
+			t.Fatalf("resolved edge = %s, want the stored self-loop duplicate edge-obo-self", res.Edges[0].UUID)
+		}
+		if !slices.Contains(res.Edges[0].Episodes, "ep-caller") {
+			t.Fatalf("the reused self-loop must carry the caller provenance, got %v", res.Edges[0].Episodes)
+		}
+	})
+}
+
+func TestRetrieveEpisodesFilters(t *testing.T) {
+	t.Parallel()
+	env := newHelpersEnv(t)
+	store := env.store
+
+	seedWindowEpisode := func(uuid, groupID string, day int, source models.SourceKind) {
+		validAt := helperTimeBase.Add(time.Duration(day) * 24 * time.Hour)
+		store.mu.Lock()
+		store.episodes[uuid] = models.EpisodicNode{
+			UUID: uuid, GroupID: groupID, Name: fmt.Sprintf("name of %s", uuid),
+			Source: source, Content: fmt.Sprintf("content of %s", uuid),
+			ValidAt: validAt, CreatedAt: validAt.Add(time.Minute),
+		}
+		store.mu.Unlock()
+	}
+	seedWindowEpisode("ep-1", testGroupID, 5, models.SourceMessage)
+	seedWindowEpisode("ep-2", testGroupID, 10, models.SourceText)
+	seedWindowEpisode("ep-3", testGroupID, 15, models.SourceText)
+	seedWindowEpisode("ep-4", testGroupID, 20, models.SourceText)
+	seedWindowEpisode("ep-g2", "othergroup", 12, models.SourceText)
+	helperSeedSaga(store, models.SagaNode{UUID: "saga-1", GroupID: testGroupID, Name: "the-saga", CreatedAt: helperTimeBase})
+	helperSeedHasEpisodeEdge(store, "saga-1", "ep-1")
+	helperSeedHasEpisodeEdge(store, "saga-1", "ep-2")
+
+	day := func(n int) time.Time { return helperTimeBase.Add(time.Duration(n) * 24 * time.Hour) }
+	end := func(n int) *time.Time { at := day(n); return &at }
+	uuids := func(episodes []models.EpisodicNode) []string {
+		out := make([]string, len(episodes))
+		for i, episode := range episodes {
+			out[i] = episode.UUID
+		}
+		return out
+	}
+
+	t.Run("upper_bound_chronological", func(t *testing.T) {
+		t.Parallel()
+		got, err := env.g.RetrieveEpisodes(t.Context(), EpisodeFilter{EndTime: end(15), GroupIDs: []string{testGroupID}})
+		requireNoError(t, err)
+		if want := []string{"ep-1", "ep-2", "ep-3"}; !slices.Equal(uuids(got), want) {
+			t.Fatalf("episodes = %v, want %v in chronological order at or before the bound", uuids(got), want)
+		}
+	})
+
+	t.Run("default_window_three", func(t *testing.T) {
+		t.Parallel()
+		got, err := env.g.RetrieveEpisodes(t.Context(), EpisodeFilter{EndTime: end(30), GroupIDs: []string{testGroupID}})
+		requireNoError(t, err)
+		if want := []string{"ep-2", "ep-3", "ep-4"}; !slices.Equal(uuids(got), want) {
+			t.Fatalf("episodes = %v, want the newest three %v (nil LastN means the default window)", uuids(got), want)
+		}
+	})
+
+	t.Run("last_n_within_bound", func(t *testing.T) {
+		t.Parallel()
+		lastN := 2
+		got, err := env.g.RetrieveEpisodes(t.Context(), EpisodeFilter{LastN: &lastN, EndTime: end(15), GroupIDs: []string{testGroupID}})
+		requireNoError(t, err)
+		if want := []string{"ep-2", "ep-3"}; !slices.Equal(uuids(got), want) {
+			t.Fatalf("episodes = %v, want %v: LastN takes the newest episodes at or before the bound", uuids(got), want)
+		}
+	})
+
+	t.Run("source_filter", func(t *testing.T) {
+		t.Parallel()
+		message := models.SourceMessage
+		got, err := env.g.RetrieveEpisodes(t.Context(), EpisodeFilter{EndTime: end(30), Source: &message, GroupIDs: []string{testGroupID}})
+		requireNoError(t, err)
+		if want := []string{"ep-1"}; !slices.Equal(uuids(got), want) {
+			t.Fatalf("episodes = %v, want only the message episode %v", uuids(got), want)
+		}
+	})
+
+	t.Run("saga_filter", func(t *testing.T) {
+		t.Parallel()
+		saga := "the-saga"
+		message := models.SourceMessage
+		got, err := env.g.RetrieveEpisodes(t.Context(), EpisodeFilter{EndTime: end(30), SagaID: &saga, Source: &message, GroupIDs: []string{testGroupID}})
+		requireNoError(t, err)
+		if want := []string{"ep-1"}; !slices.Equal(uuids(got), want) {
+			t.Fatalf("episodes = %v, want the saga's message member %v", uuids(got), want)
+		}
+	})
+
+	t.Run("groups_concatenate_in_order", func(t *testing.T) {
+		t.Parallel()
+		lastN := 10
+		got, err := env.g.RetrieveEpisodes(t.Context(), EpisodeFilter{LastN: &lastN, EndTime: end(30), GroupIDs: []string{"othergroup", testGroupID}})
+		requireNoError(t, err)
+		if want := []string{"ep-g2", "ep-1", "ep-2", "ep-3", "ep-4"}; !slices.Equal(uuids(got), want) {
+			t.Fatalf("episodes = %v, want per-group chronological lists concatenated in group order %v", uuids(got), want)
+		}
+	})
+
+	t.Run("end_time_required", func(t *testing.T) {
+		t.Parallel()
+		_, err := env.g.RetrieveEpisodes(t.Context(), EpisodeFilter{})
+		ge, ok := errors.AsType[*grapherr.Error](err)
+		if err == nil || !ok || ge.Kind != grapherr.KindValidation {
+			t.Fatalf("nil EndTime error kind = %+v, want Validation", err)
+		}
+	})
+
+	t.Run("invalid_group_rejected", func(t *testing.T) {
+		t.Parallel()
+		_, err := env.g.RetrieveEpisodes(t.Context(), EpisodeFilter{EndTime: end(30), GroupIDs: []string{"bad group!"}})
+		ge, ok := errors.AsType[*grapherr.Error](err)
+		if err == nil || !ok || ge.Kind != grapherr.KindValidation {
+			t.Fatalf("invalid group error kind = %+v, want Validation", err)
+		}
+	})
+}
+
+func TestGetNodesAndEdgesByEpisode(t *testing.T) {
+	t.Parallel()
+	env := newHelpersEnv(t)
+	store := env.store
+
+	at := helperTimeBase.Add(time.Hour)
+	helperSeedEpisode(store, "ep-content", at, "edge-1", "edge-2", "edge-missing")
+	helperSeedNode(store, "node-a", "node-a", "summary a")
+	helperSeedNode(store, "node-b", "node-b", "summary b")
+	helperSeedMention(store, "ep-content", "node-a")
+	helperSeedMention(store, "ep-content", "node-b")
+	helperSeedEdge(store, models.EntityEdge{UUID: "edge-1", GroupID: testGroupID, SourceNodeUUID: "node-a", TargetNodeUUID: "node-b", Name: "E1", Fact: "one", Episodes: []string{"ep-content"}})
+	helperSeedEdge(store, models.EntityEdge{UUID: "edge-2", GroupID: testGroupID, SourceNodeUUID: "node-b", TargetNodeUUID: "node-a", Name: "E2", Fact: "two", Episodes: []string{"ep-content"}})
+
+	contents, err := env.g.GetNodesAndEdgesByEpisode(t.Context(), "ep-content")
+	requireNoError(t, err)
+	if len(contents.Edges) != 2 || contents.Edges[0].UUID != "edge-1" || contents.Edges[1].UUID != "edge-2" {
+		t.Fatalf("edges = %+v, want the episode's two persisted edges in list order", contents.Edges)
+	}
+	if len(contents.Nodes) != 2 || contents.Nodes[0].UUID != "node-a" || contents.Nodes[1].UUID != "node-b" {
+		t.Fatalf("nodes = %+v, want the two mentioned entities", contents.Nodes)
+	}
+
+	_, err = env.g.GetNodesAndEdgesByEpisode(t.Context(), "ep-nobody")
+	requireQueryKind(t, err)
+	if !strings.Contains(err.Error(), "ep-nobody") {
+		t.Fatalf("the error must name the missing episode: %v", err)
+	}
+}
+
+// TestRemoveEpisodeCollapsesDuplicateMentionRows pins the DISTINCT
+// collapse behaviorally: the scripted seam returns one raw row per
+// MENTIONS edge (no fake-side dedup), so duplicated MENTIONS edges reach
+// the production consume path and must be collapsed there - one survivor
+// rebuild, one save, one batch of exactly the distinct episodes.
+func TestRemoveEpisodeCollapsesDuplicateMentionRows(t *testing.T) {
+	t.Parallel()
+	env := newHelpersEnv(t)
+	store := env.store
+
+	helperSeedEpisode(store, "ep-removed", helperTimeBase)
+	helperSeedNode(store, "node-solo", "Solo", "solo before")
+	// Two MENTIONS edges from the removed episode duplicate the node row;
+	// the edge count (not distinct episodes) keeps the node alive.
+	helperSeedMention(store, "ep-removed", "node-solo")
+	helperSeedMention(store, "ep-removed", "node-solo")
+	for i := range 10 {
+		uuid := fmt.Sprintf("ep-%02d", i)
+		helperSeedEpisode(store, uuid, helperTimeBase.Add(time.Duration(i+2)*time.Hour))
+		helperSeedMention(store, uuid, "node-solo")
+	}
+	// A duplicated MENTIONS edge on a surviving episode would double that
+	// episode inside the rebuild input and push the distinct ten over the
+	// batch boundary into a second batch.
+	helperSeedMention(store, "ep-05", "node-solo")
+
+	calls := 0
+	env.llm.respond = func(call llmCall) (string, bool) {
+		if call.Schema != "SummarizedEntities" || !strings.Contains(call.User, "Solo") {
+			return "", false
+		}
+		calls++
+		return `{"summaries":[{"name":"Solo","summary":"solo rebuilt"}]}`, true
+	}
+
+	requireNoError(t, env.g.RemoveEpisode(t.Context(), "ep-removed"))
+
+	if calls != 1 {
+		t.Fatalf("summary LLM calls = %d, want 1: ten distinct remaining episodes form exactly one batch", calls)
+	}
+	var prompt string
+	for _, call := range env.llm.callList() {
+		if call.Schema == "SummarizedEntities" && strings.Contains(call.User, "Solo") {
+			prompt = call.User
+		}
+	}
+	if count := strings.Count(prompt, "content of ep-05"); count != 1 {
+		t.Fatalf("the duplicated episode must appear exactly once in the batch prompt, got %d", count)
+	}
+	if !strings.Contains(prompt, "content of ep-00") || !strings.Contains(prompt, "content of ep-09") {
+		t.Fatal("the single batch must carry all ten distinct episodes")
+	}
+	order := store.writeOrder()
+	entityWrites := 0
+	for _, entry := range order {
+		if entry == "entity" {
+			entityWrites++
+		}
+	}
+	if entityWrites != 1 {
+		t.Fatalf("one survivor means exactly one rebuild save, entity writes = %d (order %v)", entityWrites, order)
+	}
+	node, ok := helperStoredNode(store, "node-solo")
+	if !ok || node.Summary != "solo rebuilt" {
+		t.Fatalf("survivor summary = %q ok=%v, want the rebuilt summary", node.Summary, ok)
+	}
+}
+
+// TestEpisodeMentionsQueriesKeepPinnedDistinct pins the pinned keyword
+// itself: both MENTIONS lookups carry RETURN DISTINCT
+// (falkordb graph_ops.py:218, episode_node_ops.py:233), which is the
+// server-side half of the duplicate-row collapse the consume path
+// mirrors. The behavioral half lives in
+// TestRemoveEpisodeCollapsesDuplicateMentionRows.
+func TestEpisodeMentionsQueriesKeepPinnedDistinct(t *testing.T) {
+	t.Parallel()
+	for _, q := range []struct{ name, query string }{
+		{"mentioned-nodes", qMentionedNodes},
+		{"episodes-by-node", qEpisodesByNode},
+	} {
+		if !strings.Contains(q.query, "\nRETURN DISTINCT\n") {
+			t.Errorf("%s query dropped the pinned RETURN DISTINCT; duplicate MENTIONS rows would reach the consume path uncollapsed", q.name)
+		}
+	}
+}
+
+func TestBuildCommunitiesDelegates(t *testing.T) {
+	t.Parallel()
+
+	newBuildEnv := func(t *testing.T) *scriptedEnv {
+		t.Helper()
+		env := newScriptedEnv(t)
+		// One isolated entity per group fakes a one-community build per
+		// group; the community prompts are scripted statically.
+		env.commQ.entities = []models.EntityNode{{
+			UUID: "entity-1", GroupID: "_", Name: "Solo Entity",
+			Summary: "summary of the solo entity", CreatedAt: helperTimeBase,
+		}}
+		env.store.mu.Lock()
+		env.store.entities["entity-1"] = env.commQ.entities[0]
+		env.store.mu.Unlock()
+		env.llm.responses["Summary"] = `{"summary":"merged community summary"}`
+		env.llm.responses["SummaryDescription"] = `{"description":"A community of related entities"}`
+		return env
+	}
+
+	t.Run("nil_group_builds_default_scope", func(t *testing.T) {
+		t.Parallel()
+		env := newBuildEnv(t)
+		communities, edges, err := env.g.BuildCommunities(t.Context(), nil)
+		requireNoError(t, err)
+		if got := helperRemovals(env.commQ); !slices.Equal(got, []string{"_"}) {
+			t.Fatalf("a nil group list resolves to the whole graph (the default scope), removals = %v", got)
+		}
+		if len(communities) != 1 || len(edges) != 1 {
+			t.Fatalf("communities = %d edges = %d, want one community with one membership", len(communities), len(edges))
+		}
+		if len(env.commStores.savedCommunities()) != 1 {
+			t.Fatal("the built community must be saved")
+		}
+	})
+
+	t.Run("empty_group_builds_default_scope", func(t *testing.T) {
+		t.Parallel()
+		env := newBuildEnv(t)
+		_, _, err := env.g.BuildCommunities(t.Context(), []string{})
+		requireNoError(t, err)
+		if got := helperRemovals(env.commQ); !slices.Equal(got, []string{"_"}) {
+			t.Fatalf("an empty group list behaves like nil, removals = %v", got)
+		}
+	})
+
+	t.Run("multi_group_merges_in_order", func(t *testing.T) {
+		t.Parallel()
+		env := newBuildEnv(t)
+		communities, _, err := env.g.BuildCommunities(t.Context(), []string{"groupone", "grouptwo"})
+		requireNoError(t, err)
+		if got := helperRemovals(env.commQ); !slices.Equal(got, []string{"groupone", "grouptwo"}) {
+			t.Fatalf("each group rebuilds in list order, removals = %v", got)
+		}
+		if len(communities) != 2 {
+			t.Fatalf("multi-group builds merge by concatenation, got %d communities, want 2", len(communities))
+		}
+	})
+
+	t.Run("invalid_group_rejected", func(t *testing.T) {
+		t.Parallel()
+		env := newBuildEnv(t)
+		_, _, err := env.g.BuildCommunities(t.Context(), []string{"validgroup", "bad group!"})
+		ge, ok := errors.AsType[*grapherr.Error](err)
+		if err == nil || !ok || ge.Kind != grapherr.KindValidation {
+			t.Fatalf("invalid group error kind = %+v, want Validation", err)
+		}
+		if got := helperRemovals(env.commQ); len(got) != 0 {
+			t.Fatalf("a rejected build touches nothing, removals = %v", got)
+		}
+	})
+}

@@ -1,0 +1,322 @@
+{
+  "default_lambda": 0.5,
+  "default_min_score": -2.0,
+  "rule": "candidates are L2-normalized, the query is not; mmr = lambda * dot(query, candidate) + (lambda - 1) * max pairwise candidate similarity; sorted descending, stable on candidate insertion order",
+  "numeric_tolerance": "float64 low-order bits may differ between runtimes",
+  "cases": [
+    {
+      "id": "default_lambda",
+      "query": "emb_a",
+      "candidates": [
+        "emb_a",
+        "emb_b",
+        "emb_c",
+        "emb_d"
+      ],
+      "mmr_lambda": 0.5,
+      "min_score": -2.0,
+      "query_vector": [
+        0.1,
+        0.2,
+        0.3,
+        0.4
+      ],
+      "candidate_vectors": {
+        "emb_a": [
+          0.1,
+          0.2,
+          0.3,
+          0.4
+        ],
+        "emb_b": [
+          0.4,
+          0.3,
+          0.2,
+          0.1
+        ],
+        "emb_c": [
+          -0.1,
+          0.2,
+          -0.3,
+          0.4
+        ],
+        "emb_d": [
+          1.5,
+          -0.5,
+          2.25,
+          0.75
+        ]
+      },
+      "expected_uuids": [
+        "emb_a",
+        "emb_c",
+        "emb_d",
+        "emb_b"
+      ],
+      "expected_scores": [
+        -0.05947205458075022,
+        -0.07537957374913894,
+        -0.1484658213424876,
+        -0.1507591474982779
+      ]
+    },
+    {
+      "id": "lambda_one",
+      "query": "emb_a",
+      "candidates": [
+        "emb_a",
+        "emb_b",
+        "emb_c",
+        "emb_d"
+      ],
+      "mmr_lambda": 1.0,
+      "min_score": -2.0,
+      "query_vector": [
+        0.1,
+        0.2,
+        0.3,
+        0.4
+      ],
+      "candidate_vectors": {
+        "emb_a": [
+          0.1,
+          0.2,
+          0.3,
+          0.4
+        ],
+        "emb_b": [
+          0.4,
+          0.3,
+          0.2,
+          0.1
+        ],
+        "emb_c": [
+          -0.1,
+          0.2,
+          -0.3,
+          0.4
+        ],
+        "emb_d": [
+          1.5,
+          -0.5,
+          2.25,
+          0.75
+        ]
+      },
+      "expected_uuids": [
+        "emb_a",
+        "emb_b",
+        "emb_d",
+        "emb_c"
+      ],
+      "expected_scores": [
+        0.5477225575051661,
+        0.3651483716701107,
+        0.35959378791588203,
+        0.18257418583505539
+      ]
+    },
+    {
+      "id": "lambda_quarter",
+      "query": "emb_c",
+      "candidates": [
+        "emb_a",
+        "emb_b",
+        "emb_d",
+        "emb_scaled"
+      ],
+      "mmr_lambda": 0.25,
+      "min_score": -2.0,
+      "query_vector": [
+        -0.1,
+        0.2,
+        -0.3,
+        0.4
+      ],
+      "candidate_vectors": {
+        "emb_a": [
+          0.1,
+          0.2,
+          0.3,
+          0.4
+        ],
+        "emb_b": [
+          0.4,
+          0.3,
+          0.2,
+          0.1
+        ],
+        "emb_d": [
+          1.5,
+          -0.5,
+          2.25,
+          0.75
+        ],
+        "emb_scaled": [
+          100.0,
+          200.0,
+          300.0,
+          400.0
+        ]
+      },
+      "expected_uuids": [
+        "emb_b",
+        "emb_d",
+        "emb_a",
+        "emb_scaled"
+      ],
+      "expected_scores": [
+        -0.4999999999999999,
+        -0.5472101991573323,
+        -0.7043564535412359,
+        -0.7043564535412359
+      ]
+    },
+    {
+      "id": "includes_zero_vector",
+      "query": "emb_a",
+      "candidates": [
+        "emb_a",
+        "emb_zero",
+        "emb_b"
+      ],
+      "mmr_lambda": 0.5,
+      "min_score": -2.0,
+      "query_vector": [
+        0.1,
+        0.2,
+        0.3,
+        0.4
+      ],
+      "candidate_vectors": {
+        "emb_a": [
+          0.1,
+          0.2,
+          0.3,
+          0.4
+        ],
+        "emb_zero": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "emb_b": [
+          0.4,
+          0.3,
+          0.2,
+          0.1
+        ]
+      },
+      "expected_uuids": [
+        "emb_zero",
+        "emb_a",
+        "emb_b"
+      ],
+      "expected_scores": [
+        0.0,
+        -0.05947205458075022,
+        -0.1507591474982779
+      ]
+    },
+    {
+      "id": "orthogonal_unit_vectors",
+      "query": "emb_unit_x",
+      "candidates": [
+        "emb_unit_x",
+        "emb_unit_y"
+      ],
+      "mmr_lambda": 0.5,
+      "min_score": -2.0,
+      "query_vector": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "candidate_vectors": {
+        "emb_unit_x": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "emb_unit_y": [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ]
+      },
+      "expected_uuids": [
+        "emb_unit_x",
+        "emb_unit_y"
+      ],
+      "expected_scores": [
+        0.5,
+        0.0
+      ]
+    },
+    {
+      "id": "single_candidate",
+      "query": "emb_a",
+      "candidates": [
+        "emb_c"
+      ],
+      "mmr_lambda": 0.5,
+      "min_score": -2.0,
+      "query_vector": [
+        0.1,
+        0.2,
+        0.3,
+        0.4
+      ],
+      "candidate_vectors": {
+        "emb_c": [
+          -0.1,
+          0.2,
+          -0.3,
+          0.4
+        ]
+      },
+      "expected_uuids": [
+        "emb_c"
+      ],
+      "expected_scores": [
+        0.09128709291752769
+      ]
+    },
+    {
+      "id": "min_score_filters_all",
+      "query": "emb_a",
+      "candidates": [
+        "emb_b",
+        "emb_c"
+      ],
+      "mmr_lambda": 0.5,
+      "min_score": 10.0,
+      "query_vector": [
+        0.1,
+        0.2,
+        0.3,
+        0.4
+      ],
+      "candidate_vectors": {
+        "emb_b": [
+          0.4,
+          0.3,
+          0.2,
+          0.1
+        ],
+        "emb_c": [
+          -0.1,
+          0.2,
+          -0.3,
+          0.4
+        ]
+      },
+      "expected_uuids": [],
+      "expected_scores": []
+    }
+  ]
+}

@@ -1,0 +1,149 @@
+{
+  "rule": "dot product over the product of L2 norms; a zero vector on either side short-circuits to 0; mismatched dimensions raise",
+  "numeric_tolerance": "float32-derived inputs may differ in low-order bits",
+  "cases": [
+    {
+      "id": "emb_a__emb_b",
+      "left": [
+        0.1,
+        0.2,
+        0.3,
+        0.4
+      ],
+      "right": [
+        0.4,
+        0.3,
+        0.2,
+        0.1
+      ],
+      "expected": 0.6666666666666665
+    },
+    {
+      "id": "emb_a__emb_c",
+      "left": [
+        0.1,
+        0.2,
+        0.3,
+        0.4
+      ],
+      "right": [
+        -0.1,
+        0.2,
+        -0.3,
+        0.4
+      ],
+      "expected": 0.3333333333333333
+    },
+    {
+      "id": "emb_a__emb_d",
+      "left": [
+        0.1,
+        0.2,
+        0.3,
+        0.4
+      ],
+      "right": [
+        1.5,
+        -0.5,
+        2.25,
+        0.75
+      ],
+      "expected": 0.6565254306008572
+    },
+    {
+      "id": "emb_unit_x__emb_unit_y",
+      "left": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "right": [
+        0.0,
+        1.0,
+        0.0,
+        0.0
+      ],
+      "expected": 0.0
+    },
+    {
+      "id": "emb_b__emb_negative_all",
+      "left": [
+        0.4,
+        0.3,
+        0.2,
+        0.1
+      ],
+      "right": [
+        -0.4,
+        -0.3,
+        -0.2,
+        -0.1
+      ],
+      "expected": -0.9999999999999998
+    },
+    {
+      "id": "emb_a__emb_zero",
+      "left": [
+        0.1,
+        0.2,
+        0.3,
+        0.4
+      ],
+      "right": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "expected": 0
+    },
+    {
+      "id": "emb_a__emb_scaled",
+      "left": [
+        0.1,
+        0.2,
+        0.3,
+        0.4
+      ],
+      "right": [
+        100.0,
+        200.0,
+        300.0,
+        400.0
+      ],
+      "expected": 0.9999999999999998
+    },
+    {
+      "id": "emb_scaled__emb_zero",
+      "left": [
+        100.0,
+        200.0,
+        300.0,
+        400.0
+      ],
+      "right": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "expected": 0
+    },
+    {
+      "id": "emb_a__emb_wrong_dim",
+      "left": [
+        0.1,
+        0.2,
+        0.3,
+        0.4
+      ],
+      "right": [
+        0.1,
+        0.2,
+        0.3
+      ],
+      "error": "ValueError: shapes (4,) and (3,) not aligned: 4 (dim 0) != 3 (dim 0)"
+    }
+  ]
+}

@@ -1,0 +1,50 @@
+{
+  "episode_uuids_in_order": [
+    "aaaa0000-0000-4000-8000-00000000000a",
+    "aaaa0000-0000-4000-8000-00000000000b"
+  ],
+  "rule": "indices outside [0, len(episodes)) are dropped; an empty result falls back to every episode uuid",
+  "cases": [
+    {
+      "id": "combined_valid",
+      "ok": true,
+      "episode_uuids_per_fact": [
+        [
+          "aaaa0000-0000-4000-8000-00000000000a"
+        ],
+        [
+          "aaaa0000-0000-4000-8000-00000000000b"
+        ]
+      ]
+    },
+    {
+      "id": "combined_orphan_edge",
+      "ok": true,
+      "episode_uuids_per_fact": [
+        [
+          "aaaa0000-0000-4000-8000-00000000000a"
+        ]
+      ]
+    },
+    {
+      "id": "combined_episode_indices_out_of_range",
+      "ok": true,
+      "episode_uuids_per_fact": [
+        [
+          "aaaa0000-0000-4000-8000-00000000000a",
+          "aaaa0000-0000-4000-8000-00000000000b"
+        ]
+      ]
+    },
+    {
+      "id": "combined_negative_episode_index",
+      "ok": true,
+      "episode_uuids_per_fact": [
+        [
+          "aaaa0000-0000-4000-8000-00000000000a",
+          "aaaa0000-0000-4000-8000-00000000000b"
+        ]
+      ]
+    }
+  ]
+}

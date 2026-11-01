@@ -1,0 +1,35 @@
+{
+  "provenance": "TEST-AUTHORED scenario script, not a Python-parity fixture and not harness-generated: it is designed to saturate the nested fan-outs of the bulk pipeline so the global-peak assertion is meaningful. The never-hand-authored rule binds parity fixtures only.",
+  "name": "bulk_peak",
+  "description": "Two episodes whose edges all resolve against store candidates, so the store-resolution phase runs four per-edge LLM dedupe calls concurrently: two episode slots times two edge slots, held open by a rendezvous gate in the scripted LLM.",
+  "group_id": "fixturegroup",
+  "max_coroutines": 2,
+  "episodes": [
+    {
+      "marker": "park episode",
+      "entities": ["Lin Zhao", "Vondelpark", "Rijksmuseum"],
+      "edge_facts": [
+        "Lin Zhao parked her bicycle at Vondelpark",
+        "Lin Zhao sketched the Rijksmuseum facade"
+      ],
+      "store_candidates": ["Lin Zhao left her bicycle at the Vondelpark gate", "Lin Zhao drew the Rijksmuseum tower"]
+    },
+    {
+      "marker": "cafe episode",
+      "entities": ["Marisol Beckett", "Cafe Corner", "Studio West"],
+      "edge_facts": [
+        "Marisol Beckett teaches ceramics at Cafe Corner",
+        "Marisol Beckett rents Studio West"
+      ],
+      "store_candidates": ["Marisol Beckett runs the Cafe Corner studio class", "Marisol Beckett hired Studio West"]
+    },
+    {
+      "marker": "garden episode",
+      "entities": ["Noor Hassan", "Botanic Garden"],
+      "edge_facts": ["Noor Hassan waters the Botanic Garden"],
+      "store_candidates": []
+    }
+  ],
+  "expected_global_peak": 4,
+  "expected_peak_derivation": "By hand from the script shape: the batch carries 3 episodes but the bound admits only min(3, 2) = 2 episode slots, and the deepest path inside an active episode is the per-edge dedupe fan-out capped at the same bound of 2, so 2 x 2 = 4 concurrent small-tier dedupe calls. The third episode fills the batch past the bound without dedupe traffic, so the peak is the two-episode product. Every other LLM site in the scenario is single-level and stays below 4. WorstCaseConcurrentLLMRequests(3, 2) returns the same 4."
+}

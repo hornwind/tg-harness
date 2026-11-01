@@ -1,0 +1,68 @@
+{
+  "cases": [
+    {
+      "fact": "Lin Zhao will move to Utrecht",
+      "reference_time": "2026-01-15T10:00:00+00:00",
+      "valid_at": "2026-06-01T00:00:00+00:00",
+      "invalid_at": null,
+      "expected_valid_at": "2026-01-15T10:00:00+00:00",
+      "expected_invalid_at": null
+    },
+    {
+      "fact": "Lin Zhao will move to Utrecht",
+      "reference_time": "2026-01-15T10:00:00+00:00",
+      "valid_at": null,
+      "invalid_at": null,
+      "expected_valid_at": "2026-01-15T10:00:00+00:00",
+      "expected_invalid_at": null
+    },
+    {
+      "fact": "Alice will complete the project by July 30, 2026",
+      "reference_time": "2026-01-15T10:00:00+00:00",
+      "valid_at": "2026-07-30T00:00:00+00:00",
+      "invalid_at": "2026-07-30T00:00:00+00:00",
+      "expected_valid_at": "2026-01-15T10:00:00+00:00",
+      "expected_invalid_at": null
+    },
+    {
+      "fact": "Lin Zhao works at Acme until January 15, 2027",
+      "reference_time": "2026-01-15T10:00:00+00:00",
+      "valid_at": "2026-01-15T10:00:00+00:00",
+      "invalid_at": "2027-01-15T00:00:00+00:00",
+      "expected_valid_at": "2026-01-15T10:00:00+00:00",
+      "expected_invalid_at": "2027-01-15T00:00:00+00:00"
+    },
+    {
+      "fact": "She'll present the results next month",
+      "reference_time": "2026-01-15T10:00:00+00:00",
+      "valid_at": "2026-02-20T00:00:00+00:00",
+      "invalid_at": null,
+      "expected_valid_at": "2026-01-15T10:00:00+00:00",
+      "expected_invalid_at": null
+    },
+    {
+      "fact": "Lin Zhao parked her bicycle at Vondelpark",
+      "reference_time": "2026-01-15T10:00:00+00:00",
+      "valid_at": "2020-05-01T00:00:00+00:00",
+      "invalid_at": "2026-01-20T00:00:00+00:00",
+      "expected_valid_at": "2020-05-01T00:00:00+00:00",
+      "expected_invalid_at": "2026-01-20T00:00:00+00:00"
+    },
+    {
+      "fact": "Plans were made",
+      "reference_time": null,
+      "valid_at": "2026-06-01T00:00:00+00:00",
+      "invalid_at": null,
+      "expected_valid_at": "2026-06-01T00:00:00+00:00",
+      "expected_invalid_at": null
+    },
+    {
+      "fact": "Lin Zhao will move to Utrecht",
+      "reference_time": "2026-01-15T10:00:00+00:00",
+      "valid_at": "2025-12-01T00:00:00+00:00",
+      "invalid_at": "2025-12-01T00:00:00+00:00",
+      "expected_valid_at": "2025-12-01T00:00:00+00:00",
+      "expected_invalid_at": "2025-12-01T00:00:00+00:00"
+    }
+  ]
+}

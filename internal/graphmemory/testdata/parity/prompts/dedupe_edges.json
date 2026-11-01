@@ -1,0 +1,27 @@
+{
+  "cases": [
+    {
+      "name": "dedupe_edges.resolve_edge",
+      "context": {
+        "existing_edges": [
+          {
+            "uuid": "77777777-7777-4777-8777-777777777777",
+            "fact": "Lin Zhao parked her bicycle at Vondelpark"
+          }
+        ],
+        "edge_invalidation_candidates": [
+          {
+            "uuid": "66666666-6666-4666-8666-666666666666",
+            "fact": "Lin Zhao lends her bicycle to neighbors"
+          }
+        ],
+        "new_edge": {
+          "uuid": "88888888-8888-4888-8888-888888888888",
+          "fact": "Lin Zhao parked her bicycle at Vondelpark"
+        }
+      },
+      "system": "You are a fact deduplication assistant. NEVER mark facts as contradicted unless the new fact explicitly makes the old fact false.",
+      "user": "\nNEVER mark facts as duplicates if they have key differences, particularly around numeric values, dates, or key qualifiers.\n\nOnly mark a fact as contradicted when the NEW FACT and the existing fact cannot both be true.\nDo NOT treat additional activity, progress, status, or project-update facts as contradictions of role,\nownership, responsibility, membership, or assignment facts. A person doing work on a project is\ncompatible with that person remaining responsible for, owning, leading, or being the DRI for the project.\n\nIMPORTANT constraints:\n- duplicate_facts: ONLY idx values from EXISTING FACTS (NEVER include FACT INVALIDATION CANDIDATES)\n- contradicted_facts: idx values from EITHER list (EXISTING FACTS or FACT INVALIDATION CANDIDATES)\n- The idx values are continuous across both lists (INVALIDATION CANDIDATES start where EXISTING FACTS end)\n\n<EXISTING FACTS>\n[{'uuid': '77777777-7777-4777-8777-777777777777', 'fact': 'Lin Zhao parked her bicycle at Vondelpark'}]\n</EXISTING FACTS>\n\n<FACT INVALIDATION CANDIDATES>\n[{'uuid': '66666666-6666-4666-8666-666666666666', 'fact': 'Lin Zhao lends her bicycle to neighbors'}]\n</FACT INVALIDATION CANDIDATES>\n\n<NEW FACT>\n{'uuid': '88888888-8888-4888-8888-888888888888', 'fact': 'Lin Zhao parked her bicycle at Vondelpark'}\n</NEW FACT>\n\nYou will receive TWO lists of facts with CONTINUOUS idx numbering across both lists.\nEXISTING FACTS are indexed first, followed by FACT INVALIDATION CANDIDATES.\n\n1. DUPLICATE DETECTION:\n   - If the NEW FACT represents identical factual information as any fact in EXISTING FACTS, return those idx values in duplicate_facts.\n   - If no duplicates, return an empty list for duplicate_facts.\n\n2. CONTRADICTION DETECTION:\n   - Determine which facts the NEW FACT directly contradicts from either list.\n   - A contradiction requires explicit evidence that the old fact stopped being true or was replaced,\n     such as clear termination, replacement, transfer, or mutually exclusive current-state language.\n   - Do NOT infer contradiction from recency alone, episode dates, meeting dates, weekly snapshots,\n     section headings such as \"updates\" or \"status changes\", or a new event involving the same entities.\n   - Do NOT mark a role/ownership/responsibility/assignment fact as contradicted merely because the\n     NEW FACT describes work performed, updates shipped, documents created, progress made, blockers,\n     next steps, or collaboration involving the same person and project.\n   - A fact from EXISTING FACTS can be both a duplicate AND contradicted only when the same assertion\n     is restated with an explicit incompatible change.\n   - Return all contradicted idx values in contradicted_facts.\n   - If no contradictions, return an empty list for contradicted_facts.\n\n<EXAMPLE>\nEXISTING FACT: idx=0, \"Alice joined Acme Corp in 2020\"\nNEW FACT: \"Alice joined Acme Corp in 2020\"\nResult: duplicate_facts=[0], contradicted_facts=[] (identical factual information)\n\nEXISTING FACT: idx=1, \"Alice works at Acme Corp as a software engineer\"\nNEW FACT: \"Alice works at Acme Corp as a senior engineer\"\nResult: duplicate_facts=[], contradicted_facts=[1] (same relationship but updated title — contradiction, NOT a duplicate)\n\nEXISTING FACT: idx=2, \"Bob ran 5 miles on Tuesday\"\nNEW FACT: \"Bob ran 3 miles on Wednesday\"\nResult: duplicate_facts=[], contradicted_facts=[] (different events on different days — neither duplicate nor contradiction)\n</EXAMPLE>\n"
+    }
+  ]
+}

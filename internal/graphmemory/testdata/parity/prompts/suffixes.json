@@ -1,0 +1,16 @@
+{
+  "unicode_note": "\nDo not escape unicode characters.\n",
+  "unicode_note_source": "graphiti_core/prompts/prompt_helpers.py",
+  "extraction_language_instruction": "\n\nAny extracted information should be returned in the same language as it was written in. Only output non-English text when the user has written full sentences or phrases in that non-English language. Otherwise, output English.",
+  "extraction_language_instruction_source": "graphiti_core/llm_client/client.py",
+  "extraction_language_instruction_appended_to": "message 0 of every call",
+  "schema_append_prefix": "\n\nRespond with a JSON object in the following format:\n\n",
+  "schema_append_prefix_source": "graphiti_core/llm_client/client.py",
+  "schema_append_target": "last message of every call carrying a response model",
+  "attribute_preamble": {
+    "sentinel": "<<graphiti.attr_extraction.preamble.v1>>",
+    "appended_to_system": "\n\n<<graphiti.attr_extraction.preamble.v1>>\nATTRIBUTE EXTRACTION: Field descriptions in the response schema describe what a real value LOOKS LIKE — they are NEVER themselves valid values and must NEVER be copied into any field. If you have no value for a field, set it to null; never explain the absence in the field itself.",
+    "prepended_to_non_system": "<<graphiti.attr_extraction.preamble.v1>>\nATTRIBUTE EXTRACTION: Field descriptions in the response schema describe what a real value LOOKS LIKE — they are NEVER themselves valid values and must NEVER be copied into any field. If you have no value for a field, set it to null; never explain the absence in the field itself.\n\n",
+    "idempotent": true
+  }
+}
