@@ -106,12 +106,11 @@ func msgContentToText(mc llms.MessageContent) string {
 }
 
 // seedMerkleEnvelope computes a valid envelope for the given static context
-// components (toolCatalog included; pass the manager's ForkToolCatalog value,
-// or "" when the manager sets none) and stores it under KeyMerkleTree,
-// simulating a prior Build's seed write.
-func seedMerkleEnvelope(t *testing.T, bkt *MockContextBucket, systemPrompt, agentReminder, skillsReminder string, rules []Rule, toolCatalog string) {
+// components (toolCatalog empty: the managers under test set none) and stores
+// it under KeyMerkleTree, simulating a prior Build's seed write.
+func seedMerkleEnvelope(t *testing.T, bkt *MockContextBucket, systemPrompt, agentReminder, skillsReminder string, rules []Rule) {
 	t.Helper()
-	root, leaves, err := computeContextMerkle(systemPrompt, agentReminder, skillsReminder, rules, toolCatalog)
+	root, leaves, err := computeContextMerkle(systemPrompt, agentReminder, skillsReminder, rules, "")
 	if err != nil {
 		t.Fatalf("computeContextMerkle: %v", err)
 	}
@@ -256,7 +255,7 @@ func TestBuild_Changed_ReturnsPendingCompaction(t *testing.T) {
 	storeHistory(t, bkt400, &models.Message{Role: "user", Text: "some history"})
 
 	// Seed a baseline with a different system prompt so detection finds a change.
-	seedMerkleEnvelope(t, bkt400, "OLD-SYSTEM-PROMPT", "", "", nil, "")
+	seedMerkleEnvelope(t, bkt400, "OLD-SYSTEM-PROMPT", "", "", nil)
 
 	m := New(repo,
 		WithSystemPrompt("SP"),
@@ -403,7 +402,7 @@ func TestBuild_CallerIgnoresPending_ReSignals(t *testing.T) {
 	storeHistory(t, bkt1000, &models.Message{Role: "user", Text: "history msg"})
 
 	// Seed a stale envelope with a different system prompt.
-	seedMerkleEnvelope(t, bkt1000, "OLD-SP", "", "", nil, "")
+	seedMerkleEnvelope(t, bkt1000, "OLD-SP", "", "", nil)
 
 	m := New(repo,
 		WithSystemPrompt("SP"),
@@ -1227,7 +1226,7 @@ func TestBuild_Unchanged_ReturnsReady(t *testing.T) {
 
 	// Seed an envelope matching the current options exactly.
 	rulesIdx, _ := loadRulesIndex("", nil)
-	seedMerkleEnvelope(t, bkt, "SP", "agents-list", "skills-reminder", rulesIdx.Rules, "")
+	seedMerkleEnvelope(t, bkt, "SP", "agents-list", "skills-reminder", rulesIdx.Rules)
 
 	result, err := m.Build(t.Context(), 3300)
 	if err != nil {
@@ -1247,7 +1246,7 @@ func TestBuild_Changed_LogsTrigger(t *testing.T) {
 	storeHistory(t, bkt, &models.Message{Role: "user", Text: "history"})
 
 	// Seed an envelope with a different system prompt.
-	seedMerkleEnvelope(t, bkt, "OLD-SP", "", "", nil, "")
+	seedMerkleEnvelope(t, bkt, "OLD-SP", "", "", nil)
 
 	logger, obs := newTestLogger()
 	m := New(repo,
@@ -1285,7 +1284,7 @@ func TestBuild_Changed_RulesCulprit(t *testing.T) {
 	storeHistory(t, bkt, &models.Message{Role: "user", Text: "history"})
 
 	// Seed an envelope with matching system prompt but no rules.
-	seedMerkleEnvelope(t, bkt, "SP", "", "", nil, "")
+	seedMerkleEnvelope(t, bkt, "SP", "", "", nil)
 
 	logger, obs := newTestLogger()
 	m := New(repo,
@@ -1408,7 +1407,7 @@ func TestBuild_FlagOff_SkipsDetection(t *testing.T) {
 
 	// Seed a stale envelope with a different system prompt. With the flag on
 	// this would trigger compaction; with the flag off it must be ignored.
-	seedMerkleEnvelope(t, bkt, "OLD-SYSTEM-PROMPT", "", "", nil, "")
+	seedMerkleEnvelope(t, bkt, "OLD-SYSTEM-PROMPT", "", "", nil)
 	envelopeBefore, _ := bkt.Get(KeyMerkleTree)
 
 	// Flag is OFF (no WithEnableMerkleCompaction: default is false).
