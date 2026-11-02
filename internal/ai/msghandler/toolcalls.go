@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/hornwind/tg-harness/internal/ai/parallel"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/internal/ai/tools/parallel"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
