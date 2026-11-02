@@ -82,6 +82,11 @@ type ModelConfig struct {
 	// Parameter scaling configuration (optional)
 	// Dynamically adjusts parameters based on context utilization
 	Scaling *ScalingConfig `yaml:"scaling,omitempty"`
+
+	// JSONSchemaResponseFormat opts this model into native json_schema
+	// per-call response formats for structured graphmemory generation.
+	// Default false: ordinary chat behavior is unchanged.
+	JSONSchemaResponseFormat bool `yaml:"jsonSchemaResponseFormat,omitempty"`
 }
 
 // ScalingRange defines the scaling behavior for a single parameter.
@@ -328,6 +333,12 @@ type Config struct {
 	// ChatWiki configuration
 	ChatWiki ChatWikiConfig `yaml:"chat_wiki" mapstructure:"chat_wiki"`
 
+	// Embedders configuration: one entry per embedding provider
+	Embedders []EmbedderConfig `yaml:"embedders" mapstructure:"embedders"`
+
+	// GraphMemory configuration (optional; disabled by default)
+	GraphMemory GraphMemoryConfig `yaml:"graphmemory" mapstructure:"graphmemory"`
+
 	// Orchestrator configuration
 	Orchestrator OrchestratorConfig `yaml:"orchestrator" mapstructure:"orchestrator"`
 
@@ -395,6 +406,8 @@ var (
 		Worker:       DefaultWorkerConfig(),
 		CronTasks:    DefaultCronTasksConfig(),
 		ChatWiki:     DefaultChatWikiConfig(),
+		Embedders:    []EmbedderConfig{},
+		GraphMemory:  DefaultGraphMemoryConfig(),
 		Orchestrator: DefaultOrchestratorConfig(),
 		DelegateTask: DefaultDelegateTaskConfig(),
 		Metrics:      DefaultMetricsConfig(),
@@ -599,6 +612,19 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("chat_wiki.timeout", defaultConfig.ChatWiki.Timeout)
 	v.SetDefault("chat_wiki.max_files_per_run", defaultConfig.ChatWiki.MaxFilesPerRun)
 	v.SetDefault("chat_wiki.context_window", defaultConfig.ChatWiki.ContextWindow)
+
+	// Embedders defaults
+	v.SetDefault("embedders", defaultConfig.Embedders)
+
+	// GraphMemory defaults
+	v.SetDefault("graphmemory.enabled", defaultConfig.GraphMemory.Enabled)
+	v.SetDefault("graphmemory.addr", defaultConfig.GraphMemory.Addr)
+	v.SetDefault("graphmemory.connect_timeout", defaultConfig.GraphMemory.ConnectTimeout)
+	v.SetDefault("graphmemory.read_timeout", defaultConfig.GraphMemory.ReadTimeout)
+	v.SetDefault("graphmemory.write_timeout", defaultConfig.GraphMemory.WriteTimeout)
+	v.SetDefault("graphmemory.query_timeout", defaultConfig.GraphMemory.QueryTimeout)
+	v.SetDefault("graphmemory.vector_dimension", defaultConfig.GraphMemory.VectorDimension)
+	v.SetDefault("graphmemory.metric", defaultConfig.GraphMemory.Metric)
 
 	// Metrics defaults
 	v.SetDefault("metrics.enabled", defaultConfig.Metrics.Enabled)
@@ -815,6 +841,16 @@ func loadFromViper(v *viper.Viper, cfg *Config) error {
 		return fmt.Errorf("failed to unmarshal chat_wiki: %w", err)
 	}
 
+	// Embedders configuration
+	if err := v.UnmarshalKey("embedders", &cfg.Embedders); err != nil {
+		return fmt.Errorf("failed to unmarshal embedders: %w", err)
+	}
+
+	// GraphMemory configuration
+	if err := v.UnmarshalKey("graphmemory", &cfg.GraphMemory); err != nil {
+		return fmt.Errorf("failed to unmarshal graphmemory: %w", err)
+	}
+
 	// Metrics configuration
 	if err := v.UnmarshalKey("metrics", &cfg.Metrics); err != nil {
 		return fmt.Errorf("failed to unmarshal metrics: %w", err)
@@ -970,6 +1006,28 @@ func (c *Config) validate() error {
 		if interval < time.Minute {
 			return fmt.Errorf("chat_wiki.auto_compile_interval must be at least 1 minute, got: %s", c.ChatWiki.AutoCompileInterval)
 		}
+	}
+
+	// Embedder entries are validated structurally whenever present, even
+	// when no consumer is enabled: a malformed section must fail the load
+	// instead of surfacing later at registry construction. Duplicate names
+	// would collide as registry keys, so they are rejected here.
+	seenEmbedders := make(map[string]struct{})
+	for i := range len(c.Embedders) {
+		e := c.Embedders[i]
+		if err := e.Validate(); err != nil {
+			return fmt.Errorf("embedders configuration error (entry %d): %w", i, err)
+		}
+		if _, dup := seenEmbedders[e.Name]; dup {
+			return fmt.Errorf("embedders configuration error (entry %d): duplicate embedder name %q; embedder names must be unique across entries", i, e.Name)
+		}
+		seenEmbedders[e.Name] = struct{}{}
+	}
+
+	// GraphMemory section: own value types always, model/embedder
+	// cross-references only when the section is enabled.
+	if err := c.validateGraphMemory(); err != nil {
+		return err
 	}
 
 	// Worker tunables: positive pool numbers and strictly positive

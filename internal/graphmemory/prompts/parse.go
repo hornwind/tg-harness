@@ -12,8 +12,8 @@ import (
 	"strings"
 
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
-	"github.com/hornwind/tg-harness/internal/graphmemory/graphlog"
 	"github.com/hornwind/tg-harness/internal/graphmemory/models"
+	"github.com/hornwind/tg-harness/pkg/logging"
 )
 
 // Response parsers for the built-in prompts. Every parser receives the
@@ -53,7 +53,7 @@ type ExtractedNodes struct {
 // indices default to [0] when absent, mirroring the pinned response
 // model. Entity type ids are carried through unvalidated; range checks
 // belong to the caller that supplied the entity types.
-func ParseExtractNodes(raw string, log graphlog.Logger) (ExtractedNodes, error) {
+func ParseExtractNodes(raw string, log *logging.Logger) (ExtractedNodes, error) {
 	list, err := responseList(raw, "extracted_entities", opParseNodes)
 	if err != nil {
 		return ExtractedNodes{}, err
@@ -114,7 +114,7 @@ type ExtractedEdges struct {
 // ParseExtractEdges validates an edge extraction response. Endpoint
 // names are carried through unvalidated against the entity list; name
 // resolution belongs to the caller that supplied the entities.
-func ParseExtractEdges(raw string, log graphlog.Logger) (ExtractedEdges, error) {
+func ParseExtractEdges(raw string, log *logging.Logger) (ExtractedEdges, error) {
 	list, err := responseList(raw, "edges", opParseEdges)
 	if err != nil {
 		return ExtractedEdges{}, err
@@ -132,7 +132,7 @@ func ParseExtractEdges(raw string, log graphlog.Logger) (ExtractedEdges, error) 
 // parseEdgeItem validates one fact object shared by the edge and
 // combined extraction shapes. It reports false after logging and
 // counting a skip.
-func parseEdgeItem(item any, index int, op string, log graphlog.Logger, skipped *int) (ExtractedEdge, bool) {
+func parseEdgeItem(item any, index int, op string, log *logging.Logger, skipped *int) (ExtractedEdge, bool) {
 	obj, ok := item.(map[string]any)
 	if !ok {
 		skipItem(log, op, index, "", "the item is not a JSON object")
@@ -186,7 +186,7 @@ type CombinedExtraction struct {
 // response. Both top-level lists are required; a missing or wrongly
 // typed list is a validation error, mirroring the pinned response
 // model.
-func ParseCombined(raw string, log graphlog.Logger) (CombinedExtraction, error) {
+func ParseCombined(raw string, log *logging.Logger) (CombinedExtraction, error) {
 	top, err := responseObject(raw, opParseCombined)
 	if err != nil {
 		return CombinedExtraction{}, err
@@ -249,7 +249,7 @@ type NodeResolutions struct {
 // ParseDedupeNodes validates a batch node dedupe response. Candidate
 // ids are carried through unvalidated; range checks against the
 // existing entity list belong to the caller.
-func ParseDedupeNodes(raw string, log graphlog.Logger) (NodeResolutions, error) {
+func ParseDedupeNodes(raw string, log *logging.Logger) (NodeResolutions, error) {
 	list, err := responseList(raw, "entity_resolutions", opParseDedupe)
 	if err != nil {
 		return NodeResolutions{}, err
@@ -266,7 +266,7 @@ func ParseDedupeNodes(raw string, log graphlog.Logger) (NodeResolutions, error) 
 
 // ParseDedupeNode validates a single-node dedupe response carrying one
 // resolution object at the top level.
-func ParseDedupeNode(raw string, log graphlog.Logger) (NodeResolution, error) {
+func ParseDedupeNode(raw string, log *logging.Logger) (NodeResolution, error) {
 	top, err := responseObject(raw, opParseDedupe)
 	if err != nil {
 		return NodeResolution{}, err
@@ -282,7 +282,7 @@ func ParseDedupeNode(raw string, log graphlog.Logger) (NodeResolution, error) {
 
 // parseResolutionItem validates one resolution object shared by the two
 // node dedupe parsers.
-func parseResolutionItem(item any, index int, log graphlog.Logger, skipped *int) (NodeResolution, bool) {
+func parseResolutionItem(item any, index int, log *logging.Logger, skipped *int) (NodeResolution, bool) {
 	obj, ok := item.(map[string]any)
 	if !ok {
 		skipItem(log, opParseDedupe, index, "", "the item is not a JSON object")
@@ -324,7 +324,7 @@ type EdgeDuplicate struct {
 // ParseDedupeEdges validates an edge dedupe response. Idx values are
 // carried through unvalidated; range checks against the two fact lists
 // belong to the caller.
-func ParseDedupeEdges(raw string, log graphlog.Logger) (EdgeDuplicate, error) {
+func ParseDedupeEdges(raw string, log *logging.Logger) (EdgeDuplicate, error) {
 	top, err := responseObject(raw, opParseDedupe)
 	if err != nil {
 		return EdgeDuplicate{}, err
@@ -352,7 +352,7 @@ type EdgeTimestamps struct {
 }
 
 // ParseEdgeTimestamps validates a single-fact timestamp response.
-func ParseEdgeTimestamps(raw string, log graphlog.Logger) (EdgeTimestamps, error) {
+func ParseEdgeTimestamps(raw string, log *logging.Logger) (EdgeTimestamps, error) {
 	top, err := responseObject(raw, opParseTimestamps)
 	if err != nil {
 		return EdgeTimestamps{}, err
@@ -366,7 +366,7 @@ func ParseEdgeTimestamps(raw string, log graphlog.Logger) (EdgeTimestamps, error
 // ParseEdgeTimestampsBatch validates a batch timestamp response. The
 // entry count is not checked against the fact count; the caller pairs
 // them positionally and logs its own mismatch.
-func ParseEdgeTimestampsBatch(raw string, log graphlog.Logger) ([]EdgeTimestamps, error) {
+func ParseEdgeTimestampsBatch(raw string, log *logging.Logger) ([]EdgeTimestamps, error) {
 	list, err := responseList(raw, "timestamps", opParseTimestamps)
 	if err != nil {
 		return nil, err
@@ -386,9 +386,9 @@ func ParseEdgeTimestampsBatch(raw string, log graphlog.Logger) ([]EdgeTimestamps
 		})
 	}
 	if skipped > 0 {
-		log.Warn("timestamp batch response contained malformed entries that were skipped",
-			graphlog.Field{Key: "op", Value: opParseTimestamps},
-			graphlog.Field{Key: "skipped", Value: skipped})
+		log.WithString("op", opParseTimestamps).
+			WithInt("skipped", skipped).
+			Warn("timestamp batch response contained malformed entries that were skipped")
 	}
 	return out, nil
 }
@@ -407,7 +407,7 @@ type SummarizedEntities struct {
 }
 
 // ParseSummarizeNodes validates a batch summary response.
-func ParseSummarizeNodes(raw string, log graphlog.Logger) (SummarizedEntities, error) {
+func ParseSummarizeNodes(raw string, log *logging.Logger) (SummarizedEntities, error) {
 	list, err := responseList(raw, "summaries", opParseSummaries)
 	if err != nil {
 		return SummarizedEntities{}, err
@@ -439,7 +439,7 @@ func ParseSummarizeNodes(raw string, log graphlog.Logger) (SummarizedEntities, e
 
 // ParseSummary validates a single-summary response carrying one string
 // at the top level.
-func ParseSummary(raw string, log graphlog.Logger) (string, error) {
+func ParseSummary(raw string, log *logging.Logger) (string, error) {
 	top, err := responseObject(raw, opParseSummaries)
 	if err != nil {
 		return "", err
@@ -454,7 +454,7 @@ func ParseSummary(raw string, log graphlog.Logger) (string, error) {
 
 // ParseSummaryDescription validates a one-sentence summary description
 // response.
-func ParseSummaryDescription(raw string, log graphlog.Logger) (string, error) {
+func ParseSummaryDescription(raw string, log *logging.Logger) (string, error) {
 	top, err := responseObject(raw, opParseSummaries)
 	if err != nil {
 		return "", err
@@ -497,7 +497,7 @@ const (
 //
 // Required-and-absent enforcement stays with the caller's validation
 // pass. Neither the response map nor the prior map is mutated.
-func ParseExtractAttributes(raw string, fs models.FieldSet, replace bool, prior models.Attributes, log graphlog.Logger) (models.Attributes, error) {
+func ParseExtractAttributes(raw string, fs models.FieldSet, replace bool, prior models.Attributes, log *logging.Logger) (models.Attributes, error) {
 	top, err := responseObjectNumbers(raw, opParseAttributes)
 	if err != nil {
 		return nil, err
@@ -511,21 +511,21 @@ func ParseExtractAttributes(raw string, fs models.FieldSet, replace bool, prior 
 			continue
 		}
 		if fieldRequired(fs, field) {
-			log.Warn("attribute length cap skipped for a required field; the over-cap value is retained",
-				graphlog.Field{Key: "op", Value: opParseAttributes},
-				graphlog.Field{Key: "field", Value: field},
-				graphlog.Field{Key: "reason", Value: reason},
-				graphlog.Field{Key: "length", Value: observed},
-				graphlog.Field{Key: "cap", Value: cap})
+			log.WithString("op", opParseAttributes).
+				WithString("field", field).
+				WithString("reason", reason).
+				WithInt("length", observed).
+				WithInt("cap", cap).
+				Warn("attribute length cap skipped for a required field; the over-cap value is retained")
 			kept[field] = value
 			continue
 		}
-		log.Info("attribute length cap exceeded; the over-cap value is dropped, never truncated",
-			graphlog.Field{Key: "op", Value: opParseAttributes},
-			graphlog.Field{Key: "field", Value: field},
-			graphlog.Field{Key: "reason", Value: reason},
-			graphlog.Field{Key: "length", Value: observed},
-			graphlog.Field{Key: "cap", Value: cap})
+		log.WithString("op", opParseAttributes).
+			WithString("field", field).
+			WithString("reason", reason).
+			WithInt("length", observed).
+			WithInt("cap", cap).
+			Info("attribute length cap exceeded; the over-cap value is dropped, never truncated")
 		dropped = append(dropped, field)
 	}
 	if err := convertKeptValues(kept, fs); err != nil {
@@ -1006,16 +1006,14 @@ func int64List(obj map[string]any, field string) ([]int64, bool) {
 }
 
 // skipItem logs one skipped malformed item with its identity.
-func skipItem(log graphlog.Logger, op string, index int, name string, problem string, args ...any) {
-	fields := []graphlog.Field{
-		{Key: "op", Value: op},
-		{Key: "index", Value: index},
-	}
+func skipItem(log *logging.Logger, op string, index int, name string, problem string, args ...any) {
+	logger := log.WithString("op", op).WithInt("index", index)
 	if name != "" {
-		fields = append(fields, graphlog.Field{Key: "name", Value: name})
+		logger = logger.WithString("name", name)
 	}
 	detail := fmt.Sprintf(problem, args...)
-	log.Warn(fmt.Sprintf("skipping malformed response item: %s", detail), fields...)
+	msg := fmt.Sprintf("skipping malformed response item: %s", detail)
+	logger.Warn(msg)
 }
 
 // jsonKind names a decoded JSON value's kind for error messages.

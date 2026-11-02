@@ -21,7 +21,6 @@ import (
 	"github.com/hornwind/tg-harness/internal/graphmemory/embedder"
 	"github.com/hornwind/tg-harness/internal/graphmemory/fanout"
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
-	"github.com/hornwind/tg-harness/internal/graphmemory/graphlog"
 	"github.com/hornwind/tg-harness/internal/graphmemory/llm"
 	"github.com/hornwind/tg-harness/internal/graphmemory/models"
 	"github.com/hornwind/tg-harness/internal/graphmemory/prompts"
@@ -724,20 +723,22 @@ func (g *GraphMemory) extractCombinedTimestamps(ctx context.Context, op string, 
 			}
 			raw, err := g.generate(ctx, op, llm.TierSmall, system, user, prompts.BatchEdgeTimestampsSchema())
 			if err != nil {
-				g.logger.Warn("batch timestamp call failed; the facts stay undated if the retry fails too",
-					graphlog.Field{Key: "op", Value: op},
-					graphlog.Field{Key: "group_size", Value: len(group)},
-					graphlog.Field{Key: "attempt", Value: fmt.Sprintf("%d of %d", attempt, bulkTimestampAttempts)},
-					graphlog.Field{Key: "error", Value: err.Error()})
+				attemptLabel := fmt.Sprintf("%d of %d", attempt, bulkTimestampAttempts)
+				g.logger.WithString("op", op).
+					WithInt("group_size", len(group)).
+					WithString("attempt", attemptLabel).
+					WithError(err).
+					Warn("batch timestamp call failed; the facts stay undated if the retry fails too")
 				continue
 			}
 			rows, err = prompts.ParseEdgeTimestampsBatch(raw, g.logger)
 			if err != nil {
-				g.logger.Warn("batch timestamp response did not parse; the facts stay undated if the retry fails too",
-					graphlog.Field{Key: "op", Value: op},
-					graphlog.Field{Key: "group_size", Value: len(group)},
-					graphlog.Field{Key: "attempt", Value: fmt.Sprintf("%d of %d", attempt, bulkTimestampAttempts)},
-					graphlog.Field{Key: "error", Value: err.Error()})
+				attemptLabel := fmt.Sprintf("%d of %d", attempt, bulkTimestampAttempts)
+				g.logger.WithString("op", op).
+					WithInt("group_size", len(group)).
+					WithString("attempt", attemptLabel).
+					WithError(err).
+					Warn("batch timestamp response did not parse; the facts stay undated if the retry fails too")
 				continue
 			}
 			break
@@ -746,10 +747,10 @@ func (g *GraphMemory) extractCombinedTimestamps(ctx context.Context, op string, 
 			return nil, nil
 		}
 		if len(rows) != len(group) {
-			g.logger.Warn("batch timestamp count mismatch; only the facts with a row are dated",
-				graphlog.Field{Key: "op", Value: op},
-				graphlog.Field{Key: "rows", Value: len(rows)},
-				graphlog.Field{Key: "facts", Value: len(group)})
+			g.logger.WithString("op", op).
+				WithInt("rows", len(rows)).
+				WithInt("facts", len(group)).
+				Warn("batch timestamp count mismatch; only the facts with a row are dated")
 		}
 		for j := 0; j < min(len(rows), len(group)); j++ {
 			edge := &out.edges[group[j]]
@@ -1152,10 +1153,11 @@ func (g *GraphMemory) resolveBulkEdgeDuplicate(ctx context.Context, episode mode
 		}
 	}
 	if len(invalidIDs) > 0 {
-		g.logger.Warn("edge dedupe response carried duplicate_facts outside the candidate range; those ids are ignored",
-			graphlog.Field{Key: "op", Value: op},
-			graphlog.Field{Key: "invalid_ids", Value: fmt.Sprintf("%v", invalidIDs)},
-			graphlog.Field{Key: "valid_range", Value: fmt.Sprintf("0-%d", len(candidates)-1)})
+		validRange := fmt.Sprintf("0-%d", len(candidates)-1)
+		g.logger.WithString("op", op).
+			WithAny("invalid_ids", invalidIDs).
+			WithString("valid_range", validRange).
+			Warn("edge dedupe response carried duplicate_facts outside the candidate range; those ids are ignored")
 	}
 	var duplicates []models.EntityEdge
 	for _, id := range parsed.DuplicateFacts {

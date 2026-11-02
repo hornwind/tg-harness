@@ -4,9 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,7 +14,7 @@ import (
 	falkordb "github.com/FalkorDB/falkordb-go/v2"
 
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
-	"github.com/hornwind/tg-harness/internal/graphmemory/graphlog"
+	"github.com/hornwind/tg-harness/pkg/logging"
 )
 
 // testHarness wires a root to scripted fakes so no test in this package
@@ -148,44 +146,6 @@ func (f *fakeOps) lastDropped() string {
 		return ""
 	}
 	return f.droppedKeys[len(f.droppedKeys)-1]
-}
-
-// captureLogger records entries under its own lock; the state machine logs
-// transitions from several goroutines.
-type captureLogger struct {
-	mu      sync.Mutex
-	entries []capturedLog
-}
-
-type capturedLog struct {
-	level  string
-	msg    string
-	fields []graphlog.Field
-}
-
-func (l *captureLogger) Info(msg string, fields ...graphlog.Field)  { l.add("info", msg, fields) }
-func (l *captureLogger) Warn(msg string, fields ...graphlog.Field)  { l.add("warn", msg, fields) }
-func (l *captureLogger) Error(msg string, fields ...graphlog.Field) { l.add("error", msg, fields) }
-
-func (l *captureLogger) add(level, msg string, fields []graphlog.Field) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.entries = append(l.entries, capturedLog{level: level, msg: msg, fields: fields})
-}
-
-func (l *captureLogger) snapshot() []capturedLog {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return slices.Clone(l.entries)
-}
-
-func fieldValue(fields []graphlog.Field, key string) (any, bool) {
-	for _, f := range fields {
-		if f.Key == key {
-			return f.Value, true
-		}
-	}
-	return nil, false
 }
 
 // assertShutdownSentinel checks the dual post-close contract: the error is
@@ -557,45 +517,40 @@ func TestCallerCancelJoinDoesNotAbortAttempt(t *testing.T) {
 	}
 }
 
-// The state machine owns the readiness transition logs: an injected
-// capturing logger must see uninitialized -> building -> ready for a
-// successful key and building -> failed (at error level, carrying the
-// cause) for a failing one. Production defaults to the no-op logger.
-func TestReadinessTransitionsLogged(t *testing.T) {
+// The state machine drives each graph key to its terminal readiness
+// state: a successful initializer run ends ready, a failing one ends
+// failed with the cause recorded on the readiness snapshot.
+func TestReadinessTransitionsEndInTerminalState(t *testing.T) {
 	t.Parallel()
 	h := newTestHarness(t)
-	logs := &captureLogger{}
-	h.root.logger = logs
-
-	if err := h.root.View(strPtr("chat-log")).EnsureReady(t.Context()); err != nil {
+	ready := h.root.View(strPtr("chat-log"))
+	if err := ready.EnsureReady(t.Context()); err != nil {
 		t.Fatalf("EnsureReady: %v", err)
 	}
-	h.init.fail = func(int32) error { return errors.New("ddl exploded") }
-	if err := h.root.View(strPtr("chat-log-fail")).EnsureReady(t.Context()); err == nil {
-		t.Fatal("want a failing key")
+	if snap := h.root.Readiness(ready.GraphKey()); snap.State != StateReady || snap.Err != nil {
+		t.Fatalf("successful key readiness = %s/%v, want ready with no error", snap.State, snap.Err)
 	}
 
-	entries := logs.snapshot()
-	var got [][2]string
-	for _, e := range entries {
-		from, _ := fieldValue(e.fields, "from")
-		to, _ := fieldValue(e.fields, "to")
-		got = append(got, [2]string{fmt.Sprint(from), fmt.Sprint(to)})
+	h.init.fail = func(int32) error { return errors.New("ddl exploded") }
+	failing := h.root.View(strPtr("chat-log-fail"))
+	if err := failing.EnsureReady(t.Context()); err == nil {
+		t.Fatal("want a failing key")
 	}
-	want := [][2]string{
-		{"uninitialized", "building"},
-		{"building", "ready"},
-		{"uninitialized", "building"},
-		{"building", "failed"},
+	snap := h.root.Readiness(failing.GraphKey())
+	if snap.State != StateFailed {
+		t.Fatalf("failing key state = %s, want failed", snap.State)
 	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("transition log = %v, want %v", got, want)
+	if snap.Err == nil || !strings.Contains(snap.Err.Error(), "ddl exploded") {
+		t.Fatalf("failed key must record the cause, got %v", snap.Err)
 	}
-	last := entries[len(entries)-1]
-	if last.level != "error" {
-		t.Fatalf("failed transition logged at %s, want error", last.level)
-	}
-	if cause, ok := fieldValue(last.fields, "error"); !ok || !strings.Contains(fmt.Sprint(cause), "ddl exploded") {
-		t.Fatalf("failed transition must carry the cause, got %+v", last.fields)
+}
+
+// The root's logger defaults to the global structured logger: driver logs
+// flow through pkg/logging from construction on, with no injected variant.
+func TestNewRootLoggerDefaultsToGlobal(t *testing.T) {
+	t.Parallel()
+	h := newTestHarness(t)
+	if h.root.logger != logging.GetLogger() {
+		t.Fatal("root.logger must default to logging.GetLogger()")
 	}
 }

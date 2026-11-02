@@ -36,14 +36,18 @@ func newExpensivePool(ctx context.Context, size, queueSize int) pond.Pool {
 // outcome rather than a turn failure. The blocking submit rejects solely on
 // pool-context cancellation or a stopped pool, and a queued closure is
 // skipped when the pool context dies - all of which mean "canceled", never
-// "this turn failed".
-func isCancellationClass(err error) bool {
+// "this turn failed". A deadline is shutdown-class only when the governing
+// context is already done: a provider stall past the HTTP client timeout
+// surfaces as context.DeadlineExceeded while the actor context still lives,
+// and that is a turn failure, not shutdown.
+func isCancellationClass(ctx context.Context, err error) bool {
 	if err == nil {
 		return false
 	}
-	return errors.Is(err, context.Canceled) ||
-		errors.Is(err, context.DeadlineExceeded) ||
-		errors.Is(err, pond.ErrPoolStopped)
+	if errors.Is(err, context.Canceled) || errors.Is(err, pond.ErrPoolStopped) {
+		return true
+	}
+	return errors.Is(err, context.DeadlineExceeded) && ctx.Err() != nil
 }
 
 // logParkedEpisode logs one parked-admission episode. It is a package func
@@ -141,7 +145,7 @@ func (a *actor) dispatchTurn(ctx context.Context, dispatch func() error) error {
 		if err == nil {
 			err = runErr
 		}
-		if err != nil && isCancellationClass(err) {
+		if err != nil && isCancellationClass(ctx, err) {
 			log.WithInt64("chatID", a.chatID).
 				WithError(err).
 				WithInt64("admissionMs", time.Since(start).Milliseconds()).

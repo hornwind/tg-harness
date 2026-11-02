@@ -6,8 +6,9 @@
 // Cross-cutting primitives:
 //   - grapherr: the leaf error-taxonomy package; classify failures with
 //     errors.AsType[*grapherr.Error] and a Kind switch
-//   - graphlog: the leaf injected-logger interface with a no-op default;
-//     no logging library is imported anywhere under internal/graphmemory
+//   - logging: the shared pkg/logging structured logger; every package
+//     logs through it directly and a nil injected logger resolves to the
+//     global logger
 //   - fanout: the leaf bounded fan-out package; RunBounded keeps
 //     submission-order results and first-chronological-error semantics
 //   - DefaultClock / DefaultUUIDSource: injectable time and UUIDv4 seams

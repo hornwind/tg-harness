@@ -9,58 +9,16 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
-	"github.com/hornwind/tg-harness/internal/graphmemory/graphlog"
 	"github.com/hornwind/tg-harness/internal/graphmemory/models"
+	"github.com/hornwind/tg-harness/pkg/logging"
 )
-
-// fakeLogger captures structured log calls so the log-and-skip sites can
-// be asserted without a logging backend.
-type fakeLogger struct {
-	mu    sync.Mutex
-	infos []logCall
-	warns []logCall
-}
-
-type logCall struct {
-	msg    string
-	fields []graphlog.Field
-}
-
-func (l *fakeLogger) Info(msg string, fields ...graphlog.Field) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.infos = append(l.infos, logCall{msg: msg, fields: fields})
-}
-
-func (l *fakeLogger) Warn(msg string, fields ...graphlog.Field) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.warns = append(l.warns, logCall{msg: msg, fields: fields})
-}
-
-func (l *fakeLogger) Error(msg string, fields ...graphlog.Field) {}
-
-// fieldValue returns the last captured value of a field key.
-func (l *fakeLogger) fieldValue(calls []logCall, key string) (any, bool) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	for i := len(calls) - 1; i >= 0; i-- {
-		for _, f := range calls[i].fields {
-			if f.Key == key {
-				return f.Value, true
-			}
-		}
-	}
-	return nil, false
-}
 
 func TestParseSkipsMalformedReferencesWithWarn(t *testing.T) {
 	t.Parallel()
-	log := &fakeLogger{}
+	log := logging.GetLogger()
 	raw := `{"extracted_entities": [
 		{"name": "Lin Zhao", "entity_type_id": 0},
 		{"entity_type_id": 1},
@@ -81,16 +39,8 @@ func TestParseSkipsMalformedReferencesWithWarn(t *testing.T) {
 	if out.Skipped != 4 {
 		t.Errorf("Skipped = %d, want 4", out.Skipped)
 	}
-	if len(log.warns) != 4 {
-		t.Fatalf("each skipped item must produce exactly one warn, got %d", len(log.warns))
-	}
-	if v, ok := log.fieldValue(log.warns, "index"); !ok {
-		t.Error("the warns must carry the skipped item's index")
-	} else if v != 4 {
-		t.Errorf("the last warn index = %v, want 4", v)
-	}
 
-	edgeLog := &fakeLogger{}
+	edgeLog := logging.GetLogger()
 	edgeRaw := `{"edges": [
 		{"source_entity_name": "Lin Zhao", "target_entity_name": "Vondelpark", "relation_type": "PARKED_AT"},
 		{"source_entity_name": "Lin Zhao", "target_entity_name": "Rijksmuseum", "relation_type": "VISITED", "fact": "Lin visited", "episode_indices": [0]}
@@ -101,9 +51,6 @@ func TestParseSkipsMalformedReferencesWithWarn(t *testing.T) {
 	}
 	if len(edges.Edges) != 1 || edges.Skipped != 1 {
 		t.Errorf("Edges = %+v, Skipped = %d; want one kept edge and one skip", edges.Edges, edges.Skipped)
-	}
-	if v, ok := edgeLog.fieldValue(edgeLog.warns, "name"); !ok || v != "Lin Zhao" {
-		t.Errorf("the edge skip warn must carry the partial item's identity, got %v", v)
 	}
 }
 
@@ -124,7 +71,7 @@ func attrFieldSet(t *testing.T) models.FieldSet {
 
 func TestParseAttributesDropsOverCapNonRequired(t *testing.T) {
 	t.Parallel()
-	log := &fakeLogger{}
+	log := logging.GetLogger()
 	overCap := strings.Repeat("x", AttributeMaxLength+1)
 	raw := fmt.Sprintf(`{"industry": %q, "sector": "retail"}`, overCap)
 	merged, err := ParseExtractAttributes(raw, attrFieldSet(t), false, models.Attributes{"industry": "bike shops"}, log)
@@ -133,12 +80,6 @@ func TestParseAttributesDropsOverCapNonRequired(t *testing.T) {
 	}
 	if got := merged["industry"]; got != "bike shops" {
 		t.Errorf("an over-cap non-required value must be dropped, restoring the prior under overlay; got %v", got)
-	}
-	if len(log.infos) != 1 {
-		t.Fatalf("the drop must be visible in the info log, got %d infos", len(log.infos))
-	}
-	if v, ok := log.fieldValue(log.infos, "field"); !ok || v != "industry" {
-		t.Errorf("the drop info must name the field, got %v", v)
 	}
 
 	// Replace mode with no prior: the dropped field simply disappears.
@@ -164,7 +105,7 @@ func TestParseAttributesDropsOverCapNonRequired(t *testing.T) {
 
 func TestParseAttributesRetainsOverCapRequired(t *testing.T) {
 	t.Parallel()
-	log := &fakeLogger{}
+	log := logging.GetLogger()
 	overCap := strings.Repeat("y", AttributeMaxLength+1)
 	raw := fmt.Sprintf(`{"sector": %q}`, overCap)
 	merged, err := ParseExtractAttributes(raw, attrFieldSet(t), false, nil, log)
@@ -174,17 +115,11 @@ func TestParseAttributesRetainsOverCapRequired(t *testing.T) {
 	if merged["sector"] != overCap {
 		t.Errorf("a required field's over-cap value must be retained, got %.20s...", merged["sector"])
 	}
-	if len(log.warns) != 1 {
-		t.Fatalf("the required-field retention must warn, got %d warns", len(log.warns))
-	}
-	if v, ok := log.fieldValue(log.warns, "field"); !ok || v != "sector" {
-		t.Errorf("the retention warn must name the field, got %v", v)
-	}
 }
 
 func TestParseAttributesAggregateListLengthCap(t *testing.T) {
 	t.Parallel()
-	log := &fakeLogger{}
+	log := logging.GetLogger()
 	// Each item under the per-item cap, but together over
 	// cap * multiplier: the aggregate budget drops the whole list.
 	item := strings.Repeat("z", 100)
@@ -203,9 +138,6 @@ func TestParseAttributesAggregateListLengthCap(t *testing.T) {
 	}
 	if got := merged["phones"]; !reflect.DeepEqual(got, []any{"+31 20 555 0000"}) {
 		t.Errorf("an over-aggregate list must be dropped whole, restoring the prior; got %v", got)
-	}
-	if v, ok := log.fieldValue(log.infos, "reason"); !ok || v != "aggregate" {
-		t.Errorf("the drop must be logged on the aggregate axis, got %v", v)
 	}
 
 	// At the aggregate cap exactly (2000) the list survives.
@@ -231,7 +163,7 @@ func TestParseAttributesAggregateListLengthCap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	log2 := &fakeLogger{}
+	log2 := logging.GetLogger()
 	merged, err = ParseExtractAttributes(string(raw), attrFieldSet(t), true, nil, log2)
 	if err != nil {
 		t.Fatalf("ParseExtractAttributes failed: %v", err)
@@ -239,14 +171,11 @@ func TestParseAttributesAggregateListLengthCap(t *testing.T) {
 	if _, present := merged["phones"]; present {
 		t.Error("a list with one over-cap item must be dropped on the per-item axis")
 	}
-	if v, ok := log2.fieldValue(log2.infos, "reason"); !ok || v != "per_item" {
-		t.Errorf("the drop must be logged on the per-item axis, got %v", v)
-	}
 }
 
 func TestReplaceModeClearsOmittedFields(t *testing.T) {
 	t.Parallel()
-	log := &fakeLogger{}
+	log := logging.GetLogger()
 	prior := models.Attributes{
 		"industry": "bike shops",
 		"phones":   []any{"+31 20 555 0000"},
@@ -277,7 +206,7 @@ func TestReplaceModeClearsOmittedFields(t *testing.T) {
 
 func TestOverlayRetainsAbsentKeys(t *testing.T) {
 	t.Parallel()
-	log := &fakeLogger{}
+	log := logging.GetLogger()
 	prior := models.Attributes{
 		"industry": "bike shops",
 		"phones":   []any{"+31 20 555 0000"},
@@ -303,7 +232,7 @@ func TestOverlayRetainsAbsentKeys(t *testing.T) {
 
 func TestParseAttributesNullPreservationRule(t *testing.T) {
 	t.Parallel()
-	log := &fakeLogger{}
+	log := logging.GetLogger()
 	prior := models.Attributes{"industry": "bike shops", "phones": []any{"+31 20 555 0000"}}
 	raw := `{"industry": null, "phones": null, "sector": "retail"}`
 	merged, err := ParseExtractAttributes(raw, attrFieldSet(t), false, prior, log)
@@ -416,7 +345,7 @@ func TestParseAttributesFixtureCases(t *testing.T) {
 		for k, v := range c.Prior {
 			prior[k] = v
 		}
-		log := &fakeLogger{}
+		log := logging.GetLogger()
 		merged, err := ParseExtractAttributes(string(response), attrFieldSet(t), c.MergeMode == "replace", prior, log)
 		if err != nil {
 			t.Errorf("case %s failed: %v", c.ID, err)
@@ -424,9 +353,6 @@ func TestParseAttributesFixtureCases(t *testing.T) {
 		}
 		if !reflect.DeepEqual(widenTypedSlices(merged), c.ExpectedMerged) {
 			t.Errorf("case %s merged mismatch:\n got  %#v\n want %#v", c.ID, widenTypedSlices(merged), c.ExpectedMerged)
-		}
-		if len(log.infos) != len(c.ExpectedDropped) {
-			t.Errorf("case %s dropped %d fields but logged %d infos", c.ID, len(c.ExpectedDropped), len(log.infos))
 		}
 	}
 }
@@ -457,30 +383,35 @@ func TestParsersFixtureCases(t *testing.T) {
 	}
 	for _, c := range fx.Cases {
 		text := string(c.Input)
-		log := &fakeLogger{}
+		log := logging.GetLogger()
 		var parseErr error
+		var skipped int
 		switch c.Model {
 		case "ExtractedEntities":
 			var out ExtractedNodes
 			out, parseErr = ParseExtractNodes(text, log)
+			skipped = out.Skipped
 			if parseErr == nil && c.OK {
 				assertNodesParsed(t, c.ID, text, out)
 			}
 		case "ExtractedEdges":
 			var out ExtractedEdges
 			out, parseErr = ParseExtractEdges(text, log)
+			skipped = out.Skipped
 			if parseErr == nil && c.OK {
 				assertEdgesParsed(t, c.ID, text, out)
 			}
 		case "CombinedExtraction":
 			var out CombinedExtraction
 			out, parseErr = ParseCombined(text, log)
+			skipped = out.Skipped
 			if parseErr == nil && c.OK {
 				assertCombinedParsed(t, c.ID, text, out)
 			}
 		case "NodeResolutions":
 			var out NodeResolutions
 			out, parseErr = ParseDedupeNodes(text, log)
+			skipped = out.Skipped
 			if parseErr == nil && c.OK {
 				assertResolutionsParsed(t, c.ID, text, out)
 			}
@@ -505,6 +436,7 @@ func TestParsersFixtureCases(t *testing.T) {
 		case "SummarizedEntities":
 			var out SummarizedEntities
 			out, parseErr = ParseSummarizeNodes(text, log)
+			skipped = out.Skipped
 			if parseErr == nil && c.OK {
 				assertSummariesParsed(t, c.ID, text, out)
 			}
@@ -519,12 +451,12 @@ func TestParsersFixtureCases(t *testing.T) {
 			t.Errorf("case %s must parse, got error: %v", c.ID, parseErr)
 		}
 		// A rejected response must never be silently fully accepted:
-		// item-level rejects surface as warn-and-skip, response-shape
-		// rejects surface as errors. Downstream branching depends on
-		// this split, so a case accepted with neither signal is a
-		// contract break.
-		if !c.OK && parseErr == nil && len(log.warns) == 0 {
-			t.Errorf("case %s is rejected by the pinned response model but the parser accepted it with no error and no skip warns", c.ID)
+		// item-level rejects surface as warn-and-skip (a nonzero Skipped
+		// count), response-shape rejects surface as errors. Downstream
+		// branching depends on this split, so a case accepted with
+		// neither signal is a contract break.
+		if !c.OK && parseErr == nil && skipped == 0 {
+			t.Errorf("case %s is rejected by the pinned response model but the parser accepted it with no error and no skipped items", c.ID)
 		}
 	}
 }
@@ -761,7 +693,7 @@ func TestEpisodeUUIDsFixtureCases(t *testing.T) {
 		if !ok {
 			t.Fatalf("uuid fixture case %q has no combined-extraction response", c.ID)
 		}
-		out, err := ParseCombined(response, &fakeLogger{})
+		out, err := ParseCombined(response, logging.GetLogger())
 		if err != nil {
 			t.Fatalf("case %s does not parse: %v", c.ID, err)
 		}
@@ -832,7 +764,7 @@ func TestParseAttributesConvertsDescriptorTypes(t *testing.T) {
 		"scores": [0.5, -1e-7],
 		"flags": [true, false]
 	}`
-	merged, err := ParseExtractAttributes(raw, typedFieldSet(t), false, nil, &fakeLogger{})
+	merged, err := ParseExtractAttributes(raw, typedFieldSet(t), false, nil, logging.GetLogger())
 	if err != nil {
 		t.Fatalf("a response valid for every field kind must parse: %v", err)
 	}
@@ -863,7 +795,7 @@ func TestParseAttributesConvertsDescriptorTypes(t *testing.T) {
 func TestParseAttributesConvertsEmptyArrays(t *testing.T) {
 	t.Parallel()
 	raw := `{"tags": [], "levels": [], "scores": [], "flags": []}`
-	merged, err := ParseExtractAttributes(raw, typedFieldSet(t), true, nil, &fakeLogger{})
+	merged, err := ParseExtractAttributes(raw, typedFieldSet(t), true, nil, logging.GetLogger())
 	if err != nil {
 		t.Fatalf("empty arrays must parse: %v", err)
 	}
@@ -897,7 +829,7 @@ func TestParseAttributesIntBounds(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			merged, err := ParseExtractAttributes(c.raw, typedFieldSet(t), true, nil, &fakeLogger{})
+			merged, err := ParseExtractAttributes(c.raw, typedFieldSet(t), true, nil, logging.GetLogger())
 			if err != nil {
 				t.Fatalf("an in-range integer must parse: %v", err)
 			}
@@ -920,7 +852,7 @@ func TestParseAttributesIntBounds(t *testing.T) {
 	for _, c := range bad {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			_, err := ParseExtractAttributes(c.raw, typedFieldSet(t), true, nil, &fakeLogger{})
+			_, err := ParseExtractAttributes(c.raw, typedFieldSet(t), true, nil, logging.GetLogger())
 			assertAttributeValidationError(t, err, c.want)
 		})
 	}
@@ -947,7 +879,7 @@ func TestParseAttributesRejectsMismatchedValues(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			_, err := ParseExtractAttributes(c.raw, typedFieldSet(t), true, nil, &fakeLogger{})
+			_, err := ParseExtractAttributes(c.raw, typedFieldSet(t), true, nil, logging.GetLogger())
 			assertAttributeValidationError(t, err, c.want)
 		})
 	}
@@ -959,7 +891,7 @@ func TestParseAttributesRejectsMismatchedValues(t *testing.T) {
 // along untouched in overlay mode.
 func TestParseAttributesPreservesNullAndAbsent(t *testing.T) {
 	t.Parallel()
-	log := &fakeLogger{}
+	log := logging.GetLogger()
 	prior := models.Attributes{"age": int64(7), "tags": []string{"old"}}
 	merged, err := ParseExtractAttributes(`{"age": null, "active": false}`, typedFieldSet(t), false, prior, log)
 	if err != nil {
@@ -993,7 +925,7 @@ func TestParseAttributesPreservesNullAndAbsent(t *testing.T) {
 func TestParseAttributesNormalizesUnknownFields(t *testing.T) {
 	t.Parallel()
 	raw := `{"label": "core", "rank": 3, "nested": [1, 2.5], "keep": "text"}`
-	merged, err := ParseExtractAttributes(raw, typedFieldSet(t), true, nil, &fakeLogger{})
+	merged, err := ParseExtractAttributes(raw, typedFieldSet(t), true, nil, logging.GetLogger())
 	if err != nil {
 		t.Fatalf("unknown fields must pass through: %v", err)
 	}

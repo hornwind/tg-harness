@@ -20,19 +20,19 @@ import (
 	"github.com/hornwind/tg-harness/internal/graphmemory/embedder"
 	"github.com/hornwind/tg-harness/internal/graphmemory/fanout"
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
-	"github.com/hornwind/tg-harness/internal/graphmemory/graphlog"
 	"github.com/hornwind/tg-harness/internal/graphmemory/llm"
 	"github.com/hornwind/tg-harness/internal/graphmemory/models"
 	"github.com/hornwind/tg-harness/internal/graphmemory/search"
 	"github.com/hornwind/tg-harness/internal/graphmemory/utils"
+	"github.com/hornwind/tg-harness/pkg/logging"
 )
 
 const opNewGraphMemory = "graphmemory-new"
 
 // Config carries the orchestrator defaults. The zero value is usable:
-// MaxCoroutines 0 means the upstream default 20, a nil Logger, Clock and
-// UUIDSource fall back to the package defaults, and an empty GroupID means
-// the unset group ("_").
+// MaxCoroutines 0 means the upstream default 20, a nil Logger resolves to
+// the global structured logger, a nil Clock and UUIDSource fall back to
+// the package defaults, and an empty GroupID means the unset group ("_").
 type Config struct {
 	GroupID                string
 	MaxCoroutines          int // 0 means the upstream default 20
@@ -43,7 +43,7 @@ type Config struct {
 	EdgeTypes              map[string]string // edge-type name -> description
 	CustomEdgeTypes        map[string][]models.FieldDescriptor
 	EdgeTypeMap            map[[2]string][]string // (source, target) label pair -> edge-type names; default {(Entity,Entity): keys(EdgeTypes)}
-	Logger                 graphlog.Logger        // nil means graphlog.NoopLogger()
+	Logger                 *logging.Logger        // nil resolves to logging.GetLogger() once at construction
 	Clock                  Clock                  // nil means DefaultClock
 	UUIDs                  UUIDSource             // nil means DefaultUUIDSource
 }
@@ -85,7 +85,7 @@ type GraphMemory struct {
 	edgeTypePairs    [][2]string // deterministic iteration order over edgeTypeMap
 	defaultEdgeNames []string    // sorted keys of edgeTypes, the default (Entity,Entity) signature
 
-	logger graphlog.Logger
+	logger *logging.Logger
 	clock  Clock
 	uuids  UUIDSource
 
@@ -207,7 +207,7 @@ func New(root *driver.Root, gen llm.LLMClient, emb embedder.Embedder, ce crossen
 
 	logger := cfg.Logger
 	if logger == nil {
-		logger = graphlog.NoopLogger()
+		logger = logging.GetLogger()
 	}
 	clock := cfg.Clock
 	if clock == nil {

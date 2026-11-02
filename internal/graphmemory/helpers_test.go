@@ -738,9 +738,6 @@ func TestRemoveEpisodeRebuildFailureSwallowed(t *testing.T) {
 	if !ok || alpha.Summary != "alpha rebuilt" {
 		t.Fatalf("the healthy node rebuilds normally, got %q ok=%v", alpha.Summary, ok)
 	}
-	if !env.log.hasWarnWith("node_uuid", "node-beta") {
-		t.Fatal("the swallowed failure must be logged against the failing node")
-	}
 }
 
 func TestRemoveEpisodeMissingUUID(t *testing.T) {

@@ -17,7 +17,6 @@ import (
 	"github.com/hornwind/tg-harness/internal/graphmemory/driver"
 	"github.com/hornwind/tg-harness/internal/graphmemory/fanout"
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
-	"github.com/hornwind/tg-harness/internal/graphmemory/graphlog"
 	"github.com/hornwind/tg-harness/internal/graphmemory/llm"
 	"github.com/hornwind/tg-harness/internal/graphmemory/models"
 	"github.com/hornwind/tg-harness/internal/graphmemory/prompts"
@@ -453,16 +452,17 @@ func (g *GraphMemory) resolveNodesWithLLM(ctx context.Context, op string, extrac
 	processed := make(map[int64]struct{}, len(parsed.Resolutions))
 	for _, resolution := range parsed.Resolutions {
 		if resolution.ID < 0 || int(resolution.ID) >= len(unresolved) {
-			g.logger.Warn("node dedupe response carried an id outside the extracted entity range; the resolution is skipped",
-				graphlog.Field{Key: "op", Value: op},
-				graphlog.Field{Key: "id", Value: resolution.ID},
-				graphlog.Field{Key: "valid_range", Value: fmt.Sprintf("0-%d", len(unresolved)-1)})
+			validRange := fmt.Sprintf("0-%d", len(unresolved)-1)
+			g.logger.WithString("op", op).
+				WithInt64("id", resolution.ID).
+				WithString("valid_range", validRange).
+				Warn("node dedupe response carried an id outside the extracted entity range; the resolution is skipped")
 			continue
 		}
 		if _, dup := processed[resolution.ID]; dup {
-			g.logger.Warn("node dedupe response carried a duplicate id; only the first resolution applies",
-				graphlog.Field{Key: "op", Value: op},
-				graphlog.Field{Key: "id", Value: resolution.ID})
+			g.logger.WithString("op", op).
+				WithInt64("id", resolution.ID).
+				Warn("node dedupe response carried a duplicate id; only the first resolution applies")
 			continue
 		}
 		processed[resolution.ID] = struct{}{}
@@ -474,10 +474,10 @@ func (g *GraphMemory) resolveNodesWithLLM(ctx context.Context, op string, extrac
 		} else if candidate, ok := candidatesByDisplayID[resolution.DuplicateCandidateID]; ok {
 			resolvedNode = promoteResolvedNode(extractedNode, candidate)
 		} else {
-			g.logger.Warn("node dedupe response carried an unknown duplicate_candidate_id; the entity is treated as new",
-				graphlog.Field{Key: "op", Value: op},
-				graphlog.Field{Key: "duplicate_candidate_id", Value: resolution.DuplicateCandidateID},
-				graphlog.Field{Key: "node_uuid", Value: extractedNode.UUID})
+			g.logger.WithString("op", op).
+				WithInt64("duplicate_candidate_id", resolution.DuplicateCandidateID).
+				WithString("node_uuid", extractedNode.UUID).
+				Warn("node dedupe response carried an unknown duplicate_candidate_id; the entity is treated as new")
 			resolvedNode = extractedNode
 		}
 		resolved[originalIndex] = resolvedNode
@@ -604,21 +604,21 @@ func (g *GraphMemory) extractEdges(ctx context.Context, episode models.EpisodicN
 		source, sourceOK := nameToNode[normalizeNameExact(edgeData.SourceEntityName)]
 		target, targetOK := nameToNode[normalizeNameExact(edgeData.TargetEntityName)]
 		if !sourceOK || !targetOK {
-			g.logger.Warn("extracted edge lost its endpoint node after name resolution; the fact is skipped",
-				graphlog.Field{Key: "op", Value: op},
-				graphlog.Field{Key: "fact", Value: edgeData.Fact})
+			g.logger.WithString("op", op).
+				WithString("fact", edgeData.Fact).
+				Warn("extracted edge lost its endpoint node after name resolution; the fact is skipped")
 			continue
 		}
 		validAt, invalidAt, warnValid, warnInvalid := parseEdgeBounds(edgeData.ValidAt, edgeData.InvalidAt)
 		if warnValid != "" {
-			g.logger.Warn("extracted edge valid_at did not parse; the edge starts with no start bound",
-				graphlog.Field{Key: "op", Value: op},
-				graphlog.Field{Key: "valid_at", Value: warnValid})
+			g.logger.WithString("op", op).
+				WithString("valid_at", warnValid).
+				Warn("extracted edge valid_at did not parse; the edge starts with no start bound")
 		}
 		if warnInvalid != "" {
-			g.logger.Warn("extracted edge invalid_at did not parse; the edge starts with no end bound",
-				graphlog.Field{Key: "op", Value: op},
-				graphlog.Field{Key: "invalid_at", Value: warnInvalid})
+			g.logger.WithString("op", op).
+				WithString("invalid_at", warnInvalid).
+				Warn("extracted edge invalid_at did not parse; the edge starts with no end bound")
 		}
 		episodeUUIDs := prompts.EpisodeUUIDs(edgeData.EpisodeIndices, []string{episode.UUID})
 		reference := edgeReferenceTime([]models.EpisodicNode{episode}, edgeData.EpisodeIndices)
@@ -1172,10 +1172,11 @@ func (g *GraphMemory) dedupeExtractedEdge(ctx context.Context, episode models.Ep
 		}
 	}
 	if len(invalidDuplicates) > 0 {
-		g.logger.Warn("edge dedupe response carried duplicate_facts outside the existing-fact range; those ids are ignored",
-			graphlog.Field{Key: "op", Value: op},
-			graphlog.Field{Key: "invalid_ids", Value: fmt.Sprintf("%v", invalidDuplicates)},
-			graphlog.Field{Key: "valid_range", Value: fmt.Sprintf("0-%d", len(related)-1)})
+		validRange := fmt.Sprintf("0-%d", len(related)-1)
+		g.logger.WithString("op", op).
+			WithAny("invalid_ids", invalidDuplicates).
+			WithString("valid_range", validRange).
+			Warn("edge dedupe response carried duplicate_facts outside the existing-fact range; those ids are ignored")
 	}
 
 	resolved := extracted
@@ -1200,10 +1201,11 @@ func (g *GraphMemory) dedupeExtractedEdge(ctx context.Context, episode models.Ep
 		}
 	}
 	if len(invalidContradictions) > 0 {
-		g.logger.Warn("edge dedupe response carried contradicted_facts outside the valid range; those ids are ignored",
-			graphlog.Field{Key: "op", Value: op},
-			graphlog.Field{Key: "invalid_ids", Value: fmt.Sprintf("%v", invalidContradictions)},
-			graphlog.Field{Key: "valid_range", Value: fmt.Sprintf("0-%d", maxValidIdx)})
+		validRange := fmt.Sprintf("0-%d", maxValidIdx)
+		g.logger.WithString("op", op).
+			WithAny("invalid_ids", invalidContradictions).
+			WithString("valid_range", validRange).
+			Warn("edge dedupe response carried contradicted_facts outside the valid range; those ids are ignored")
 	}
 	for _, id := range parsed.ContradictedFacts {
 		switch {
@@ -1310,18 +1312,18 @@ func (g *GraphMemory) extractEdgeTimestamps(ctx context.Context, edge *models.En
 	}
 	raw, err := g.generate(ctx, op, llm.TierSmall, system, user, prompts.EdgeTimestampsSchema())
 	if err != nil {
-		g.logger.Warn("timestamp extraction call failed; the edge is kept without temporal bounds and the add continues",
-			graphlog.Field{Key: "op", Value: op},
-			graphlog.Field{Key: "edge_uuid", Value: edge.UUID},
-			graphlog.Field{Key: "error", Value: err.Error()})
+		g.logger.WithString("op", op).
+			WithString("edge_uuid", edge.UUID).
+			WithError(err).
+			Warn("timestamp extraction call failed; the edge is kept without temporal bounds and the add continues")
 		return nil //nolint:nilerr // failed call is logged and the edge stays undated
 	}
 	parsed, err := prompts.ParseEdgeTimestamps(raw, g.logger)
 	if err != nil {
-		g.logger.Warn("timestamp extraction response did not parse; the edge is kept without temporal bounds and the add continues",
-			graphlog.Field{Key: "op", Value: op},
-			graphlog.Field{Key: "edge_uuid", Value: edge.UUID},
-			graphlog.Field{Key: "error", Value: err.Error()})
+		g.logger.WithString("op", op).
+			WithString("edge_uuid", edge.UUID).
+			WithError(err).
+			Warn("timestamp extraction response did not parse; the edge is kept without temporal bounds and the add continues")
 		return nil //nolint:nilerr // unparseable response is logged and the edge stays undated
 	}
 	applyExtractedTimestamps(edge, parsed.ValidAt, parsed.InvalidAt, reference, g.logger)

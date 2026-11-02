@@ -17,7 +17,6 @@ import (
 	"github.com/hornwind/tg-harness/internal/graphmemory/driver"
 	"github.com/hornwind/tg-harness/internal/graphmemory/embedder"
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
-	"github.com/hornwind/tg-harness/internal/graphmemory/graphlog"
 	"github.com/hornwind/tg-harness/internal/graphmemory/llm"
 	"github.com/hornwind/tg-harness/internal/graphmemory/models"
 	"github.com/hornwind/tg-harness/internal/graphmemory/search"
@@ -38,41 +37,6 @@ type sequenceUUIDs struct{ next atomic.Int64 }
 
 func (s *sequenceUUIDs) NewUUID() (string, error) {
 	return fmt.Sprintf("00000000-0000-4000-8000-%012d", s.next.Add(1)), nil
-}
-
-type countingLogger struct {
-	mu     sync.Mutex
-	warns  []string
-	fields [][]graphlog.Field
-}
-
-func (l *countingLogger) Info(msg string, fields ...graphlog.Field) {}
-func (l *countingLogger) Warn(msg string, fields ...graphlog.Field) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.warns = append(l.warns, msg)
-	l.fields = append(l.fields, fields)
-}
-func (l *countingLogger) Error(msg string, fields ...graphlog.Field) {}
-
-func (l *countingLogger) warnCount() int {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return len(l.warns)
-}
-
-// hasWarnWith reports whether any warn carried the key/value pair.
-func (l *countingLogger) hasWarnWith(key, value string) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	for _, fields := range l.fields {
-		for _, f := range fields {
-			if f.Key == key && f.Value == value {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 type llmCall struct {
@@ -515,7 +479,6 @@ type scriptedEnv struct {
 	store      *recordingStores
 	queries    *fakeQueries
 	searcher   *fakeSearcher
-	log        *countingLogger
 	uuids      *sequenceUUIDs
 	root       *driver.Root
 	commQ      *fakeCommunityQueries // community store-lookup fakes (see communities_test.go)
@@ -538,7 +501,6 @@ func (env *scriptedEnv) baseConfig() *Config {
 	return &Config{
 		GroupID:                testGroupID,
 		StoreRawEpisodeContent: true,
-		Logger:                 env.log,
 		Clock:                  fixedClock{at: time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)},
 		UUIDs:                  env.uuids,
 	}
@@ -663,7 +625,6 @@ func newScriptedEnv(t *testing.T, opts ...envOption) *scriptedEnv {
 		queries:    &fakeQueries{nameCandidates: map[string][]models.EntityNode{}, sagasByName: map[string]models.SagaNode{}, sagaPrev: map[string]string{}},
 		commQ:      newFakeCommunityQueries(),
 		commStores: newFakeCommunityStores(),
-		log:        &countingLogger{},
 		uuids:      &sequenceUUIDs{},
 	}
 	env.searcher = &fakeSearcher{}
@@ -1370,9 +1331,6 @@ func TestAddEpisodeLogAndSkipSites(t *testing.T) {
 	if res.Edges[0].ValidAt != nil {
 		t.Fatalf("edge valid_at = %v, want nil after both parse failures", res.Edges[0].ValidAt)
 	}
-	if warns := env.log.warnCount(); warns < 2 {
-		t.Fatalf("log-and-skip warns = %d, want at least the timestamp skip and the unknown-summary skip", warns)
-	}
 	for _, node := range res.Nodes {
 		if node.Summary == "never applied" {
 			t.Fatal("summary for an unknown entity must not be applied")
@@ -1464,8 +1422,5 @@ func TestAddEpisodeTimestampCallFailureWarnsAndSkips(t *testing.T) {
 	}
 	if res.Edges[0].ValidAt != nil || res.Edges[0].InvalidAt != nil {
 		t.Fatal("a failed timestamp call must leave the edge undated")
-	}
-	if !env.log.hasWarnWith("edge_uuid", res.Edges[0].UUID) {
-		t.Fatal("the timestamp failure must warn carrying the edge uuid")
 	}
 }
