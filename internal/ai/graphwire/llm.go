@@ -25,8 +25,8 @@ const (
 	opGenerate   = "llm-generate"
 
 	// generationTemperature is always requested (FR-8 parity with the
-	// bundled adapter); the in-tree client omits the field itself for its
-	// reasoning-model families.
+	// pinned reference client); the in-tree client omits the field itself
+	// for its reasoning-model families.
 	generationTemperature = 1.0
 
 	// maxAttempts is the total attempt budget: one initial try plus three
@@ -40,7 +40,7 @@ const (
 
 // schemaAppendFormat is the framing appended, with the serialized schema,
 // to the final message in the fallback branch. The literal mirrors the
-// bundled adapter byte-for-byte (internal/graphmemory/llm/adapter.go).
+// pinned reference client byte-for-byte (pkg/graphmemory/llm/adapter.go).
 const schemaAppendFormat = "\n\nRespond with a JSON object in the following format:\n\n%s"
 
 // errEmptyResponse and errJSONDecode are the content-level retryable
@@ -52,7 +52,8 @@ var (
 )
 
 // fenceStartRe and fenceEndRe strip one wrapping markdown code fence
-// (```json ... ```); duplicated from the bundled adapter.
+// (```json ... ```); duplicated from the pinned reference client
+// (pkg/graphmemory/llm/adapter.go).
 var (
 	fenceStartRe = regexp.MustCompile("^```[a-zA-Z0-9_-]*[ \t]*\r?\n?")
 	fenceEndRe   = regexp.MustCompile("\r?\n?```[ \t]*$")
@@ -233,11 +234,12 @@ func fallbackFormatPayload() (json.RawMessage, error) {
 	return json.Marshal(map[string]any{"type": "json_object"})
 }
 
-// prepMessages copies the caller's messages and applies the bundled
-// adapter's pinned order (FR-8): the schema framing (fallback branch
-// only, empty otherwise) on the final message, the language instruction
-// on message 0, then CleanInput on every message last. The caller's
-// slice is never mutated; unknown roles are dropped during conversion.
+// prepMessages copies the caller's messages and applies the preparation
+// order pinned in the reference client (FR-8): the schema framing
+// (fallback branch only, empty otherwise) on the final message, the
+// language instruction on message 0, then CleanInput on every message
+// last. The caller's slice is never mutated; unknown roles are dropped
+// during conversion.
 func prepMessages(messages []llm.Message, framing, languageInstr string) []llms.MessageContent {
 	texts := make([]string, len(messages))
 	for i, m := range messages {
@@ -437,7 +439,7 @@ func decodeContent(resp *llms.ContentResponse) (string, error) {
 // isRetryable reports whether a failed attempt belongs to a transient
 // class worth spending the remaining budget on (FR-9): HTTP 429, HTTP
 // 5xx, empty content, undecodable content. Connection and timeout
-// classes stay terminal, mirroring the bundled adapter's table.
+// classes stay terminal, mirroring the pinned reference client's table.
 func isRetryable(err error) bool {
 	if errors.Is(err, errEmptyResponse) || errors.Is(err, errJSONDecode) {
 		return true
@@ -480,8 +482,8 @@ func sleepFor(ctx context.Context, d time.Duration) error {
 }
 
 // stripCodeFences removes one wrapping markdown code fence from a JSON
-// payload; a no-op when there is no fence. Duplicated from the bundled
-// adapter.
+// payload; a no-op when there is no fence. Duplicated from the pinned
+// reference client (pkg/graphmemory/llm/adapter.go).
 func stripCodeFences(text string) string {
 	stripped := strings.TrimSpace(text)
 	if strings.HasPrefix(stripped, "```") {
