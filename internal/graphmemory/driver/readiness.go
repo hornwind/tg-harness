@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
-	"github.com/hornwind/tg-harness/internal/graphmemory/graphlog"
 	"github.com/hornwind/tg-harness/internal/graphmemory/models"
 )
 
@@ -320,22 +319,21 @@ func (r *Root) opContext(ctx context.Context) (context.Context, context.CancelFu
 }
 
 // logTransition emits one readiness state change. Called without Root.mu
-// held; the injected logger must be safe for concurrent use and must not
-// call back into the root.
+// held; the construction-time logger must be safe for concurrent use and
+// must not call back into the root.
 func (r *Root) logTransition(key string, from, to ReadinessState, cause error) {
-	fields := []graphlog.Field{
-		{Key: "graph_key", Value: key},
-		{Key: "from", Value: from.String()},
-		{Key: "to", Value: to.String()},
-	}
+	logger := r.logger.
+		WithString("graph_key", key).
+		WithString("from", from.String()).
+		WithString("to", to.String())
 	if cause != nil {
-		fields = append(fields, graphlog.Field{Key: "error", Value: cause.Error()})
+		logger = logger.WithError(cause)
 	}
 	if to == StateFailed {
-		r.logger.Error("graph readiness state changed", fields...)
+		logger.Error("graph readiness state changed")
 		return
 	}
-	r.logger.Info("graph readiness state changed", fields...)
+	logger.Info("graph readiness state changed")
 }
 
 // readinessFailureDetail renders the sticky failure message: the key, the

@@ -14,7 +14,6 @@ import (
 	"github.com/hornwind/tg-harness/internal/graphmemory/driver"
 	"github.com/hornwind/tg-harness/internal/graphmemory/fanout"
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
-	"github.com/hornwind/tg-harness/internal/graphmemory/graphlog"
 	"github.com/hornwind/tg-harness/internal/graphmemory/llm"
 	"github.com/hornwind/tg-harness/internal/graphmemory/models"
 	"github.com/hornwind/tg-harness/internal/graphmemory/prompts"
@@ -210,11 +209,11 @@ func (g *GraphMemory) rebuildNodeSummaryAfterRemoval(ctx context.Context, view *
 	prior := node.Summary
 	if err := g.rebuildSummary(ctx, view, repos, node, removedEpisodeUUID); err != nil {
 		node.Summary = prior
-		g.logger.Warn("entity summary rebuild after episode removal failed; the node keeps its prior summary and the removal still succeeds",
-			graphlog.Field{Key: "op", Value: op},
-			graphlog.Field{Key: "node_uuid", Value: node.UUID},
-			graphlog.Field{Key: "episode_uuid", Value: removedEpisodeUUID},
-			graphlog.Field{Key: "error", Value: err.Error()})
+		g.logger.WithString("op", op).
+			WithString("node_uuid", node.UUID).
+			WithString("episode_uuid", removedEpisodeUUID).
+			WithError(err).
+			Warn("entity summary rebuild after episode removal failed; the node keeps its prior summary and the removal still succeeds")
 	}
 }
 

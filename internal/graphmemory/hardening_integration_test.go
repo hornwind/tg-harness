@@ -77,7 +77,6 @@ type hardeningEnv struct {
 	g      *GraphMemory
 	llm    *scriptedLLM
 	emb    embedder.Embedder
-	log    *countingLogger
 	uuids  *sequenceUUIDs
 	client *falkordb.FalkorDB
 }
@@ -122,7 +121,6 @@ func newHardeningEnv(t *testing.T, groupID string) *hardeningEnv {
 			"SummarizedEntities": corpusResponse(t, corpusModels, "summaries_valid"),
 		}},
 		emb:    &fakeEmbedder{},
-		log:    &countingLogger{},
 		uuids:  &sequenceUUIDs{},
 		client: client,
 	}
@@ -157,7 +155,6 @@ func (env *hardeningEnv) rebuild(groupID string) {
 	g, err := New(env.root, env.llm, env.emb, nil, Config{
 		GroupID:                groupID,
 		StoreRawEpisodeContent: true,
-		Logger:                 env.log,
 		Clock:                  fixedClock{at: time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)},
 		UUIDs:                  env.uuids,
 	})

@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
-	"github.com/hornwind/tg-harness/internal/graphmemory/graphlog"
 	"github.com/hornwind/tg-harness/internal/graphmemory/models"
 )
 
@@ -87,11 +86,11 @@ func (f *falkorIndexInitializer) dropAll(ctx context.Context, key string) error 
 					return err
 				}
 				if !droppable {
-					f.root.logger.Warn("skipping an index kind the rebuild cannot drop",
-						graphlog.Field{Key: "graph_key", Value: key},
-						graphlog.Field{Key: "label", Value: rec.label},
-						graphlog.Field{Key: "property", Value: attr},
-						graphlog.Field{Key: "kind", Value: kind})
+					f.root.logger.WithString("graph_key", key).
+						WithString("label", rec.label).
+						WithString("property", attr).
+						WithString("kind", kind).
+						Warn("skipping an index kind the rebuild cannot drop")
 					continue
 				}
 				if err := f.root.checkDispatchBoundary(ctx, opBuildIndices); err != nil {

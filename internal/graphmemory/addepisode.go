@@ -17,7 +17,6 @@ import (
 	"github.com/hornwind/tg-harness/internal/graphmemory/embedder"
 	"github.com/hornwind/tg-harness/internal/graphmemory/fanout"
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
-	"github.com/hornwind/tg-harness/internal/graphmemory/graphlog"
 	"github.com/hornwind/tg-harness/internal/graphmemory/llm"
 	"github.com/hornwind/tg-harness/internal/graphmemory/models"
 	"github.com/hornwind/tg-harness/internal/graphmemory/prompts"
@@ -486,9 +485,9 @@ func (g *GraphMemory) summarizeNodes(ctx context.Context, nodes []models.EntityN
 		for _, summarized := range parsed.Summaries {
 			matches, ok := byName[strings.ToLower(summarized.Name)]
 			if !ok {
-				g.logger.Warn("summary response named an entity outside the flight; the summary is skipped",
-					graphlog.Field{Key: "op", Value: "summarize-nodes"},
-					graphlog.Field{Key: "name", Value: truncateRunes(summarized.Name, 30)})
+				g.logger.WithString("op", "summarize-nodes").
+					WithString("name", truncateRunes(summarized.Name, 30)).
+					Warn("summary response named an entity outside the flight; the summary is skipped")
 				continue
 			}
 			for _, j := range matches {

@@ -64,6 +64,11 @@ type Backend struct {
 	apiKey          string // API key for authentication in health checks
 	lastHealthCheck time.Time
 	mu              sync.RWMutex
+
+	// jsonSchemaResponseFormat records the ModelConfig structured-output
+	// switch; set once at registration; read-only thereafter, safe to
+	// read without the mutex.
+	jsonSchemaResponseFormat bool
 }
 
 // GetName returns the backend's registry key (e.g. "default").
@@ -129,6 +134,12 @@ func (b *Backend) GetTriggerCompactionAt() int {
 // registration replaces an empty config value with the default (xhigh).
 func (b *Backend) GetThinkingMode() llms.ThinkingMode {
 	return b.thinkingMode
+}
+
+// SupportsJSONSchemaResponseFormat reports whether this backend opted
+// into native per-call json_schema response formats via its ModelConfig.
+func (b *Backend) SupportsJSONSchemaResponseFormat() bool {
+	return b.jsonSchemaResponseFormat
 }
 
 func (b *Backend) GetLLM() *openai.LLM {
@@ -374,6 +385,8 @@ func (r *BackendRegistry) RegisterBackend(name string, model config.ModelConfig,
 		topPScaler:             topPScaler,
 		frequencyPenaltyScaler: freqScaler,
 		presencePenaltyScaler:  presScaler,
+
+		jsonSchemaResponseFormat: model.JSONSchemaResponseFormat,
 	}
 	log.Infof("backend %s registered successfully", name)
 	return nil

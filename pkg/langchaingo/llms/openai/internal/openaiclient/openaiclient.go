@@ -17,6 +17,12 @@ const (
 // ErrEmptyResponse is returned when the OpenAI API returns an empty response.
 var ErrEmptyResponse = errors.New("empty response")
 
+// ErrInvalidEmbeddingIndex is returned when an embedding response carries
+// index metadata that is invalid (out of range, duplicated) or incomplete
+// relative to the inputs sent, so vectors cannot be reliably paired with
+// their inputs.
+var ErrInvalidEmbeddingIndex = errors.New("embedding response index metadata is invalid or incomplete")
+
 type APIType string
 
 const (
@@ -210,9 +216,53 @@ func (c *Client) buildAzureURL(suffix string, model string) string {
 	)
 }
 
+// APIStatusError carries a non-2xx HTTP status. Text matches the
+// historical flattened message; the structural HTTPStatusCode method is
+// the classification surface (errors.AsType).
+type APIStatusError struct {
+	StatusCode int
+	Message    string
+}
+
+func (e *APIStatusError) Error() string {
+	if e.Message == "" {
+		return fmt.Sprintf("API returned unexpected status code: %d", e.StatusCode)
+	}
+	return fmt.Sprintf("API returned unexpected status code: %d: %s", e.StatusCode, e.Message)
+}
+
+func (e *APIStatusError) HTTPStatusCode() int { return e.StatusCode }
+
+// TransportError is a sanitized network failure: safe text, structural
+// classification. Unwrap preserves errors.Is(context.Canceled/
+// DeadlineExceeded); Timeout distinguishes timeout-class failures.
+type TransportError struct {
+	timeout bool
+	cause   error
+}
+
+func (e *TransportError) Error() string {
+	if e.timeout {
+		if errors.Is(e.cause, context.DeadlineExceeded) {
+			return "request timeout: API call exceeded deadline"
+		}
+		return "request timeout: network operation exceeded timeout"
+	}
+	if errors.Is(e.cause, context.Canceled) {
+		return "request cancelled"
+	}
+	return "network error: failed to reach API server"
+}
+
+func (e *TransportError) Unwrap() error { return e.cause }
+
+func (e *TransportError) Timeout() bool { return e.timeout }
+
 // sanitizeHTTPError sanitizes HTTP client errors to prevent leaking sensitive information.
 // It checks for context deadline/cancellation errors and returns generic timeout messages
 // instead of potentially exposing request details, headers, or other sensitive data.
+// Classification stays structural: the returned TransportError keeps the
+// cause (Unwrap) and a timeout signal, so callers never parse message text.
 func sanitizeHTTPError(err error) error {
 	if err == nil {
 		return nil
@@ -220,23 +270,23 @@ func sanitizeHTTPError(err error) error {
 
 	// Check for context deadline exceeded
 	if errors.Is(err, context.DeadlineExceeded) {
-		return errors.New("request timeout: API call exceeded deadline")
+		return &TransportError{timeout: true, cause: err}
 	}
 
 	// Check for context cancellation
 	if errors.Is(err, context.Canceled) {
-		return errors.New("request cancelled")
+		return &TransportError{cause: err}
 	}
 
 	// Check for network timeout errors
 	var netErr net.Error
 	if errors.As(err, &netErr) && netErr.Timeout() {
-		return errors.New("request timeout: network operation exceeded timeout")
+		return &TransportError{timeout: true, cause: err}
 	}
 
 	// For other network errors, provide generic message without exposing details
 	if _, ok := err.(net.Error); ok {
-		return errors.New("network error: failed to reach API server")
+		return &TransportError{cause: err}
 	}
 
 	// Return original error if it's not a sensitive type

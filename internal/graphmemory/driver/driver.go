@@ -10,7 +10,7 @@ import (
 	falkordb "github.com/FalkorDB/falkordb-go/v2"
 
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
-	"github.com/hornwind/tg-harness/internal/graphmemory/graphlog"
+	"github.com/hornwind/tg-harness/pkg/logging"
 )
 
 // metricCosine is the only supported vector similarity metric: the frozen
@@ -45,10 +45,10 @@ type Config struct {
 type Root struct {
 	cfg Config
 
-	// Lifecycle wiring. The logger defaults to a no-op; the index
-	// initializer is attached by the index layer and the server seam is
-	// swapped only by tests.
-	logger      graphlog.Logger
+	// Lifecycle wiring. The logger defaults to the global structured
+	// logger; the index initializer is attached by the index layer and the
+	// server seam is swapped only by tests.
+	logger      *logging.Logger
 	initializer IndexInitializer
 	ops         serverOps
 
@@ -112,7 +112,7 @@ func New(cfg Config) (*Root, error) {
 	shutdownCtx, shutdownCancel := context.WithCancel(context.Background())
 	root := &Root{
 		cfg:            cfg,
-		logger:         graphlog.NoopLogger(),
+		logger:         logging.GetLogger(),
 		ops:            defaultServerOps(cfg),
 		readiness:      map[string]*graphReadiness{},
 		shutdownCtx:    shutdownCtx,

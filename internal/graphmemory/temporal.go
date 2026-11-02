@@ -7,9 +7,9 @@ package graphmemory
 import (
 	"time"
 
-	"github.com/hornwind/tg-harness/internal/graphmemory/graphlog"
 	"github.com/hornwind/tg-harness/internal/graphmemory/models"
 	"github.com/hornwind/tg-harness/internal/graphmemory/utils"
+	"github.com/hornwind/tg-harness/pkg/logging"
 )
 
 // Pipeline temporal rules. Everything datetime-shaped funnels through the
@@ -34,14 +34,14 @@ func edgeReferenceTime(episodes []models.EpisodicNode, episodeIndices []int) tim
 // edge and normalizes future-tense bounds. A value that fails to parse is
 // logged and skipped: a malformed date never fails the whole episode, the
 // edge simply keeps its previous bound.
-func applyExtractedTimestamps(edge *models.EntityEdge, validAt, invalidAt string, reference time.Time, log graphlog.Logger) {
+func applyExtractedTimestamps(edge *models.EntityEdge, validAt, invalidAt string, reference time.Time, log *logging.Logger) {
 	if validAt != "" {
 		parsed, err := utils.ParseFlexible(validAt)
 		if err != nil {
-			log.Warn("extracted valid_at did not parse; the edge keeps its previous bound",
-				graphlog.Field{Key: "op", Value: "apply-extracted-timestamps"},
-				graphlog.Field{Key: "edge_uuid", Value: edge.UUID},
-				graphlog.Field{Key: "valid_at", Value: validAt})
+			log.WithString("op", "apply-extracted-timestamps").
+				WithString("edge_uuid", edge.UUID).
+				WithString("valid_at", validAt).
+				Warn("extracted valid_at did not parse; the edge keeps its previous bound")
 		} else {
 			edge.ValidAt = &parsed
 		}
@@ -49,10 +49,10 @@ func applyExtractedTimestamps(edge *models.EntityEdge, validAt, invalidAt string
 	if invalidAt != "" {
 		parsed, err := utils.ParseFlexible(invalidAt)
 		if err != nil {
-			log.Warn("extracted invalid_at did not parse; the edge keeps its previous bound",
-				graphlog.Field{Key: "op", Value: "apply-extracted-timestamps"},
-				graphlog.Field{Key: "edge_uuid", Value: edge.UUID},
-				graphlog.Field{Key: "invalid_at", Value: invalidAt})
+			log.WithString("op", "apply-extracted-timestamps").
+				WithString("edge_uuid", edge.UUID).
+				WithString("invalid_at", invalidAt).
+				Warn("extracted invalid_at did not parse; the edge keeps its previous bound")
 		} else {
 			edge.InvalidAt = &parsed
 		}
