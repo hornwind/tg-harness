@@ -1,19 +1,11 @@
 // Package llm defines the schema-aware LLM client contract of the graph
-// memory package and the bundled adapter implementing it.
+// memory package (LLMClient, Tier, Message and the Schema types), the
+// schema serialization and validation those calls carry (Serialize,
+// Validate, NewDynamicSchema), and the CleanInput pinned input cleanup.
 //
-// The LLMClient call contract carries a per-call response schema and a
-// model-tier selector; tier resolution belongs to the client
-// implementation and the package API never exposes model names. The
-// bundled adapter owns its generation client over the in-tree
-// langchaingo copy: it appends the serialized schema to the final prompt
-// message exactly once, requests JSON mode, always requests temperature
-// 1 (the in-tree client omits the field on the wire for its
-// reasoning-model families), strips wrapping code fences from the
-// response, decodes it and validates the top level against the schema
-// locally. It does not claim server-enforced schema validation.
-//
-// One generation attempt is the request plus the content read, the
-// fence strip and the JSON decode; transport retry hardening wraps
-// exactly that unit, and schema conformance is checked once after the
-// attempt path concludes.
+// The bundled generation client is intentionally absent from this tree:
+// the sole LLMClient implementation is the bot-side pool-backed adapter
+// in internal/ai/graphwire, and the pinned direct client remains only in
+// the frozen reference copy pkg/graphmemory/llm. The package adds no
+// retries on top of an implementation.
 package llm
