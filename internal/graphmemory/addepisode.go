@@ -27,8 +27,10 @@ const opAddEpisode = "add-episode"
 
 // AddEpisodeRequest is one ingestion call. ReferenceTime is required: nil
 // is rejected before any work. EpisodeUUID present selects the
-// get-or-update re-add path. PreviousEpisodeUUIDs nil means "use the
-// prior-episode window"; a non-nil empty list means "no prior context".
+// get-or-create path: an existing UUID re-adds (stored content wins), an
+// absent one is created carrying the caller's UUID verbatim.
+// PreviousEpisodeUUIDs nil means "use the prior-episode window"; a non-nil
+// empty list means "no prior context".
 type AddEpisodeRequest struct {
 	Name                 string
 	Content              string
@@ -36,9 +38,19 @@ type AddEpisodeRequest struct {
 	SourceDescription    string
 	ReferenceTime        *time.Time
 	PreviousEpisodeUUIDs []string
-	EpisodeUUID          *string // present = get-or-update path
+	EpisodeUUID          *string // present = get-or-create path
 	UpdateCommunities    *bool   // nil = false
 	GroupID              *string // per-call override
+
+	// BeforePersist, when set, fires exactly once, immediately before the
+	// first episode-semantic mutation dispatch of this call: episode,
+	// entity node, MENTIONS, RELATES_TO, saga or community writes, on
+	// whichever path reaches one. An error it returns prevents all of those
+	// writes. Readiness and index setup is infrastructure, never an episode
+	// mutation, and does not fire it. A nil hook leaves the call behaving
+	// exactly as if the field did not exist. The callback receives the
+	// call's live context; do not reenter the engine from it.
+	BeforePersist func(ctx context.Context) error
 }
 
 // AddEpisodeResult is the whole add's outcome: the effective episode, the
@@ -71,6 +83,10 @@ type AddEpisodeResult struct {
 // the same add therefore duplicates MENTIONS by design; replay
 // deduplication belongs to the caller's journal.
 //
+// A non-nil BeforePersist request field fires once, immediately before the
+// first semantic write among steps 11-13, on whichever path reaches one;
+// its error aborts before any semantic persistence.
+//
 // Failure between the persistence points leaves partial state (no
 // transactions); the error surfaces rather than hiding it.
 func (g *GraphMemory) AddEpisode(ctx context.Context, req AddEpisodeRequest) (*AddEpisodeResult, error) {
@@ -79,6 +95,14 @@ func (g *GraphMemory) AddEpisode(ctx context.Context, req AddEpisodeRequest) (*A
 		return nil, err
 	}
 	defer release()
+
+	// The optional mutation-boundary hook rides the call context: every
+	// repository bundle resolved below sees the same gate, so the first
+	// semantic write anywhere in the pipeline - including the community
+	// updates that resolve their own bundle - fires it exactly once.
+	if req.BeforePersist != nil {
+		ctx = withPersistGate(ctx, &persistGate{hook: req.BeforePersist})
+	}
 
 	if req.ReferenceTime == nil {
 		return nil, grapherr.NewValidationError(opAddEpisode,
@@ -93,7 +117,7 @@ func (g *GraphMemory) AddEpisode(ctx context.Context, req AddEpisodeRequest) (*A
 	if err != nil {
 		return nil, err
 	}
-	repos := g.repos(view)
+	repos := g.repos(ctx, view)
 
 	// Step 4: prior-episode context for extraction.
 	prev, err := g.priorContext(ctx, repos, view, req)
@@ -103,7 +127,8 @@ func (g *GraphMemory) AddEpisode(ctx context.Context, req AddEpisodeRequest) (*A
 
 	// Step 5: get or create the current episode. The fetched episode wins
 	// on re-add: caller name, content, source and reference time are
-	// discarded.
+	// discarded. A supplied UUID no store holds creates the episode with
+	// that UUID verbatim.
 	episode, err := g.getOrCreateEpisode(ctx, repos, req, view, now)
 	if err != nil {
 		return nil, err
@@ -202,34 +227,42 @@ func (g *GraphMemory) priorContext(ctx context.Context, repos repoBundle, view *
 	return g.queries.priorEpisodes(ctx, view, *req.ReferenceTime, req.Source, relevantSchemaLimit)
 }
 
-// getOrCreateEpisode returns a fresh episode node for a new add, or the
-// stored episode for a re-add (an unknown UUID is an error naming it).
+// getOrCreateEpisode returns a fresh episode node for a new add, the
+// stored episode for a re-add, or - when the caller supplied a UUID no
+// store holds - a newly constructed episode carrying that UUID verbatim,
+// so the caller owns the episode's identity from creation. Only a
+// not-found lookup falls back to construction; every other failure
+// (including the empty-UUID validation reject) surfaces unchanged.
 func (g *GraphMemory) getOrCreateEpisode(ctx context.Context, repos repoBundle, req AddEpisodeRequest, view *driver.GraphView, now time.Time) (models.EpisodicNode, error) {
+	episodeUUID := ""
 	if req.EpisodeUUID == nil {
-		uuid, err := g.newUUID(opAddEpisode)
+		var err error
+		episodeUUID, err = g.newUUID(opAddEpisode)
 		if err != nil {
 			return models.EpisodicNode{}, err
 		}
-		// The reference time is carried verbatim, caller offset included;
-		// only creation stamps are UTC.
-		return models.EpisodicNode{
-			UUID:              uuid,
-			GroupID:           view.GroupID(),
-			Name:              req.Name,
-			Content:           req.Content,
-			Source:            req.Source,
-			SourceDescription: req.SourceDescription,
-			ValidAt:           *req.ReferenceTime,
-			CreatedAt:         now,
-		}, nil
+	} else {
+		episode, err := repos.episodes.GetByUUID(ctx, *req.EpisodeUUID)
+		if err == nil {
+			return episode, nil
+		}
+		if !driver.IsNotFound(err) {
+			return models.EpisodicNode{}, err
+		}
+		episodeUUID = *req.EpisodeUUID
 	}
-	// A missing UUID surfaces the store's actionable not-found error
-	// naming the UUID.
-	episode, err := repos.episodes.GetByUUID(ctx, *req.EpisodeUUID)
-	if err != nil {
-		return models.EpisodicNode{}, err
-	}
-	return episode, nil
+	// The reference time is carried verbatim, caller offset included;
+	// only creation stamps are UTC.
+	return models.EpisodicNode{
+		UUID:              episodeUUID,
+		GroupID:           view.GroupID(),
+		Name:              req.Name,
+		Content:           req.Content,
+		Source:            req.Source,
+		SourceDescription: req.SourceDescription,
+		ValidAt:           *req.ReferenceTime,
+		CreatedAt:         now,
+	}, nil
 }
 
 // extractAndResolveEdges is pipeline step 9: edge extraction over the

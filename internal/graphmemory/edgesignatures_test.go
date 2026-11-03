@@ -22,10 +22,10 @@ func signatureConfig(c *Config) {
 		"MENTIONS":    "A generic mention relation",
 		"RELATES_TO":  "A generic relation between two entities",
 	}
-	c.EdgeTypeMap = map[[2]string][]string{
-		{"Person", "Organization"}: {"EMPLOYED_BY"},
-		{"Organization", "Person"}: {"EMPLOYED_BY"},
-		{"Entity", "Entity"}:       {"RELATES_TO"},
+	c.EdgeTypeMap = map[EdgeKey][]string{
+		{From: "Person", To: "Organization"}: {"EMPLOYED_BY"},
+		{From: "Organization", To: "Person"}: {"EMPLOYED_BY"},
+		{From: "Entity", To: "Entity"}:       {"RELATES_TO"},
 	}
 }
 
@@ -92,7 +92,9 @@ func TestCombinedPromptCarriesConfiguredSignatures(t *testing.T) {
 // TestEdgeTypeSignatureEnforcement covers the resolution side: a relation
 // assigned to matching endpoint types keeps its typed relation and
 // attributes, while a signed name on mismatching endpoints is renamed to
-// the default relation and loses them.
+// the default relation and loses them. The signature is declared for the
+// person-to-organization direction only, so the undeclared reverse
+// direction must also fall to the default relation.
 func TestEdgeTypeSignatureEnforcement(t *testing.T) {
 	t.Parallel()
 	env := newScriptedEnv(t, withConfig(func(c *Config) {
@@ -100,9 +102,8 @@ func TestEdgeTypeSignatureEnforcement(t *testing.T) {
 			"EMPLOYED_BY": "A person is employed by an organization",
 			"RELATES_TO":  "A generic relation between two entities",
 		}
-		c.EdgeTypeMap = map[[2]string][]string{
-			{"Person", "Organization"}: {"EMPLOYED_BY"},
-			{"Organization", "Person"}: {"EMPLOYED_BY"},
+		c.EdgeTypeMap = map[EdgeKey][]string{
+			{From: "Person", To: "Organization"}: {"EMPLOYED_BY"},
 		}
 	}))
 	person := models.EntityNode{UUID: "node-person", Labels: []string{"Entity", "Person"}}
@@ -116,6 +117,10 @@ func TestEdgeTypeSignatureEnforcement(t *testing.T) {
 	edges := []models.EntityEdge{
 		{
 			Name: "EMPLOYED_BY", SourceNodeUUID: person.UUID, TargetNodeUUID: organization.UUID,
+			Attributes: models.Attributes{"since": "2020"},
+		},
+		{
+			Name: "EMPLOYED_BY", SourceNodeUUID: organization.UUID, TargetNodeUUID: person.UUID,
 			Attributes: models.Attributes{"since": "2020"},
 		},
 		{
@@ -133,6 +138,9 @@ func TestEdgeTypeSignatureEnforcement(t *testing.T) {
 		t.Fatalf("matching endpoints: edge = %q attributes %v, want the typed relation and attributes kept", got[0].Name, got[0].Attributes)
 	}
 	if got[1].Name != defaultEdgeName || len(got[1].Attributes) != 0 {
-		t.Fatalf("mismatching endpoints: edge = %q attributes %v, want the default relation with cleared attributes", got[1].Name, got[1].Attributes)
+		t.Fatalf("reversed direction: edge = %q attributes %v, want the default relation with cleared attributes because only person-to-organization declares the typed relation", got[1].Name, got[1].Attributes)
+	}
+	if got[2].Name != defaultEdgeName || len(got[2].Attributes) != 0 {
+		t.Fatalf("mismatching endpoints: edge = %q attributes %v, want the default relation with cleared attributes", got[2].Name, got[2].Attributes)
 	}
 }

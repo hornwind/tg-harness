@@ -2,6 +2,7 @@ package driver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -450,6 +451,11 @@ func requireUUIDs(uuids []string, what string) error {
 	return nil
 }
 
+// ErrNotFound marks a lookup that matched no record. It is wrapped as the
+// cause of the returned error so callers can distinguish an absent record
+// from a failed lookup with errors.Is, without parsing the detail text.
+var ErrNotFound = errors.New("record not found")
+
 // notFoundError is the missing-record error of every get-by-UUID variant and
 // the raising get-by-group-IDs edge variants: Query kind (the caller asked a
 // well-formed question and the record is absent), actionable, never
@@ -462,8 +468,13 @@ func notFoundError(op, what, id string) error {
 			"%s %s not found; it may have been deleted. Verify the identifier and retry, or list by group ID to see what remains",
 			what, id,
 		),
+		Cause: ErrNotFound,
 	}
 }
+
+// IsNotFound reports whether err marks a lookup that found no record,
+// including through grapherr wrapping.
+func IsNotFound(err error) bool { return errors.Is(err, ErrNotFound) }
 
 // groupsEmptyError mirrors the upstream not-found raise on the edge
 // get-by-group-IDs variants, which unlike the node variants treat an empty

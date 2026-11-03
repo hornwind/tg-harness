@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -1379,4 +1380,152 @@ func TestBuildCommunitiesDelegates(t *testing.T) {
 			t.Fatalf("a rejected build touches nothing, removals = %v", got)
 		}
 	})
+}
+
+// viewScopedEntities serves one graph key's seeded nodes and mirrors the
+// production repo's empty-list short-circuit. calls counts every invocation
+// that passes the short-circuit (statement dispatches) - a different signal
+// from the view resolutions the env below records.
+type viewScopedEntities struct {
+	nodes map[string]models.EntityNode // seeded nodes of this key only
+	calls *int                         // incremented per non-short-circuited call
+}
+
+func (viewScopedEntities) SaveBatch(context.Context, []models.EntityNode) error {
+	return nil // read-path fake: the save side is never exercised here
+}
+
+func (e viewScopedEntities) GetByUUIDs(_ context.Context, uuids []string) ([]models.EntityNode, error) {
+	if len(uuids) == 0 {
+		return nil, nil
+	}
+	if e.calls != nil {
+		*e.calls++
+	}
+	var out []models.EntityNode
+	for _, uuid := range uuids {
+		if node, ok := e.nodes[uuid]; ok {
+			out = append(out, node)
+		}
+	}
+	return out, nil
+}
+
+// nodesByUUIDsEnv rides the g.reposFor seam with one fake entity store per
+// graph key. queriedKeys records every view resolution (the wrapper
+// resolves the view even for an empty UUID list), while the fake's shared
+// counter records statement dispatches (calls that passed the empty-list
+// short-circuit). Only entities is filled: the wrapper touches nothing
+// else in the bundle.
+type nodesByUUIDsEnv struct {
+	env         *scriptedEnv
+	queriedKeys []string
+	dispatches  int
+}
+
+func newNodesByUUIDsEnv(t *testing.T, nodesByKey map[string]map[string]models.EntityNode) *nodesByUUIDsEnv {
+	t.Helper()
+	scenario := &nodesByUUIDsEnv{env: newHelpersEnv(t)}
+	scenario.env.g.reposFor = func(view *driver.GraphView) repoBundle {
+		scenario.queriedKeys = append(scenario.queriedKeys, view.GraphKey())
+		return repoBundle{entities: viewScopedEntities{
+			nodes: nodesByKey[view.GraphKey()],
+			calls: &scenario.dispatches,
+		}}
+	}
+	return scenario
+}
+
+func TestGetNodesByUUIDsScopedToRequestedGroup(t *testing.T) {
+	t.Parallel()
+	alice := models.EntityNode{
+		UUID: "node-a", GroupID: "100200300", Name: "Alice",
+		Summary: "summary of Alice", Labels: []string{"person"},
+		Attributes: models.Attributes{"role": "admin"}, CreatedAt: helperTimeBase,
+	}
+	scenario := newNodesByUUIDsEnv(t, map[string]map[string]models.EntityNode{
+		"100200300": {"node-a": alice},
+		"999888777": {"node-x": {UUID: "node-x", GroupID: "999888777", Name: "Bob"}},
+	})
+
+	nodes, err := scenario.env.g.GetNodesByUUIDs(t.Context(), "100200300", []string{"node-a", "node-x"})
+	requireNoError(t, err)
+	if len(nodes) != 1 || !reflect.DeepEqual(nodes[0], alice) {
+		t.Fatalf("nodes = %+v, want exactly the requested group's node-a with every field intact", nodes)
+	}
+	if want := []string{"100200300"}; !slices.Equal(scenario.queriedKeys, want) {
+		t.Fatalf("graph keys resolved = %v, want one resolution on the requested group's own key only", scenario.queriedKeys)
+	}
+}
+
+func TestGetNodesByUUIDsMissingUUIDsAreSimplyAbsent(t *testing.T) {
+	t.Parallel()
+	scenario := newNodesByUUIDsEnv(t, map[string]map[string]models.EntityNode{
+		"100200300": {"node-a": {UUID: "node-a", GroupID: "100200300", Name: "Alice"}},
+		"999888777": {"node-x": {UUID: "node-x", GroupID: "999888777", Name: "Bob"}},
+	})
+
+	nodes, err := scenario.env.g.GetNodesByUUIDs(t.Context(), "100200300", []string{"node-a", "node-missing"})
+	requireNoError(t, err)
+	if len(nodes) != 1 || nodes[0].UUID != "node-a" {
+		t.Fatalf("partial result = %+v, want only the seeded node with no missing marker", nodes)
+	}
+	if len(scenario.queriedKeys) != 1 {
+		t.Fatalf("a partial result must not trigger a second lookup, graph keys resolved = %v", scenario.queriedKeys)
+	}
+
+	// Every requested UUID lives only under the other group's key: the
+	// result is empty, the error stays nil, and no unscoped retry runs.
+	nodes, err = scenario.env.g.GetNodesByUUIDs(t.Context(), "100200300", []string{"node-x"})
+	requireNoError(t, err)
+	if len(nodes) != 0 {
+		t.Fatalf("all-foreign request returned %+v, want an empty result with a nil error", nodes)
+	}
+	if want := []string{"100200300", "100200300"}; !slices.Equal(scenario.queriedKeys, want) {
+		t.Fatalf("graph keys resolved = %v, want each call to touch only its own group's key", scenario.queriedKeys)
+	}
+}
+
+func TestGetNodesByUUIDsEmptyListNoDispatch(t *testing.T) {
+	t.Parallel()
+	scenario := newNodesByUUIDsEnv(t, map[string]map[string]models.EntityNode{
+		"100200300": {"node-a": {UUID: "node-a", GroupID: "100200300", Name: "Alice"}},
+	})
+
+	nodes, err := scenario.env.g.GetNodesByUUIDs(t.Context(), "100200300", []string{})
+	requireNoError(t, err)
+	if len(nodes) != 0 {
+		t.Fatalf("empty request returned %+v, want an empty result", nodes)
+	}
+	// The wrapper resolves the view before dispatching (one resolution),
+	// while the fake mirrors the production empty-list short-circuit: zero
+	// statement dispatches.
+	if want := []string{"100200300"}; !slices.Equal(scenario.queriedKeys, want) {
+		t.Fatalf("graph keys resolved = %v, want exactly one view resolution", scenario.queriedKeys)
+	}
+	if scenario.dispatches != 0 {
+		t.Fatalf("statement dispatches = %d, want zero on an empty UUID list", scenario.dispatches)
+	}
+}
+
+func TestGetNodesByUUIDsInvalidGroupRejected(t *testing.T) {
+	t.Parallel()
+	scenario := newNodesByUUIDsEnv(t, map[string]map[string]models.EntityNode{
+		"100200300": {"node-a": {UUID: "node-a", GroupID: "100200300", Name: "Alice"}},
+	})
+
+	nodes, err := scenario.env.g.GetNodesByUUIDs(t.Context(), "chat group!", []string{"node-a"})
+	if err == nil || len(nodes) != 0 {
+		t.Fatalf("an invalid group ID must fail with no nodes, got %+v / %v", nodes, err)
+	}
+	ge, ok := errors.AsType[*grapherr.Error](err)
+	if !ok || ge.Kind != grapherr.KindValidation {
+		t.Fatalf("invalid group error kind = %+v, want Validation", err)
+	}
+	if !strings.Contains(err.Error(), "chat group!") {
+		t.Fatalf("the error must name the rejected group ID: %v", err)
+	}
+	if len(scenario.queriedKeys) != 0 {
+		t.Fatalf("a rejected group ID resolves no view, graph keys resolved = %v", scenario.queriedKeys)
+	}
 }

@@ -219,6 +219,9 @@ type recordingStores struct {
 	hasEdges  []models.HasEpisodeEdge
 	sagas     map[string]models.SagaNode
 	sagaOrder []string
+	// getByUUIDFail, when set, fails GetByUUID before the lookup so a
+	// scenario can prove a read failure is never mistaken for absence.
+	getByUUIDFail func(uuid string) error
 }
 
 func newRecordingStores() *recordingStores {
@@ -281,6 +284,20 @@ func (r *recordingStores) sagaCount() int {
 func (r *recordingStores) GetByUUID(_ context.Context, uuid string) (models.EpisodicNode, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.getByUUIDFail != nil {
+		if err := r.getByUUIDFail(uuid); err != nil {
+			return models.EpisodicNode{}, err
+		}
+	}
+	// The empty-UUID guard mirrors the driver's validation reject, so the
+	// fake rejects an absent-but-empty UUID as input, not as not-found.
+	if uuid == "" {
+		return models.EpisodicNode{}, &grapherr.Error{
+			Kind:   grapherr.KindValidation,
+			Op:     "episode-get",
+			Detail: "episode uuid must not be empty; supply a valid uuid or omit the field",
+		}
+	}
 	episode, ok := r.episodes[uuid]
 	if !ok {
 		return models.EpisodicNode{}, &grapherr.Error{
@@ -289,6 +306,7 @@ func (r *recordingStores) GetByUUID(_ context.Context, uuid string) (models.Epis
 			Detail: fmt.Sprintf(
 				"episode node %s not found; it may have been deleted. Verify the identifier and retry, or list by group ID to see what remains",
 				uuid),
+			Cause: driver.ErrNotFound,
 		}
 	}
 	return episode, nil
@@ -517,7 +535,7 @@ func (env *scriptedEnv) rebuild(cfg Config) {
 }
 
 func (env *scriptedEnv) wire(g *GraphMemory) {
-	g.repos = func(*driver.GraphView) repoBundle {
+	g.reposFor = func(*driver.GraphView) repoBundle {
 		return repoBundle{
 			episodes:       env.store,
 			entities:       nodeRepoAdapter{env.store},
@@ -843,19 +861,107 @@ func TestAddEpisodeReAddGetOrUpdate(t *testing.T) {
 	if !slices.Equal(stored.EntityEdges, second.Episode.EntityEdges) {
 		t.Fatalf("stored entity_edges %v differ from returned %v", stored.EntityEdges, second.Episode.EntityEdges)
 	}
+}
 
-	t.Run("unknown_uuid_is_error", func(t *testing.T) {
+func TestAddEpisodeSuppliedUUIDGetOrCreate(t *testing.T) {
+	t.Parallel()
+
+	t.Run("absent_uuid_creates_with_caller_uuid", func(t *testing.T) {
 		t.Parallel()
 		env := newScriptedEnv(t)
-		missing := "eeee0000-0000-4000-8000-00000000000e"
+		supplied := "eeee0000-0000-4000-8000-00000000000e"
 		req := env.request()
-		req.EpisodeUUID = &missing
+		req.EpisodeUUID = &supplied
+		res, err := env.g.AddEpisode(t.Context(), req)
+		requireNoError(t, err)
+		if res.Episode.UUID != supplied {
+			t.Fatalf("episode UUID = %q, want the caller's %q unchanged", res.Episode.UUID, supplied)
+		}
+		stored, ok := env.store.getEpisode(supplied)
+		if !ok {
+			t.Fatal("the created episode was not persisted under the caller's UUID")
+		}
+		if stored.Name != req.Name || stored.Content != req.Content {
+			t.Fatalf("created episode stored name/content = %q/%q, want the caller's %q/%q",
+				stored.Name, stored.Content, req.Name, req.Content)
+		}
+		for _, mentions := range env.store.savedMentions() {
+			if mentions.SourceNodeUUID != supplied {
+				t.Fatalf("mentions edge references %q, want the caller's episode UUID", mentions.SourceNodeUUID)
+			}
+		}
+	})
+
+	t.Run("existing_uuid_still_re_adds", func(t *testing.T) {
+		t.Parallel()
+		env := newScriptedEnv(t)
+		first, err := env.add()
+		requireNoError(t, err)
+		firstMentions := len(env.store.savedMentions())
+
+		req := env.request()
+		req.EpisodeUUID = &first.Episode.UUID
+		req.Name = "caller-renamed"
+		req.Content = "caller-rewritten content"
+		second, err := env.g.AddEpisode(t.Context(), req)
+		requireNoError(t, err)
+		if second.Episode.Name == "caller-renamed" || second.Episode.Content == "caller-rewritten content" {
+			t.Fatalf("existing UUID re-add adopted caller name/content: %+v", second.Episode)
+		}
+		if second.Episode.UUID != first.Episode.UUID {
+			t.Fatalf("re-add UUID = %q, want the stored %q", second.Episode.UUID, first.Episode.UUID)
+		}
+		if got := len(env.store.savedMentions()); got <= firstMentions {
+			t.Fatalf("re-add MENTIONS total = %d, want fresh edges beyond the first add's %d", got, firstMentions)
+		}
+	})
+
+	t.Run("empty_supplied_uuid_is_validation_error", func(t *testing.T) {
+		t.Parallel()
+		env := newScriptedEnv(t)
+		empty := ""
+		req := env.request()
+		req.EpisodeUUID = &empty
 		_, err := env.g.AddEpisode(t.Context(), req)
 		if err == nil {
-			t.Fatal("re-add of an unknown UUID must fail")
+			t.Fatal("empty supplied UUID must fail")
 		}
-		if !strings.Contains(err.Error(), missing) {
-			t.Fatalf("error must name the UUID: %v", err)
+		graphErr, ok := errors.AsType[*grapherr.Error](err)
+		if !ok || graphErr.Kind != grapherr.KindValidation {
+			t.Fatalf("empty supplied UUID must be Validation kind, got %v", err)
+		}
+		if got := env.store.writeOrder(); len(got) != 0 {
+			t.Fatalf("empty supplied UUID must dispatch no writes, got %v", got)
+		}
+	})
+
+	t.Run("read_failure_propagates_not_creates", func(t *testing.T) {
+		t.Parallel()
+		env := newScriptedEnv(t)
+		env.store.getByUUIDFail = func(string) error {
+			return &grapherr.Error{
+				Kind:   grapherr.KindQuery,
+				Op:     "episode-get",
+				Detail: "scripted read failure",
+				Cause:  errors.New("connection refused"),
+			}
+		}
+		supplied := "eeee0000-0000-4000-8000-00000000000e"
+		req := env.request()
+		req.EpisodeUUID = &supplied
+		_, err := env.g.AddEpisode(t.Context(), req)
+		if err == nil {
+			t.Fatal("a failed read must propagate, not create")
+		}
+		graphErr, ok := errors.AsType[*grapherr.Error](err)
+		if !ok || graphErr.Kind != grapherr.KindQuery || graphErr.Detail != "scripted read failure" {
+			t.Fatalf("the read failure must surface unchanged, got %v", err)
+		}
+		if got := env.store.writeOrder(); len(got) != 0 {
+			t.Fatalf("a failed read must dispatch no writes, got %v", got)
+		}
+		if _, exists := env.store.getEpisode(supplied); exists {
+			t.Fatal("a failed read must not create the episode")
 		}
 	})
 }

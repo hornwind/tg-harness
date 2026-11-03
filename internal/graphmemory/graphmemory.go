@@ -29,6 +29,14 @@ import (
 
 const opNewGraphMemory = "graphmemory-new"
 
+// EdgeKey is one edge-signature endpoint label pair: the source type and
+// the target type. Named fields keep the pair's direction explicit at
+// construction and use sites.
+type EdgeKey struct {
+	From string
+	To   string
+}
+
 // Config carries the orchestrator defaults. The zero value is usable:
 // MaxCoroutines 0 means the upstream default 20, a nil Logger resolves to
 // the global structured logger, a nil Clock and UUIDSource fall back to
@@ -40,12 +48,17 @@ type Config struct {
 	Saga                   *SagaInput
 	ExcludedEntityTypes    []string
 	CustomEntityTypes      map[string][]models.FieldDescriptor
-	EdgeTypes              map[string]string // edge-type name -> description
-	CustomEdgeTypes        map[string][]models.FieldDescriptor
-	EdgeTypeMap            map[[2]string][]string // (source, target) label pair -> edge-type names; default {(Entity,Entity): keys(EdgeTypes)}
-	Logger                 *logging.Logger        // nil resolves to logging.GetLogger() once at construction
-	Clock                  Clock                  // nil means DefaultClock
-	UUIDs                  UUIDSource             // nil means DefaultUUIDSource
+	// CustomEntityTypeDescriptions carries one extraction description per
+	// custom entity type name. Every key must name a configured custom
+	// type; a configured name without an entry renders with an empty
+	// description, and the nil map renders every custom type empty.
+	CustomEntityTypeDescriptions map[string]string
+	EdgeTypes                    map[string]string // edge-type name -> description
+	CustomEdgeTypes              map[string][]models.FieldDescriptor
+	EdgeTypeMap                  map[EdgeKey][]string // From/To endpoint label pair -> edge-type names; default {(Entity,Entity): keys(EdgeTypes)}
+	Logger                       *logging.Logger      // nil resolves to logging.GetLogger() once at construction
+	Clock                        Clock                // nil means DefaultClock
+	UUIDs                        UUIDSource           // nil means DefaultUUIDSource
 }
 
 // SagaInput opts the episode into a saga chain. The upstream
@@ -73,17 +86,18 @@ type GraphMemory struct {
 	emb  embedder.Embedder
 	ce   crossencoder.CrossEncoder // borrowed; the reranking recipes consume it
 
-	groupID          string
-	maxCoroutines    int
-	storeRaw         bool
-	saga             *SagaInput
-	excluded         map[string]struct{}
-	entityTypes      map[string]models.FieldSet
-	edgeTypes        map[string]string
-	customEdgeTypes  map[string]models.FieldSet
-	edgeTypeMap      map[[2]string][]string
-	edgeTypePairs    [][2]string // deterministic iteration order over edgeTypeMap
-	defaultEdgeNames []string    // sorted keys of edgeTypes, the default (Entity,Entity) signature
+	groupID                string
+	maxCoroutines          int
+	storeRaw               bool
+	saga                   *SagaInput
+	excluded               map[string]struct{}
+	entityTypes            map[string]models.FieldSet
+	entityTypeDescriptions map[string]string // name -> extraction description; nil map renders every custom type empty
+	edgeTypes              map[string]string
+	customEdgeTypes        map[string]models.FieldSet
+	edgeTypeMap            map[EdgeKey][]string
+	edgeTypePairs          []EdgeKey // deterministic iteration order over edgeTypeMap
+	defaultEdgeNames       []string  // sorted keys of edgeTypes, the default (Entity,Entity) signature
 
 	logger *logging.Logger
 	clock  Clock
@@ -115,10 +129,10 @@ type GraphMemory struct {
 	// endpoint matches. Tests substitute scripted fakes.
 	communities communityQueries
 
-	// Seams the scripted tests substitute. repos resolves per call against
-	// the borrowed view; newSearcher binds the production FalkorSearcher
-	// over the injected root driver's dispatch adapter.
-	repos       func(view *driver.GraphView) repoBundle
+	// Seams the scripted tests substitute. reposFor resolves per call
+	// against the borrowed view; newSearcher binds the production
+	// FalkorSearcher over the injected root driver's dispatch adapter.
+	reposFor    func(view *driver.GraphView) repoBundle
 	queries     graphQueries
 	newSearcher func(view *driver.GraphView, groupID string) (search.Searcher, error)
 }
@@ -151,6 +165,11 @@ func New(root *driver.Root, gen llm.LLMClient, emb embedder.Embedder, ce crossen
 	}
 	entityTypes := make(map[string]models.FieldSet, len(cfg.CustomEntityTypes))
 	for _, name := range slices.Sorted(maps.Keys(cfg.CustomEntityTypes)) {
+		if name == "Entity" {
+			return nil, grapherr.NewValidationError(opNewGraphMemory, fmt.Sprintf(
+				"custom entity type %q collides with the built-in Entity label reserved for the fallback type; rename the custom type",
+				name))
+		}
 		if err := models.ValidateLabel(name); err != nil {
 			return nil, grapherr.NewValidationError(opNewGraphMemory, fmt.Sprintf("custom entity type %q is not a safe label: %s", name, err.Error()))
 		}
@@ -159,6 +178,13 @@ func New(root *driver.Root, gen llm.LLMClient, emb embedder.Embedder, ce crossen
 			return nil, grapherr.NewValidationError(opNewGraphMemory, fmt.Sprintf("custom entity type %q has invalid field descriptors: %s", name, err.Error()))
 		}
 		entityTypes[name] = fs
+	}
+	for _, name := range slices.Sorted(maps.Keys(cfg.CustomEntityTypeDescriptions)) {
+		if _, ok := entityTypes[name]; !ok {
+			return nil, grapherr.NewValidationError(opNewGraphMemory, fmt.Sprintf(
+				"entity type description is configured for %q, which is not a configured custom entity type; remove the orphan description or configure the type",
+				name))
+		}
 	}
 	customEdgeTypes := make(map[string]models.FieldSet, len(cfg.CustomEdgeTypes))
 	for _, name := range slices.Sorted(maps.Keys(cfg.CustomEdgeTypes)) {
@@ -173,6 +199,11 @@ func New(root *driver.Root, gen llm.LLMClient, emb embedder.Embedder, ce crossen
 	}
 	excluded := make(map[string]struct{}, len(cfg.ExcludedEntityTypes))
 	for _, name := range cfg.ExcludedEntityTypes {
+		if _, dup := excluded[name]; dup {
+			return nil, grapherr.NewValidationError(opNewGraphMemory, fmt.Sprintf(
+				"entity type %q is excluded more than once; excluded entity type names must be unique",
+				name))
+		}
 		if name != "Entity" {
 			if _, ok := entityTypes[name]; !ok {
 				return nil, grapherr.NewValidationError(opNewGraphMemory, fmt.Sprintf(
@@ -187,22 +218,22 @@ func New(root *driver.Root, gen llm.LLMClient, emb embedder.Embedder, ce crossen
 		edgeTypes = map[string]string{}
 	}
 	defaultEdgeNames := slices.Sorted(maps.Keys(edgeTypes))
-	edgeTypeMap := make(map[[2]string][]string, len(cfg.EdgeTypeMap))
-	var edgeTypePairs [][2]string
+	edgeTypeMap := make(map[EdgeKey][]string, len(cfg.EdgeTypeMap))
+	var edgeTypePairs []EdgeKey
 	if cfg.EdgeTypeMap != nil {
 		edgeTypePairs = slices.Collect(maps.Keys(cfg.EdgeTypeMap))
-		slices.SortFunc(edgeTypePairs, func(a, b [2]string) int {
-			if a[0] != b[0] {
-				return strings.Compare(a[0], b[0])
+		slices.SortFunc(edgeTypePairs, func(a, b EdgeKey) int {
+			if a.From != b.From {
+				return strings.Compare(a.From, b.From)
 			}
-			return strings.Compare(a[1], b[1])
+			return strings.Compare(a.To, b.To)
 		})
 		for _, pair := range edgeTypePairs {
 			edgeTypeMap[pair] = cfg.EdgeTypeMap[pair]
 		}
 	} else {
-		edgeTypePairs = [][2]string{{"Entity", "Entity"}}
-		edgeTypeMap[[2]string{"Entity", "Entity"}] = defaultEdgeNames
+		edgeTypePairs = []EdgeKey{{From: "Entity", To: "Entity"}}
+		edgeTypeMap[EdgeKey{From: "Entity", To: "Entity"}] = defaultEdgeNames
 	}
 
 	logger := cfg.Logger
@@ -219,31 +250,32 @@ func New(root *driver.Root, gen llm.LLMClient, emb embedder.Embedder, ce crossen
 	}
 	shutdownCtx, shutdownCancel := context.WithCancel(context.Background())
 	g := &GraphMemory{
-		root:             root,
-		gen:              gen,
-		emb:              emb,
-		ce:               ce,
-		groupID:          cfg.GroupID,
-		maxCoroutines:    cmp.Or(cfg.MaxCoroutines, fanout.MaxCoroutinesDefault),
-		storeRaw:         cfg.StoreRawEpisodeContent,
-		saga:             cfg.Saga,
-		excluded:         excluded,
-		entityTypes:      entityTypes,
-		edgeTypes:        edgeTypes,
-		customEdgeTypes:  customEdgeTypes,
-		edgeTypeMap:      edgeTypeMap,
-		edgeTypePairs:    edgeTypePairs,
-		defaultEdgeNames: defaultEdgeNames,
-		logger:           logger,
-		clock:            clock,
-		uuids:            uuids,
-		shutdownCtx:      shutdownCtx,
-		shutdownCancel:   shutdownCancel,
-		queries:          rootQueries{root: root},
-		communities:      rootCommunityQueries{rootQueries: rootQueries{root: root}},
-		newSearcher:      productionSearcher(root),
+		root:                   root,
+		gen:                    gen,
+		emb:                    emb,
+		ce:                     ce,
+		groupID:                cfg.GroupID,
+		maxCoroutines:          cmp.Or(cfg.MaxCoroutines, fanout.MaxCoroutinesDefault),
+		storeRaw:               cfg.StoreRawEpisodeContent,
+		saga:                   cfg.Saga,
+		excluded:               excluded,
+		entityTypes:            entityTypes,
+		entityTypeDescriptions: cfg.CustomEntityTypeDescriptions,
+		edgeTypes:              edgeTypes,
+		customEdgeTypes:        customEdgeTypes,
+		edgeTypeMap:            edgeTypeMap,
+		edgeTypePairs:          edgeTypePairs,
+		defaultEdgeNames:       defaultEdgeNames,
+		logger:                 logger,
+		clock:                  clock,
+		uuids:                  uuids,
+		shutdownCtx:            shutdownCtx,
+		shutdownCancel:         shutdownCancel,
+		queries:                rootQueries{root: root},
+		communities:            rootCommunityQueries{rootQueries: rootQueries{root: root}},
+		newSearcher:            productionSearcher(root),
 	}
-	g.repos = viewRepos
+	g.reposFor = viewRepos
 	g.updateCommunities = g.updateCommunitiesForEpisode
 	return g, nil
 }
@@ -329,6 +361,19 @@ func (g *GraphMemory) Close() error {
 	err := g.root.Close()
 	g.closeErr = err
 	return err
+}
+
+// repos resolves the per-call bundle. A persist gate installed on the call
+// context (only AddEpisode installs one) wraps every store so each semantic
+// write anywhere in the invocation fires the gate first - including nested
+// paths that resolve their own bundle, such as the community updates. A
+// context without a gate returns the bundle unchanged.
+func (g *GraphMemory) repos(ctx context.Context, view *driver.GraphView) repoBundle {
+	bundle := g.reposFor(view)
+	if gate := persistGateFrom(ctx); gate != nil {
+		return bundle.withGate(gate)
+	}
+	return bundle
 }
 
 func viewRepos(view *driver.GraphView) repoBundle {

@@ -869,8 +869,8 @@ func TestBulkMidFailureLeavesEpisodesPersisted(t *testing.T) {
 		env.llm.responses["CombinedExtraction"] = bulkCombinedSimple
 		env.llm.responses["BatchEdgeTimestamps"] = bulkTimestamps(1)
 		env.llm.responses["SummarizedEntities"] = `{"summaries":[]}`
-		base := env.g.repos
-		env.g.repos = func(view *driver.GraphView) repoBundle {
+		base := env.g.reposFor
+		env.g.reposFor = func(view *driver.GraphView) repoBundle {
 			bundle := base(view)
 			bundle.entities = bulkEntityStore{entitiesStore: bundle.entities, onSave: func([]models.EntityNode) error {
 				return errors.New("entity write rejected: store read-only")
@@ -889,7 +889,7 @@ func TestBulkMidFailureLeavesEpisodesPersisted(t *testing.T) {
 			t.Fatalf("partial entity writes = %v, want none before the failing statement", entities)
 		}
 
-		env.g.repos = base
+		env.g.reposFor = base
 		retried := make([]BulkEpisodeInput, len(stored))
 		for i, episode := range stored {
 			pinned := episode.UUID

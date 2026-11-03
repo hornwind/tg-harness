@@ -213,6 +213,34 @@ func TestGetByUUIDMissingErrors(t *testing.T) {
 	}
 }
 
+// The not-found sentinel rides the cause chain: IsNotFound matches the
+// missing-UUID error through grapherr wrapping, and stays false for a
+// genuine executor failure.
+func TestGetByUUIDNotFoundSentinel(t *testing.T) {
+	t.Parallel()
+	exec := newRecordingExecutor()
+	factory := repoWith(t, exec)
+
+	_, missingErr := factory.Episodes().GetByUUID(t.Context(), "ghost")
+	if missingErr == nil {
+		t.Fatal("missing UUID must error")
+	}
+	if !IsNotFound(missingErr) {
+		t.Fatalf("missing UUID must carry the not-found sentinel, got %v", missingErr)
+	}
+
+	exec.respond = func(repoStatement) ([]map[string]any, error) {
+		return nil, errors.New("connection refused")
+	}
+	_, failedErr := factory.Episodes().GetByUUID(t.Context(), "present-or-not")
+	if failedErr == nil {
+		t.Fatal("executor failure must error")
+	}
+	if IsNotFound(failedErr) {
+		t.Fatalf("executor failure must not read as not-found, got %v", failedErr)
+	}
+}
+
 // Empty results are tolerated everywhere EXCEPT the two documented edge
 // variants: episodic (MENTIONS) get-by-UUIDs and both edge get-by-group-IDs
 // raise on empty; every node variant and the entity-edge UUID variant stay
