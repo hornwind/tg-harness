@@ -89,8 +89,8 @@ func (s viewRoutedMembershipStore) SaveMembershipBatch(ctx context.Context, edge
 // writes record the graph key of the view the bundle was built from.
 // Must run after installCommunityFakes, which resets the seam.
 func wrapReposWithViewRouting(env *scriptedEnv, rec *viewRoutingRecorder) {
-	inner := env.g.repos
-	env.g.repos = func(view *driver.GraphView) repoBundle {
+	inner := env.g.reposFor
+	env.g.reposFor = func(view *driver.GraphView) repoBundle {
 		bundle := inner(view)
 		key := view.GraphKey()
 		bundle.communityNodes = viewRoutedNodeStore{inner: bundle.communityNodes, key: key, rec: rec}

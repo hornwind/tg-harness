@@ -92,7 +92,7 @@ func (g *GraphMemory) buildCommunities(ctx context.Context, view *driver.GraphVi
 		return nil, nil, err
 	}
 
-	repos := g.repos(view)
+	repos := g.repos(ctx, view)
 	hydrated, err := fanout.RunBounded(ctx, g.maxCoroutines, len(clusters), func(ctx context.Context, i int) ([]models.EntityNode, error) {
 		return repos.entities.GetByUUIDs(ctx, clusters[i])
 	})
@@ -151,7 +151,7 @@ func (g *GraphMemory) buildAndSaveCommunities(ctx context.Context, groupIDs []st
 		if err := g.embedCommunityNames(ctx, groupNodes); err != nil {
 			return nil, nil, err
 		}
-		repos := g.repos(view)
+		repos := g.repos(ctx, view)
 		if len(groupNodes) > 0 {
 			if err := repos.communityNodes.SaveBatch(ctx, groupNodes); err != nil {
 				return nil, nil, err
@@ -188,7 +188,7 @@ func (g *GraphMemory) updateCommunitiesForEpisode(ctx context.Context, view *dri
 	if len(nodes) == 0 {
 		return nil, nil, nil
 	}
-	repos := g.repos(view)
+	repos := g.repos(ctx, view)
 	results, err := fanout.RunBounded(ctx, g.maxCoroutines, len(nodes), func(ctx context.Context, i int) (communityUpdate, error) {
 		return g.updateCommunityForNode(ctx, view, repos, nodes[i])
 	})

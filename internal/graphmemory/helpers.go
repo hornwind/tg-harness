@@ -28,6 +28,8 @@ const (
 	opEpisodeContents  = "nodes-and-edges-by-episode"
 	opBuildCommunities = "build-communities"
 	opRebuildSummary   = "rebuild-node-summary"
+	opDeleteEntityEdge = "delete-entity-edge"
+	opNodesByUUIDs     = "nodes-by-uuids"
 )
 
 // summaryRebuildBatchSize mirrors SUMMARY_REBUILD_BATCH_SIZE
@@ -87,7 +89,7 @@ func (g *GraphMemory) RemoveEpisode(ctx context.Context, episodeUUID string) err
 	if err != nil {
 		return err
 	}
-	repos := g.repos(view)
+	repos := g.repos(ctx, view)
 	helpers := g.episodeHelpers()
 
 	episode, err := repos.episodes.GetByUUID(ctx, episodeUUID)
@@ -316,6 +318,84 @@ func concatEpisodes(episodes []models.EpisodicNode) string {
 	return strings.Join(parts, "\n\n")
 }
 
+// DeleteEntityEdgeResult reports a definite single-edge deletion outcome.
+// Deleted is 1 when an edge with the UUID existed in the group and the
+// delete statement completed, 0 when no such edge exists in the group
+// (absent, already deleted, or owned by another group; the three are
+// deliberately indistinguishable).
+type DeleteEntityEdgeResult struct {
+	Deleted int
+}
+
+// DeleteEntityEdgeError reports a failed deletion whose remote outcome is
+// unknown: the delete statement was entered, so the server may have
+// committed it before the failure surfaced. Its presence IS the
+// unknown-outcome marker; any other error returned from DeleteEntityEdge
+// proves this call dispatched no delete. The wrapped error is always a
+// *grapherr.Error, so the five-kind taxonomy stays classifiable through
+// Unwrap.
+type DeleteEntityEdgeError struct {
+	Err error
+}
+
+func (e *DeleteEntityEdgeError) Error() string {
+	return fmt.Sprintf("edge deletion was dispatched but failed; the remote outcome is unknown and the edge may or may not be deleted: %s", e.Err.Error())
+}
+
+func (e *DeleteEntityEdgeError) Unwrap() error { return e.Err }
+
+// DeleteEntityEdge resolves one entity-edge UUID strictly inside one
+// group and, only when the edge exists there, hard-deletes it. The group
+// is enforced by the view mechanism (one graph key per group): both the
+// resolve and the delete statements are dispatched through the view
+// resolved from groupID, so a UUID owned by another group simply does not
+// resolve and returns Deleted=0 without any delete dispatch. Deletion is
+// edge-only: nodes, episodes, summaries, and communities are untouched,
+// and no invalidation or rebuild runs.
+//
+// groupID nil means the configured default group (the same precedence
+// AddEpisode uses); the memory service always passes the canonical chat
+// group explicitly. edgeUUID must be non-blank; deeper UUID-syntax
+// validation belongs to the calling layer.
+//
+// Error contract:
+//   - pre-dispatch failures return plain classified errors and prove no
+//     delete was dispatched by this call
+//   - every failure from the delete leg returns *DeleteEntityEdgeError
+//     (unknown outcome) and never a deleted count, because the engine
+//     cannot observe whether the remote statement committed
+func (g *GraphMemory) DeleteEntityEdge(ctx context.Context, groupID *string, edgeUUID string) (DeleteEntityEdgeResult, error) {
+	const op = opDeleteEntityEdge
+	ctx, release, err := g.beginOp(ctx, op)
+	if err != nil {
+		return DeleteEntityEdgeResult{}, err
+	}
+	defer release()
+
+	if strings.TrimSpace(edgeUUID) == "" {
+		return DeleteEntityEdgeResult{}, grapherr.NewValidationError(op,
+			"the edge UUID is blank: pass the UUID of the entity edge to delete from the group")
+	}
+	view, err := g.resolveGroupScope(groupID)
+	if err != nil {
+		return DeleteEntityEdgeResult{}, err
+	}
+	repos := g.repos(ctx, view)
+	stored, err := repos.edges.GetEntityEdgeByUUIDs(ctx, []string{edgeUUID})
+	if err != nil {
+		return DeleteEntityEdgeResult{}, err
+	}
+	if len(stored) == 0 {
+		// Absent, already deleted or owned by another group: the three
+		// stay indistinguishable and no delete statement is dispatched.
+		return DeleteEntityEdgeResult{Deleted: 0}, nil
+	}
+	if err := g.episodeHelpers().deleteEntityEdges(ctx, view, []string{edgeUUID}); err != nil {
+		return DeleteEntityEdgeResult{}, &DeleteEntityEdgeError{Err: err}
+	}
+	return DeleteEntityEdgeResult{Deleted: 1}, nil
+}
+
 // AddTripletResult mirrors the pinned result object: the saved nodes and
 // edges (graphiti.py:204-206).
 type AddTripletResult struct {
@@ -355,7 +435,7 @@ func (g *GraphMemory) AddTriplet(ctx context.Context, source, target models.Enti
 	if err != nil {
 		return AddTripletResult{}, err
 	}
-	repos := g.repos(view)
+	repos := g.repos(ctx, view)
 
 	// Caller-supplied vectors win; missing ones are generated up front
 	// because the duplicate searches ride them as query vectors.
@@ -646,7 +726,7 @@ func (g *GraphMemory) GetNodesAndEdgesByEpisode(ctx context.Context, episodeUUID
 	if err != nil {
 		return EpisodeContents{}, err
 	}
-	repos := g.repos(view)
+	repos := g.repos(ctx, view)
 	episode, err := repos.episodes.GetByUUID(ctx, episodeUUID)
 	if err != nil {
 		return EpisodeContents{}, err
@@ -660,6 +740,27 @@ func (g *GraphMemory) GetNodesAndEdgesByEpisode(ctx context.Context, episodeUUID
 		return EpisodeContents{}, err
 	}
 	return EpisodeContents{Nodes: distinctByUUID(nodes, nodeUUID), Edges: edges}, nil
+}
+
+// GetNodesByUUIDs hydrates entity nodes by UUID inside one group's graph.
+// The group ID selects the concrete graph key and the read runs only on
+// that key, so a UUID stored in another group's graph simply does not
+// match and is absent from the result. Absent UUIDs are the caller's
+// missing-node signal: this read returns exactly what it found, never
+// retries, and never falls back to another graph. An empty UUID list
+// returns an empty result without dispatching.
+func (g *GraphMemory) GetNodesByUUIDs(ctx context.Context, groupID string, uuids []string) ([]models.EntityNode, error) {
+	ctx, release, err := g.beginOp(ctx, opNodesByUUIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
+	view, err := g.resolveGroupScope(&groupID)
+	if err != nil {
+		return nil, err
+	}
+	return g.repos(ctx, view).entities.GetByUUIDs(ctx, uuids)
 }
 
 // BuildCommunities runs community construction over the given groups:

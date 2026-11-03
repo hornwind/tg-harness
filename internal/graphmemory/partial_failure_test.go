@@ -42,8 +42,8 @@ func (s failingEntityStore) SaveBatch(ctx context.Context, nodes []models.Entity
 func TestPartialWriteDBFailureBetweenPersistencePoints(t *testing.T) {
 	t.Parallel()
 	env := newScriptedEnv(t)
-	base := env.g.repos
-	env.g.repos = func(view *driver.GraphView) repoBundle {
+	base := env.g.reposFor
+	env.g.reposFor = func(view *driver.GraphView) repoBundle {
 		bundle := base(view)
 		bundle.entities = failingEntityStore{entitiesStore: bundle.entities, cause: errors.New("db unavailable")}
 		return bundle
@@ -77,7 +77,7 @@ func TestPartialWriteDBFailureBetweenPersistencePoints(t *testing.T) {
 	// Visibility through the public API: a re-add with the persisted UUID
 	// pins get-or-update, proving the partial state is what the next call
 	// reads.
-	env.g.repos = base
+	env.g.reposFor = base
 	pinned := persisted[0].UUID
 	req := env.request()
 	req.EpisodeUUID = &pinned
@@ -97,8 +97,8 @@ func TestPartialWriteValidationFailureAfterFirstPoint(t *testing.T) {
 	env := newScriptedEnv(t)
 	env.emb = &shortDimEmbedder{dim: 3}
 	env.rebuild(*env.baseConfig())
-	base := env.g.repos
-	env.g.repos = func(view *driver.GraphView) repoBundle {
+	base := env.g.reposFor
+	env.g.reposFor = func(view *driver.GraphView) repoBundle {
 		bundle := base(view)
 		bundle.entities = dimCheckingEntityStore{entitiesStore: bundle.entities, dim: 4}
 		return bundle

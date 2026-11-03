@@ -89,9 +89,9 @@ const defaultEntityDescription = "A specific, identifiable entity that does not 
 // Entity type first, then custom types in name order. Every type is
 // filtered individually by the exclusion set, so excluding Entity keeps
 // nonexcluded custom types extractable and ids stay contiguous over the
-// survivors; an empty context means extraction yields nothing. The
-// descriptor surface carries no per-type description, so custom types
-// render with an empty one.
+// survivors; an empty context means extraction yields nothing. Each
+// custom type renders the description its configuration carries; a name
+// without a description entry renders an empty one.
 func (g *GraphMemory) entityTypesContext() []prompts.EntityType {
 	all := []prompts.EntityType{{
 		Name:        "Entity",
@@ -100,7 +100,7 @@ func (g *GraphMemory) entityTypesContext() []prompts.EntityType {
 	for _, name := range slices.Sorted(maps.Keys(g.entityTypes)) {
 		all = append(all, prompts.EntityType{
 			Name:        name,
-			Description: "",
+			Description: g.entityTypeDescriptions[name],
 		})
 	}
 	out := make([]prompts.EntityType, 0, len(all))
@@ -793,7 +793,9 @@ func (g *GraphMemory) promptEdgeTypes() []prompts.EdgeType {
 	signatures := make(map[string][][2]string, len(g.edgeTypeMap))
 	for _, pair := range g.edgeTypePairs {
 		for _, name := range g.edgeTypeMap[pair] {
-			signatures[name] = append(signatures[name], pair)
+			// prompts.EdgeType.Signatures keeps the raw pair shape; the
+			// named fields convert at this boundary.
+			signatures[name] = append(signatures[name], [2]string{pair.From, pair.To})
 		}
 	}
 	out := make([]prompts.EdgeType, 0, len(g.edgeTypes))
@@ -821,7 +823,7 @@ func (g *GraphMemory) edgeTypesForEndpoints(edge models.EntityEdge, uuidEntityMa
 	}
 	var matching []string
 	for _, pair := range g.edgeTypePairs {
-		if !slices.Contains(sourceLabels, pair[0]) || !slices.Contains(targetLabels, pair[1]) {
+		if !slices.Contains(sourceLabels, pair.From) || !slices.Contains(targetLabels, pair.To) {
 			continue
 		}
 		for _, name := range g.edgeTypeMap[pair] {

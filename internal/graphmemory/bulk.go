@@ -115,7 +115,7 @@ func (g *GraphMemory) BulkAddEpisodes(ctx context.Context, groupID *string, inpu
 	if err != nil {
 		return nil, err
 	}
-	repos := g.repos(view)
+	repos := g.repos(ctx, view)
 
 	// Pinned inputs fetch the stored episode (caller name and content are
 	// discarded); the rest mint fresh episode nodes.
