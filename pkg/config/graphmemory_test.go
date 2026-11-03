@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 
@@ -48,20 +49,15 @@ func graphMemoryBaseConfig() *Config {
 }
 
 // validEnabledGraphMemory returns a fully valid enabled section referencing
-// the base config's models and embedder.
+// the base config's models and embedder. The numeric subsections ride the
+// defaults so they are valid without per-test setup.
 func validEnabledGraphMemory() GraphMemoryConfig {
-	return GraphMemoryConfig{
-		Enabled:         true,
-		Addr:            "localhost:6379",
-		ConnectTimeout:  "5s",
-		ReadTimeout:     "30s",
-		WriteTimeout:    "30s",
-		QueryTimeout:    "60s",
-		VectorDimension: 1536,
-		Metric:          "cosine",
-		Backends:        GraphMemoryBackends{Default: "main-model", Small: "small-model"},
-		EmbedderName:    "main",
-	}
+	g := DefaultGraphMemoryConfig()
+	g.Enabled = true
+	g.VectorDimension = 1536
+	g.Backends = GraphMemoryBackends{Default: "main-model", Small: "small-model"}
+	g.EmbedderName = "main"
+	return g
 }
 
 func TestGraphMemoryOmittedConfigUnchanged(t *testing.T) {
@@ -370,4 +366,289 @@ models:
 	require.Len(t, cfg.Models, 2)
 	assert.True(t, cfg.Models[0].JSONSchemaResponseFormat)
 	assert.False(t, cfg.Models[1].JSONSchemaResponseFormat, "flag defaults to false when absent")
+}
+
+// graphMemoryMutateCase is one row of the numeric-validation mutate tables.
+type graphMemoryMutateCase struct {
+	name     string
+	disabled bool
+	mutate   func(*GraphMemoryConfig)
+	wantErr  string // empty means expect success
+}
+
+// runGraphMemoryMutateCases runs the mutate-table pattern shared by the
+// numeric validation tests: each case starts from a valid section (enabled,
+// or the disabled defaults), applies the mutation, and asserts validate's
+// outcome.
+func runGraphMemoryMutateCases(t *testing.T, cases []graphMemoryMutateCase) {
+	t.Helper()
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := graphMemoryBaseConfig()
+			g := validEnabledGraphMemory()
+			if tt.disabled {
+				g = DefaultGraphMemoryConfig()
+			}
+			tt.mutate(&g)
+			cfg.GraphMemory = g
+			err := cfg.validate()
+			if tt.wantErr == "" {
+				assert.NoError(t, err)
+			} else {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErr)
+			}
+		})
+	}
+}
+
+// TestGraphMemoryNumericDefaults pins the journal, tool-limit, entity-type,
+// and search defaults: scheduler sizing, retry shaping, admission caps, and
+// result budgets all start from these values.
+func TestGraphMemoryNumericDefaults(t *testing.T) {
+	g := DefaultGraphMemoryConfig()
+	assert.Equal(t, 4, g.Journal.WorkerConcurrency)
+	assert.Equal(t, "30s", g.Journal.RetryBase)
+	assert.Equal(t, "10m", g.Journal.RetryCap)
+	assert.Equal(t, 5, g.Journal.MaxAttempts)
+	assert.Equal(t, "15m", g.Journal.JobTimeout)
+	assert.Equal(t, "30s", g.Journal.DrainGrace)
+	assert.Equal(t, 128, g.Journal.PerChatLimit)
+	assert.Equal(t, 4096, g.Journal.GlobalLimit)
+	assert.Equal(t, 64*1024, g.Journal.MaxEntryBytes)
+	assert.Equal(t, 64*1024, g.Tools.MaxRawArgsBytes)
+	assert.Equal(t, 256, g.Tools.MaxNameBytes)
+	assert.Equal(t, 32*1024, g.Tools.MaxTextBytes)
+	assert.Equal(t, 2*1024, g.Tools.MaxSourceDescriptionBytes)
+	assert.Equal(t, 2*1024, g.Tools.MaxQueryBytes)
+	assert.Equal(t, []GraphMemoryEntityTypeConfig{}, g.EntityTypes.Custom)
+	assert.Equal(t, []string{}, g.EntityTypes.Excluded)
+	assert.Equal(t, 64, g.EntityTypes.MaxNameBytes)
+	assert.Equal(t, 4*1024, g.EntityTypes.MaxDescriptionBytes)
+	assert.Equal(t, 10, g.Search.NodeCap)
+	assert.Equal(t, 20, g.Search.FactsCap)
+	assert.Equal(t, 3, g.Search.OverfetchFactor)
+	assert.Equal(t, 10, g.Search.EpisodesDefaultLimit)
+	assert.Equal(t, 50, g.Search.EpisodesMaxLimit)
+	assert.Equal(t, 16*1024, g.Search.ResultBudgetBytes)
+}
+
+// TestGraphMemoryNewKeysHaveDefaults proves every new key carries a viper
+// default: a minimal section decodes to the default values, and overriding
+// one nested key leaves every sibling at its default. A key missing its
+// SetDefault would decode to a zero value and fail here.
+func TestGraphMemoryNewKeysHaveDefaults(t *testing.T) {
+	t.Run("disabled section decodes every new key to its default", func(t *testing.T) {
+		cfg, err := loadGraphMemoryYAML(t, `
+tgToken: "test-token"
+graphmemory:
+  enabled: false
+`)
+		require.NoError(t, err)
+		def := DefaultGraphMemoryConfig()
+		assert.Equal(t, def.Journal, cfg.GraphMemory.Journal)
+		assert.Equal(t, def.Tools, cfg.GraphMemory.Tools)
+		assert.Equal(t, def.EntityTypes, cfg.GraphMemory.EntityTypes)
+		assert.Equal(t, def.Search, cfg.GraphMemory.Search)
+		assert.NoError(t, cfg.validate())
+	})
+
+	t.Run("single override keeps sibling defaults", func(t *testing.T) {
+		cfg, err := loadGraphMemoryYAML(t, `
+tgToken: "test-token"
+graphmemory:
+  enabled: false
+  journal:
+    retry_base: "45s"
+`)
+		require.NoError(t, err)
+		def := DefaultGraphMemoryConfig()
+		def.Journal.RetryBase = "45s"
+		assert.Equal(t, def, cfg.GraphMemory)
+		assert.NoError(t, cfg.validate())
+	})
+}
+
+func TestGraphMemoryJournalValidation(t *testing.T) {
+	runGraphMemoryMutateCases(t, []graphMemoryMutateCase{
+		{
+			name:    "enabled zero worker concurrency rejected",
+			mutate:  func(g *GraphMemoryConfig) { g.Journal.WorkerConcurrency = 0 },
+			wantErr: "graphmemory.journal.worker_concurrency must be positive",
+		},
+		{
+			name:    "enabled negative max attempts rejected",
+			mutate:  func(g *GraphMemoryConfig) { g.Journal.MaxAttempts = -1 },
+			wantErr: "graphmemory.journal.max_attempts must not be negative",
+		},
+		{
+			name:    "enabled unparsable retry base rejected",
+			mutate:  func(g *GraphMemoryConfig) { g.Journal.RetryBase = "abc" },
+			wantErr: "graphmemory.journal.retry_base",
+		},
+		{
+			name:    "enabled empty retry base rejected",
+			mutate:  func(g *GraphMemoryConfig) { g.Journal.RetryBase = "" },
+			wantErr: "graphmemory.journal.retry_base is required",
+		},
+		{
+			name:    "enabled zero job timeout rejected",
+			mutate:  func(g *GraphMemoryConfig) { g.Journal.JobTimeout = "0s" },
+			wantErr: "graphmemory.journal.job_timeout must be a positive duration",
+		},
+		{
+			name:     "disabled unparsable job timeout still rejected",
+			disabled: true,
+			mutate:   func(g *GraphMemoryConfig) { g.Journal.JobTimeout = "abc" },
+			wantErr:  "graphmemory.journal.job_timeout",
+		},
+		{
+			name:     "disabled zero worker concurrency accepted",
+			disabled: true,
+			mutate:   func(g *GraphMemoryConfig) { g.Journal.WorkerConcurrency = 0 },
+		},
+		{
+			// Disabled semantics are parse-only, like the driver timeouts.
+			name:     "disabled zero job timeout parses and is accepted",
+			disabled: true,
+			mutate:   func(g *GraphMemoryConfig) { g.Journal.JobTimeout = "0s" },
+		},
+		{
+			name:     "disabled empty journal durations accepted",
+			disabled: true,
+			mutate: func(g *GraphMemoryConfig) {
+				g.Journal.RetryBase, g.Journal.RetryCap, g.Journal.JobTimeout, g.Journal.DrainGrace = "", "", "", ""
+			},
+		},
+		{
+			name:     "disabled negative per chat limit still rejected",
+			disabled: true,
+			mutate:   func(g *GraphMemoryConfig) { g.Journal.PerChatLimit = -1 },
+			wantErr:  "graphmemory.journal.per_chat_limit must not be negative",
+		},
+		{
+			name:     "disabled retry base above cap rejected",
+			disabled: true,
+			mutate:   func(g *GraphMemoryConfig) { g.Journal.RetryBase = "11m" },
+			wantErr:  "graphmemory.journal.retry_cap",
+		},
+	})
+}
+
+func TestGraphMemoryToolLimitValidation(t *testing.T) {
+	runGraphMemoryMutateCases(t, []graphMemoryMutateCase{
+		{
+			name:    "enabled zero max raw args bytes rejected",
+			mutate:  func(g *GraphMemoryConfig) { g.Tools.MaxRawArgsBytes = 0 },
+			wantErr: "graphmemory.tools.max_raw_args_bytes must be positive",
+		},
+		{
+			name:     "disabled zero max raw args bytes accepted",
+			disabled: true,
+			mutate:   func(g *GraphMemoryConfig) { g.Tools.MaxRawArgsBytes = 0 },
+		},
+		{
+			name:    "enabled negative max text bytes rejected",
+			mutate:  func(g *GraphMemoryConfig) { g.Tools.MaxTextBytes = -1 },
+			wantErr: "graphmemory.tools.max_text_bytes must not be negative",
+		},
+		{
+			name:     "disabled negative max text bytes still rejected",
+			disabled: true,
+			mutate:   func(g *GraphMemoryConfig) { g.Tools.MaxTextBytes = -1 },
+			wantErr:  "graphmemory.tools.max_text_bytes must not be negative",
+		},
+	})
+}
+
+func TestGraphMemorySearchValidation(t *testing.T) {
+	runGraphMemoryMutateCases(t, []graphMemoryMutateCase{
+		{
+			name:    "enabled episodes default above max rejected",
+			mutate:  func(g *GraphMemoryConfig) { g.Search.EpisodesDefaultLimit = 51 },
+			wantErr: "graphmemory.search.episodes_default_limit",
+		},
+		{
+			name:     "disabled episodes default above max still rejected",
+			disabled: true,
+			mutate:   func(g *GraphMemoryConfig) { g.Search.EpisodesDefaultLimit = 51 },
+			wantErr:  "graphmemory.search.episodes_default_limit",
+		},
+		{
+			name:    "enabled facts cap overfetch overflow rejected",
+			mutate:  func(g *GraphMemoryConfig) { g.Search.FactsCap = math.MaxInt32 },
+			wantErr: "graphmemory.search.facts_cap",
+		},
+		{
+			name:     "disabled facts cap overfetch overflow still rejected",
+			disabled: true,
+			mutate:   func(g *GraphMemoryConfig) { g.Search.FactsCap = math.MaxInt32 },
+			wantErr:  "graphmemory.search.facts_cap",
+		},
+		{
+			// A zero factor must skip the bounded-division check, not panic.
+			name:     "disabled zero overfetch factor accepted",
+			disabled: true,
+			mutate:   func(g *GraphMemoryConfig) { g.Search.OverfetchFactor = 0 },
+		},
+		{
+			name:    "enabled budget below minimal envelope rejected",
+			mutate:  func(g *GraphMemoryConfig) { g.Search.ResultBudgetBytes = 8 },
+			wantErr: "graphmemory.search.result_budget_bytes",
+		},
+		{
+			name:   "enabled budget exactly the minimal envelope accepted",
+			mutate: func(g *GraphMemoryConfig) { g.Search.ResultBudgetBytes = len(minimalResultEnvelope) },
+		},
+		{
+			name:     "disabled zero budget accepted",
+			disabled: true,
+			mutate:   func(g *GraphMemoryConfig) { g.Search.ResultBudgetBytes = 0 },
+		},
+	})
+}
+
+// TestGraphMemoryEntityTypesSurfaceDecodes proves the entity-type surface
+// decodes through the production path and that validation adds no semantic
+// checks: reserved labels, duplicate names, and unknown exclusions pass here
+// and are rejected only later, where types are validated for engine
+// construction.
+func TestGraphMemoryEntityTypesSurfaceDecodes(t *testing.T) {
+	t.Run("custom entries and exclusions decode", func(t *testing.T) {
+		cfg, err := loadGraphMemoryYAML(t, `
+tgToken: "test-token"
+graphmemory:
+  enabled: false
+  entity_types:
+    custom:
+      - name: "Entity"
+        description: "reserved built-in label"
+      - name: "project"
+        description: "A project or repository."
+    excluded:
+      - "Entity"
+      - "ghost-type"
+`)
+		require.NoError(t, err)
+		g := cfg.GraphMemory
+		assert.Equal(t, []GraphMemoryEntityTypeConfig{
+			{Name: "Entity", Description: "reserved built-in label"},
+			{Name: "project", Description: "A project or repository."},
+		}, g.EntityTypes.Custom)
+		assert.Equal(t, []string{"Entity", "ghost-type"}, g.EntityTypes.Excluded)
+		assert.NoError(t, cfg.validate())
+	})
+
+	t.Run("no semantic checks run at validation", func(t *testing.T) {
+		cfg := graphMemoryBaseConfig()
+		g := validEnabledGraphMemory()
+		g.EntityTypes.Custom = []GraphMemoryEntityTypeConfig{
+			{Name: "Entity", Description: "reserved"},
+			{Name: "dup", Description: "first"},
+			{Name: "dup", Description: "second"},
+		}
+		g.EntityTypes.Excluded = []string{"Entity", "ghost-type"}
+		cfg.GraphMemory = g
+		assert.NoError(t, cfg.validate())
+	})
 }
