@@ -99,3 +99,53 @@ func TestToolSearchPairExcluded(t *testing.T) {
 	assert.NotContains(t, filteredNames, "search_tools")
 	assert.NotContains(t, filteredNames, "call_tool")
 }
+
+// TestGraphToolsExcluded pins the graph-memory five on the query surface:
+// every name sits in the local mirror, the spawn-time exclusion list equals
+// the shared wiki basis, and the declarations the query agent receives omit
+// all five while a control fixture survives.
+func TestGraphToolsExcluded(t *testing.T) {
+	graphNames := []string{
+		"add_memory",
+		"search_nodes",
+		"search_memory_facts",
+		"get_episodes",
+		"delete_entity_edge",
+	}
+	for _, name := range graphNames {
+		assert.Contains(t, queryExcludedTools, name)
+	}
+
+	fixture := []llms.Tool{
+		{
+			Type:     "function",
+			Function: &llms.FunctionDefinition{Name: "wiki_probe_tool", Description: "fixture"},
+		},
+	}
+	for _, name := range graphNames {
+		fixture = append(fixture, llms.Tool{
+			Type:     "function",
+			Function: &llms.FunctionDefinition{Name: name, Description: "registered graph fixture"},
+		})
+	}
+
+	provider := &recordingProvider{fixture: fixture}
+	_, err := spawnQueryAgent(t.Context(), &spawnLLM{}, llms.ThinkingModeLow, 0, provider, int64(4213), "system", "user")
+	require.NoError(t, err)
+
+	excludes := provider.capturedExcludes()
+	require.NotEmpty(t, excludes, "the spawn path must have requested its declarations")
+	assert.Equal(t, toolsearch.ScopeExclusions(requeststate.ScopeWiki, nil), excludes[0],
+		"the query mirror and the shared wiki exclusion basis must be equal lists")
+
+	filteredNames := make([]string, 0)
+	for _, schema := range provider.lastFiltered() {
+		if schema.Function != nil {
+			filteredNames = append(filteredNames, schema.Function.Name)
+		}
+	}
+	assert.Contains(t, filteredNames, "wiki_probe_tool", "the control fixture survives")
+	for _, name := range graphNames {
+		assert.NotContains(t, filteredNames, name)
+	}
+}

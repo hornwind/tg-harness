@@ -55,6 +55,13 @@ var neverDeferrableTools = []string{
 	"attach_files",
 	"image_generation",
 	"aletheia_solve",
+	// Graph memory tools are eager by decision; they never enter the
+	// deferred corpus on any scope.
+	"add_memory",
+	"search_nodes",
+	"search_memory_facts",
+	"get_episodes",
+	"delete_entity_edge",
 }
 
 var neverDeferrableSet = nameSet(neverDeferrableTools)

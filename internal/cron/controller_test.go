@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +20,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
+	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/assert"
@@ -259,12 +261,26 @@ func (m *mockLLM) Call(ctx context.Context, prompt string, opts ...llms.CallOpti
 
 // mockToolExecutor implements ToolExecutor
 type mockToolExecutor struct {
-	tools []llms.Tool
-	calls []llms.ToolCall
+	tools            []llms.Tool
+	calls            []llms.ToolCall
+	filteredExcludes []string
 }
 
 func (m *mockToolExecutor) GetToolSchemas() []llms.Tool {
 	return m.tools
+}
+
+// GetFilteredToolSchemas records the caller's exclusion input and returns
+// the fixture minus exactly those names.
+func (m *mockToolExecutor) GetFilteredToolSchemas(excludeTools ...string) []llms.Tool {
+	m.filteredExcludes = slices.Clone(excludeTools)
+	excluded := make(map[string]bool, len(excludeTools))
+	for _, name := range excludeTools {
+		excluded[name] = true
+	}
+	return slices.DeleteFunc(slices.Clone(m.tools), func(tool llms.Tool) bool {
+		return tool.Function != nil && excluded[tool.Function.Name]
+	})
 }
 
 func (m *mockToolExecutor) ProcessToolCall(ctx context.Context, tc llms.ToolCall) (any, error) {
@@ -995,20 +1011,26 @@ func finalTextResponse(text string) *llms.ContentResponse {
 
 // seededCronTools is the deterministic tool fixture: a fixed set in
 // ascending Function.Name order mixing excluded and allowed names,
-// mirroring the registry's name-sorted emission. Cron sends the full array
-// on both branches; enforcement is execution-level.
+// mirroring the registry's name-sorted emission. Cron sends the fixture
+// minus the shared exclusion list on both branches, matching the execution
+// guard that rejects the same names.
 func seededCronTools() []llms.Tool {
 	names := []string{
+		"add_memory",
 		"agent",
 		"aletheia_solve",
 		"attach_files",
 		"context_compaction",
 		"delegate_task",
+		"delete_entity_edge",
+		"get_episodes",
 		"get_weather",
 		"image_generation",
 		"orchestrator_status",
 		"orchestrator_stop",
 		"read_file",
+		"search_memory_facts",
+		"search_nodes",
 	}
 	tools := make([]llms.Tool, 0, len(names))
 	for _, name := range names {
@@ -1037,12 +1059,13 @@ func cronToolNames(tools []llms.Tool) []string {
 }
 
 // TestProcessSubagentFlow_ForkRequestMatchesMainPath pins the fork run's
-// outgoing request as it leaves the controller: the full tools array
-// (names, count, order), the backend resolved by name "default", and the
-// field-level option set. The recorded task carries the production-built
-// agent and options, so driving its Execute exercises the real construction
-// wiring end to end against the capturing mock LLM. Interleave thinking is
-// deliberately not compared: the openai provider never reads it.
+// outgoing request as it leaves the controller: the tools array filtered by
+// the shared exclusion list (names, count, order), the backend resolved by
+// name "default", and the field-level option set. The recorded task carries
+// the production-built agent and options, so driving its Execute exercises
+// the real construction wiring end to end against the capturing mock LLM.
+// Interleave thinking is deliberately not compared: the openai provider
+// never reads it.
 func TestProcessSubagentFlow_ForkRequestMatchesMainPath(t *testing.T) {
 	// Arrange
 	setupTestConfig(t)
@@ -1109,10 +1132,23 @@ func TestProcessSubagentFlow_ForkRequestMatchesMainPath(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, llm.capturedOpts)
 
-	// (a) tools: names, count, order against the seeded executor array —
-	// the same production accessor shape the main handler uses.
+	// (a) tools: names, count, order — the seeded array minus the shared
+	// exclusion list the controller asks the executor to withhold, so a
+	// tool the execution guard would always reject never reaches the cron
+	// prompt.
 	holder := materializeCronOptions(llm.capturedOpts[0])
-	assert.Equal(t, cronToolNames(tools), cronToolNames(holder.Tools))
+	assert.Equal(t, []string{"get_weather", "read_file"}, cronToolNames(holder.Tools))
+	assert.Equal(t, lightweight.SubagentExcludedTools, executor.filteredExcludes,
+		"the controller must filter with the shared exclusion list")
+	for _, name := range []string{
+		"add_memory",
+		"search_nodes",
+		"search_memory_facts",
+		"get_episodes",
+		"delete_entity_edge",
+	} {
+		assert.NotContains(t, cronToolNames(holder.Tools), name)
+	}
 
 	// (b) backend name, discriminating: the registry mock recorded exactly
 	// one lookup named "default". Identity is a secondary check — GetBackend

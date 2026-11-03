@@ -18,6 +18,7 @@ import (
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/ctxbuild"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
+	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 )
 
 // cronProtectedOverrides mirrors the delegatetask parity table: every name
@@ -192,17 +193,20 @@ func cronNatives(override string) []llms.Tool {
 	return natives
 }
 
-// assertCronArray pins the run's schema array: the main array minus exactly
-// the four task-tool names, with the pair closing in canonical order, the
-// deferred names filtered, and the protected override eager.
+// assertCronArray pins the run's schema array: the main array minus the
+// task-tool names and the shared subagent exclusion list, with the pair
+// closing in canonical order and the deferred names filtered. The protected
+// override stays eager in the deferred corpus, but its schema is withheld
+// from the cron wire because the shared list carries it.
 func assertCronArray(t *testing.T, set *toolsearch.DeferredSet, override string, natives []llms.Tool, gotTools []llms.Tool) {
 	t.Helper()
 	mainArray := cronMainArray(t, set, natives)
 	wantCron := slices.DeleteFunc(slices.Clone(mainArray), func(schema llms.Tool) bool {
-		return schema.Function != nil && slices.Contains(tasktool.ToolNames, schema.Function.Name)
+		return schema.Function != nil && (slices.Contains(tasktool.ToolNames, schema.Function.Name) ||
+			slices.Contains(lightweight.SubagentExcludedTools, schema.Function.Name))
 	})
 	assert.Equal(t, wantCron, gotTools,
-		"the cron array must equal the main array with exactly the four task tools removed")
+		"the cron array must equal the main array with the task tools and the shared subagent exclusion list removed")
 
 	gotNames := make([]string, 0, len(gotTools))
 	for _, schema := range gotTools {
@@ -216,14 +220,15 @@ func assertCronArray(t *testing.T, set *toolsearch.DeferredSet, override string,
 	assert.Equal(t, "call_tool", gotNames[len(gotNames)-1])
 	assert.NotContains(t, gotNames, "mcp_par_one", "deferred names are filtered identically")
 	assert.NotContains(t, gotNames, "mcp_par_two", "deferred names are filtered identically")
-	assert.Contains(t, gotNames, override, "the protected override stays eager on the cron surface")
+	assert.NotContains(t, gotNames, override,
+		"the protected override stays eager in the deferred corpus; the shared subagent list withholds its schema from the cron wire")
 }
 
 // TestCronForkCatalogParity pins, for every newly protected override, that
 // the cron fork context prefix (catalog included) is byte-identical to the
 // main and delegate-fork prefixes, and that the cron schema array equals
-// the main array with exactly the four established native eager task
-// exclusions removed, with identical deferred filtering and pair order.
+// the main array with the four task tools and the shared subagent exclusion
+// list removed, with identical deferred filtering and pair order.
 func TestCronForkCatalogParity(t *testing.T) {
 	for _, override := range cronProtectedOverrides {
 		t.Run(override, func(t *testing.T) {
@@ -300,7 +305,7 @@ func TestCronForkCatalogParity(t *testing.T) {
 // TestCronIsolatedCatalogUsesCronScope pins the isolated branch: the run's
 // BuildMinimal history carries the cron-scope catalog between the reminder
 // and the task prompt, and the run's schema array equals the main array
-// with exactly the four task-tool names removed.
+// with the task-tool names and the shared subagent exclusion list removed.
 func TestCronIsolatedCatalogUsesCronScope(t *testing.T) {
 	setupTestConfig(t)
 	seedSkills(t, map[string]string{})
@@ -369,7 +374,7 @@ func TestCronIsolatedCatalogUsesCronScope(t *testing.T) {
 	require.GreaterOrEqual(t, catalogIdx, 1, "the catalog must sit after the system prompt")
 	require.Less(t, catalogIdx, len(history)-1, "the catalog must precede the task prompt")
 
-	// The schema array the run carries: main minus exactly the four task
-	// tools, pair appended last in canonical order.
+	// The schema array the run carries: main minus the task tools and the
+	// shared subagent exclusion list, pair appended last in canonical order.
 	assertCronArray(t, set, override, natives, cronOptionsTools(executor.task.LLMOptions))
 }
