@@ -1,0 +1,222 @@
+package graphtools
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+
+	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/internal/metrics"
+	"github.com/hornwind/tg-harness/pkg/config"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
+)
+
+// readEnvelope carries just the result count for metric classification;
+// the full shaping contract stays behind the seam.
+type readEnvelope struct {
+	Results []json.RawMessage `json:"results"`
+}
+
+// classifyReadResult maps a nil-error read exit onto the shared metric
+// vocabulary by counting the shaped envelope's entries. A seam reply that
+// cannot be decoded keeps the universal error value: the call succeeded
+// but the envelope broke its contract.
+func classifyReadResult(out string) metrics.ToolResult {
+	var env readEnvelope
+	if err := json.Unmarshal([]byte(out), &env); err != nil {
+		return metrics.ToolResultError
+	}
+	if len(env.Results) == 0 {
+		return resultNoResults
+	}
+	return resultResults
+}
+
+// SearchNodesTool searches entity nodes behind the read seam.
+type SearchNodesTool struct {
+	lifecycle ToolLifecycle
+	searcher  NodeSearcher
+	limits    config.GraphMemoryToolLimitsConfig
+}
+
+// NewSearchNodesTool binds the drain-admission lifecycle, the read seam,
+// and the effective input caps.
+func NewSearchNodesTool(lifecycle ToolLifecycle, searcher NodeSearcher, limits config.GraphMemoryToolLimitsConfig) *SearchNodesTool {
+	return &SearchNodesTool{lifecycle: lifecycle, searcher: searcher, limits: limits}
+}
+
+func (t *SearchNodesTool) Name() string        { return ToolNameSearchNodes }
+func (t *SearchNodesTool) Description() string { return searchNodesDescription }
+
+func (t *SearchNodesTool) GetOpenAISchema() llms.Tool { return searchNodesDeclaration() }
+
+// ValidateParameters always succeeds: strict validation lives in Call.
+func (t *SearchNodesTool) ValidateParameters(_ map[string]any) error { return nil }
+
+func (t *SearchNodesTool) HasRequestScopedState() bool { return false }
+
+// Call guards the scope, validates the query, joins the service drain
+// set, then delegates to the read seam with the trusted group. Everything
+// behind the seam (recipe clone, envelope, budget) is the shaping
+// layer's.
+func (t *SearchNodesTool) Call(ctx context.Context, input string) (string, error) {
+	callResult := metrics.ToolResultError
+	defer func() {
+		chatID, exists := requeststate.GetChatIDFromContext(ctx)
+		if !exists {
+			chatID = 0
+		}
+		metrics.RecordToolCall(chatID, t.Name(), callResult)
+	}()
+
+	scope, err := requireMainScope(ctx, t.Name())
+	if err != nil {
+		logToolFailure(ctx, t.Name(), err)
+		return "", err
+	}
+	args, reason := parseSearchArgs(input, t.limits)
+	if reason != "" {
+		callErr := fmt.Errorf("search_nodes failed argument validation: %s", reason)
+		logToolFailure(ctx, t.Name(), callErr)
+		return "", callErr
+	}
+	if err := t.lifecycle.BeginCall(); err != nil {
+		callErr := fmt.Errorf("search_nodes did not run: the memory service refused the call (%s); retry after the service restarts", err.Error())
+		logToolFailure(ctx, t.Name(), callErr)
+		return "", callErr
+	}
+	defer t.lifecycle.EndCall()
+	result, err := t.searcher.SearchNodes(ctx, scope.group, args.query)
+	if err != nil {
+		callErr := fmt.Errorf("search_nodes failed: %s. If the message names a transient condition, retry shortly; otherwise report it to the user", err.Error())
+		logToolFailure(ctx, t.Name(), callErr)
+		return "", callErr
+	}
+	callResult = classifyReadResult(result)
+	return result, nil
+}
+
+// SearchMemoryFactsTool searches relationship facts behind the read seam.
+type SearchMemoryFactsTool struct {
+	lifecycle ToolLifecycle
+	searcher  FactSearcher
+	limits    config.GraphMemoryToolLimitsConfig
+}
+
+// NewSearchMemoryFactsTool binds the drain-admission lifecycle, the read
+// seam, and the effective input caps.
+func NewSearchMemoryFactsTool(lifecycle ToolLifecycle, searcher FactSearcher, limits config.GraphMemoryToolLimitsConfig) *SearchMemoryFactsTool {
+	return &SearchMemoryFactsTool{lifecycle: lifecycle, searcher: searcher, limits: limits}
+}
+
+func (t *SearchMemoryFactsTool) Name() string        { return ToolNameSearchMemoryFacts }
+func (t *SearchMemoryFactsTool) Description() string { return searchMemoryFactsDescription }
+
+func (t *SearchMemoryFactsTool) GetOpenAISchema() llms.Tool { return searchMemoryFactsDeclaration() }
+
+// ValidateParameters always succeeds: strict validation lives in Call.
+func (t *SearchMemoryFactsTool) ValidateParameters(_ map[string]any) error { return nil }
+
+func (t *SearchMemoryFactsTool) HasRequestScopedState() bool { return false }
+
+// Call mirrors SearchNodesTool.Call against the fact seam.
+func (t *SearchMemoryFactsTool) Call(ctx context.Context, input string) (string, error) {
+	callResult := metrics.ToolResultError
+	defer func() {
+		chatID, exists := requeststate.GetChatIDFromContext(ctx)
+		if !exists {
+			chatID = 0
+		}
+		metrics.RecordToolCall(chatID, t.Name(), callResult)
+	}()
+
+	scope, err := requireMainScope(ctx, t.Name())
+	if err != nil {
+		logToolFailure(ctx, t.Name(), err)
+		return "", err
+	}
+	args, reason := parseSearchArgs(input, t.limits)
+	if reason != "" {
+		callErr := fmt.Errorf("search_memory_facts failed argument validation: %s", reason)
+		logToolFailure(ctx, t.Name(), callErr)
+		return "", callErr
+	}
+	if err := t.lifecycle.BeginCall(); err != nil {
+		callErr := fmt.Errorf("search_memory_facts did not run: the memory service refused the call (%s); retry after the service restarts", err.Error())
+		logToolFailure(ctx, t.Name(), callErr)
+		return "", callErr
+	}
+	defer t.lifecycle.EndCall()
+	result, err := t.searcher.SearchMemoryFacts(ctx, scope.group, args.query)
+	if err != nil {
+		callErr := fmt.Errorf("search_memory_facts failed: %s. If the message names a transient condition, retry shortly; otherwise report it to the user", err.Error())
+		logToolFailure(ctx, t.Name(), callErr)
+		return "", callErr
+	}
+	callResult = classifyReadResult(result)
+	return result, nil
+}
+
+// GetEpisodesTool lists stored episodes behind the read seam.
+type GetEpisodesTool struct {
+	lifecycle ToolLifecycle
+	lister    EpisodeLister
+	limits    config.GraphMemoryToolLimitsConfig
+}
+
+// NewGetEpisodesTool binds the drain-admission lifecycle, the read seam,
+// and the effective input caps.
+func NewGetEpisodesTool(lifecycle ToolLifecycle, lister EpisodeLister, limits config.GraphMemoryToolLimitsConfig) *GetEpisodesTool {
+	return &GetEpisodesTool{lifecycle: lifecycle, lister: lister, limits: limits}
+}
+
+func (t *GetEpisodesTool) Name() string        { return ToolNameGetEpisodes }
+func (t *GetEpisodesTool) Description() string { return getEpisodesDescription }
+
+func (t *GetEpisodesTool) GetOpenAISchema() llms.Tool { return getEpisodesDeclaration() }
+
+// ValidateParameters always succeeds: strict validation lives in Call.
+func (t *GetEpisodesTool) ValidateParameters(_ map[string]any) error { return nil }
+
+func (t *GetEpisodesTool) HasRequestScopedState() bool { return false }
+
+// Call mirrors the search tools with the raw episode limit: nil means
+// absent and present values cross the seam unclamped, because the
+// shaper's default, hard cap, and truncation report all depend on the
+// raw request.
+func (t *GetEpisodesTool) Call(ctx context.Context, input string) (string, error) {
+	callResult := metrics.ToolResultError
+	defer func() {
+		chatID, exists := requeststate.GetChatIDFromContext(ctx)
+		if !exists {
+			chatID = 0
+		}
+		metrics.RecordToolCall(chatID, t.Name(), callResult)
+	}()
+
+	scope, err := requireMainScope(ctx, t.Name())
+	if err != nil {
+		logToolFailure(ctx, t.Name(), err)
+		return "", err
+	}
+	args, reason := parseEpisodesArgs(input, t.limits)
+	if reason != "" {
+		callErr := fmt.Errorf("get_episodes failed argument validation: %s", reason)
+		logToolFailure(ctx, t.Name(), callErr)
+		return "", callErr
+	}
+	if err := t.lifecycle.BeginCall(); err != nil {
+		callErr := fmt.Errorf("get_episodes did not run: the memory service refused the call (%s); retry after the service restarts", err.Error())
+		logToolFailure(ctx, t.Name(), callErr)
+		return "", callErr
+	}
+	defer t.lifecycle.EndCall()
+	result, err := t.lister.ListEpisodes(ctx, scope.group, args.limit)
+	if err != nil {
+		callErr := fmt.Errorf("get_episodes failed: %s. If the message names a transient condition, retry shortly; otherwise report it to the user", err.Error())
+		logToolFailure(ctx, t.Name(), callErr)
+		return "", callErr
+	}
+	callResult = classifyReadResult(result)
+	return result, nil
+}

@@ -1,0 +1,180 @@
+package graphtools
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/hornwind/tg-harness/internal/ai/memory"
+	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/pkg/config"
+)
+
+// fakeSubmitter records every Submit call and answers with the
+// configured outcome.
+type fakeSubmitter struct {
+	calls   []memory.SubmitRequest
+	outcome memory.SubmitOutcome
+	err     error
+}
+
+func (f *fakeSubmitter) Submit(_ context.Context, req memory.SubmitRequest) memory.SubmitResult {
+	f.calls = append(f.calls, req)
+	return memory.SubmitResult{Outcome: f.outcome, UUID: req.UUID, Err: f.err}
+}
+
+func TestAddMemoryValidationRunsBeforeSubmit(t *testing.T) {
+	defaults := testLimits()
+	tests := []struct {
+		name   string
+		input  string
+		errIn  string
+		limits config.GraphMemoryToolLimitsConfig
+	}{
+		{
+			name:   "raw input over the default cap",
+			input:  fmt.Sprintf(`{"name":"n","text":%q}`, strings.Repeat("t", 64*1024)),
+			errIn:  "arguments exceed the 65536-byte raw JSON limit",
+			limits: defaults,
+		},
+		{name: "missing name", input: `{"text":"t"}`, errIn: "name is required", limits: defaults},
+		{name: "missing text", input: `{"name":"n"}`, errIn: "text is required", limits: defaults},
+		{
+			name:   "oversized name",
+			input:  fmt.Sprintf(`{"name":%q,"text":"t"}`, strings.Repeat("a", 257)),
+			errIn:  "name exceeds the 256-byte limit",
+			limits: defaults,
+		},
+		{
+			name:   "unknown argument",
+			input:  `{"name":"n","text":"t","chat_id":1}`,
+			errIn:  `unknown argument "chat_id"`,
+			limits: defaults,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			submitter := &fakeSubmitter{outcome: memory.SubmitAccepted}
+			tool := NewAddMemoryTool(submitter, tt.limits)
+			_, err := tool.Call(mainScopeCtx(t, 42), tt.input)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.errIn)
+			assert.Empty(t, submitter.calls, "no rejection may reach the submit seam")
+		})
+	}
+}
+
+func TestAddMemoryFreshUUIDPerInvocation(t *testing.T) {
+	submitter := &fakeSubmitter{outcome: memory.SubmitAccepted}
+	tool := NewAddMemoryTool(submitter, testLimits())
+	input := `{"name":"same name","text":"same body","source_description":"same"}`
+
+	first, err := tool.Call(mainScopeCtx(t, 7), input)
+	require.NoError(t, err)
+	second, err := tool.Call(mainScopeCtx(t, 7), input)
+	require.NoError(t, err)
+
+	require.Len(t, submitter.calls, 2)
+	assert.NotEqual(t, submitter.calls[0].UUID, submitter.calls[1].UUID, "identical content must record two episodes, never deduplicate")
+	assert.NotEqual(t, first, second)
+
+	var docA, docB struct {
+		Accepted bool   `json:"accepted"`
+		UUID     string `json:"uuid"`
+		Note     string `json:"note"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(first), &docA))
+	require.NoError(t, json.Unmarshal([]byte(second), &docB))
+	assert.True(t, docA.Accepted)
+	assert.True(t, docB.Accepted)
+	assert.Equal(t, submitter.calls[0].UUID, docA.UUID, "each reply carries its own UUID")
+	assert.Equal(t, submitter.calls[1].UUID, docB.UUID)
+	assert.Equal(t, noteAcceptedNoVisibility, docA.Note)
+
+	// The trusted host state, never the arguments, builds the chat scope
+	// and the actor record.
+	call := submitter.calls[0]
+	assert.Equal(t, int64(7), call.ChatID)
+	assert.Equal(t, "character", call.Actor.Kind)
+	assert.Equal(t, "7", call.Actor.ID)
+}
+
+func TestAddMemoryOutcomeMapping(t *testing.T) {
+	tests := []struct {
+		name     string
+		outcome  memory.SubmitOutcome
+		err      error
+		contains []string
+		absent   []string
+	}{
+		{name: "accepted", outcome: memory.SubmitAccepted},
+		{
+			name:     "definite rejection",
+			outcome:  memory.SubmitNotAccepted,
+			err:      errors.New("the chat retention quota is full"),
+			contains: []string{phraseNotAccepted, "not recorded", "the chat retention quota is full"},
+		},
+		{
+			name:     "outcome unknown",
+			outcome:  memory.SubmitOutcomeUnknown,
+			contains: []string{phraseOutcomeUnknown},
+			absent:   []string{"rejected", "safe to resubmit"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			submitter := &fakeSubmitter{outcome: tt.outcome, err: tt.err}
+			tool := NewAddMemoryTool(submitter, testLimits())
+
+			out, err := tool.Call(mainScopeCtx(t, 5), `{"name":"n","text":"t"}`)
+			require.Len(t, submitter.calls, 1)
+			episodeUUID := submitter.calls[0].UUID
+			require.NotEmpty(t, episodeUUID)
+
+			switch tt.outcome {
+			case memory.SubmitAccepted:
+				require.NoError(t, err)
+				var doc struct {
+					Accepted bool   `json:"accepted"`
+					UUID     string `json:"uuid"`
+					Note     string `json:"note"`
+				}
+				require.NoError(t, json.Unmarshal([]byte(out), &doc))
+				assert.True(t, doc.Accepted)
+				assert.Equal(t, episodeUUID, doc.UUID)
+				assert.Equal(t, noteAcceptedNoVisibility, doc.Note)
+			default:
+				require.Error(t, err)
+				assert.Empty(t, out)
+				for _, want := range tt.contains {
+					assert.Contains(t, err.Error(), want)
+				}
+				for _, banned := range tt.absent {
+					assert.NotContains(t, err.Error(), banned)
+				}
+				if tt.outcome == memory.SubmitOutcomeUnknown {
+					assert.Contains(t, err.Error(), episodeUUID, "the unknown branch must carry the UUID")
+				}
+			}
+		})
+	}
+}
+
+// TestAddMemoryScopeGuardBlocksSubmit pins the guard-before-seam order
+// end to end: a non-main scope never reaches Submit.
+func TestAddMemoryScopeGuardBlocksSubmit(t *testing.T) {
+	submitter := &fakeSubmitter{outcome: memory.SubmitAccepted}
+	tool := NewAddMemoryTool(submitter, testLimits())
+
+	leafCtx := requeststate.WithToolScope(mainScopeCtx(t, 5), requeststate.ScopeSubagentLeaf)
+	_, err := tool.Call(leafCtx, `{"name":"n","text":"t"}`)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "add_memory rejected")
+	assert.Empty(t, submitter.calls)
+}
