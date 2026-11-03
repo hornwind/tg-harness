@@ -10,6 +10,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/graphmemory/driver"
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
 	"github.com/hornwind/tg-harness/internal/graphmemory/llm"
+	"github.com/hornwind/tg-harness/internal/graphmemory/models"
 	"github.com/hornwind/tg-harness/pkg/agentpool"
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/logging"
@@ -63,6 +64,13 @@ func BuildGraphMemory(p ConstructParams) (*graphmemory.GraphMemory, error) {
 	g := p.Config.GetGraphMemoryConfig()
 	if !g.Enabled {
 		return nil, grapherr.NewValidationError(opBuild, "explicit construction requires graphmemory.enabled: true; enable the section in config or do not call this helper")
+	}
+
+	// The entity-type list is validated before anything is constructed so a
+	// malformed section fails here, before the driver root and the model
+	// adapters exist and need closing.
+	if err := ValidateEntityTypes(g.EntityTypes.Custom, g.EntityTypes.Excluded, g.EntityTypes.MaxNameBytes, g.EntityTypes.MaxDescriptionBytes); err != nil {
+		return nil, err // validator errors are already actionable Validation failures
 	}
 
 	// Step 2: re-resolve runtime dependencies. Config validation is
@@ -159,7 +167,20 @@ func BuildGraphMemory(p ConstructParams) (*graphmemory.GraphMemory, error) {
 
 	// Step 8: final assembly with a nil cross-encoder (Decision 7); the
 	// logger passes straight through and nil resolves inside graphmemory.New.
-	gm, err := newGraphMemory(root, llmClient, embClient, nil, graphmemory.Config{Logger: p.Logger})
+	// Configured entity types carry empty attribute sets and their
+	// descriptions ride a separate map the extraction prompt renders.
+	customTypes := make(map[string][]models.FieldDescriptor, len(g.EntityTypes.Custom))
+	customDescriptions := make(map[string]string, len(g.EntityTypes.Custom))
+	for _, entry := range g.EntityTypes.Custom {
+		customTypes[entry.Name] = nil
+		customDescriptions[entry.Name] = entry.Description
+	}
+	gm, err := newGraphMemory(root, llmClient, embClient, nil, graphmemory.Config{
+		Logger:                       p.Logger,
+		ExcludedEntityTypes:          g.EntityTypes.Excluded,
+		CustomEntityTypes:            customTypes,
+		CustomEntityTypeDescriptions: customDescriptions,
+	})
 	if err != nil {
 		_ = closeRoot(root)
 		return nil, err
