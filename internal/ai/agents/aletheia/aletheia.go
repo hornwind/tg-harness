@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/queuepool"
 	"github.com/hornwind/tg-harness/pkg/logging"
@@ -30,6 +31,15 @@ func formatDuration(d time.Duration) int64 {
 	return d.Milliseconds()
 }
 
+// withAletheiaScope marks the verification loop's execution boundary: every
+// tool call made by the generator, verifier, and reviser runs on the nested
+// agent surface, overwriting the main-conversation scope the outer
+// aletheia_solve call arrived with. Main-only tools reject the loop's calls
+// even if a schema slipped into view.
+func withAletheiaScope(ctx context.Context) context.Context {
+	return requeststate.WithToolScope(ctx, requeststate.ScopeSubagentLeaf)
+}
+
 // Solve is the main entry point for the Aletheia agent.
 // It orchestrates the iterative solution generation, verification, and revision loop.
 //
@@ -45,6 +55,7 @@ func formatDuration(d time.Duration) int64 {
 func Solve(ctx context.Context, chatID int64, problem string, contextStr string, cfg *Config) error {
 	// 0. Wrap context with request ID for tool state isolation
 	ctx, requestID := WrapContext(ctx, chatID)
+	ctx = withAletheiaScope(ctx)
 
 	// 1. Validate configuration
 	if cfg == nil {

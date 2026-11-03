@@ -294,6 +294,26 @@ Tools for knowledge graph operations (entity management).
 - `create_knowledge`: Establish new entities and relationships
 - `query_graph`: Perform complex graph traversal queries
 
+### 4. Graph Memory Tools (`graphtools`)
+
+Five main-conversation-only tools over the durable graph-memory journal:
+
+- `add_memory`: store one character-authored episode; acceptance is durable journaling only
+- `search_nodes`: text search of entity nodes in the chat's graph memory
+- `search_memory_facts`: text search of currently valid relationship facts
+- `get_episodes`: newest-first list of stored episodes (no episode text)
+- `delete_entity_edge`: delete exactly one relationship edge by UUID; count-only result
+
+**Key Features:**
+- Registered eagerly into the live tool executor by the router when `graphmemory.enabled` is true; a failed registration withdraws all five names and startup continues without graph tools
+- Every Call requires an explicitly present main execution scope and a trusted nonzero chat ID; an absent scope marker is not main, and all non-main scopes (subagent leaf, orchestrator, cron, wiki, Aletheia) are rejected even where a schema is visible
+- Tool descriptions state mechanics, caps, and honest result limits; they never tell the character when to recall or write
+- Byte caps bound input size; results serialize as complete JSON envelopes under the configured encoded-byte budget
+
+This package is distinct from the legacy `memorygraph` package above, which this feature does not change.
+
+**Contracts and operations:** see `features/graph-tools/README.md`; configuration keys and defaults are documented in `pkg/config/README.md`.
+
 ## Third-Party Tools
 
 The `LangChainToolAdapter` enables integration of third-party LangChain tools.

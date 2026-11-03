@@ -43,9 +43,10 @@ func TestOrchestratorTools_Registered(t *testing.T) {
 }
 
 // TestOrchestratorToolset_ExclusionMatrix builds the session toolset through
-// the real registry and asserts the containment matrix end-to-end: the six
+// the real registry and asserts the containment matrix end-to-end: the
 // excluded names are absent while delegate_task - the delegation channel -
-// is present.
+// is present. The five graph names are registered as fixtures first, so
+// their absence is the filter's doing, not an empty registry.
 func TestOrchestratorToolset_ExclusionMatrix(t *testing.T) {
 	setupTestConfig()
 
@@ -58,6 +59,18 @@ func TestOrchestratorToolset_ExclusionMatrix(t *testing.T) {
 		defer orch.Stop()
 	}
 
+	for _, name := range []string{
+		"add_memory",
+		"search_nodes",
+		"search_memory_facts",
+		"get_episodes",
+		"delete_entity_edge",
+	} {
+		require.NoErrorf(t, executor.registry.RegisterTool(&mockLangChainTool{name: name, description: "graph fixture"}),
+			"registering fixture %s", name)
+		t.Cleanup(func() { _ = executor.registry.RemoveTool(name) })
+	}
+
 	excluded := []string{
 		"agent",
 		"aletheia_solve",
@@ -65,6 +78,11 @@ func TestOrchestratorToolset_ExclusionMatrix(t *testing.T) {
 		"context_compaction",
 		"orchestrator_status",
 		"orchestrator_stop",
+		"add_memory",
+		"search_nodes",
+		"search_memory_facts",
+		"get_episodes",
+		"delete_entity_edge",
 	}
 	schemas := executor.GetFilteredToolSchemas(excluded...)
 

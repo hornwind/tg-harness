@@ -102,6 +102,11 @@ func TestSubagentExcludedTools_CanonicalContents(t *testing.T) {
 		"image_generation",
 		"context_compaction",
 		"attach_files",
+		"add_memory",
+		"search_nodes",
+		"search_memory_facts",
+		"get_episodes",
+		"delete_entity_edge",
 	}
 	assert.Equal(t, expected, SubagentExcludedTools)
 }

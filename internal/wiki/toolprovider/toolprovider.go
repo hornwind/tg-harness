@@ -60,6 +60,13 @@ var DefaultExcludedTools = []string{
 	"orchestrator_status",
 	"orchestrator_stop",
 	"aletheia_solve",
+	// Graph memory tools are main-conversation-only; wiki agents never see
+	// their schemas and their scope guard would reject any call anyway.
+	"add_memory",
+	"search_nodes",
+	"search_memory_facts",
+	"get_episodes",
+	"delete_entity_edge",
 	"mcp_rust-mcp-filesystem_search_files",
 	"mcp_rust-mcp-filesystem_zip_files",
 	"mcp_shell_execute_command",
