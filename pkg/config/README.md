@@ -129,6 +129,105 @@ type Config struct {
 }
 ```
 
+## Graph Memory Configuration (`graphmemory`)
+
+The `graphmemory` section configures the durable graph-memory journal and the five main-conversation graph tools. It is disabled by default. When `graphmemory.enabled` is false, the bot constructs no memory service, registers no graph tools, scans no journal buckets, and creates none; existing journal data is preserved untouched. Enabling the section requires the FalkorDB address, both backend tier names, and an embedder reference to resolve against the rest of the configuration.
+
+```yaml
+graphmemory:
+  enabled: true
+  addr: "localhost:6379"
+  connect_timeout: "5s"
+  backends:
+    default: "gpt-4"
+    small: "gpt-4-mini"
+  embedder_name: "local-embedder"
+  journal:
+    retry_base: "1m"
+    max_attempts: 3
+  entity_types:
+    custom:
+      - name: "location"
+        description: "Places the character visits or mentions"
+    excluded:
+      - "Entity"
+```
+
+The example overrides two journal keys and one entity-type group; every other setting keeps its default. An enabled section also requires the remaining driver timeouts and a positive `vector_dimension` matching the embedder. FalkorDB authentication takes either a username and password or none, as the server demands.
+
+### Connection and engine keys
+
+| Key | Type | Default | Meaning |
+|-----|------|---------|---------|
+| `graphmemory.enabled` | bool | `false` | Master switch; when false nothing is constructed or scanned |
+| `graphmemory.addr` | string | `localhost:6379` | FalkorDB address |
+| `graphmemory.username` | string | empty | Optional FalkorDB username |
+| `graphmemory.password` | string | empty | Optional FalkorDB password |
+| `graphmemory.connect_timeout` | duration | `5s` | Driver connect timeout |
+| `graphmemory.read_timeout` | duration | `30s` | Driver read timeout |
+| `graphmemory.write_timeout` | duration | `30s` | Driver write timeout |
+| `graphmemory.query_timeout` | duration | `60s` | Driver query timeout |
+| `graphmemory.vector_dimension` | int | `1024` | Must equal the referenced embedder's dimensions |
+| `graphmemory.metric` | string | `cosine` | Vector metric; only `cosine` or empty is supported |
+| `graphmemory.backends.default` | string | none | Default-tier backend name; required when enabled |
+| `graphmemory.backends.small` | string | none | Small-tier backend name; required when enabled |
+| `graphmemory.language_instruction` | string | empty | Optional instruction appended to the extraction prompt; empty appends nothing |
+| `graphmemory.embedder_name` | string | none | Embedder reference; required when enabled, must match an `embedders` entry |
+
+Backend tier values must name a `models[].name` entry or the implicit `default` alias (which aliases the first configured model).
+
+### Journal keys (`graphmemory.journal`)
+
+| Key | Type | Default | Meaning |
+|-----|------|---------|---------|
+| `graphmemory.journal.worker_concurrency` | int | `4` | Cross-chat journal workers |
+| `graphmemory.journal.retry_base` | duration | `30s` | Exponential backoff base between engine attempts |
+| `graphmemory.journal.retry_cap` | duration | `10m` | Backoff ceiling |
+| `graphmemory.journal.max_attempts` | int | `5` | Maximum engine attempts per journal job |
+| `graphmemory.journal.job_timeout` | duration | `15m` | Per-job engine call timeout |
+| `graphmemory.journal.drain_grace` | duration | `30s` | Shutdown drain window before contexts are canceled |
+| `graphmemory.journal.per_chat_limit` | int | `128` | Retained journal rows per chat |
+| `graphmemory.journal.global_limit` | int | `4096` | Retained journal rows across all chats |
+| `graphmemory.journal.max_entry_bytes` | int | `65536` | Maximum encoded journal row size in bytes |
+
+### Tool input caps (`graphmemory.tools`)
+
+| Key | Type | Default | Meaning |
+|-----|------|---------|---------|
+| `graphmemory.tools.max_raw_args_bytes` | int | `65536` | Maximum raw tool-argument JSON size in bytes |
+| `graphmemory.tools.max_name_bytes` | int | `256` | Maximum episode name size in bytes |
+| `graphmemory.tools.max_text_bytes` | int | `32768` | Maximum episode text size in bytes |
+| `graphmemory.tools.max_source_description_bytes` | int | `2048` | Maximum source description size in bytes |
+| `graphmemory.tools.max_query_bytes` | int | `2048` | Maximum search query size in bytes |
+
+### Entity type keys (`graphmemory.entity_types`)
+
+| Key | Type | Default | Meaning |
+|-----|------|---------|---------|
+| `graphmemory.entity_types.custom` | list of `{name, description}` | empty list | Custom entity types carried into extraction |
+| `graphmemory.entity_types.excluded` | list of strings | empty list | Entity types excluded from extraction; each entry must be the built-in `Entity` or a configured custom name |
+| `graphmemory.entity_types.max_name_bytes` | int | `64` | Maximum custom type name size in bytes |
+| `graphmemory.entity_types.max_description_bytes` | int | `4096` | Maximum custom type description size in bytes |
+
+### Search keys (`graphmemory.search`)
+
+| Key | Type | Default | Meaning |
+|-----|------|---------|---------|
+| `graphmemory.search.node_cap` | int | `10` | `search_nodes` result cap |
+| `graphmemory.search.facts_cap` | int | `20` | `search_memory_facts` result cap |
+| `graphmemory.search.overfetch_factor` | int | `3` | Fact over-fetch factor; the candidate window is the facts cap times this factor |
+| `graphmemory.search.episodes_default_limit` | int | `10` | `get_episodes` default limit |
+| `graphmemory.search.episodes_max_limit` | int | `50` | `get_episodes` hard cap; larger requests clamp and report truncation |
+| `graphmemory.search.result_budget_bytes` | int | `16384` | Encoded byte budget applied to complete search result envelopes |
+
+### Validation
+
+Validation runs in two tiers. On every load, disabled or not: duration strings must parse; integer settings must be non-negative; `graphmemory.journal.retry_cap` must be at least `graphmemory.journal.retry_base`; `graphmemory.search.episodes_default_limit` must not exceed `graphmemory.search.episodes_max_limit`; and `graphmemory.search.facts_cap` times `graphmemory.search.overfetch_factor` must stay inside the candidate-limit bound. When the section is enabled, durations and integers must additionally be positive, the required references must resolve (address, both backend tiers, embedder), and `graphmemory.search.result_budget_bytes` must at least hold the minimal empty result envelope.
+
+Semantic entity-type checks (safe labels, unique names, the reserved built-in `Entity` label, byte caps, known exclusions) run at engine construction, not at configuration validation: a bad entity-type list fails service startup with a validation error, not config load.
+
+All byte caps are exact UTF-8 byte counts. They bound size only; they do not sanitize copied text and are not an injection defense.
+
 ## Best Practices
 
 1. **Always check if config is initialized** before using it
