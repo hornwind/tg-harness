@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"sync"
@@ -441,7 +442,11 @@ func TestRunStartupScanCleanupRetryBounded(t *testing.T) {
 	})
 }
 
-func TestRunStartupScanInFlightNotRewritten(t *testing.T) {
+// The scan persists the in-flight false row's disposition: after the scan
+// the durable row decodes as pending with its claim-time attempt count
+// retained, while every row already in a durable disposition keeps its
+// stored bytes untouched.
+func TestRunStartupScanPersistsInFlightDispositions(t *testing.T) {
 	repo, _ := openScanTestRepo(t)
 	defer repo.Close()
 
@@ -451,19 +456,31 @@ func TestRunStartupScanInFlightNotRewritten(t *testing.T) {
 	putStartupRow(t, repo, chat, "ep-failed", bboltstor.JournalStateFailed, matrixMarkerFalse, 3)
 	putStartupRow(t, repo, chatRecon, "ep-recon", bboltstor.JournalStateNeedsReconciliation, matrixMarkerTrue, 1)
 
-	before := map[int64]map[string][]byte{chat: {}, chatRecon: {}}
-	for _, uuid := range []string{"ep-inflight", "ep-pending", "ep-failed"} {
-		before[chat][uuid] = readScanRaw(t, repo, chat, uuid)
+	inflight, err := repo.GetJournalRow(chat, "ep-inflight")
+	require.NoError(t, err)
+	inflight.AttemptCount = 2
+	require.NoError(t, repo.PutJournalRow(chat, inflight))
+
+	preserved := map[int64]map[string][]byte{chat: {}, chatRecon: {}}
+	for _, uuid := range []string{"ep-pending", "ep-failed"} {
+		preserved[chat][uuid] = readScanRaw(t, repo, chat, uuid)
 	}
-	before[chatRecon]["ep-recon"] = readScanRaw(t, repo, chatRecon, "ep-recon")
+	preserved[chatRecon]["ep-recon"] = readScanRaw(t, repo, chatRecon, "ep-recon")
 
 	result, err := RunStartupScan(t.Context(), repo)
 	require.NoError(t, err)
 
-	for chatID, rows := range before {
+	recovered, err := repo.GetJournalRow(chat, "ep-inflight")
+	require.NoError(t, err)
+	assert.Equal(t, bboltstor.JournalStatePending, recovered.State, "the in-flight false row is recovered to pending")
+	assert.Equal(t, 2, recovered.AttemptCount, "the claim-time attempt count is retained")
+	require.NotNil(t, recovered.MutationStarted)
+	assert.False(t, *recovered.MutationStarted)
+
+	for chatID, rows := range preserved {
 		for uuid, raw := range rows {
 			assert.Equal(t, raw, readScanRaw(t, repo, chatID, uuid),
-				fmt.Sprintf("row %s of chat %d must not be rewritten by the scan", uuid, chatID))
+				fmt.Sprintf("row %s of chat %d already holds a durable disposition and must not be rewritten", uuid, chatID))
 		}
 	}
 
@@ -471,9 +488,7 @@ func TestRunStartupScanInFlightNotRewritten(t *testing.T) {
 	require.NotNil(t, summary)
 	assert.False(t, summary.Blocked)
 	require.Len(t, summary.PendingRows, 2)
-	assert.Equal(t, "ep-inflight", summary.PendingRows[0].UUID, "the in-flight false row is scheduling input")
-	assert.Equal(t, bboltstor.JournalStateInFlight, summary.PendingRows[0].State,
-		"the stored state stays in-flight; the runtime claim re-marks it when the worker picks it up")
+	assert.Equal(t, "ep-inflight", summary.PendingRows[0].UUID, "the recovered row is scheduling input at its durable sequence")
 	assert.Equal(t, "ep-pending", summary.PendingRows[1].UUID)
 }
 
@@ -523,4 +538,374 @@ func TestRunStartupScanDiagnosticsBounded(t *testing.T) {
 	}
 	assert.NotContains(t, joinCappedUUIDs(keys), sentinelEpisodeText)
 	assert.Equal(t, 31, summary.RetainedCount, "30 corrupt rows plus the failed sentinel row are all retained")
+}
+
+// newStartHarness opens a temp repo and builds a Service with the fake
+// engine over it. An optional wrap replaces the store the service and the
+// engine see (failure injection). Every dispatched UUID must be registered
+// in the engine's uuid-to-chat map via seedRow, or the fake engine cannot
+// read its row.
+func newStartHarness(t *testing.T, wrap ...func(JournalStore) JournalStore) (*bboltstor.Repository, *fakeEngine, *Service) {
+	t.Helper()
+	repo, _ := openScanTestRepo(t)
+	t.Cleanup(func() { repo.Close() })
+	store := JournalStore(repo)
+	if len(wrap) > 0 && wrap[0] != nil {
+		store = wrap[0](store)
+	}
+	engine := newFakeEngine(store, map[string]int64{})
+	svc, err := NewService(engine, store, testLimits(), fastCfg(2), ServiceOptions{Repo: repo})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, svc.Close()) })
+	return repo, engine, svc
+}
+
+// putMarkerlessRow stores a row whose encoded bytes carry no
+// mutation_started field. The codec refuses to write such a row, but a
+// durable row left marker-less by an older or foreign writer must still
+// classify (ambiguously) at startup, so the bytes are planted directly.
+func putMarkerlessRow(t *testing.T, repo *bboltstor.Repository, chatID int64, uuid, state string, sequence uint64) {
+	t.Helper()
+	putStartupRow(t, repo, chatID, uuid, state, matrixMarkerFalse, sequence)
+	raw := readScanRaw(t, repo, chatID, uuid)
+	var wire map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(raw, &wire))
+	delete(wire, "mutation_started")
+	stripped, err := json.Marshal(wire)
+	require.NoError(t, err)
+	require.NoError(t, repo.GetDB().Update(func(tx *bbolt.Tx) error {
+		journal := tx.Bucket(fmt.Appendf(nil, "%d", chatID)).Bucket([]byte(bboltstor.JournalBucketName))
+		return journal.Put([]byte(uuid), stripped)
+	}))
+}
+
+// seedRow stores a row and teaches the fake engine its chat so a dispatch
+// is observable. putStartupRow cannot set AttemptCount or NextAttemptAt,
+// so seed those with a read-mutate-put after it when a cell needs them.
+func seedRow(t *testing.T, repo *bboltstor.Repository, eng *fakeEngine, chatID int64, uuid, state string, marker *bool, sequence uint64, mut func(*bboltstor.JournalRow)) {
+	t.Helper()
+	putStartupRow(t, repo, chatID, uuid, state, marker, sequence)
+	if mut != nil {
+		row, err := repo.GetJournalRow(chatID, uuid)
+		require.NoError(t, err)
+		mut(&row)
+		require.NoError(t, repo.PutJournalRow(chatID, row))
+	}
+	eng.chatOf[uuid] = chatID
+}
+
+// Dispatchable cells park their row at a shared future due time: the
+// durable assertions right after Start are then race-free (the dispatcher
+// cannot claim the row before its due time), and the eventual dispatch
+// still proves the row entered the schedule.
+const startMatrixDispatchDelay = 150 * time.Millisecond
+
+func TestServiceStartDispositionMatrix(t *testing.T) {
+	const chatID = int64(991100)
+	due := time.Now().Add(startMatrixDispatchDelay)
+	cases := []struct {
+		name         string
+		state        string
+		marker       *bool
+		mut          func(*bboltstor.JournalRow)
+		wantDurable  string // expected durable state after Start; "" asserts deletion
+		wantBlocked  bool
+		wantDispatch bool
+		wantRawKept  bool // the stored bytes must survive byte-identically
+	}{
+		{"pending_false", bboltstor.JournalStatePending, matrixMarkerFalse,
+			func(r *bboltstor.JournalRow) { r.NextAttemptAt = due },
+			bboltstor.JournalStatePending, false, true, true},
+		{"inflight_false", bboltstor.JournalStateInFlight, matrixMarkerFalse,
+			func(r *bboltstor.JournalRow) { r.AttemptCount = 2; r.NextAttemptAt = due },
+			bboltstor.JournalStatePending, false, true, false},
+		{"inflight_true", bboltstor.JournalStateInFlight, matrixMarkerTrue,
+			nil, bboltstor.JournalStateNeedsReconciliation, true, false, false},
+		{"inflight_absent", bboltstor.JournalStateInFlight, nil,
+			nil, bboltstor.JournalStateNeedsReconciliation, true, false, false},
+		{"completed_true", bboltstor.JournalStateCompletedCleanup, matrixMarkerTrue,
+			nil, "", false, false, false},
+		{"failed_false", bboltstor.JournalStateFailed, matrixMarkerFalse,
+			nil, bboltstor.JournalStateFailed, false, false, true},
+		{"needs_recon", bboltstor.JournalStateNeedsReconciliation, matrixMarkerTrue,
+			nil, bboltstor.JournalStateNeedsReconciliation, true, false, true},
+		{"pending_true_impossible", bboltstor.JournalStatePending, matrixMarkerTrue,
+			nil, bboltstor.JournalStatePending, true, false, true},
+		{"failed_absent_impossible", bboltstor.JournalStateFailed, nil,
+			nil, bboltstor.JournalStateFailed, true, false, true},
+		{"completed_false_impossible", bboltstor.JournalStateCompletedCleanup, matrixMarkerFalse,
+			nil, bboltstor.JournalStateCompletedCleanup, true, false, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, engine, svc := newStartHarness(t)
+			if tc.marker == nil {
+				putMarkerlessRow(t, repo, chatID, "ep-cell", tc.state, 1)
+				engine.chatOf["ep-cell"] = chatID
+			} else {
+				seedRow(t, repo, engine, chatID, "ep-cell", tc.state, tc.marker, 1, tc.mut)
+			}
+			rawBefore := readScanRaw(t, repo, chatID, "ep-cell")
+
+			require.NoError(t, svc.Start(t.Context()))
+
+			assert.Equal(t, tc.wantBlocked, svc.MutationsBlocked(chatID))
+			if tc.wantDurable == "" {
+				_, err := repo.GetJournalRow(chatID, "ep-cell")
+				assert.Error(t, err, "the row must be deleted locally")
+			} else {
+				row, err := repo.GetJournalRow(chatID, "ep-cell")
+				require.NoError(t, err)
+				assert.Equal(t, tc.wantDurable, row.State)
+				if tc.wantRawKept {
+					assert.Equal(t, rawBefore, readScanRaw(t, repo, chatID, "ep-cell"),
+						"a row already holding its durable disposition keeps its stored bytes")
+				}
+				if tc.name == "inflight_false" {
+					assert.Equal(t, 2, row.AttemptCount, "the claim-time attempt count is retained")
+					require.NotNil(t, row.MutationStarted)
+					assert.False(t, *row.MutationStarted)
+					assert.Equal(t, uint64(1), row.Sequence)
+					assert.True(t, row.NextAttemptAt.Equal(due), "the persisted backoff schedule is left unchanged")
+				}
+				if tc.name == "inflight_absent" {
+					require.NotNil(t, row.MutationStarted, "the quarantine write materializes an explicit marker")
+					assert.True(t, *row.MutationStarted, "the materialized value stays conservative: the boundary may have been crossed")
+				}
+			}
+			if tc.wantDispatch {
+				require.Eventually(t, func() bool { return engine.callCount() == 1 }, 3*time.Second, 5*time.Millisecond)
+				if tc.name == "inflight_false" {
+					calls := engine.snapshotCalls()
+					require.Len(t, calls, 1)
+					assert.Equal(t, 3, calls[0].EntryAttemptCount,
+						"the dispatch claims the retained count of 2 plus the fresh attempt")
+					assert.Equal(t, bboltstor.JournalStateInFlight, calls[0].EntryState,
+						"the engine only observes the row after the durable claim marked it in-flight")
+				}
+			} else {
+				time.Sleep(60 * time.Millisecond)
+				assert.Zero(t, engine.callCount(), "no engine call may occur for this cell")
+			}
+		})
+	}
+}
+
+// The inverted defect probe: a true-marker in-flight row must quarantine
+// durably and block its chat, so a later same-chat pending row never
+// reaches the engine.
+func TestServiceStartBlocksLaterPendingBehindTrueInflight(t *testing.T) {
+	const chatID = int64(991001)
+	repo, engine, svc := newStartHarness(t)
+	seedRow(t, repo, engine, chatID, "ep-stale-inflight", bboltstor.JournalStateInFlight, new(true), 1, nil)
+	seedRow(t, repo, engine, chatID, "ep-later-pending", bboltstor.JournalStatePending, new(false), 2, nil)
+
+	require.NoError(t, svc.Start(t.Context()))
+
+	assert.True(t, svc.MutationsBlocked(chatID), "the unresolved in-flight row blocks the chat")
+	time.Sleep(60 * time.Millisecond)
+	assert.Zero(t, engine.callCount(), "the later same-chat row must never reach the engine")
+	stale, err := repo.GetJournalRow(chatID, "ep-stale-inflight")
+	require.NoError(t, err)
+	assert.Equal(t, bboltstor.JournalStateNeedsReconciliation, stale.State)
+}
+
+// A pending row parked at a future next_attempt_at stays undispatched
+// before its durable due time and dispatches afterwards.
+func TestServiceStartBackoffRowNotDispatchedBeforeDue(t *testing.T) {
+	const chatID = int64(991200)
+	repo, engine, svc := newStartHarness(t)
+	due := time.Now().Add(150 * time.Millisecond)
+	seedRow(t, repo, engine, chatID, "ep-backoff", bboltstor.JournalStatePending, matrixMarkerFalse, 1,
+		func(r *bboltstor.JournalRow) { r.NextAttemptAt = due })
+
+	require.NoError(t, svc.Start(t.Context()))
+
+	row, err := repo.GetJournalRow(chatID, "ep-backoff")
+	require.NoError(t, err)
+	assert.True(t, row.NextAttemptAt.Equal(due))
+	time.Sleep(60 * time.Millisecond)
+	assert.Zero(t, engine.callCount(), "a backoff row must not dispatch before its durable due time")
+	require.Eventually(t, func() bool { return engine.callCount() == 1 }, 3*time.Second, 5*time.Millisecond,
+		"the row must dispatch once its due time passes")
+}
+
+// A terminally failed row is retained unchanged and does not block its
+// chat: a later same-chat pending row still dispatches.
+func TestServiceStartFailedRowDoesNotBlockLaterPending(t *testing.T) {
+	const chatID = int64(991401)
+	repo, engine, svc := newStartHarness(t)
+	seedRow(t, repo, engine, chatID, "ep-failed", bboltstor.JournalStateFailed, matrixMarkerFalse, 1, nil)
+	seedRow(t, repo, engine, chatID, "ep-later", bboltstor.JournalStatePending, matrixMarkerFalse, 2, nil)
+	failedRaw := readScanRaw(t, repo, chatID, "ep-failed")
+
+	require.NoError(t, svc.Start(t.Context()))
+
+	assert.False(t, svc.MutationsBlocked(chatID))
+	assert.Equal(t, failedRaw, readScanRaw(t, repo, chatID, "ep-failed"), "a failed row is retained unchanged")
+	require.Eventually(t, func() bool { return engine.callCount() == 1 }, 3*time.Second, 5*time.Millisecond)
+	calls := engine.snapshotCalls()
+	require.Len(t, calls, 1)
+	assert.Equal(t, "ep-later", calls[0].UUID)
+}
+
+// A needs-reconciliation row is never downgraded: it stays byte-identical,
+// blocks its chat, and a later same-chat pending row is not dispatched.
+func TestServiceStartNeedsReconciliationBlocksLaterPending(t *testing.T) {
+	const chatID = int64(991402)
+	repo, engine, svc := newStartHarness(t)
+	seedRow(t, repo, engine, chatID, "ep-recon", bboltstor.JournalStateNeedsReconciliation, matrixMarkerTrue, 1, nil)
+	seedRow(t, repo, engine, chatID, "ep-later", bboltstor.JournalStatePending, matrixMarkerFalse, 2, nil)
+	reconRaw := readScanRaw(t, repo, chatID, "ep-recon")
+
+	require.NoError(t, svc.Start(t.Context()))
+
+	assert.True(t, svc.MutationsBlocked(chatID))
+	assert.Equal(t, reconRaw, readScanRaw(t, repo, chatID, "ep-recon"), "a needs-reconciliation row is never downgraded")
+	time.Sleep(60 * time.Millisecond)
+	assert.Zero(t, engine.callCount(), "a blocked chat's later pending row must not dispatch")
+}
+
+// Corrupt and group-mismatched rows are preserved byte-identically, each
+// blocks only its own chat, and another chat's pending row still
+// dispatches.
+func TestServiceStartCorruptAndMismatchBlockOwnChatOnly(t *testing.T) {
+	corruptChat, mismatchChat, cleanChat := int64(991301), int64(991302), int64(991303)
+	repo, engine, svc := newStartHarness(t)
+	require.NoError(t, repo.InitJournalBucket(corruptChat))
+	// Valid JSON with a missing required field: the codec's best-effort
+	// partial read still recovers version and sequence.
+	require.NoError(t, repo.GetDB().Update(func(tx *bbolt.Tx) error {
+		journal := tx.Bucket(fmt.Appendf(nil, "%d", corruptChat)).Bucket([]byte(bboltstor.JournalBucketName))
+		return journal.Put([]byte("ep-garbage"), []byte(`{"version":1,"sequence":42,"uuid":"ep-garbage"}`))
+	}))
+	require.NoError(t, repo.InitJournalBucket(mismatchChat))
+	require.NoError(t, repo.PutJournalRow(mismatchChat, scanTestRow(456, "ep-misplaced")))
+	seedRow(t, repo, engine, cleanChat, "ep-clean", bboltstor.JournalStatePending, matrixMarkerFalse, 1, nil)
+
+	corruptRaw := readScanRaw(t, repo, corruptChat, "ep-garbage")
+	mismatchRaw := readScanRaw(t, repo, mismatchChat, "ep-misplaced")
+
+	require.NoError(t, svc.Start(t.Context()))
+
+	assert.True(t, svc.MutationsBlocked(corruptChat))
+	assert.True(t, svc.MutationsBlocked(mismatchChat))
+	assert.False(t, svc.MutationsBlocked(cleanChat))
+	assert.Equal(t, corruptRaw, readScanRaw(t, repo, corruptChat, "ep-garbage"),
+		"corrupt bytes are preserved byte-identically; they are the evidence")
+	assert.Equal(t, mismatchRaw, readScanRaw(t, repo, mismatchChat, "ep-misplaced"),
+		"a group-mismatched row is preserved in place")
+	require.Eventually(t, func() bool { return engine.callCount() == 1 }, 3*time.Second, 5*time.Millisecond)
+	calls := engine.snapshotCalls()
+	require.Len(t, calls, 1)
+	assert.Equal(t, "ep-clean", calls[0].UUID)
+}
+
+// Over a journal holding only non-dispatchable rows, Start never reaches
+// the engine, and the scan's store access stays inside the
+// stream-update-delete allowlist.
+func TestServiceStartScanStoreAllowlist(t *testing.T) {
+	const chatID = int64(991501)
+	var recorder *recordingStore
+	repo, engine, svc := newStartHarness(t, func(inner JournalStore) JournalStore {
+		recorder = &recordingStore{JournalStore: inner}
+		return recorder
+	})
+	seedRow(t, repo, engine, chatID, "ep-recon", bboltstor.JournalStateNeedsReconciliation, matrixMarkerTrue, 1, nil)
+	seedRow(t, repo, engine, chatID, "ep-failed", bboltstor.JournalStateFailed, matrixMarkerFalse, 2, nil)
+	seedRow(t, repo, engine, chatID, "ep-inflight-true", bboltstor.JournalStateInFlight, matrixMarkerTrue, 3, nil)
+	seedRow(t, repo, engine, chatID, "ep-done", bboltstor.JournalStateCompletedCleanup, matrixMarkerTrue, 4, nil)
+
+	require.NoError(t, svc.Start(t.Context()))
+
+	assert.Zero(t, engine.entryCount(), "no engine interaction of any kind may occur during the scan")
+	allow := map[string]bool{"ForEachJournalRow": true, "UpdateJournalRow": true, "DeleteJournalRow": true}
+	called := recorder.calledMethods()
+	assert.Contains(t, called, "ForEachJournalRow")
+	assert.Contains(t, called, "UpdateJournalRow", "the in-flight true row is quarantined through UpdateJournalRow")
+	assert.Contains(t, called, "DeleteJournalRow", "the completed-cleanup row is deleted locally")
+	for _, method := range called {
+		assert.True(t, allow[method], "method %s is outside the startup scan allowlist", method)
+	}
+}
+
+// updateScriptStore fails the first failFirst UpdateJournalRow calls per
+// key and delegates afterwards, modeling a transient write failure a
+// later start attempt no longer sees.
+type updateScriptStore struct {
+	JournalStore
+	failFirst map[string]int
+	mu        sync.Mutex
+	attempts  map[string]int
+}
+
+func newUpdateScriptStore(inner JournalStore, failFirst map[string]int) *updateScriptStore {
+	return &updateScriptStore{JournalStore: inner, failFirst: failFirst, attempts: make(map[string]int)}
+}
+
+func (u *updateScriptStore) UpdateJournalRow(chatID int64, uuid string, mutate func(*bboltstor.JournalRow) error) error {
+	u.mu.Lock()
+	u.attempts[uuid]++
+	n := u.attempts[uuid]
+	u.mu.Unlock()
+	if n <= u.failFirst[uuid] {
+		return fmt.Errorf("scripted update failure %d for uuid %q", n, uuid)
+	}
+	return u.JournalStore.UpdateJournalRow(chatID, uuid, mutate)
+}
+
+// A persistence failure mid-scan fails Start before the scheduler
+// launches, resets the once-guard so a retry is not rejected as a double
+// start, and the retry over the partially transitioned journal succeeds
+// without double-applying either disposition.
+func TestServiceStartScanFailureKeepsSchedulerDown(t *testing.T) {
+	const chatID = int64(991600)
+	repo, engine, svc := newStartHarness(t, func(inner JournalStore) JournalStore {
+		return newUpdateScriptStore(inner, map[string]int{"ep-inflight": 1})
+	})
+	due := time.Now().Add(250 * time.Millisecond)
+	seedRow(t, repo, engine, chatID, "ep-inflight", bboltstor.JournalStateInFlight, matrixMarkerFalse, 1,
+		func(r *bboltstor.JournalRow) { r.AttemptCount = 2; r.NextAttemptAt = due })
+	seedRow(t, repo, engine, chatID, "ep-recon", bboltstor.JournalStateNeedsReconciliation, matrixMarkerTrue, 2, nil)
+
+	err := svc.Start(t.Context())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "the scheduler was not launched")
+	assert.Contains(t, err.Error(), "ep-inflight", "the error names the failing write")
+	assert.Zero(t, engine.entryCount(), "a failed scan never reaches the engine")
+
+	stale, getErr := repo.GetJournalRow(chatID, "ep-inflight")
+	require.NoError(t, getErr)
+	assert.Equal(t, bboltstor.JournalStateInFlight, stale.State, "the scripted failure rolled the transition back")
+
+	// The once-guard was reset, so the retry runs the scan again instead
+	// of being rejected as a double start, and the exhausted script lets
+	// the transition through.
+	require.NoError(t, svc.Start(t.Context()))
+
+	recovered, getErr := repo.GetJournalRow(chatID, "ep-inflight")
+	require.NoError(t, getErr)
+	assert.Equal(t, bboltstor.JournalStatePending, recovered.State)
+	assert.Equal(t, 2, recovered.AttemptCount, "the retry does not touch the claim-time attempt count again")
+	require.NotNil(t, recovered.MutationStarted)
+	assert.False(t, *recovered.MutationStarted)
+	assert.True(t, recovered.NextAttemptAt.Equal(due))
+
+	recon, getErr := repo.GetJournalRow(chatID, "ep-recon")
+	require.NoError(t, getErr)
+	assert.Equal(t, bboltstor.JournalStateNeedsReconciliation, recon.State)
+
+	assert.True(t, svc.MutationsBlocked(chatID), "the retained reconciliation row blocks the chat")
+	time.Sleep(60 * time.Millisecond)
+	assert.Zero(t, engine.callCount(), "the blocked chat's suppressed pending row never dispatches")
+}
+
+// A second Start on a started service is rejected with the once-per-
+// lifetime error.
+func TestServiceStartTwiceRejected(t *testing.T) {
+	_, _, svc := newStartHarness(t)
+	require.NoError(t, svc.Start(t.Context()))
+	err := svc.Start(t.Context())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "was called twice")
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -45,6 +46,10 @@ func (f *fakeJournalStore) UpdateJournalRow(int64, string, func(*bboltstor.Journ
 func (f *fakeJournalStore) DeleteJournalRow(int64, string) error { return nil }
 
 func (f *fakeJournalStore) ForEachJournalRow(func(int64, string, []byte) error) error {
+	return nil
+}
+
+func (f *fakeJournalStore) ForEachChatJournalRow(int64, func(string, []byte) error) error {
 	return nil
 }
 
@@ -224,7 +229,7 @@ func TestSubmitDefiniteRejection(t *testing.T) {
 
 func TestSubmitOutcomeUnknown(t *testing.T) {
 	t.Run("unknown carries the uuid and never claims rejection or safe resubmission", func(t *testing.T) {
-		store := &fakeJournalStore{admitErr: &bboltstor.JournalCommitOutcomeUnknownError{ChatID: 100, Cause: errors.New("fsync failed after write")}}
+		store := &fakeJournalStore{admitSeq: 9, admitErr: &bboltstor.JournalCommitOutcomeUnknownError{ChatID: 100, Cause: errors.New("fsync failed after write")}}
 		notifier := &recordingNotifier{}
 		submitter := newTestSubmitter(t, store, notifier)
 
@@ -232,7 +237,7 @@ func TestSubmitOutcomeUnknown(t *testing.T) {
 
 		assert.Equal(t, SubmitOutcomeUnknown, result.Outcome)
 		assert.Equal(t, "ep-1", result.UUID)
-		assert.Equal(t, uint64(0), result.Sequence)
+		assert.Equal(t, uint64(9), result.Sequence, "the transaction allocated the sequence before the commit outcome turned unknown")
 		require.Error(t, result.Err)
 		assert.Contains(t, result.Err.Error(), "ep-1")
 		assert.Contains(t, result.Err.Error(), "100")
@@ -270,4 +275,197 @@ func TestSubmitOutcomeUnknown(t *testing.T) {
 		assert.Contains(t, msg, fmt.Sprintf("a%s", strings.Repeat("é", 248)))
 		assert.NotContains(t, msg, fmt.Sprintf("a%s", strings.Repeat("é", 249)))
 	})
+}
+
+// unknownCommitStore injects the unknown-commit verdict over a real
+// repository, for exactly the first admission; later admissions delegate
+// unchanged so tests can submit ordinary follow-up work. durable=true
+// delegates the admission so the row lands and the allocated sequence is
+// real, then reports the commit outcome as unknown; durable=false writes
+// nothing. onUnknown runs after the delegated admission lands, before the
+// unknown verdict is returned (inside the unknown-commit window).
+// failScan, when set, can fail or hold the per-chat journal scan the
+// reconciliation reread uses, exercising the failing-reread and
+// blocked-window paths.
+type unknownCommitStore struct {
+	JournalStore
+	durable   bool
+	injected  atomic.Bool
+	onUnknown func(chatID int64, uuid string, seq uint64)
+	failScan  func(chatID int64) error
+}
+
+func (u *unknownCommitStore) AdmitJournalRow(chatID int64, adm bboltstor.JournalAdmission, limits bboltstor.JournalAdmissionLimits, now time.Time) (uint64, error) {
+	if !u.injected.CompareAndSwap(false, true) {
+		return u.JournalStore.AdmitJournalRow(chatID, adm, limits, now)
+	}
+	if !u.durable {
+		return 0, &bboltstor.JournalCommitOutcomeUnknownError{ChatID: chatID, Cause: errors.New("injected: transaction never confirmed")}
+	}
+	seq, err := u.JournalStore.AdmitJournalRow(chatID, adm, limits, now)
+	if err != nil {
+		return seq, err
+	}
+	if u.onUnknown != nil {
+		u.onUnknown(chatID, adm.UUID, seq)
+	}
+	return seq, &bboltstor.JournalCommitOutcomeUnknownError{ChatID: chatID, Cause: errors.New("injected: commit outcome unknown after write")}
+}
+
+func (u *unknownCommitStore) ForEachChatJournalRow(chatID int64, visit func(string, []byte) error) error {
+	if u.failScan != nil {
+		if err := u.failScan(chatID); err != nil {
+			return err
+		}
+	}
+	return u.JournalStore.ForEachChatJournalRow(chatID, visit)
+}
+
+// unknownCommitReq teaches the fake engine the episode's chat and builds
+// one valid SubmitRequest for the service-level unknown-commit tests.
+func unknownCommitReq(env *schedEnv, chatID int64, uuid string) SubmitRequest {
+	env.chatOf[uuid] = chatID
+	return SubmitRequest{
+		ChatID:  chatID,
+		UUID:    uuid,
+		Name:    "episode name",
+		Content: "episode content",
+		Actor:   bboltstor.JournalActor{Kind: "character", ID: fmt.Sprintf("%d", chatID)},
+	}
+}
+
+// newUnknownCommitEnv builds a started scheduler environment whose store
+// injects the unknown-commit verdict.
+func newUnknownCommitEnv(t *testing.T, store *unknownCommitStore) *schedEnv {
+	t.Helper()
+	env := newSchedEnv(t, fastCfg(2), func(inner JournalStore) JournalStore {
+		store.JournalStore = inner
+		return store
+	})
+	env.start()
+	return env
+}
+
+func TestSubmitUnknownCommitAdoptsDurableRow(t *testing.T) {
+	gate := make(chan struct{})
+	store := &unknownCommitStore{
+		durable:  true,
+		failScan: func(int64) error { <-gate; return nil },
+	}
+	env := newUnknownCommitEnv(t, store)
+	chat := int64(130)
+
+	first := make(chan SubmitResult, 1)
+	go func() { first <- env.svc.Submit(t.Context(), unknownCommitReq(env, chat, "ep-u")) }()
+
+	// The barrier is installed before any durable read: while the reread
+	// is held, the chat is blocked and a same-chat Submit is refused.
+	env.await(func() bool { return env.sched.MutationsBlocked(chat) })
+	refused := env.svc.Submit(t.Context(), unknownCommitReq(env, chat, "ep-u-2"))
+	assert.Equal(t, SubmitNotAccepted, refused.Outcome)
+	require.Error(t, refused.Err)
+	assert.Contains(t, refused.Err.Error(), "blocked")
+
+	close(gate)
+	res := <-first
+	assert.Equal(t, SubmitOutcomeUnknown, res.Outcome)
+	assert.Equal(t, "ep-u", res.UUID)
+	assert.Equal(t, uint64(1), res.Sequence)
+	require.Error(t, res.Err)
+	assert.NotContains(t, res.Err.Error(), "reject")
+	assert.NotContains(t, res.Err.Error(), "safe to resubmit")
+	assert.False(t, env.sched.MutationsBlocked(chat), "the conditional lift cleared the barrier after adoption")
+
+	calls := env.settled(1)
+	require.Len(t, calls, 1)
+	assert.Equal(t, []string{"ep-u"}, env.eng.callUUIDs(), "the adopted row dispatches exactly once")
+}
+
+func TestSubmitUnknownCommitLaterSequencesWait(t *testing.T) {
+	gate := make(chan struct{})
+	store := &unknownCommitStore{
+		durable:  true,
+		failScan: func(int64) error { <-gate; return nil },
+	}
+	env := newUnknownCommitEnv(t, store)
+	chat := int64(131)
+
+	first := make(chan SubmitResult, 1)
+	go func() { first <- env.svc.Submit(t.Context(), unknownCommitReq(env, chat, "ep-wait")) }()
+	env.await(func() bool { return env.sched.MutationsBlocked(chat) })
+
+	// While the reread is held the later same-chat sequence is refused.
+	refused := env.svc.Submit(t.Context(), unknownCommitReq(env, chat, "ep-wait-2"))
+	assert.Equal(t, SubmitNotAccepted, refused.Outcome)
+
+	close(gate)
+	res := <-first
+	assert.Equal(t, SubmitOutcomeUnknown, res.Outcome)
+	calls := env.settled(1)
+	require.Len(t, calls, 1)
+	assert.Equal(t, "ep-wait", calls[0].UUID, "the adopted row dispatches before any later sequence")
+
+	// After the lift the chat accepts work again, and the later sequence
+	// reaches the engine only behind the adopted row.
+	accepted := env.svc.Submit(t.Context(), unknownCommitReq(env, chat, "ep-wait-2"))
+	assert.Equal(t, SubmitAccepted, accepted.Outcome)
+	calls = env.settled(2)
+	require.Len(t, calls, 2)
+	assert.Equal(t, []string{"ep-wait", "ep-wait-2"}, env.eng.callUUIDs())
+}
+
+func TestSubmitUnknownCommitDefiniteRejectionOnAbsentRow(t *testing.T) {
+	store := &unknownCommitStore{durable: false}
+	env := newUnknownCommitEnv(t, store)
+	chat := int64(132)
+
+	res := env.svc.Submit(t.Context(), unknownCommitReq(env, chat, "ep-absent"))
+
+	assert.Equal(t, SubmitNotAccepted, res.Outcome)
+	assert.Equal(t, "ep-absent", res.UUID)
+	require.Error(t, res.Err)
+	assert.Contains(t, res.Err.Error(), "no row was written")
+	assert.Contains(t, res.Err.Error(), "cannot duplicate")
+	assert.False(t, env.sched.MutationsBlocked(chat), "the confirmed-absent verdict lifts the step-one barrier")
+	assert.Equal(t, 0, env.eng.callCount(), "an absent row never dispatches")
+	_, err := env.store.GetJournalRow(chat, "ep-absent")
+	assert.Error(t, err, "no row exists after the definite rejection")
+}
+
+func TestSubmitUnknownCommitFailedRereadRetainsBlock(t *testing.T) {
+	store := &unknownCommitStore{
+		durable:  true,
+		failScan: func(int64) error { return errors.New("scripted reread failure") },
+	}
+	env := newUnknownCommitEnv(t, store)
+	chat := int64(133)
+
+	res := env.svc.Submit(t.Context(), unknownCommitReq(env, chat, "ep-fail"))
+
+	assert.Equal(t, SubmitOutcomeUnknown, res.Outcome)
+	assert.Equal(t, "ep-fail", res.UUID)
+	require.Error(t, res.Err)
+	assert.Contains(t, res.Err.Error(), "fresh UUID")
+	assert.True(t, env.sched.MutationsBlocked(chat), "a failed reread keeps the chat blocked")
+	time.Sleep(80 * time.Millisecond)
+	assert.Equal(t, 0, env.eng.callCount(), "no adoption notify may dispatch while blocked")
+	row := env.row(chat, "ep-fail")
+	assert.Equal(t, bboltstor.JournalStatePending, row.State, "the durable row stays pending for the next startup scan")
+}
+
+func TestSubmitUnknownCommitCallerCancelCannotBlockAdoption(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	store := &unknownCommitStore{
+		durable:   true,
+		onUnknown: func(int64, string, uint64) { cancel() },
+	}
+	env := newUnknownCommitEnv(t, store)
+	chat := int64(134)
+
+	res := env.svc.Submit(ctx, unknownCommitReq(env, chat, "ep-cancel"))
+
+	assert.Equal(t, SubmitOutcomeUnknown, res.Outcome)
+	calls := env.settled(1)
+	require.Len(t, calls, 1)
+	assert.Equal(t, "ep-cancel", calls[0].UUID, "the reread runs under a service-owned context, so caller cancellation cannot prevent adoption")
 }

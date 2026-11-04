@@ -198,3 +198,42 @@ func TestScanJournalStreamingContract(t *testing.T) {
 		}
 	})
 }
+
+// setJournalSequence parks the chat's admission sequence counter so the
+// next admitted row allocates seq+1. Rows seeded through PutJournalRow
+// never advance the counter themselves, so tests mixing seeded rows with
+// real admissions must align it to keep every retained sequence unique.
+func setJournalSequence(t *testing.T, repo *bboltstor.Repository, chatID int64, seq uint64) {
+	t.Helper()
+	require.NoError(t, repo.GetDB().Update(func(tx *bbolt.Tx) error {
+		root := tx.Bucket(fmt.Appendf(nil, "%d", chatID))
+		if root == nil {
+			return nil
+		}
+		journal := root.Bucket([]byte(bboltstor.JournalBucketName))
+		if journal == nil {
+			return nil
+		}
+		return journal.SetSequence(seq)
+	}))
+}
+
+func TestJournalStoreForEachChatJournalRowScopedThroughInterface(t *testing.T) {
+	repo, _ := openScanTestRepo(t)
+	require.NoError(t, repo.InitJournalBucket(100))
+	require.NoError(t, repo.PutJournalRow(100, scanTestRow(100, "ep-1")))
+	require.NoError(t, repo.PutJournalRow(100, scanTestRow(100, "ep-2")))
+	require.NoError(t, repo.InitJournalBucket(400))
+	require.NoError(t, repo.PutJournalRow(400, scanTestRow(400, "ep-400")))
+
+	var store JournalStore = repo
+	var keys []string
+	require.NoError(t, store.ForEachChatJournalRow(100, func(key string, raw []byte) error {
+		assert.NotNil(t, raw)
+		keys = append(keys, key)
+		return nil
+	}))
+
+	repo.Close()
+	assert.Equal(t, []string{"ep-1", "ep-2"}, keys, "the interface-level scan is scoped to one chat and visits its rows in UUID byte order")
+}

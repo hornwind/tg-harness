@@ -46,6 +46,7 @@ var (
 	_ graphMemoryHandle        = (*memory.Service)(nil)
 	_ graphtools.ToolLifecycle = (*memory.Service)(nil)
 	_ graphtools.EdgeDeleter   = (*memory.Service)(nil)
+	_ memory.EpisodeSubmitter  = (*memory.Service)(nil)
 	_ graphtools.NodeSearcher  = (*memory.SearchShaper)(nil)
 	_ graphtools.FactSearcher  = (*memory.SearchShaper)(nil)
 	_ graphtools.EpisodeLister = (*memory.SearchShaper)(nil)
@@ -256,11 +257,11 @@ func graphMemoryProductionDeps(cfg *config.Config, registry *core.BackendRegistr
 			return graphtools.RegisterTools(
 				func(tool graphtools.Tool) error { return executor.RegisterTool(tool) },
 				graphtools.Deps{
-					// The submitter is the raw admission transaction: an
-					// in-flight add_memory submit is not part of the
-					// service drain set (only read and delete calls enter
-					// it through Lifecycle and EdgeDeleter).
-					Submitter:     svc.Submitter(),
+					// The service Submit is the admission contract: an
+					// in-flight add_memory joins the close drain set and
+					// a locally blocked chat is refused before the
+					// journal admission transaction.
+					Submitter:     svc,
 					Lifecycle:     svc,
 					NodeSearcher:  shaper,
 					FactSearcher:  shaper,

@@ -260,3 +260,139 @@ func mutateRow(row bboltstor.JournalRow, mut func(*bboltstor.JournalRow)) bbolts
 	mut(&row)
 	return row
 }
+
+func TestDurablePendingHeadLowestSequenceAcrossStates(t *testing.T) {
+	repo := openTransitionsRepo(t)
+	chat := int64(209)
+	// UUID byte order runs opposite to sequence order, so a fold that
+	// trusted visit order instead of comparing sequences would pick the
+	// wrong row.
+	seed := []struct {
+		uuid string
+		seq  uint64
+	}{
+		{"ep-a", 9}, {"ep-b", 7}, {"ep-c", 5}, {"ep-d", 3}, {"ep-e", 2}, {"ep-f", 1},
+	}
+	stateOf := map[string]string{
+		"ep-a": bboltstor.JournalStatePending,
+		"ep-b": bboltstor.JournalStateFailed,
+		"ep-c": bboltstor.JournalStatePending,
+		"ep-d": bboltstor.JournalStateNeedsReconciliation,
+		"ep-e": bboltstor.JournalStatePending,
+		"ep-f": bboltstor.JournalStateInFlight,
+	}
+	for _, s := range seed {
+		putPendingRow(t, repo, chat, s.uuid, s.seq, func(r *bboltstor.JournalRow) {
+			r.State = stateOf[s.uuid]
+		})
+	}
+
+	head, err := durablePendingHead(repo, chat)
+	require.NoError(t, err)
+	require.NotNil(t, head)
+	assert.Equal(t, "ep-e", head.UUID)
+	assert.Equal(t, uint64(2), head.Sequence, "the lowest sequence among pending rows wins regardless of visit order and non-pending states")
+}
+
+func TestDurablePendingHeadEmptyAndDecodeFailure(t *testing.T) {
+	repo := openTransitionsRepo(t)
+
+	t.Run("chat without pending rows returns nil head", func(t *testing.T) {
+		head, err := durablePendingHead(repo, 210)
+		require.NoError(t, err)
+		assert.Nil(t, head, "a chat with no bucket at all is an empty scan")
+
+		chat := int64(211)
+		require.NoError(t, repo.InitJournalBucket(chat))
+		head, err = durablePendingHead(repo, chat)
+		require.NoError(t, err)
+		assert.Nil(t, head, "an empty journal bucket holds no pending row")
+
+		putPendingRow(t, repo, chat, "ep-done", 1, func(r *bboltstor.JournalRow) {
+			r.State = bboltstor.JournalStateFailed
+		})
+		head, err = durablePendingHead(repo, chat)
+		require.NoError(t, err)
+		assert.Nil(t, head, "a chat holding only non-pending rows has no head")
+	})
+
+	t.Run("corrupt row surfaces its typed decode error", func(t *testing.T) {
+		chat := int64(212)
+		putPendingRow(t, repo, chat, "ep-good", 2, nil)
+		writeRawJournalRow(t, repo, chat, "ep-corrupt", []byte(`{"version":1,"uuid":`))
+
+		head, err := durablePendingHead(repo, chat)
+		require.Error(t, err, "a dispatch decision must never be made from a partially readable journal")
+		assert.Nil(t, head)
+		corruptErr, ok := errors.AsType[*bboltstor.CorruptJournalRowError](err)
+		require.True(t, ok, "expected *bboltstor.CorruptJournalRowError, got %T", err)
+		assert.Equal(t, "ep-corrupt", corruptErr.Key)
+		assert.Contains(t, err.Error(), "212", "the wrapped error names the chat and the consequence")
+	})
+}
+
+func TestChatHoldsBlockingRow(t *testing.T) {
+	repo := openTransitionsRepo(t)
+
+	t.Run("empty chat and missing bucket are not blocking", func(t *testing.T) {
+		blocking, err := chatHoldsBlockingRow(repo, 213)
+		require.NoError(t, err)
+		assert.False(t, blocking, "a chat with no bucket at all is an empty scan")
+
+		chat := int64(214)
+		require.NoError(t, repo.InitJournalBucket(chat))
+		blocking, err = chatHoldsBlockingRow(repo, chat)
+		require.NoError(t, err)
+		assert.False(t, blocking, "an empty journal bucket holds no blocking row")
+	})
+
+	t.Run("ordinary states are not blocking", func(t *testing.T) {
+		chat := int64(215)
+		putPendingRow(t, repo, chat, "ep-pending", 1, nil)
+		putPendingRow(t, repo, chat, "ep-inflight", 2, func(r *bboltstor.JournalRow) {
+			r.State = bboltstor.JournalStateInFlight
+		})
+		putPendingRow(t, repo, chat, "ep-failed", 3, func(r *bboltstor.JournalRow) {
+			r.State = bboltstor.JournalStateFailed
+		})
+		putPendingRow(t, repo, chat, "ep-done", 4, func(r *bboltstor.JournalRow) {
+			r.State = bboltstor.JournalStateCompletedCleanup
+		})
+
+		blocking, err := chatHoldsBlockingRow(repo, chat)
+		require.NoError(t, err)
+		assert.False(t, blocking, "pending, in-flight, failed, and completed-cleanup rows never block")
+	})
+
+	t.Run("needs-reconciliation is blocking", func(t *testing.T) {
+		chat := int64(216)
+		putPendingRow(t, repo, chat, "ep-nr", 1, func(r *bboltstor.JournalRow) {
+			r.State = bboltstor.JournalStateNeedsReconciliation
+		})
+
+		blocking, err := chatHoldsBlockingRow(repo, chat)
+		require.NoError(t, err)
+		assert.True(t, blocking)
+	})
+
+	t.Run("undecodable raw bytes are blocking", func(t *testing.T) {
+		chat := int64(217)
+		putPendingRow(t, repo, chat, "ep-raw", 1, nil)
+		writeRawJournalRow(t, repo, chat, "ep-corrupt", []byte(`{"version":1,"uuid":`))
+
+		blocking, err := chatHoldsBlockingRow(repo, chat)
+		require.NoError(t, err)
+		assert.True(t, blocking, "a row that fails to decode keeps the chat blocked")
+	})
+
+	t.Run("row of another group is blocking", func(t *testing.T) {
+		chat := int64(218)
+		putPendingRow(t, repo, chat, "ep-mis", 1, func(r *bboltstor.JournalRow) {
+			r.Group = "999"
+		})
+
+		blocking, err := chatHoldsBlockingRow(repo, chat)
+		require.NoError(t, err)
+		assert.True(t, blocking, "a row stored outside its canonical group keeps the chat blocked")
+	})
+}

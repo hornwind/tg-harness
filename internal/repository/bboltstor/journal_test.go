@@ -436,3 +436,108 @@ func TestForEachJournalRowBuckets(t *testing.T) {
 		assert.Equal(t, 0, visits)
 	})
 }
+
+func TestForEachChatJournalRow(t *testing.T) {
+	putChatRow := func(t *testing.T, repo *Repository, chatID int64, uuid string) {
+		t.Helper()
+		require.NoError(t, repo.InitJournalBucket(chatID))
+		row := testRow(uuid)
+		row.Group = fmt.Sprintf("%d", chatID)
+		row.Actor = JournalActor{Kind: "character", ID: fmt.Sprintf("%d", chatID)}
+		require.NoError(t, repo.PutJournalRow(chatID, row))
+	}
+
+	t.Run("visits only the target chat in UUID byte order", func(t *testing.T) {
+		repo := openJournalTestRepo(t)
+		for _, uuid := range []string{"ep-b", "ep-a", "ep-c"} {
+			putChatRow(t, repo, 7, uuid)
+		}
+		putChatRow(t, repo, -8, "ep-neg")
+
+		// A nested bucket inside gmjournal is not a row and must be skipped.
+		require.NoError(t, repo.DB.Update(func(tx *bbolt.Tx) error {
+			journal := tx.Bucket([]byte("7")).Bucket([]byte(JournalBucketName))
+			nested, err := journal.CreateBucketIfNotExists([]byte("nested"))
+			if err != nil {
+				return err
+			}
+			return nested.Put([]byte("decoy"), []byte("not a row"))
+		}))
+
+		var keys []string
+		require.NoError(t, repo.ForEachChatJournalRow(7, func(key string, raw []byte) error {
+			assert.NotNil(t, raw)
+			keys = append(keys, key)
+			return nil
+		}))
+		assert.Equal(t, []string{"ep-a", "ep-b", "ep-c"}, keys, "rows arrive sorted by raw UUID key bytes and other chats are excluded")
+
+		var negKeys []string
+		require.NoError(t, repo.ForEachChatJournalRow(-8, func(key string, raw []byte) error {
+			negKeys = append(negKeys, key)
+			return nil
+		}))
+		assert.Equal(t, []string{"ep-neg"}, negKeys, "a negative chat id resolves by its exact decimal bucket name")
+	})
+
+	t.Run("missing chat root and missing journal bucket are empty scans", func(t *testing.T) {
+		repo := openJournalTestRepo(t)
+		visits := 0
+		require.NoError(t, repo.ForEachChatJournalRow(7, func(string, []byte) error {
+			visits++
+			return nil
+		}))
+		assert.Equal(t, 0, visits, "a chat without a root bucket is an empty scan, not an error")
+
+		require.NoError(t, repo.DB.Update(func(tx *bbolt.Tx) error {
+			_, err := tx.CreateBucketIfNotExists([]byte("7"))
+			return err
+		}))
+		visits = 0
+		require.NoError(t, repo.ForEachChatJournalRow(7, func(string, []byte) error {
+			visits++
+			return nil
+		}))
+		assert.Equal(t, 0, visits, "a chat root without a journal bucket is an empty scan")
+
+		buckets, err := repo.GetBuckets()
+		require.NoError(t, err)
+		assert.Equal(t, []string{"7"}, buckets, "the scan must not create buckets")
+	})
+
+	t.Run("visit error aborts and is returned unchanged", func(t *testing.T) {
+		repo := openJournalTestRepo(t)
+		for _, uuid := range []string{"ep-a", "ep-b"} {
+			putChatRow(t, repo, 7, uuid)
+		}
+
+		abortErr := errors.New("stop scan")
+		visits := 0
+		err := repo.ForEachChatJournalRow(7, func(string, []byte) error {
+			visits++
+			return abortErr
+		})
+		assert.ErrorIs(t, err, abortErr)
+		assert.Equal(t, 1, visits, "scan must stop after the first visit error")
+	})
+
+	t.Run("writes nothing", func(t *testing.T) {
+		repo := openJournalTestRepo(t)
+		for _, uuid := range []string{"ep-a", "ep-b"} {
+			putChatRow(t, repo, 7, uuid)
+		}
+		putChatRow(t, repo, -8, "ep-neg")
+		before := map[string][]byte{
+			"7/ep-a":    readJournalRaw(t, repo, 7, "ep-a"),
+			"7/ep-b":    readJournalRaw(t, repo, 7, "ep-b"),
+			"-8/ep-neg": readJournalRaw(t, repo, -8, "ep-neg"),
+		}
+
+		require.NoError(t, repo.ForEachChatJournalRow(7, func(string, []byte) error { return nil }))
+		require.NoError(t, repo.ForEachChatJournalRow(-8, func(string, []byte) error { return nil }))
+
+		assert.Equal(t, before["7/ep-a"], readJournalRaw(t, repo, 7, "ep-a"))
+		assert.Equal(t, before["7/ep-b"], readJournalRaw(t, repo, 7, "ep-b"))
+		assert.Equal(t, before["-8/ep-neg"], readJournalRaw(t, repo, -8, "ep-neg"))
+	})
+}

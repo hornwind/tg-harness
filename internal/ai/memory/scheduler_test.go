@@ -3,7 +3,9 @@ package memory
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -473,4 +475,359 @@ func TestRunJobHoldsGateClaimAcrossEngineCall(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("delete-side acquire never proceeded after the worker released the claim")
 	}
+}
+
+// scanFailingStore fails every per-chat journal scan; the dispatch path
+// must treat an unreadable journal as a block, never as an empty journal.
+type scanFailingStore struct {
+	JournalStore
+	err error
+}
+
+func (s *scanFailingStore) ForEachChatJournalRow(int64, func(string, []byte) error) error {
+	return s.err
+}
+
+// A pending row is durable but its admission signal was never delivered,
+// while a later row of the same chat is admitted and notified normally.
+// The claim must let durable sequence order, not notification order,
+// decide which row the engine sees first, and the late signal arriving
+// after completion must neither rerun the episode nor block the chat.
+func TestClaimAdoptsUnnotifiedHeadBeforeNotifiedLaterRow(t *testing.T) {
+	env := newSchedEnv(t, fastCfg(2), nil)
+	chat := int64(120)
+	env.addRow(chat, "ep-1", 1, nil)
+	setJournalSequence(t, env.repo, chat, 1) // the next admission allocates sequence 2
+	env.chatOf["ep-2"] = chat
+	res := env.svc.Submit(t.Context(), SubmitRequest{
+		ChatID: chat, UUID: "ep-2", Name: "name", Content: "content",
+		Actor: bboltstor.JournalActor{Kind: "character", ID: "120"},
+	})
+	require.Equal(t, SubmitAccepted, res.Outcome)
+
+	env.start()
+	calls := env.settled(2)
+	require.Len(t, calls, 2)
+	assert.Equal(t, []string{"ep-1", "ep-2"}, env.eng.callUUIDs(), "the unnotified lower sequence must reach the engine before the notified later row")
+	env.awaitRowGone(chat, "ep-1")
+	env.awaitRowGone(chat, "ep-2")
+
+	env.sched.Admitted(chat, "ep-1", 1)
+	time.Sleep(80 * time.Millisecond)
+	assert.Equal(t, 2, env.eng.callCount(), "the late signal must not rerun the completed episode")
+	assert.False(t, env.svc.MutationsBlocked(chat), "a late duplicate signal must not block the chat")
+}
+
+// The admission signal is lost entirely: only the later row ever reaches
+// the queue. The claim still adopts the durable head, and both rows
+// complete and clean up.
+func TestClaimAdoptsHeadWhenNotificationLostEntirely(t *testing.T) {
+	env := newSchedEnv(t, fastCfg(2), nil)
+	chat := int64(122)
+	env.addRow(chat, "ep-1", 1, nil)
+	setJournalSequence(t, env.repo, chat, 1)
+	env.chatOf["ep-2"] = chat
+	res := env.svc.Submit(t.Context(), SubmitRequest{
+		ChatID: chat, UUID: "ep-2", Name: "name", Content: "content",
+		Actor: bboltstor.JournalActor{Kind: "character", ID: "122"},
+	})
+	require.Equal(t, SubmitAccepted, res.Outcome)
+	env.start()
+
+	calls := env.settled(2)
+	require.Len(t, calls, 2)
+	assert.Equal(t, []string{"ep-1", "ep-2"}, env.eng.callUUIDs())
+	env.awaitRowGone(chat, "ep-1")
+	env.awaitRowGone(chat, "ep-2")
+}
+
+// The durable head carries a future next_attempt_at while the in-memory
+// schedule wrongly believes it is due. The claim must park the head in
+// the due schedule without touching the blocked registry, so Submit keeps
+// accepting work during the backoff window, and after the backoff elapses
+// the engine observes head, tail, and the mid-backoff submission in
+// sequence order.
+func TestNotDueDurableHeadParksAndSubmitSucceedsDuringBackoff(t *testing.T) {
+	env := newSchedEnv(t, fastCfg(2), nil)
+	chat := int64(121)
+	backoff := 250 * time.Millisecond
+	env.addRow(chat, "ep-head", 1, func(r *bboltstor.JournalRow) {
+		r.NextAttemptAt = time.Now().UTC().Add(backoff)
+	})
+	env.addRow(chat, "ep-tail", 2, nil)
+	setJournalSequence(t, env.repo, chat, 2) // the next admission allocates sequence 3
+	// The queue wrongly carries both rows as due now: the shape a lost
+	// backoff update leaves behind.
+	env.sched.enqueue(chat, "ep-head", 1, time.Time{})
+	env.sched.enqueue(chat, "ep-tail", 2, time.Time{})
+	env.start()
+
+	time.Sleep(80 * time.Millisecond)
+	assert.Equal(t, 0, env.eng.callCount(), "no engine call may happen before the durable head's backoff elapses")
+	assert.False(t, env.svc.MutationsBlocked(chat), "ordinary backoff must never block the chat")
+
+	env.chatOf["ep-mid"] = chat
+	res := env.svc.Submit(t.Context(), SubmitRequest{
+		ChatID: chat, UUID: "ep-mid", Name: "name", Content: "content",
+		Actor: bboltstor.JournalActor{Kind: "character", ID: "121"},
+	})
+	assert.Equal(t, SubmitAccepted, res.Outcome, "Submit stays accepted while the head waits in backoff")
+
+	calls := env.settled(3)
+	require.Len(t, calls, 3)
+	assert.Equal(t, []string{"ep-head", "ep-tail", "ep-mid"}, env.eng.callUUIDs())
+}
+
+// A queued reference whose durable row no longer exists (completed and
+// cleaned up elsewhere, or a duplicate signal after completion) must be
+// dropped at claim time: no engine call, no block, and no redispatch
+// loop.
+func TestStaleQueueReferenceDroppedWithoutBlocking(t *testing.T) {
+	env := newSchedEnv(t, fastCfg(2), nil)
+	chat := int64(123)
+	env.addRow(chat, "ep-gone", 1, nil)
+	env.sched.enqueue(chat, "ep-gone", 1, time.Time{})
+	require.NoError(t, env.store.DeleteJournalRow(chat, "ep-gone"))
+	env.start()
+
+	time.Sleep(120 * time.Millisecond)
+	assert.Equal(t, 0, env.eng.callCount(), "a stale reference must not reach the engine")
+	assert.False(t, env.svc.MutationsBlocked(chat), "a stale reference is not a blocking condition")
+	assert.Equal(t, 0, env.eng.callCount(), "the dropped reference must never redispatch")
+}
+
+// When the per-chat journal scan itself fails at claim time, no engine
+// call may be made and the chat is blocked locally, mirroring the
+// existing handling of read failures after a claim.
+func TestDurableScanFailureAtClaimBlocksChat(t *testing.T) {
+	env := newSchedEnv(t, fastCfg(2), func(inner JournalStore) JournalStore {
+		return &scanFailingStore{JournalStore: inner, err: errors.New("scripted journal scan failure")}
+	})
+	chat := int64(124)
+	env.addRow(chat, "ep-scan", 1, nil)
+	env.sched.enqueue(chat, "ep-scan", 1, time.Time{})
+	env.start()
+
+	env.await(func() bool { return env.svc.MutationsBlocked(chat) })
+	time.Sleep(80 * time.Millisecond)
+	assert.Equal(t, 0, env.eng.callCount())
+}
+
+func TestUnblockChatIfReconciled(t *testing.T) {
+	t.Run("clean chat holding queued rows clears and dispatches them", func(t *testing.T) {
+		env := newSchedEnv(t, fastCfg(2), nil)
+		chat := int64(135)
+		env.addRow(chat, "ep-held", 1, nil)
+		env.sched.blockChat(chat)
+		// Enqueued while blocked: the row sits in the queue outside the
+		// dispatch ring, the shape an adoption inside the window leaves.
+		env.sched.enqueue(chat, "ep-held", 1, time.Time{})
+		env.start()
+		time.Sleep(80 * time.Millisecond)
+		assert.Equal(t, 0, env.eng.callCount(), "a blocked chat never dispatches")
+
+		assert.True(t, env.sched.unblockChatIfReconciled(chat))
+		assert.False(t, env.sched.MutationsBlocked(chat))
+		calls := env.settled(1)
+		require.Len(t, calls, 1)
+		assert.Equal(t, "ep-held", calls[0].UUID, "the lift re-admitted the chat to the ring and woke the dispatcher")
+	})
+
+	t.Run("clean chat with an empty queue clears without dispatching", func(t *testing.T) {
+		env := newSchedEnv(t, fastCfg(2), nil)
+		chat := int64(136)
+		require.NoError(t, env.store.InitJournalBucket(chat))
+		env.sched.blockChat(chat)
+
+		assert.True(t, env.sched.unblockChatIfReconciled(chat))
+		assert.False(t, env.sched.MutationsBlocked(chat))
+		assert.Equal(t, 0, env.eng.callCount())
+	})
+
+	t.Run("needs-reconciliation row refuses the lift", func(t *testing.T) {
+		env := newSchedEnv(t, fastCfg(2), nil)
+		chat := int64(137)
+		env.addRow(chat, "ep-nr", 1, func(r *bboltstor.JournalRow) { r.State = bboltstor.JournalStateNeedsReconciliation })
+		env.sched.blockChat(chat)
+
+		assert.False(t, env.sched.unblockChatIfReconciled(chat))
+		assert.True(t, env.sched.MutationsBlocked(chat))
+	})
+
+	t.Run("corrupt raw bytes refuse the lift", func(t *testing.T) {
+		env := newSchedEnv(t, fastCfg(2), nil)
+		chat := int64(138)
+		env.addRow(chat, "ep-corrupt", 1, nil)
+		writeRawJournalRow(t, env.repo, chat, "ep-corrupt", []byte(`{"version":1,"uuid":`))
+		env.sched.blockChat(chat)
+
+		assert.False(t, env.sched.unblockChatIfReconciled(chat))
+		assert.True(t, env.sched.MutationsBlocked(chat))
+	})
+
+	t.Run("group-mismatched row refuses the lift", func(t *testing.T) {
+		env := newSchedEnv(t, fastCfg(2), nil)
+		chat := int64(139)
+		env.addRow(chat, "ep-mis", 1, func(r *bboltstor.JournalRow) { r.Group = "999" })
+		env.sched.blockChat(chat)
+
+		assert.False(t, env.sched.unblockChatIfReconciled(chat))
+		assert.True(t, env.sched.MutationsBlocked(chat))
+	})
+
+	t.Run("already unblocked chat is a no-op returning true", func(t *testing.T) {
+		env := newSchedEnv(t, fastCfg(2), nil)
+		assert.True(t, env.sched.unblockChatIfReconciled(140))
+		assert.False(t, env.sched.MutationsBlocked(140))
+	})
+
+	t.Run("scan failure keeps the block", func(t *testing.T) {
+		env := newSchedEnv(t, fastCfg(2), func(inner JournalStore) JournalStore {
+			return &scanFailingStore{JournalStore: inner, err: errors.New("scripted journal scan failure")}
+		})
+		chat := int64(141)
+		env.addRow(chat, "ep-scanfail", 1, nil)
+		env.sched.blockChat(chat)
+
+		assert.False(t, env.sched.unblockChatIfReconciled(chat))
+		assert.True(t, env.sched.MutationsBlocked(chat))
+	})
+}
+
+// A worker quarantine (a durable needs-reconciliation row) landing inside
+// the unknown-commit window must survive the reconciliation lift: the chat
+// stays blocked, no mutation passes, and the adopted row waits in the
+// queue so a later reconciliation can dispatch it.
+func TestUnknownCommitQuarantineSurvivesLift(t *testing.T) {
+	var env *schedEnv
+	store := &unknownCommitStore{
+		durable: true,
+		onUnknown: func(chatID int64, uuid string, seq uint64) {
+			putStartupRow(t, env.repo, chatID, "ep-quarantine", bboltstor.JournalStateNeedsReconciliation, new(false), 2)
+		},
+	}
+	env = newUnknownCommitEnv(t, store)
+	chat := int64(142)
+
+	res := env.svc.Submit(t.Context(), unknownCommitReq(env, chat, "ep-win"))
+	assert.Equal(t, SubmitOutcomeUnknown, res.Outcome)
+	assert.True(t, env.sched.MutationsBlocked(chat), "the quarantine row installed inside the window must survive the lift")
+
+	refused := env.svc.Submit(t.Context(), unknownCommitReq(env, chat, "ep-after"))
+	assert.Equal(t, SubmitNotAccepted, refused.Outcome)
+	require.Error(t, refused.Err)
+	assert.Contains(t, refused.Err.Error(), "blocked")
+
+	time.Sleep(120 * time.Millisecond)
+	assert.Equal(t, 0, env.eng.callCount(), "the adopted row never reaches the engine while the chat is blocked")
+
+	// The adoption notify still enqueued the row, so it is visible to the
+	// scheduler and dispatches once an operator clears the block.
+	env.sched.mu.Lock()
+	queued := slices.Clone(env.sched.chats[chat].queue)
+	env.sched.mu.Unlock()
+	require.Len(t, queued, 1)
+	assert.Equal(t, "ep-win", queued[0].UUID)
+}
+
+// A concurrent same-chat Submit issued while the reconciliation holds the
+// chat blocked is refused; after the reread resolves, the refused submit
+// stays refused and the adopted row's engine order is intact.
+func TestConcurrentSubmitDuringUnknownCommitReconciliation(t *testing.T) {
+	gate := make(chan struct{})
+	store := &unknownCommitStore{
+		durable:  true,
+		failScan: func(int64) error { <-gate; return nil },
+	}
+	env := newUnknownCommitEnv(t, store)
+	chat := int64(143)
+
+	first := make(chan SubmitResult, 1)
+	go func() { first <- env.svc.Submit(t.Context(), unknownCommitReq(env, chat, "ep-r3")) }()
+	env.await(func() bool { return env.sched.MutationsBlocked(chat) })
+
+	second := make(chan SubmitResult, 1)
+	go func() { second <- env.svc.Submit(t.Context(), unknownCommitReq(env, chat, "ep-r3-b")) }()
+	refused := <-second
+	assert.Equal(t, SubmitNotAccepted, refused.Outcome)
+	require.Error(t, refused.Err)
+	assert.Contains(t, refused.Err.Error(), "blocked")
+
+	close(gate)
+	res := <-first
+	assert.Equal(t, SubmitOutcomeUnknown, res.Outcome)
+	calls := env.settled(1)
+	require.Len(t, calls, 1)
+	assert.Equal(t, []string{"ep-r3"}, env.eng.callUUIDs(), "the refused concurrent submit stays refused and the adopted row alone dispatches")
+}
+
+// The lift must make the adopted row actually dispatch: re-admission to
+// the ring plus the wake signal, not merely "later sequences wait".
+func TestAdoptedRowEventuallyDispatches(t *testing.T) {
+	store := &unknownCommitStore{durable: true}
+	env := newUnknownCommitEnv(t, store)
+	chat := int64(144)
+
+	res := env.svc.Submit(t.Context(), unknownCommitReq(env, chat, "ep-dispatch"))
+	assert.Equal(t, SubmitOutcomeUnknown, res.Outcome)
+
+	calls := env.settled(1)
+	require.Len(t, calls, 1)
+	assert.Equal(t, "ep-dispatch", calls[0].UUID, "the adopted row is the engine's first call in durable FIFO position")
+}
+
+// The dispatcher parked on the single worker slot must not gate
+// StopScheduling: shutdown interrupts the slot wait and drops the picked
+// job back to the queue instead of waiting out the held engine call.
+func TestStopSchedulingInterruptsSlotAcquisition(t *testing.T) {
+	cfg := fastCfg(1) // WorkerConcurrency 1, JobTimeout 2s
+	env := newSchedEnv(t, cfg, nil)
+	chatA, chatB := int64(116), int64(117)
+	release := make(chan struct{}) // never closed: only cancellation ends the held call
+	env.addRow(chatA, "ep-held", 1, nil)
+	env.addRow(chatB, "ep-queued", 1, nil)
+	env.eng.scripts["ep-held"] = &fakeScript{outcome: fakeBlockThenCancelled, release: release}
+	env.sched.enqueue(chatA, "ep-held", 1, time.Time{})
+	env.sched.enqueue(chatB, "ep-queued", 1, time.Time{})
+	env.start()
+
+	// The held call occupies the only slot; the second row is picked
+	// (in flight) but its engine call can never start.
+	env.await(func() bool { return env.eng.entryCount() == 1 })
+	env.await(func() bool {
+		env.sched.mu.Lock()
+		defer env.sched.mu.Unlock()
+		cs := env.sched.chats[chatB]
+		return cs != nil && cs.inFlight
+	})
+
+	stopped := make(chan struct{})
+	go func() {
+		env.sched.StopScheduling()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(1 * time.Second):
+		t.Fatal("StopScheduling blocked on the dispatcher's slot acquisition up to the job timeout")
+	}
+
+	// The picked job was dropped back: not in flight, head of its queue,
+	// never claimed durably, chat unblocked.
+	env.sched.mu.Lock()
+	cs := env.sched.chats[chatB]
+	if assert.NotNil(t, cs) {
+		assert.False(t, cs.inFlight)
+		if assert.NotEmpty(t, cs.queue) {
+			assert.Equal(t, "ep-queued", cs.queue[0].UUID)
+		}
+	}
+	env.sched.mu.Unlock()
+	assert.Equal(t, 1, env.eng.entryCount(), "the dropped job never reached the engine")
+	row := env.row(chatB, "ep-queued")
+	assert.Equal(t, bboltstor.JournalStatePending, row.State)
+	assert.Equal(t, 0, row.AttemptCount)
+	assert.True(t, markerFalse(row))
+	assert.False(t, env.svc.MutationsBlocked(chatB))
+	// env cleanup frees the held call via shutdownCancel before stopping.
 }

@@ -104,12 +104,19 @@ type SchedulerConfig struct {
 //   - wake: buffered(1) signal; senders never block, the dispatcher's
 //     select provides the receive edge.
 //   - workers: counting semaphore; the dispatcher's send acquires a slot
-//     (blocking while every slot is busy) and the worker's defer receive
-//     releases it, pairing directly with a blocked acquire.
-//   - shutdownCtx: created at construction, canceled only after
-//     StopScheduling; workers read it via context (internally
-//     synchronized). dispatchDone: closed by the dispatcher's exit,
-//     awaited by StopScheduling.
+//     and the worker's defer receive releases it, pairing directly with a
+//     blocked acquire. While every slot is busy the acquisition waits in
+//     a select that also watches haltCh and the shutdown context, so it
+//     stays interruptible by shutdown instead of parking the dispatcher.
+//   - haltCh: never sent on, only closed — exactly once, under mu, when
+//     shutting flips true; received only by the dispatcher's acquisition
+//     select.
+//   - shutdownCtx: created at construction; canceled by the close path's
+//     grace watcher at drain-grace expiry — the watcher arms before
+//     StopScheduling, so cancellation can fire while StopScheduling is
+//     still waiting on dispatchDone. Workers read it via context
+//     (internally synchronized). dispatchDone: closed by the
+//     dispatcher's exit, awaited by StopScheduling.
 //   - gate: set once by the service constructor before start launches
 //     any goroutine (the dispatch goroutine launch is the happens-before
 //     edge); workers read it inside runJob only.
@@ -127,6 +134,7 @@ type scheduler struct {
 	wake     chan struct{}
 	workers  chan struct{}
 	shutting bool
+	haltCh   chan struct{} // closed once when shutting flips true; interrupts slot acquisition
 	started  bool
 
 	inflightJobs int
@@ -166,6 +174,7 @@ func newScheduler(engine EnginePort, store JournalStore, cfg SchedulerConfig) *s
 		cfg:            cfg,
 		chats:          make(map[int64]*chatState),
 		wake:           make(chan struct{}, 1),
+		haltCh:         make(chan struct{}),
 		workers:        make(chan struct{}, cfg.WorkerConcurrency),
 		shutdownCtx:    ctx,
 		shutdownCancel: cancel,
@@ -250,8 +259,9 @@ func (s *scheduler) Admitted(chatID int64, uuid string, sequence uint64) {
 // blockChat blocks a chat locally: no dispatch, no Submit. Durable
 // blocking is the presence of a needs-reconciliation or corrupt row; this
 // registry mirrors it (and locally ambiguous commits) for the admission
-// and gate callers. Unblocking is an operator action followed by a
-// restart of the service.
+// and gate callers. Unblocking happens at runtime through
+// unblockChatIfReconciled once the chat holds no durable row that
+// requires reconciliation, with the startup scan as the fallback.
 func (s *scheduler) blockChat(chatID int64) {
 	s.mu.Lock()
 	cs := s.chatStateLocked(chatID)
@@ -268,6 +278,88 @@ func (s *scheduler) MutationsBlocked(chatID int64) bool {
 	defer s.mu.Unlock()
 	cs := s.chats[chatID]
 	return cs != nil && cs.blocked
+}
+
+// unblockChatIfReconciled lifts a chat's local block only when the chat
+// holds no durable row that requires reconciliation. The blocked flag is
+// a single bool shared by every blocking cause, so a worker quarantine
+// installed while the chat was blocked must survive this lift: the
+// durable per-chat scan runs under the scheduler lock (bounded by the
+// per-chat retention limit, and deadlock-free because the store never
+// takes the scheduler lock) and a needs-reconciliation or corrupt row
+// keeps the flag set. When the flag clears, the chat is re-admitted to
+// the dispatch ring when it holds queued rows — enqueue skips ring
+// admission for blocked chats, so without this the rows adopted right
+// after a lift would stall outside the ring — and the dispatcher is
+// woken. Returns whether the chat is unblocked on return; calling it on
+// an unblocked chat is a no-op returning true.
+func (s *scheduler) unblockChatIfReconciled(chatID int64) bool {
+	s.mu.Lock()
+	cs := s.chats[chatID]
+	if cs == nil || !cs.blocked {
+		s.mu.Unlock()
+		return true
+	}
+	blocking, err := chatHoldsBlockingRow(s.store, chatID)
+	if err != nil {
+		// The scan could not establish durable truth; keeping the block
+		// is the safe side: the next startup scan reclassifies.
+		s.mu.Unlock()
+		s.log.WithInt64("chat_id", chatID).WithError(err).
+			Warn("chat block lift refused: the durable reconciliation scan failed; the chat stays blocked")
+		return false
+	}
+	if blocking {
+		s.mu.Unlock()
+		s.log.WithInt64("chat_id", chatID).
+			Warn("chat block lift refused: a durable row still requires reconciliation")
+		return false
+	}
+	cs.blocked = false
+	reRing := !cs.inFlight && len(cs.queue) > 0
+	if reRing {
+		s.ringAppendLocked(chatID)
+	}
+	s.mu.Unlock()
+	if reRing {
+		s.signalWake()
+	}
+	s.log.WithInt64("chat_id", chatID).Info("chat unblocked: no durable row requires reconciliation")
+	return true
+}
+
+// chatHoldsBlockingRow reports whether the chat retains a row that must
+// keep mutations refused: one that fails to decode (corrupt or unknown
+// version), carries a group other than its chat bucket, or is in state
+// needs-reconciliation. The rule mirrors the durable admission guard so
+// the in-memory flag and the storage verdict never disagree — a chat
+// whose block was lifted while admission would still refuse it durably
+// would present two contradictory truths. The scan is bounded by the
+// per-chat retention limit, so full iteration is cheap; rows are visited
+// to completion rather than early-stopped to keep scan errors
+// unambiguous.
+func chatHoldsBlockingRow(store JournalStore, chatID int64) (bool, error) {
+	canonicalGroup := fmt.Sprintf("%d", chatID)
+	blocking := false
+	err := store.ForEachChatJournalRow(chatID, func(key string, raw []byte) error {
+		if raw == nil {
+			return nil // nested buckets are not rows
+		}
+		row, decodeErr := bboltstor.DecodeJournalRow(key, raw)
+		switch {
+		case decodeErr != nil:
+			blocking = true
+		case row.Group != canonicalGroup:
+			blocking = true
+		case row.State == bboltstor.JournalStateNeedsReconciliation:
+			blocking = true
+		}
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return blocking, nil
 }
 
 // run is the dispatcher loop: pick due work round-robin, claim a worker
@@ -288,17 +380,30 @@ func (s *scheduler) run() {
 		}
 		job, chatID, ok := s.pick()
 		if ok {
-			// Acquire a worker slot: the send blocks while all slots are
-			// busy; a finishing worker's defer receive pairs with it.
-			s.workers <- struct{}{}
+			// Acquire a worker slot. The wait honors both stop conditions
+			// the loop top checks, so a shutdown that begins mid-wait
+			// drops the picked job back to the queue instead of parking
+			// the dispatcher (and the close path behind it) until a
+			// worker returns — which can take as long as the job timeout.
+			var acquired bool
+			select {
+			case s.workers <- struct{}{}:
+				acquired = true
+			case <-s.haltCh:
+			case <-s.shutdownCtx.Done():
+			}
 			s.mu.Lock()
-			if s.shutting {
+			stop := s.shutting || s.shutdownCtx.Err() != nil
+			if stop {
 				s.undoPickLocked(chatID, job)
-				s.mu.Unlock()
-				<-s.workers
-				return
 			}
 			s.mu.Unlock()
+			if stop {
+				if acquired {
+					<-s.workers
+				}
+				return
+			}
 			go func() {
 				defer func() {
 					<-s.workers
@@ -418,12 +523,67 @@ func (s *scheduler) jobDone(chatID int64) {
 	s.signalWake()
 }
 
-// runJob performs one claimed job: durably claim the row, build the
-// request envelope, invoke AddEpisode under a per-job timeout derived
-// from the shutdown context, hold the per-chat claim until the call
-// returns and callbacks quiesce, then apply the retry decision table
-// from a fresh reread of the row.
+// runJob performs one claimed job: establish the durable head of the chat,
+// durably claim the row, build the request envelope, invoke AddEpisode
+// under a per-job timeout derived from the shutdown context, hold the
+// per-chat claim until the call returns and callbacks quiesce, then apply
+// the retry decision table from a fresh reread of the row.
 func (s *scheduler) runJob(chatID int64, job jobRef) {
+	now := time.Now().UTC()
+	head, err := durablePendingHead(s.store, chatID)
+	if err != nil {
+		s.log.WithInt64("chat_id", chatID).
+			WithString("uuid", job.UUID).
+			WithAny("sequence", job.Sequence).
+			WithError(err).
+			Error("durable pending-row scan failed before the claim; no engine call is made and the chat is blocked locally")
+		s.blockChat(chatID)
+		return
+	}
+	switch {
+	case head == nil:
+		// The in-memory reference is stale: the durable journal holds no
+		// pending row for this chat. Re-enqueueing the reference would
+		// resurrect a row that no longer exists and redispatch forever, so
+		// the reference is dropped instead. This is also what heals a
+		// duplicate admission signal arriving after its row completed.
+		s.log.WithInt64("chat_id", chatID).
+			WithString("uuid", job.UUID).
+			WithAny("sequence", job.Sequence).
+			Warn("picked job has no durable pending row; the stale queue reference is dropped without an engine call")
+		return
+	case head.NextAttemptAt.After(now):
+		// The durable head sits in backoff, and the head job blocks every
+		// later job of this chat. The picked row returns to the queue
+		// unpicked and the head is parked in the due schedule carrying its
+		// persisted next attempt time. The blocked registry is never
+		// touched here: its blocks refuse Submit and clear only on
+		// restart, while ordinary backoff must keep accepting new work.
+		s.enqueue(chatID, head.UUID, head.Sequence, head.NextAttemptAt)
+		if head.UUID != job.UUID {
+			s.enqueue(chatID, job.UUID, job.Sequence, job.DueAt)
+		}
+		s.log.WithInt64("chat_id", chatID).
+			WithString("uuid", head.UUID).
+			WithAny("sequence", head.Sequence).
+			WithString("parked_until", head.NextAttemptAt.Format(time.RFC3339Nano)).
+			Info("durable head is not due yet; it is parked in the due schedule and the picked row returns to the queue")
+		return
+	case head.UUID != job.UUID:
+		// A lower-sequence pending row exists durably but was never
+		// published to the queue (a lost or delayed admission signal).
+		// The claim adopts the durable head and the skipped row returns to
+		// the queue unpicked, so durable sequence order — never
+		// notification order — decides which row the engine sees first.
+		skipped := job.UUID
+		s.enqueue(chatID, job.UUID, job.Sequence, job.DueAt)
+		job = jobRef{UUID: head.UUID, Sequence: head.Sequence, DueAt: head.NextAttemptAt}
+		s.log.WithInt64("chat_id", chatID).
+			WithString("uuid", job.UUID).
+			WithAny("sequence", job.Sequence).
+			WithString("skipped_uuid", skipped).
+			Info("claim adopted the durable head after discovering an unpublished lower sequence")
+	}
 	if err := claimInFlight(s.store, chatID, job.UUID, time.Now().UTC()); err != nil {
 		s.log.WithInt64("chat_id", chatID).
 			WithString("uuid", job.UUID).
@@ -691,7 +851,13 @@ func buildSourceDescription(modelText string) (string, error) {
 func (s *scheduler) StopScheduling() {
 	s.mu.Lock()
 	wasStarted := s.started
-	s.shutting = true
+	if !s.shutting {
+		s.shutting = true
+		// Closed exactly once at the flag flip: a dispatcher parked on
+		// the worker-slot acquisition observes it and exits promptly, so
+		// this wait cannot be held hostage by a saturated pool.
+		close(s.haltCh)
+	}
 	s.mu.Unlock()
 	s.signalWake()
 	if wasStarted {

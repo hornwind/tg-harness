@@ -56,16 +56,6 @@ type Tool interface {
 // return executor.RegisterTool(tool) }, deps).
 type RegisterFunc func(tool Tool) error
 
-// Submitter is the admission seam add_memory calls after validation. The
-// request, result, and outcome types are the memory package's landed
-// exports, consumed verbatim; the memory service's *Submitter satisfies
-// this interface.
-type Submitter interface {
-	Submit(ctx context.Context, req memory.SubmitRequest) memory.SubmitResult
-}
-
-var _ Submitter = (*memory.Submitter)(nil)
-
 // NodeSearcher is the search_nodes seam: everything behind it (recipe
 // clone, envelope, result budget) is the shaping layer's.
 type NodeSearcher interface {
@@ -93,11 +83,16 @@ type EdgeDeleter interface {
 
 // ToolLifecycle is the read-drain admission surface: BeginCall admits one
 // tool caller (fails fast once the service is closing), EndCall releases
-// it. Satisfied by *memory.Service; every read Call body brackets with it
-// so in-flight reads enter the service drain set.
+// it, and OpContext exposes the service operation context that close
+// cancels at drain-grace expiry. Read calls bracket with BeginCall/EndCall
+// so in-flight reads enter the service drain set, and derive the context
+// handed to their seam from both the caller context and OpContext so the
+// grace-expiry cancellation reaches a blocked read. Satisfied by
+// *memory.Service.
 type ToolLifecycle interface {
 	BeginCall() error
 	EndCall()
+	OpContext() context.Context
 }
 
 // EpisodeLimits carries the get_episodes default and hard cap; the shaper
@@ -108,9 +103,12 @@ type EpisodeLimits struct {
 }
 
 // Deps binds the memory-service seams and effective limits the five tools
-// use after their guards and argument validation pass.
+// use after their guards and argument validation pass. Submitter is the
+// memory service in production: its Submit carries close-time admission
+// (drain-set counting) and blocked-chat refusal ahead of the journal
+// admission transaction.
 type Deps struct {
-	Submitter     *memory.Submitter
+	Submitter     memory.EpisodeSubmitter
 	Lifecycle     ToolLifecycle
 	NodeSearcher  NodeSearcher
 	FactSearcher  FactSearcher
@@ -125,7 +123,7 @@ type Deps struct {
 // wiring and must fail construction loudly.
 func (d Deps) validate() error {
 	if d.Submitter == nil {
-		return fmt.Errorf("graphtools deps are incomplete: Submitter is nil; bind the memory service's submitter before registering the graph tools")
+		return fmt.Errorf("graphtools deps are incomplete: Submitter is nil; bind the memory service so add_memory admission carries close-time and blocked-chat refusal")
 	}
 	if d.Lifecycle == nil {
 		return fmt.Errorf("graphtools deps are incomplete: Lifecycle is nil; bind the memory service so read calls join its drain set")

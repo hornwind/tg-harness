@@ -2,13 +2,12 @@ package memory
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
+	"github.com/hornwind/tg-harness/internal/ai/memory/envelope"
 	"github.com/hornwind/tg-harness/internal/graphmemory"
 	"github.com/hornwind/tg-harness/internal/graphmemory/models"
 	"github.com/hornwind/tg-harness/internal/graphmemory/search"
@@ -72,16 +71,16 @@ func (s *SearchShaper) SearchNodes(ctx context.Context, group, query string) (st
 			"graph node search failed: %s. The memory graph backend could not serve the query; retry in a moment or rephrase the query",
 			err.Error())
 	}
-	env := nodeEnvelope{Results: make([]nodeResult, 0, len(res.Nodes))}
+	env := envelope.NodeEnvelope{Results: make([]envelope.NodeResult, 0, len(res.Nodes))}
 	for _, node := range res.Nodes {
-		env.Results = append(env.Results, nodeResult{
+		env.Results = append(env.Results, envelope.NodeResult{
 			UUID:    node.UUID,
 			Name:    node.Name,
 			Type:    strings.Join(node.Labels, ","),
 			Summary: node.Summary,
 		})
 	}
-	encoded, err := encodeUnderBudget(&env, s.cfg.ResultBudgetBytes)
+	encoded, err := envelope.EncodeUnderBudget(&env, s.cfg.ResultBudgetBytes)
 	if err != nil {
 		return "", err
 	}
@@ -115,8 +114,8 @@ func (s *SearchShaper) SearchMemoryFacts(ctx context.Context, group, query strin
 	// "sample filled, nothing current" answer.
 	scanLimited := len(res.Edges) == candidateLimit
 	asOf := s.now().UTC()
-	env := factEnvelope{
-		Results:        make([]factResult, 0, min(s.cfg.FactsCap, len(res.Edges))),
+	env := envelope.FactEnvelope{
+		Results:        make([]envelope.FactResult, 0, min(s.cfg.FactsCap, len(res.Edges))),
 		CandidateLimit: candidateLimit,
 		ScanLimited:    scanLimited,
 	}
@@ -128,20 +127,20 @@ func (s *SearchShaper) SearchMemoryFacts(ctx context.Context, group, query strin
 			env.Truncated = true
 			break
 		}
-		env.Results = append(env.Results, factResult{
+		env.Results = append(env.Results, envelope.FactResult{
 			UUID:       edge.UUID,
 			Text:       edge.Fact,
 			Episodes:   slices.Clone(edge.Episodes),
 			ValidAt:    formatOptionalTime(edge.ValidAt),
 			InvalidAt:  formatOptionalTime(edge.InvalidAt),
-			sourceUUID: edge.SourceNodeUUID,
-			targetUUID: edge.TargetNodeUUID,
+			SourceUUID: edge.SourceNodeUUID,
+			TargetUUID: edge.TargetNodeUUID,
 		})
 	}
 	if err := hydrateEndpoints(ctx, s.port, &env, group); err != nil {
 		return "", err
 	}
-	encoded, err := encodeUnderBudget(&env, s.cfg.ResultBudgetBytes)
+	encoded, err := envelope.EncodeUnderBudget(&env, s.cfg.ResultBudgetBytes)
 	if err != nil {
 		return "", err
 	}
@@ -154,11 +153,11 @@ func (s *SearchShaper) SearchMemoryFacts(ctx context.Context, group, query strin
 // dispatch error fails the whole call, because hiding a real backend
 // failure behind fake missing-name indicators would lie about the graph's
 // state.
-func hydrateEndpoints(ctx context.Context, port EnginePort, env *factEnvelope, group string) error {
+func hydrateEndpoints(ctx context.Context, port EnginePort, env *envelope.FactEnvelope, group string) error {
 	uuids := make([]string, 0, len(env.Results)*2)
 	seen := make(map[string]struct{}, len(env.Results)*2)
 	for i := range env.Results {
-		for _, uuid := range []string{env.Results[i].sourceUUID, env.Results[i].targetUUID} {
+		for _, uuid := range []string{env.Results[i].SourceUUID, env.Results[i].TargetUUID} {
 			if _, dup := seen[uuid]; dup {
 				continue
 			}
@@ -180,8 +179,8 @@ func hydrateEndpoints(ctx context.Context, port EnginePort, env *factEnvelope, g
 		names[node.UUID] = node.Name
 	}
 	for i := range env.Results {
-		env.Results[i].Source = endpointFor(names, env.Results[i].sourceUUID)
-		env.Results[i].Target = endpointFor(names, env.Results[i].targetUUID)
+		env.Results[i].Source = endpointFor(names, env.Results[i].SourceUUID)
+		env.Results[i].Target = endpointFor(names, env.Results[i].TargetUUID)
 	}
 	return nil
 }
@@ -189,12 +188,12 @@ func hydrateEndpoints(ctx context.Context, port EnginePort, env *factEnvelope, g
 // endpointFor renders one hydrated endpoint: a found node keeps its
 // name; a UUID absent from a successful lookup keeps its UUID and carries
 // the missing-name indicator instead.
-func endpointFor(names map[string]string, uuid string) factEndpoint {
+func endpointFor(names map[string]string, uuid string) envelope.FactEndpoint {
 	name, ok := names[uuid]
 	if !ok {
-		return factEndpoint{UUID: uuid, NameMissing: true}
+		return envelope.FactEndpoint{UUID: uuid, NameMissing: true}
 	}
-	return factEndpoint{UUID: uuid, Name: name}
+	return envelope.FactEndpoint{UUID: uuid, Name: name}
 }
 
 // ListEpisodes shapes the get_episodes result. The raw requested limit
@@ -225,20 +224,20 @@ func (s *SearchShaper) ListEpisodes(ctx context.Context, group string, limit *in
 			"graph episode read failed: %s. The memory graph backend could not serve the episode window; retry in a moment",
 			err.Error())
 	}
-	env := episodeEnvelope{
-		Results:   make([]episodeResult, 0, len(episodes)),
+	env := envelope.EpisodeEnvelope{
+		Results:   make([]envelope.EpisodeResult, 0, len(episodes)),
 		Truncated: requested > n,
 	}
 	for i := len(episodes) - 1; i >= 0; i-- {
 		episode := episodes[i]
-		env.Results = append(env.Results, episodeResult{
+		env.Results = append(env.Results, envelope.EpisodeResult{
 			UUID:              episode.UUID,
 			Name:              episode.Name,
 			CreatedAt:         episode.CreatedAt.Format(time.RFC3339),
 			SourceDescription: episode.SourceDescription,
 		})
 	}
-	encoded, err := encodeUnderBudget(&env, s.cfg.ResultBudgetBytes)
+	encoded, err := envelope.EncodeUnderBudget(&env, s.cfg.ResultBudgetBytes)
 	if err != nil {
 		return "", err
 	}
@@ -253,214 +252,4 @@ func formatOptionalTime(t *time.Time) string {
 		return ""
 	}
 	return t.UTC().Format(time.RFC3339)
-}
-
-// nodeEnvelope is the search_nodes output contract: bounded node
-// descriptors plus the truncation flag.
-type nodeEnvelope struct {
-	Results   []nodeResult `json:"results"`
-	Truncated bool         `json:"truncated"`
-}
-
-type nodeResult struct {
-	UUID    string `json:"uuid"`
-	Name    string `json:"name"`
-	Type    string `json:"type"`
-	Summary string `json:"summary"`
-}
-
-// factEnvelope is the search_memory_facts output contract. Episodes carry
-// supporting episode UUIDs only - correlation handles that promise no
-// source-text inspection; candidate_limit and scan_limited report the
-// size and fullness of the ranked sample window.
-type factEnvelope struct {
-	Results        []factResult `json:"results"`
-	CandidateLimit int          `json:"candidate_limit"`
-	ScanLimited    bool         `json:"scan_limited"`
-	Truncated      bool         `json:"truncated"`
-}
-
-type factResult struct {
-	UUID      string       `json:"uuid"`
-	Text      string       `json:"text"`
-	Source    factEndpoint `json:"source"`
-	Target    factEndpoint `json:"target"`
-	Episodes  []string     `json:"episodes,omitempty"`
-	ValidAt   string       `json:"valid_at,omitempty"`
-	InvalidAt string       `json:"invalid_at,omitempty"`
-
-	// Pre-serialization working state, never encoded: the endpoint UUIDs
-	// the hydration pass resolves into Source and Target.
-	sourceUUID string
-	targetUUID string
-}
-
-// factEndpoint is one hydrated edge endpoint. name_missing appears only
-// on a hydration miss, with the UUID retained; the lookup is never
-// retried outside the trusted group.
-type factEndpoint struct {
-	UUID        string `json:"uuid"`
-	Name        string `json:"name,omitempty"`
-	NameMissing bool   `json:"name_missing,omitempty"`
-}
-
-// episodeEnvelope is the get_episodes output contract. source_description
-// is the stored serialized provenance structure emitted as a plain
-// string; it records where content came from and does not establish the
-// truth or speaker of any fact.
-type episodeEnvelope struct {
-	Results   []episodeResult `json:"results"`
-	Truncated bool            `json:"truncated"`
-}
-
-type episodeResult struct {
-	UUID              string `json:"uuid"`
-	Name              string `json:"name"`
-	CreatedAt         string `json:"created_at"`
-	SourceDescription string `json:"source_description,omitempty"`
-}
-
-var (
-	_ clippableEnvelope = (*nodeEnvelope)(nil)
-	_ clippableEnvelope = (*factEnvelope)(nil)
-	_ clippableEnvelope = (*episodeEnvelope)(nil)
-)
-
-// clippableEnvelope is the budget serializer's contract: encode the
-// current state, mark truncation after any clip, and remove the least
-// significant remaining content one step at a time. Trim steps only ever
-// drop whole result entries, whole supporting-episode UUIDs, or trailing
-// bytes of free-text fields at UTF-8 rune boundaries - UUIDs, metadata
-// fields, and timestamps are never cut.
-type clippableEnvelope interface {
-	encode() ([]byte, error)
-	markTruncated()
-	trimStep() bool
-}
-
-// encodeUnderBudget serializes e and, while the ENCODED bytes (JSON
-// escaping included) exceed the budget, clips and re-encodes. Measuring
-// the encoded form, never the raw fields, is what makes the budget honest
-// for escaping-heavy content. The returned bytes are always valid JSON at
-// or under the budget, with every clip reflected in the truncated flag;
-// an envelope that cannot fit even when empty is a configuration error,
-// not a clipping opportunity.
-func encodeUnderBudget(e clippableEnvelope, budget int) ([]byte, error) {
-	encoded, err := e.encode()
-	if err != nil {
-		return nil, fmt.Errorf("graph memory result encoding failed: %s", err.Error())
-	}
-	for len(encoded) > budget {
-		if !e.trimStep() {
-			return nil, fmt.Errorf(
-				"graph memory result encoding failed: the %d-byte result budget cannot hold even the minimal empty result envelope; raise graphmemory.search.result_budget_bytes above the minimal envelope length",
-				budget)
-		}
-		e.markTruncated()
-		if encoded, err = e.encode(); err != nil {
-			return nil, fmt.Errorf("graph memory result encoding failed: %s", err.Error())
-		}
-	}
-	return encoded, nil
-}
-
-func (e *nodeEnvelope) encode() ([]byte, error) { return json.Marshal(e) }
-func (e *nodeEnvelope) markTruncated()          { e.Truncated = true }
-
-// trimStep keeps the highest-ranked entries longest: drop trailing
-// entries down to one, halve the last entry's summary, then its name,
-// then drop the final entry.
-func (e *nodeEnvelope) trimStep() bool {
-	if len(e.Results) > 1 {
-		e.Results = e.Results[:len(e.Results)-1]
-		return true
-	}
-	if len(e.Results) == 1 {
-		last := &e.Results[0]
-		if trimmed := trimTextBound(last.Summary, len(last.Summary)/2); len(trimmed) < len(last.Summary) {
-			last.Summary = trimmed
-			return true
-		}
-		if trimmed := trimTextBound(last.Name, len(last.Name)/2); len(trimmed) < len(last.Name) {
-			last.Name = trimmed
-			return true
-		}
-		e.Results = e.Results[:0]
-		return true
-	}
-	return false
-}
-
-func (e *factEnvelope) encode() ([]byte, error) { return json.Marshal(e) }
-func (e *factEnvelope) markTruncated()          { e.Truncated = true }
-
-// trimStep keeps the highest-ranked facts longest: drop trailing entries
-// down to one, halve the last fact's text, drop its supporting-episode
-// UUIDs one whole UUID at a time, then drop the final entry.
-func (e *factEnvelope) trimStep() bool {
-	if len(e.Results) > 1 {
-		e.Results = e.Results[:len(e.Results)-1]
-		return true
-	}
-	if len(e.Results) == 1 {
-		last := &e.Results[0]
-		if trimmed := trimTextBound(last.Text, len(last.Text)/2); len(trimmed) < len(last.Text) {
-			last.Text = trimmed
-			return true
-		}
-		if len(last.Episodes) > 0 {
-			last.Episodes = last.Episodes[:len(last.Episodes)-1]
-			return true
-		}
-		e.Results = e.Results[:0]
-		return true
-	}
-	return false
-}
-
-func (e *episodeEnvelope) encode() ([]byte, error) { return json.Marshal(e) }
-func (e *episodeEnvelope) markTruncated()          { e.Truncated = true }
-
-// trimStep keeps the newest episodes longest: drop trailing entries down
-// to one, halve the last episode's source description, then its name,
-// then drop the final entry.
-func (e *episodeEnvelope) trimStep() bool {
-	if len(e.Results) > 1 {
-		e.Results = e.Results[:len(e.Results)-1]
-		return true
-	}
-	if len(e.Results) == 1 {
-		last := &e.Results[0]
-		if trimmed := trimTextBound(last.SourceDescription, len(last.SourceDescription)/2); len(trimmed) < len(last.SourceDescription) {
-			last.SourceDescription = trimmed
-			return true
-		}
-		if trimmed := trimTextBound(last.Name, len(last.Name)/2); len(trimmed) < len(last.Name) {
-			last.Name = trimmed
-			return true
-		}
-		e.Results = e.Results[:0]
-		return true
-	}
-	return false
-}
-
-// cutAtRuneBoundary narrows n to the nearest UTF-8 rune start at or below
-// it, so a byte cut can never split a multi-byte rune.
-func cutAtRuneBoundary(b []byte, n int) []byte {
-	if n >= len(b) {
-		return b
-	}
-	for n > 0 && !utf8.RuneStart(b[n]) {
-		n--
-	}
-	return b[:n]
-}
-
-// trimTextBound cuts s to at most target bytes on a rune boundary.
-func trimTextBound(s string, target int) string {
-	if target >= len(s) {
-		return s
-	}
-	return string(cutAtRuneBoundary([]byte(s), target))
 }

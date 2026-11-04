@@ -119,10 +119,10 @@ func (l *serviceLifecycle) OpContext() context.Context { return l.opCtx }
 // close owned resources. Borrowed resources (the bbolt repository,
 // backend providers, embedders, the agent pool) are NOT closed here —
 // they stay open until their owners close them after this returns. The
-// scheduler's own goroutines stop as part of WaitIdle; the only goroutine
-// Close starts is the transient service-owned bridge below that converts
-// the WaitGroup drain and the scheduler idle wait into one channel select
-// (never the shared agent pool).
+// scheduler's own goroutines stop as part of WaitIdle; the close path
+// starts two transient service-owned goroutines — the grace watcher and
+// the bridge below that converts the WaitGroup drain and the scheduler
+// idle wait into one channel select (never the shared agent pool).
 func (l *serviceLifecycle) Close() error {
 	l.once.Do(func() {
 		l.closeErr = l.closeOrdered()
@@ -138,12 +138,50 @@ func (l *serviceLifecycle) closeOrdered() error {
 	l.closed = true
 	l.mu.Unlock()
 	l.gate.Close()
-	l.sched.StopScheduling()
 	log.WithString("stage", "admissions-closed").
 		WithString("drain_grace", l.drainGrace.String()).
 		Info("memory service close started: admissions, submits, and new mutations are refused")
 
 	drainDone := make(chan struct{})
+	timer := time.NewTimer(l.drainGrace)
+	defer timer.Stop()
+
+	// Grace watcher: armed at close onset, before dispatch halting, so
+	// the finite grace and the cancellation behind it are never gated on
+	// StopScheduling's dispatcher-exit wait — a dispatcher still
+	// unwinding cannot delay cancellation toward the job timeout.
+	go func() {
+		select {
+		case <-drainDone:
+			log.WithString("stage", "drained").
+				Info("memory service drain completed inside the grace window; nothing was canceled")
+		case <-timer.C:
+			// Grace expired: cancel operation contexts and job contexts.
+			// Then wait WITHOUT a timeout: no service goroutine may
+			// outlive Close or still write after it returns, and closing
+			// the engine under a live writer corrupts state. Engine
+			// calls honor their contexts, so this wait is bounded by
+			// cancellation propagating; a caller that ignores its
+			// context is a liveness bug to surface, not a timeout to
+			// race.
+			l.cancelOp()
+			if l.cancelJobs != nil {
+				l.cancelJobs()
+			}
+			log.WithString("stage", "grace-expired").
+				WithString("drain_grace", l.drainGrace.String()).
+				WithInt64("active_calls", l.activeCalls.Load()).
+				Warn("drain grace expired: operation and job contexts canceled, waiting unbounded for remaining callers")
+			<-drainDone
+		}
+	}()
+
+	// Dispatch halting stays on the close goroutine and ahead of the
+	// drain bridge: WaitIdle must never observe a pre-halt idle while
+	// the dispatcher can still pick, or the bridge could close drainDone
+	// with a live writer and Close would proceed to the engine close.
+	l.sched.StopScheduling()
+
 	go func() {
 		// Transient bridge: admitted callers first, then scheduler
 		// quiescence (a worker finishing its post-attempt journal
@@ -153,31 +191,7 @@ func (l *serviceLifecycle) closeOrdered() error {
 		close(drainDone)
 	}()
 
-	timer := time.NewTimer(l.drainGrace)
-	defer timer.Stop()
-	select {
-	case <-drainDone:
-		log.WithString("stage", "drained").
-			Info("memory service drain completed inside the grace window; nothing was canceled")
-	case <-timer.C:
-		// Grace expired: cancel operation contexts and job contexts —
-		// strictly after StopScheduling and only now, never during the
-		// grace window. Then wait WITHOUT a timeout: no service
-		// goroutine may outlive Close or still write after it returns,
-		// and closing the engine under a live writer corrupts state.
-		// Engine calls honor their contexts, so this wait is bounded
-		// by cancellation propagating; a caller that ignores its
-		// context is a liveness bug to surface, not a timeout to race.
-		l.cancelOp()
-		if l.cancelJobs != nil {
-			l.cancelJobs()
-		}
-		log.WithString("stage", "grace-expired").
-			WithString("drain_grace", l.drainGrace.String()).
-			WithInt64("active_calls", l.activeCalls.Load()).
-			Warn("drain grace expired: operation and job contexts canceled, waiting unbounded for remaining callers")
-		<-drainDone
-	}
+	<-drainDone
 
 	// Persisted-state flush point: workers finishing during drain have
 	// already written their shutdown transitions through the state

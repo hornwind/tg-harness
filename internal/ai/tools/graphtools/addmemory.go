@@ -25,12 +25,12 @@ const (
 
 // AddMemoryTool stores one character-authored episode per Call.
 type AddMemoryTool struct {
-	submitter Submitter
+	submitter memory.EpisodeSubmitter
 	limits    config.GraphMemoryToolLimitsConfig
 }
 
 // NewAddMemoryTool binds the admission seam and the effective input caps.
-func NewAddMemoryTool(submitter Submitter, limits config.GraphMemoryToolLimitsConfig) *AddMemoryTool {
+func NewAddMemoryTool(submitter memory.EpisodeSubmitter, limits config.GraphMemoryToolLimitsConfig) *AddMemoryTool {
 	return &AddMemoryTool{submitter: submitter, limits: limits}
 }
 
@@ -115,7 +115,12 @@ func (t *AddMemoryTool) Call(ctx context.Context, input string) (string, error) 
 			WithString("uuid", episodeUUID).
 			WithString("cause", "definitely_not_accepted").
 			Warn("memory submission not accepted")
-		callErr := fmt.Errorf("add_memory %s: %s. Fix the reported condition or retry later; this attempt was not recorded", phraseNotAccepted, result.Err.Error())
+		// The refusal text can carry storage or service detail of unbounded
+		// length; the model-facing error must stay inside the error-text
+		// budget, so the detail passes through the sanitizer before use.
+		callErr := fmt.Errorf(
+			"add_memory %s: %s. Fix the reported condition or retry later; this attempt was not recorded",
+			phraseNotAccepted, memory.SanitizeErrorText(result.Err.Error()))
 		logToolFailure(ctx, t.Name(), callErr)
 		return "", callErr
 	default: // memory.SubmitOutcomeUnknown

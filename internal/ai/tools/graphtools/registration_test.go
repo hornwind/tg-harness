@@ -19,6 +19,7 @@ import (
 // fakeLifecycle records drain-admission pairing.
 type fakeLifecycle struct {
 	beginErr error
+	opCtx    context.Context // nil means context.Background()
 	begins   int
 	ends     int
 }
@@ -32,6 +33,13 @@ func (f *fakeLifecycle) BeginCall() error {
 }
 
 func (f *fakeLifecycle) EndCall() { f.ends++ }
+
+func (f *fakeLifecycle) OpContext() context.Context {
+	if f.opCtx != nil {
+		return f.opCtx
+	}
+	return context.Background()
+}
 
 type fakeNodeSearcher struct {
 	group  string
@@ -111,6 +119,10 @@ func (panicJournalStore) DeleteJournalRow(int64, string) error {
 }
 
 func (panicJournalStore) ForEachJournalRow(func(int64, string, []byte) error) error {
+	panic("journal store must not be touched during registration")
+}
+
+func (panicJournalStore) ForEachChatJournalRow(int64, func(string, []byte) error) error {
 	panic("journal store must not be touched during registration")
 }
 

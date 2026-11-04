@@ -592,13 +592,13 @@ func TestGraphMemorySearchValidation(t *testing.T) {
 			mutate:   func(g *GraphMemoryConfig) { g.Search.OverfetchFactor = 0 },
 		},
 		{
-			name:    "enabled budget below minimal envelope rejected",
-			mutate:  func(g *GraphMemoryConfig) { g.Search.ResultBudgetBytes = 8 },
-			wantErr: "graphmemory.search.result_budget_bytes",
+			name:    "enabled budget below the fact envelope floor rejected",
+			mutate:  func(g *GraphMemoryConfig) { g.Search.ResultBudgetBytes = 73 },
+			wantErr: "is below the largest empty result envelope of 74 bytes",
 		},
 		{
-			name:   "enabled budget exactly the minimal envelope accepted",
-			mutate: func(g *GraphMemoryConfig) { g.Search.ResultBudgetBytes = len(minimalResultEnvelope) },
+			name:   "enabled budget at the fact envelope floor accepted",
+			mutate: func(g *GraphMemoryConfig) { g.Search.ResultBudgetBytes = 74 },
 		},
 		{
 			name:     "disabled zero budget accepted",
@@ -606,6 +606,46 @@ func TestGraphMemorySearchValidation(t *testing.T) {
 			mutate:   func(g *GraphMemoryConfig) { g.Search.ResultBudgetBytes = 0 },
 		},
 	})
+}
+
+// runMutated validates a valid enabled section with the given caps and
+// result budget, returning validate's error.
+func runMutated(t *testing.T, factsCap, overfetchFactor, budget int) error {
+	t.Helper()
+	cfg := graphMemoryBaseConfig()
+	g := validEnabledGraphMemory()
+	g.Search.FactsCap = factsCap
+	g.Search.OverfetchFactor = overfetchFactor
+	g.Search.ResultBudgetBytes = budget
+	cfg.GraphMemory = g
+	return cfg.validate()
+}
+
+// TestGraphMemoryResultBudgetFloorTracksCandidateLimit proves the budget
+// floor is computed from the configured candidate limit, not pinned to one
+// constant: each digit-width limit yields its own floor, one byte below is
+// rejected naming the exact minimum, and the floor itself is accepted.
+func TestGraphMemoryResultBudgetFloorTracksCandidateLimit(t *testing.T) {
+	tests := []struct {
+		name            string
+		factsCap        int
+		overfetchFactor int
+		wantFloor       int
+	}{
+		{"single digit candidate limit", 2, 3, 73},
+		{"default two digit candidate limit", 20, 3, 74},
+		{"three digit candidate limit", 200, 3, 75},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rejected := runMutated(t, tt.factsCap, tt.overfetchFactor, tt.wantFloor-1)
+			require.Error(t, rejected)
+			assert.Contains(t, rejected.Error(), fmt.Sprintf("of %d bytes", tt.wantFloor))
+
+			accepted := runMutated(t, tt.factsCap, tt.overfetchFactor, tt.wantFloor)
+			assert.NoError(t, accepted)
+		})
+	}
 }
 
 // TestGraphMemoryEntityTypesSurfaceDecodes proves the entity-type surface

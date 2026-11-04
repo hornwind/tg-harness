@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/hornwind/tg-harness/internal/ai/memory"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/pkg/config"
@@ -32,6 +33,21 @@ func classifyReadResult(out string) metrics.ToolResult {
 	return resultResults
 }
 
+// deriveSeamContext returns a context canceled when either the tool
+// caller's context or the service operation context cancels. The caller
+// context alone cannot bound a read: tool calls may arrive without a
+// deadline, and close cancels only the operation context at drain-grace
+// expiry. release stops the tie and releases the derived context; run it
+// exactly once when the seam call ends.
+func deriveSeamContext(callerCtx, opCtx context.Context) (context.Context, func()) {
+	derived, cancel := context.WithCancel(callerCtx)
+	stop := context.AfterFunc(opCtx, cancel)
+	return derived, func() {
+		stop()
+		cancel()
+	}
+}
+
 // SearchNodesTool searches entity nodes behind the read seam.
 type SearchNodesTool struct {
 	lifecycle ToolLifecycle
@@ -56,9 +72,11 @@ func (t *SearchNodesTool) ValidateParameters(_ map[string]any) error { return ni
 func (t *SearchNodesTool) HasRequestScopedState() bool { return false }
 
 // Call guards the scope, validates the query, joins the service drain
-// set, then delegates to the read seam with the trusted group. Everything
-// behind the seam (recipe clone, envelope, budget) is the shaping
-// layer's.
+// set, then delegates to the read seam with the trusted group and a
+// context derived from both the caller context and the service operation
+// context, so a blocked read ends at drain-grace expiry even when the
+// caller carries no deadline. Everything behind the seam (recipe clone,
+// envelope, budget) is the shaping layer's.
 func (t *SearchNodesTool) Call(ctx context.Context, input string) (string, error) {
 	callResult := metrics.ToolResultError
 	defer func() {
@@ -86,9 +104,18 @@ func (t *SearchNodesTool) Call(ctx context.Context, input string) (string, error
 		return "", callErr
 	}
 	defer t.lifecycle.EndCall()
-	result, err := t.searcher.SearchNodes(ctx, scope.group, args.query)
+	// Tie the caller context to the service operation context so a blocked
+	// seam call ends at drain-grace expiry even when the caller context
+	// carries no deadline.
+	seamCtx, releaseSeam := deriveSeamContext(ctx, t.lifecycle.OpContext())
+	defer releaseSeam()
+	result, err := t.searcher.SearchNodes(seamCtx, scope.group, args.query)
 	if err != nil {
-		callErr := fmt.Errorf("search_nodes failed: %s. If the message names a transient condition, retry shortly; otherwise report it to the user", err.Error())
+		// Seam text carries engine/driver output of unbounded length and
+		// unknown byte validity, so the detail is bounded through the
+		// shared sanitizer before it reaches the model; operation name
+		// and guidance stay outside the sanitized span.
+		callErr := fmt.Errorf("search_nodes failed: %s. If the message names a transient condition, retry shortly; otherwise report it to the user", memory.SanitizeErrorText(err.Error()))
 		logToolFailure(ctx, t.Name(), callErr)
 		return "", callErr
 	}
@@ -119,7 +146,8 @@ func (t *SearchMemoryFactsTool) ValidateParameters(_ map[string]any) error { ret
 
 func (t *SearchMemoryFactsTool) HasRequestScopedState() bool { return false }
 
-// Call mirrors SearchNodesTool.Call against the fact seam.
+// Call mirrors SearchNodesTool.Call against the fact seam, including the
+// derived seam context.
 func (t *SearchMemoryFactsTool) Call(ctx context.Context, input string) (string, error) {
 	callResult := metrics.ToolResultError
 	defer func() {
@@ -147,9 +175,14 @@ func (t *SearchMemoryFactsTool) Call(ctx context.Context, input string) (string,
 		return "", callErr
 	}
 	defer t.lifecycle.EndCall()
-	result, err := t.searcher.SearchMemoryFacts(ctx, scope.group, args.query)
+	// Tie the caller context to the service operation context so a blocked
+	// seam call ends at drain-grace expiry even when the caller context
+	// carries no deadline.
+	seamCtx, releaseSeam := deriveSeamContext(ctx, t.lifecycle.OpContext())
+	defer releaseSeam()
+	result, err := t.searcher.SearchMemoryFacts(seamCtx, scope.group, args.query)
 	if err != nil {
-		callErr := fmt.Errorf("search_memory_facts failed: %s. If the message names a transient condition, retry shortly; otherwise report it to the user", err.Error())
+		callErr := fmt.Errorf("search_memory_facts failed: %s. If the message names a transient condition, retry shortly; otherwise report it to the user", memory.SanitizeErrorText(err.Error()))
 		logToolFailure(ctx, t.Name(), callErr)
 		return "", callErr
 	}
@@ -183,7 +216,7 @@ func (t *GetEpisodesTool) HasRequestScopedState() bool { return false }
 // Call mirrors the search tools with the raw episode limit: nil means
 // absent and present values cross the seam unclamped, because the
 // shaper's default, hard cap, and truncation report all depend on the
-// raw request.
+// raw request. The seam context is derived like the search tools'.
 func (t *GetEpisodesTool) Call(ctx context.Context, input string) (string, error) {
 	callResult := metrics.ToolResultError
 	defer func() {
@@ -211,9 +244,14 @@ func (t *GetEpisodesTool) Call(ctx context.Context, input string) (string, error
 		return "", callErr
 	}
 	defer t.lifecycle.EndCall()
-	result, err := t.lister.ListEpisodes(ctx, scope.group, args.limit)
+	// Tie the caller context to the service operation context so a blocked
+	// seam call ends at drain-grace expiry even when the caller context
+	// carries no deadline.
+	seamCtx, releaseSeam := deriveSeamContext(ctx, t.lifecycle.OpContext())
+	defer releaseSeam()
+	result, err := t.lister.ListEpisodes(seamCtx, scope.group, args.limit)
 	if err != nil {
-		callErr := fmt.Errorf("get_episodes failed: %s. If the message names a transient condition, retry shortly; otherwise report it to the user", err.Error())
+		callErr := fmt.Errorf("get_episodes failed: %s. If the message names a transient condition, retry shortly; otherwise report it to the user", memory.SanitizeErrorText(err.Error()))
 		logToolFailure(ctx, t.Name(), callErr)
 		return "", callErr
 	}

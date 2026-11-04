@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -80,13 +82,26 @@ func NewService(engine EnginePort, store JournalStore, limits bboltstor.JournalA
 	return &Service{store: store, submitter: submitter, sched: sched, gate: gate, life: life}, nil
 }
 
-// Submitter exposes the admission transaction for callers that submit
-// directly (the add_memory tool) rather than through Submit.
-func (svc *Service) Submitter() *Submitter { return svc.submitter }
+// EpisodeSubmitter is the narrow submission surface the graph tools
+// consume: one Submit call that first admits the caller through the
+// close lifecycle (so an in-flight submit joins the drain set), refuses
+// a locally blocked chat, and only then runs the durable journal
+// admission. The service is the production implementation; the raw
+// admission helper satisfies the same shape (journal admission only),
+// which keeps direct-store construction and lightweight tests working.
+type EpisodeSubmitter interface {
+	Submit(ctx context.Context, req SubmitRequest) SubmitResult
+}
+
+var (
+	_ EpisodeSubmitter = (*Service)(nil)
+	_ EpisodeSubmitter = (*Submitter)(nil)
+)
 
 // Submit refuses a shutting-down service and blocked chats with
 // actionable errors, delegates to the admission transaction, and on a
-// confirmed commit the admission notifier signals the scheduler.
+// confirmed commit the admission notifier signals the scheduler; an
+// unknown commit outcome is routed into reconciliation before returning.
 // Acceptance classification is the admission layer's; this wrapper adds
 // the close-time admission refusal and the blocked-chat refusal.
 func (svc *Service) Submit(ctx context.Context, req SubmitRequest) SubmitResult {
@@ -110,58 +125,50 @@ func (svc *Service) Submit(ctx context.Context, req SubmitRequest) SubmitResult 
 			Warn("submit refused: chat is blocked pending reconciliation")
 		return SubmitResult{Outcome: SubmitNotAccepted, UUID: req.UUID, Err: err}
 	}
-	return svc.submitter.Submit(ctx, req)
+	result := svc.submitter.Submit(ctx, req)
+	if result.Outcome == SubmitOutcomeUnknown {
+		return svc.reconcileUnknownCommit(req, result)
+	}
+	return result
 }
 
-// AdoptStartupRow enqueues one scan-validated pending row after startup
-// validation. The startup scan itself runs inside Start.
-func (svc *Service) AdoptStartupRow(chatID int64, uuid string, sequence uint64, nextAttemptAt time.Time) {
-	svc.sched.enqueue(chatID, uuid, sequence, nextAttemptAt)
-}
-
-// Start runs the startup scan once, adopts its pending rows, blocks chats
-// holding unreconcilable rows, and launches the scheduler loop. Rows in
-// terminal or post-restart states are left in place: their startup
-// actions belong to the startup-validation pass that supersedes this
-// scan. Calling Start twice is an error.
+// Start runs the one authoritative startup scan: classify every journal
+// row, persist its disposition, then apply the live effects (block chats
+// holding unreconcilable rows, enqueue pending rows by their durable
+// schedule of sequence and next_attempt_at) and launch the scheduler only
+// after every discovered row has a persisted disposition. Calling Start
+// twice is an error; a failed scan resets the once-guard so the service
+// can be started again once the storage issue is resolved.
 func (svc *Service) Start(ctx context.Context) error {
 	if !svc.started.CompareAndSwap(false, true) {
 		return fmt.Errorf("memory service Start was called twice; the startup scan and the scheduler launch happen exactly once per service lifetime")
 	}
-	if err := svc.scanAndAdopt(ctx); err != nil {
-		svc.started.Store(false)
-		return err
-	}
-	svc.sched.start()
-	return nil
-}
-
-// scanAndAdopt streams every journal row: pending rows are adopted with
-// their persisted next attempt time, and chats holding corrupt,
-// misplaced, or needs-reconciliation rows are blocked. The scan never
-// writes and preserves every stored byte.
-func (svc *Service) scanAndAdopt(ctx context.Context) error {
-	err := ScanJournal(svc.store, func(rec ScanRecord) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		switch {
-		case rec.Kind == ScanCorrupt, rec.Kind == ScanGroupMismatch:
-			svc.sched.blockChat(rec.ChatID)
-		case rec.Row == nil:
-		case rec.Row.State == bboltstor.JournalStatePending:
-			svc.sched.enqueue(rec.ChatID, rec.Row.UUID, rec.Row.Sequence, rec.Row.NextAttemptAt)
-		case rec.Row.State == bboltstor.JournalStateNeedsReconciliation:
-			svc.sched.blockChat(rec.ChatID)
-		}
-		return nil
-	})
+	result, err := RunStartupScan(ctx, svc.store)
 	if err != nil {
+		svc.started.Store(false)
 		return fmt.Errorf(
 			"memory service startup scan failed: %w; the scheduler was not launched; resolve the storage issue and start the service again",
 			err)
 	}
+	svc.applyStartupEffects(result)
+	svc.sched.start()
 	return nil
+}
+
+// applyStartupEffects feeds the scan's outcome into live scheduling
+// state. Blocked chats are registered first so a chat holding an
+// unreconcilable row never receives dispatch input, then each unblocked
+// chat's pending rows enter the queue by durable sequence carrying their
+// persisted next attempt time.
+func (svc *Service) applyStartupEffects(result *StartupResult) {
+	for _, chatID := range result.BlockedChatIDs {
+		svc.sched.blockChat(chatID)
+	}
+	for _, chatID := range slices.Sorted(maps.Keys(result.Chats)) {
+		for _, row := range result.Chats[chatID].PendingRows {
+			svc.sched.enqueue(chatID, row.UUID, row.Sequence, row.NextAttemptAt)
+		}
+	}
 }
 
 // MutationsBlocked reports whether Submit and same-chat mutations must be
