@@ -344,7 +344,7 @@ func validateGraphMemoryNumericLimits(g *GraphMemoryConfig) error {
 		candidateLimit := g.Search.FactsCap * g.Search.OverfetchFactor
 		if floor := envelope.MinBudgetBytes(candidateLimit); g.Search.ResultBudgetBytes < floor {
 			return fmt.Errorf(
-				"graphmemory.search.result_budget_bytes %d is below the largest empty result envelope of %d bytes at the configured candidate limit (facts_cap %d x overfetch_factor %d); raise the budget so an empty search_memory_facts result fits",
+				"graphmemory.search.result_budget_bytes %d is below the largest mandatory result envelope of %d bytes across the eight graph tools (read envelopes at facts_cap %d x overfetch_factor %d, plus mutation completion envelopes); raise the budget so every tool's minimal result fits",
 				g.Search.ResultBudgetBytes, floor, g.Search.FactsCap, g.Search.OverfetchFactor)
 		}
 	}

@@ -214,6 +214,24 @@ func (f *fakeEngine) GetNodesByUUIDs(context.Context, string, []string) ([]model
 	return nil, nil
 }
 
+// The scoped-operation seams below are not scripted in this fake: no
+// journal, scheduler, or gate test exercises them. They return inert
+// results so the widened port compiles; a test needing scripted behavior
+// adds it where it uses it.
+func (f *fakeEngine) GetEpisodeEntities(context.Context, string, []string) (graphmemory.EpisodeContents, error) {
+	return graphmemory.EpisodeContents{}, nil
+}
+
+// The SummaryRefresh field has no valid zero value, so the stub spells
+// out the complete state instead of leaking the empty-string one.
+func (f *fakeEngine) DeleteEpisode(context.Context, *string, string) (graphmemory.ScopedEpisodeRemovalResult, error) {
+	return graphmemory.ScopedEpisodeRemovalResult{SummaryRefresh: graphmemory.SummaryRefreshComplete}, nil
+}
+
+func (f *fakeEngine) AddTriplet(context.Context, graphmemory.ScopedTripletInput) (graphmemory.ScopedTripletResult, error) {
+	return graphmemory.ScopedTripletResult{}, nil
+}
+
 func (f *fakeEngine) callCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
