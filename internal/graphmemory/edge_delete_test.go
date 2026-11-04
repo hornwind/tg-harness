@@ -42,9 +42,9 @@ func (s scopedEdges) GetEntityEdgeByUUIDs(ctx context.Context, uuids []string) (
 
 // scriptedDeleteHelpers records the delete leg's dispatched view group and
 // scripts the dispatch failure. The delegate runs first so a scripted
-// failure still records the "edge-delete" marker and mutates the store:
-// the dispatch happened and the remote outcome is unknown, which is the
-// semantics under test. Embedding both pointer fakes keeps one value
+// failure still records the "relates-to-delete" marker and mutates the
+// store: the dispatch happened and the remote outcome is unknown, which is
+// the semantics under test. Embedding both pointer fakes keeps one value
 // satisfying the combined queries-plus-helpers seam the production
 // resolution picks up.
 type scriptedDeleteHelpers struct {
@@ -54,9 +54,9 @@ type scriptedDeleteHelpers struct {
 	err       error
 }
 
-func (h *scriptedDeleteHelpers) deleteEntityEdges(ctx context.Context, view *driver.GraphView, uuids []string) error {
+func (h *scriptedDeleteHelpers) deleteRelatesToEdges(ctx context.Context, view *driver.GraphView, uuids []string) error {
 	h.gotGroups = append(h.gotGroups, view.GroupID())
-	if err := h.fakeEpisodeHelpers.deleteEntityEdges(ctx, view, uuids); err != nil {
+	if err := h.fakeEpisodeHelpers.deleteRelatesToEdges(ctx, view, uuids); err != nil {
 		return err
 	}
 	return h.err
@@ -108,10 +108,12 @@ func seedScopedEdge(store *recordingStores, groupID string) {
 	}
 }
 
+// countEdgeDeletes counts the marker the kind-restricted delete leg
+// produces.
 func countEdgeDeletes(store *recordingStores) int {
 	count := 0
 	for _, entry := range store.writeOrder() {
-		if entry == "edge-delete" {
+		if entry == "relates-to-delete" {
 			count++
 		}
 	}
@@ -136,7 +138,7 @@ func TestDeleteEntityEdge(t *testing.T) {
 		wantErr         bool
 		wantUnknown     bool          // error must be *DeleteEntityEdgeError
 		wantKind        grapherr.Kind // classified kind of the returned error
-		wantDispatches  int           // total delete dispatches ("edge-delete" markers)
+		wantDispatches  int           // total delete dispatches ("relates-to-delete" markers)
 		wantDeleteGroup string        // "" = no dispatch expected
 		verify          func(t *testing.T, scenario *edgeDeleteEnv)
 	}{

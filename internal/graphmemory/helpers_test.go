@@ -838,10 +838,11 @@ func TestAddTripletFullFlow(t *testing.T) {
 			t.Fatalf("resolved edge = %s, want the stored duplicate edge-r1", resolved.UUID)
 		}
 		dedupeUUID := "00000000-0000-4000-8000-000000000003"
-		for _, uuid := range []string{"ep-caller", dedupeUUID} {
-			if !slices.Contains(resolved.Episodes, uuid) {
-				t.Fatalf("the resolved edge must carry the caller attribution and the synthetic episode %s, got %v", uuid, resolved.Episodes)
-			}
+		if !slices.Contains(resolved.Episodes, "ep-caller") {
+			t.Fatalf("the resolved edge must carry the caller attribution, got %v", resolved.Episodes)
+		}
+		if slices.Contains(resolved.Episodes, dedupeUUID) {
+			t.Fatalf("the synthetic dedupe episode %s must never persist as fact support, got %v", dedupeUUID, resolved.Episodes)
 		}
 		invalidated := res.Edges[1]
 		if invalidated.UUID != "edge-x1" || invalidated.InvalidAt == nil || invalidated.ExpiredAt == nil {

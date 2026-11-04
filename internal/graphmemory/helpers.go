@@ -390,7 +390,7 @@ func (g *GraphMemory) DeleteEntityEdge(ctx context.Context, groupID *string, edg
 		// stay indistinguishable and no delete statement is dispatched.
 		return DeleteEntityEdgeResult{Deleted: 0}, nil
 	}
-	if err := g.episodeHelpers().deleteEntityEdges(ctx, view, []string{edgeUUID}); err != nil {
+	if err := g.deletionPredicates().deleteRelatesToEdges(ctx, view, []string{edgeUUID}); err != nil {
 		return DeleteEntityEdgeResult{}, &DeleteEntityEdgeError{Err: err}
 	}
 	return DeleteEntityEdgeResult{Deleted: 1}, nil
@@ -413,8 +413,9 @@ type AddTripletResult struct {
 // dedupe resolution with duplicate-edge invalidation. A nil episode
 // builds the synthetic dedupe episode the pinned flow constructs (empty
 // name, source text, valid_at from the edge or now, the edge's group);
-// the synthetic episode itself is never persisted. Source equal to
-// target follows the pinned flow, which accepts it.
+// the synthetic episode itself is never persisted, and its UUID never
+// lands in the saved fact's support list. Source equal to target
+// follows the pinned flow, which accepts it.
 func (g *GraphMemory) AddTriplet(ctx context.Context, source, target models.EntityNode, edge models.EntityEdge, episode *models.EpisodicNode) (AddTripletResult, error) {
 	const op = opAddTriplet
 	ctx, release, err := g.beginOp(ctx, op)
@@ -552,6 +553,16 @@ func (g *GraphMemory) AddTriplet(ctx context.Context, source, target models.Enti
 	if err != nil {
 		return AddTripletResult{}, err
 	}
+	if episode == nil {
+		// The synthetic dedupe episode exists only to carry the reference
+		// time through resolution; its UUID is transient bookkeeping, so it
+		// never lands in the persisted support list. Caller-supplied
+		// attribution on the edge and the retained edge's own stored support
+		// stay untouched.
+		outcome.resolved.Episodes = slices.DeleteFunc(outcome.resolved.Episodes, func(uuid string) bool {
+			return uuid == dedupeEpisode.UUID
+		})
+	}
 	edges := []models.EntityEdge{outcome.resolved}
 	if !outcome.earlyReturn {
 		resolved, invalidated := applyTemporalInvalidation(outcome.resolved, outcome.candidates, g.clock.Now().UTC())
@@ -568,11 +579,16 @@ func (g *GraphMemory) AddTriplet(ctx context.Context, source, target models.Enti
 	if err := g.ensureNodeEmbeddings(ctx, op, nodes); err != nil {
 		return AddTripletResult{}, err
 	}
+	// The first semantic mutation of this invocation is the entity batch:
+	// crossing before the dispatch means a failed save still counts as
+	// dispatched-and-unknown, never as a predispatch failure.
+	var boundary dispatchBoundary
+	boundary.Cross()
 	if err := repos.entities.SaveBatch(ctx, nodes); err != nil {
-		return AddTripletResult{}, err
+		return AddTripletResult{}, boundary.wrapFailure(op, edge.UUID, err)
 	}
 	if err := repos.edges.SaveEntityEdgeBatch(ctx, edges); err != nil {
-		return AddTripletResult{}, err
+		return AddTripletResult{}, boundary.wrapFailure(op, edge.UUID, err)
 	}
 	return AddTripletResult{Nodes: nodes, Edges: edges}, nil
 }
