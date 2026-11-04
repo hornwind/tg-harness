@@ -22,8 +22,9 @@ const (
 	resultDeletedZero metrics.ToolResult = "deleted_zero"
 )
 
-// sanitizedErr bounds an error for a log field. Returned errors keep their
-// full actionable text; only log and journal call sites pass through here.
+// sanitizedErr bounds an error for a log field. Returned tool errors
+// sanitize their detail inline at the tool boundary; operation name and
+// guidance stay outside the sanitized span.
 func sanitizedErr(err error) error {
 	if err == nil {
 		return nil

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -164,6 +165,25 @@ func TestAddMemoryOutcomeMapping(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAddMemoryNotAcceptedDetailIsBounded pins the model-facing bound on
+// an oversized refusal detail: the operation, outcome, and recovery
+// guidance survive while the interpolated storage text is clipped inside
+// the error budget.
+func TestAddMemoryNotAcceptedDetailIsBounded(t *testing.T) {
+	oversized := fmt.Errorf("storage refused: %s", strings.Repeat("x", 5000))
+	tool := NewAddMemoryTool(&fakeSubmitter{outcome: memory.SubmitNotAccepted, err: oversized}, testLimits())
+
+	_, err := tool.Call(mainScopeCtx(t, 5), `{"name":"n","text":"t"}`)
+	require.Error(t, err)
+	msg := err.Error()
+	assert.Contains(t, msg, "add_memory")
+	assert.Contains(t, msg, phraseNotAccepted)
+	assert.Contains(t, msg, "not recorded")
+	assert.Contains(t, msg, "...[truncated]")
+	assert.Less(t, len(msg), 800, "template plus the 512-byte detail cap keeps the whole error well under the 5000-byte input")
+	assert.True(t, utf8.ValidString(msg))
 }
 
 // TestAddMemoryScopeGuardBlocksSubmit pins the guard-before-seam order

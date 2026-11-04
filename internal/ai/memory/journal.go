@@ -17,6 +17,20 @@ type JournalStore interface {
 	UpdateJournalRow(chatID int64, uuid string, mutate func(*bboltstor.JournalRow) error) error
 	DeleteJournalRow(chatID int64, uuid string) error
 	ForEachJournalRow(visit func(chatID int64, key string, raw []byte) error) error
+	// ForEachChatJournalRow streams every journal row stored beneath one
+	// chat's nested gmjournal bucket to visit, without touching any other
+	// chat. Journal keys are episode UUIDs with no sequence index, so rows
+	// arrive in UUID byte order; callers that need sequence order must sort
+	// by the decoded Sequence field. The chat's retained-row count is capped
+	// by the admission limits, which bounds the scan; the method itself
+	// visits every row of the chat, because a caller deciding which row is
+	// the durable head must never act on a partial read. raw is valid only
+	// inside the visit call (bbolt mmap reuse); visitors that retain it must
+	// copy. visit returning an error aborts the scan and is returned
+	// unchanged. A chat with no bucket or no journal bucket is an empty
+	// scan, mirroring how the global scan skips journal-less chats. The
+	// scan runs in one DB.View and never writes.
+	ForEachChatJournalRow(chatID int64, visit func(key string, raw []byte) error) error
 	// AdmitJournalRow durably admits one pending row in a single Update
 	// transaction; returns the allocated per-chat sequence.
 	AdmitJournalRow(chatID int64, adm bboltstor.JournalAdmission, limits bboltstor.JournalAdmissionLimits, now time.Time) (uint64, error)

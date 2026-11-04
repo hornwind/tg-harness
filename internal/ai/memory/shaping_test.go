@@ -4,16 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"math/rand/v2"
-	"regexp"
-	"strings"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/hornwind/tg-harness/internal/ai/memory/envelope"
 	"github.com/hornwind/tg-harness/internal/graphmemory"
 	"github.com/hornwind/tg-harness/internal/graphmemory/models"
 	"github.com/hornwind/tg-harness/internal/graphmemory/search"
@@ -539,156 +536,14 @@ func TestGetEpisodesClampAndExplicitBounds(t *testing.T) {
 	})
 }
 
-func TestEncodeUnderBudgetFitsUnclipped(t *testing.T) {
-	budget := 16 * 1024
+func TestSearchFactsEmptyResultAtExactBudgetFloor(t *testing.T) {
+	cfg := shapingTestConfig()
+	cfg.ResultBudgetBytes = envelope.MinBudgetBytes(cfg.FactsCap * cfg.OverfetchFactor)
+	port := &fakeSearchPort{}
+	shaper := NewSearchShaper(port, cfg, func() time.Time { return shapingClock() })
 
-	t.Run("node envelope", func(t *testing.T) {
-		env := nodeEnvelope{Results: []nodeResult{{UUID: "n1", Name: "Ada", Type: "Entity", Summary: "a summary"}}}
-		encoded, err := encodeUnderBudget(&env, budget)
-		require.NoError(t, err)
-		want, err := json.Marshal(env)
-		require.NoError(t, err)
-		assert.Equal(t, want, encoded)
-		assert.False(t, env.Truncated)
-	})
-
-	t.Run("fact envelope", func(t *testing.T) {
-		env := factEnvelope{
-			Results: []factResult{{
-				UUID: "f1", Text: "ada likes belle",
-				Source:   factEndpoint{UUID: "uuid-a", Name: "node A"},
-				Target:   factEndpoint{UUID: "uuid-b", NameMissing: true},
-				Episodes: []string{"ep-1", "ep-2"},
-			}},
-			CandidateLimit: 60,
-			ScanLimited:    true,
-		}
-		encoded, err := encodeUnderBudget(&env, budget)
-		require.NoError(t, err)
-		want, err := json.Marshal(env)
-		require.NoError(t, err)
-		assert.Equal(t, want, encoded)
-		assert.False(t, env.Truncated)
-	})
-
-	t.Run("episode envelope", func(t *testing.T) {
-		env := episodeEnvelope{Results: []episodeResult{{
-			UUID: "ep-1", Name: "first", CreatedAt: "2026-11-02T12:00:00Z",
-			SourceDescription: `{"kind":"message"}`,
-		}}}
-		encoded, err := encodeUnderBudget(&env, budget)
-		require.NoError(t, err)
-		want, err := json.Marshal(env)
-		require.NoError(t, err)
-		assert.Equal(t, want, encoded)
-		assert.False(t, env.Truncated)
-	})
-}
-
-// uuidTokenPattern matches canonical UUIDs in encoded output; every match
-// must be a member of the input UUID set, proving no UUID was cut midway.
-var uuidTokenPattern = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
-
-func TestEncodeUnderBudgetClipsHostileEnvelope(t *testing.T) {
-	hostile := strings.Repeat(`he said "hi" \ and left; line
-	tab 🔐🎉 Ωμ𝔘𝔫 -- `, 700) // ~30 KiB of escaping-heavy multibyte text
-	factUUID := "123e4567-e89b-12d3-a456-426614174001"
-	sourceUUID := "123e4567-e89b-12d3-a456-426614174002"
-	targetUUID := "123e4567-e89b-12d3-a456-426614174003"
-	env := factEnvelope{
-		Results: []factResult{{
-			UUID:     factUUID,
-			Text:     hostile,
-			Source:   factEndpoint{UUID: sourceUUID, Name: "source"},
-			Target:   factEndpoint{UUID: targetUUID, Name: "target"},
-			Episodes: []string{"123e4567-e89b-12d3-a456-426614174004"},
-			ValidAt:  "2026-01-01T00:00:00Z",
-		}},
-		CandidateLimit: 60,
-	}
-
-	encoded, err := encodeUnderBudget(&env, 16*1024)
-	require.NoError(t, err)
-	assert.LessOrEqual(t, len(encoded), 16*1024)
-	assert.True(t, json.Valid(encoded), "clipped output stays valid JSON")
-
-	decoded := decodeFacts(t, string(encoded))
-	assert.True(t, decoded.Truncated, "any clip sets the truncation flag")
-	require.NotEmpty(t, decoded.Results)
-	assert.Less(t, len(decoded.Results[0].Text), len(hostile), "the oversized text was actually clipped")
-
-	inputUUIDs := map[string]bool{
-		factUUID: true, sourceUUID: true, targetUUID: true,
-		"123e4567-e89b-12d3-a456-426614174004": true,
-	}
-	for _, token := range uuidTokenPattern.FindAllString(string(encoded), -1) {
-		assert.True(t, inputUUIDs[token], "output contains a partial or foreign UUID: %s", token)
-	}
-}
-
-func TestEncodeUnderBudgetUTF8NeverSplitsRunes(t *testing.T) {
-	// Deterministic sweep: multibyte-heavy payloads across a spread of
-	// budgets, cycling the three envelope families.
-	rng := rand.New(rand.NewPCG(7, 11))
-	runes := []rune("あいうえお漢字🔐🎉Ωμ𝔘𝔫🙂家居élève")
-	for i := range 300 {
-		payload := make([]rune, 1+rng.IntN(400))
-		for j := range payload {
-			payload[j] = runes[rng.IntN(len(runes))]
-		}
-		original := string(payload)
-		budget := 100 + rng.IntN(2048)
-
-		var encoded []byte
-		var err error
-		switch i % 3 {
-		case 0:
-			env := &nodeEnvelope{Results: []nodeResult{{UUID: "n", Name: "name", Summary: original}}}
-			encoded, err = encodeUnderBudget(env, budget)
-			if err == nil {
-				var decoded nodeEnvelope
-				require.NoError(t, json.Unmarshal(encoded, &decoded))
-				if len(decoded.Results) > 0 {
-					assert.True(t, strings.HasPrefix(original, decoded.Results[0].Summary),
-						"trimmed summary must stay a prefix of the original")
-				}
-			}
-		case 1:
-			env := &factEnvelope{Results: []factResult{{UUID: "f", Text: original, Episodes: []string{"ep"}}}}
-			encoded, err = encodeUnderBudget(env, budget)
-			if err == nil {
-				var decoded factEnvelope
-				require.NoError(t, json.Unmarshal(encoded, &decoded))
-				if len(decoded.Results) > 0 {
-					assert.True(t, strings.HasPrefix(original, decoded.Results[0].Text),
-						"trimmed fact text must stay a prefix of the original")
-				}
-			}
-		case 2:
-			env := &episodeEnvelope{Results: []episodeResult{{UUID: "e", Name: "name", SourceDescription: original}}}
-			encoded, err = encodeUnderBudget(env, budget)
-			if err == nil {
-				var decoded episodeEnvelope
-				require.NoError(t, json.Unmarshal(encoded, &decoded))
-				if len(decoded.Results) > 0 {
-					assert.True(t, strings.HasPrefix(original, decoded.Results[0].SourceDescription),
-						"trimmed source description must stay a prefix of the original")
-				}
-			}
-		}
-		require.NoError(t, err, "every swept budget exceeds the minimal envelope")
-		assert.True(t, json.Valid(encoded))
-		assert.True(t, utf8.ValidString(string(encoded)), "iteration %d split a rune", i)
-		assert.LessOrEqual(t, len(encoded), budget, "iteration %d exceeded the budget", i)
-	}
-}
-
-func TestEncodeUnderBudgetMinimalEnvelopeImpossible(t *testing.T) {
-	env := nodeEnvelope{Results: []nodeResult{{
-		UUID: "n", Name: strings.Repeat("n", 4096), Summary: strings.Repeat("s", 4096),
-	}}}
-	_, err := encodeUnderBudget(&env, 10)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "graphmemory.search.result_budget_bytes")
-	assert.Contains(t, err.Error(), "cannot hold even the minimal empty result envelope")
+	out, err := shaper.SearchMemoryFacts(t.Context(), "7", "anything")
+	require.NoError(t, err, "a budget at the validated floor must encode an empty fact result")
+	assert.Contains(t, out, `"results":[]`)
+	assert.Len(t, out, cfg.ResultBudgetBytes, "runtime empty encode length equals the validation floor")
 }

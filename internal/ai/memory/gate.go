@@ -31,10 +31,11 @@ var _ MutationBlocklist = (*scheduler)(nil)
 // unknown rather than assuming the release ordered the server.
 //
 // Concurrency map — every shared field and its happens-before edge:
-//   - mu guards closed and entries; the blocked check also runs under mu
-//     so a blocked chat is refused even when its token is momentarily
-//     free (lock order is one-way: gate mu before the blocklist's lock;
-//     the blocklist implementation never calls back into the gate).
+//   - mu guards closed and entries; both blocked checks — admission and
+//     the post-acquire recheck — also run under mu so a blocked chat is
+//     refused even when its token is momentarily free (lock order is
+//     one-way: gate mu before the blocklist's lock; the blocklist
+//     implementation never calls back into the gate).
 //   - entries[chatID] is the per-chat cap-1 token channel: one buffered
 //     token means free; a goroutine blocked on receive is a queued waiter
 //     and Go channels serve blocked receivers FIFO, so a queued delete
@@ -72,13 +73,16 @@ func newMutationGate(blocked MutationBlocklist) *mutationGate {
 // corrupt chat never admits a delete or a new worker attempt even when
 // the chat is momentarily free.
 //
-// The admission-time check needs no post-acquire recheck: a runtime
-// quarantine transition can only happen while a worker holds this chat's
-// claim, and any waiter already queued before that still serializes
-// strictly after the worker's attempt — which is the interleaving the
-// gate exists to prevent. Admission refusal stops new entrants; the
-// queued waiter's own mutation stays ordered behind the attempt that
-// quarantined the chat.
+// The blocked state is checked again after the token is received: a
+// runtime quarantine transition or a startup-installed block can land
+// while a waiter is parked on the token, and without the recheck that
+// waiter would proceed to an engine call on a chat that must refuse
+// mutations. Admission refusal stops new entrants; the recheck catches
+// the ones already waiting, and a waiter it refuses hands the token to
+// the next waiter before failing, so no engine call can happen and
+// nobody starves. Gate closure is deliberately not rechecked after
+// admission: a caller already admitted keeps its drain semantics across
+// a close that happens while it waits.
 func (g *mutationGate) Acquire(ctx context.Context, chatID int64) (*chatClaim, error) {
 	if ctx == nil {
 		ctx = context.TODO()
@@ -109,6 +113,25 @@ func (g *mutationGate) Acquire(ctx context.Context, chatID int64) (*chatClaim, e
 		// The canceled waiter never consumed the token, so the next
 		// waiter is not starved by an aborted acquisition.
 		return nil, fmt.Errorf("mutation gate: gave up waiting for chat %d to become free: %w", chatID, ctx.Err())
+	}
+	// The chat may have become blocked while this caller waited: a
+	// runtime quarantine transition lands while a worker holds the chat's
+	// token, and a startup-blocked chat can appear between the admission
+	// check and the token handoff. Recheck under the gate mutex (same
+	// one-way lock order) and, on refusal, hand the token straight to the
+	// next waiter so nobody starves. Only the blocked state is rechecked:
+	// a caller already admitted keeps its drain semantics across a close
+	// that happens while it waits.
+	g.mu.Lock()
+	blockedNow := g.blocked.MutationsBlocked(chatID)
+	g.mu.Unlock()
+	if blockedNow {
+		token <- struct{}{}
+		logging.GetLogger().
+			WithString("component", "graphmemory-gate").
+			WithInt64("chat_id", chatID).
+			Warn("mutation refused: chat is blocked pending journal reconciliation")
+		return nil, fmt.Errorf("mutation gate: chat %d is blocked by a needs-reconciliation or corrupt journal row; mutations and new submissions are refused until an operator reconciles the journal", chatID)
 	}
 	logging.GetLogger().
 		WithString("component", "graphmemory-gate").

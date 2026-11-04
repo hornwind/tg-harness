@@ -332,3 +332,69 @@ func TestReadsBypassMutationGate(t *testing.T) {
 		t.Fatal("an admitted read blocked behind a held mutation claim")
 	}
 }
+
+// Close must reach cancellation at the configured drain grace even while
+// the dispatcher is parked acquiring the single worker slot: never wait
+// for the job timeout to free the slot.
+func TestCloseGraceNotGatedOnDispatcherSlotWait(t *testing.T) {
+	repo, err := bboltstor.OpenOrCreateRepository(filepath.Join(t.TempDir(), "grace-slot.db"), "")
+	require.NoError(t, err)
+	t.Cleanup(repo.Close)
+	chatOf := make(map[string]int64)
+	eng := newFakeEngine(repo, chatOf)
+	cfg := fastCfg(1) // WorkerConcurrency 1, JobTimeout 2s
+	const grace = 120 * time.Millisecond
+	svc, err := NewService(eng, repo, testLimits(), cfg, ServiceOptions{Repo: repo, DrainGrace: grace})
+	require.NoError(t, err)
+
+	chatA, chatB := int64(118), int64(119)
+	release := make(chan struct{}) // never closed: only cancellation ends the held call
+	putPendingRow(t, repo, chatA, "ep-held", 1, nil)
+	putPendingRow(t, repo, chatB, "ep-queued", 1, nil)
+	chatOf["ep-held"] = chatA
+	chatOf["ep-queued"] = chatB
+	eng.scripts["ep-held"] = &fakeScript{outcome: fakeBlockThenCancelled, release: release}
+	// Direct enqueue + start: deterministic order, independent of the
+	// startup scan's iteration.
+	svc.sched.enqueue(chatA, "ep-held", 1, time.Time{})
+	svc.sched.enqueue(chatB, "ep-queued", 1, time.Time{})
+	svc.sched.start()
+
+	require.Eventually(t, func() bool { return eng.entryCount() == 1 }, 5*time.Second, 5*time.Millisecond)
+	require.Eventually(t, func() bool {
+		svc.sched.mu.Lock()
+		defer svc.sched.mu.Unlock()
+		cs := svc.sched.chats[chatB]
+		return cs != nil && cs.inFlight
+	}, 5*time.Second, 5*time.Millisecond)
+
+	closed := make(chan error, 1)
+	start := time.Now()
+	go func() { closed <- svc.Close() }()
+	select {
+	case err := <-closed:
+		require.NoError(t, err)
+		elapsed := time.Since(start)
+		assert.GreaterOrEqual(t, elapsed, grace,
+			"cancellation must not fire before the configured grace")
+		assert.Less(t, elapsed, time.Second,
+			"Close must reach cancellation at the drain grace, not the 2s job timeout")
+	case <-time.After(3 * time.Second):
+		t.Fatal("Close never completed: the grace stayed gated behind the dispatcher's slot wait")
+	}
+
+	calls := eng.snapshotCalls()
+	require.Len(t, calls, 1, "only the held call ever reached the engine")
+	assert.Equal(t, "context canceled", calls[0].CtxErrAtExit,
+		"the held call ended by grace-expiry cancellation, not the job deadline")
+	heldRow, err := repo.GetJournalRow(chatA, "ep-held")
+	require.NoError(t, err)
+	assert.Equal(t, bboltstor.JournalStatePending, heldRow.State)
+	assert.Equal(t, 0, heldRow.AttemptCount, "the interrupted attempt is not counted")
+	assert.True(t, markerFalse(heldRow))
+	queuedRow, err := repo.GetJournalRow(chatB, "ep-queued")
+	require.NoError(t, err)
+	assert.Equal(t, bboltstor.JournalStatePending, queuedRow.State)
+	assert.Equal(t, 0, queuedRow.AttemptCount)
+	assert.False(t, svc.MutationsBlocked(chatB))
+}

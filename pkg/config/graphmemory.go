@@ -5,6 +5,8 @@ import (
 	"math"
 	"slices"
 	"time"
+
+	"github.com/hornwind/tg-harness/internal/ai/memory/envelope"
 )
 
 // GraphMemoryBackends maps graphmemory tiers to configured backend NAMES.
@@ -253,10 +255,6 @@ func (c *Config) validateGraphMemory() error {
 	return nil
 }
 
-// minimalResultEnvelope is the smallest valid encoded list-result envelope;
-// a configured result budget smaller than this can never emit any response.
-const minimalResultEnvelope = `{"results":[],"truncated":false}`
-
 // validateGraphMemoryNumericLimits enforces the journal, tool, entity-type,
 // and search numeric settings. Duration strings must parse on every section,
 // except empty strings on disabled sections (zero-value structs bypass
@@ -337,8 +335,18 @@ func validateGraphMemoryNumericLimits(g *GraphMemoryConfig) error {
 	if g.Search.OverfetchFactor > 0 && g.Search.FactsCap > math.MaxInt32/g.Search.OverfetchFactor {
 		return fmt.Errorf("graphmemory.search.facts_cap %d times graphmemory.search.overfetch_factor %d exceeds the candidate limit bound of %d; lower the cap or the factor", g.Search.FactsCap, g.Search.OverfetchFactor, math.MaxInt32)
 	}
-	if g.Enabled && g.Search.ResultBudgetBytes < len(minimalResultEnvelope) {
-		return fmt.Errorf("graphmemory.search.result_budget_bytes %d is below the minimal encoded result envelope of %d bytes; raise the budget so at least an empty result list fits", g.Search.ResultBudgetBytes, len(minimalResultEnvelope))
+	// The floor check must stay below the overflow guard: only then is the
+	// cap-times-factor product bounded, and an enabled section has positive
+	// cap and factor by the checks above. The floor rides the shared leaf
+	// codec so the validated minimum and the runtime encoding are one path
+	// and cannot drift.
+	if g.Enabled {
+		candidateLimit := g.Search.FactsCap * g.Search.OverfetchFactor
+		if floor := envelope.MinBudgetBytes(candidateLimit); g.Search.ResultBudgetBytes < floor {
+			return fmt.Errorf(
+				"graphmemory.search.result_budget_bytes %d is below the largest empty result envelope of %d bytes at the configured candidate limit (facts_cap %d x overfetch_factor %d); raise the budget so an empty search_memory_facts result fits",
+				g.Search.ResultBudgetBytes, floor, g.Search.FactsCap, g.Search.OverfetchFactor)
+		}
 	}
 
 	return nil

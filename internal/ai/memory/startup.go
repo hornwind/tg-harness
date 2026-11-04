@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/hornwind/tg-harness/pkg/logging"
@@ -256,6 +257,120 @@ func diagnosticFromDecision(d StartupRowDecision, rec ScanRecord) StartupDiagnos
 	return diag
 }
 
+// Bounded, content-free quarantine vocabulary for rows the restart could
+// not prove safe. These ride the journal's last_error fields, so they must
+// stay short and never echo episode content.
+const (
+	startupRecoveryKind    = "restart"
+	startupRecoveryMessage = "in-flight at service restart with a mutation marker that cannot prove no semantic write"
+)
+
+// persistStartupDisposition durably writes the transition the startup
+// matrix requires for one classified row, before any scheduling decision
+// is made from it. Only in-flight rows carry a persisted transition: an
+// explicitly false marker returns the row to pending with its claim-time
+// attempt count intact (the marker proves the attempt never crossed the
+// mutation boundary, but the attempt itself stands), and any other marker
+// quarantines the row. Corrupt and mismatched rows must keep their stored
+// bytes untouched, and rows already in a durable disposition get no write.
+func persistStartupDisposition(ctx context.Context, store JournalStore, decision StartupRowDecision, now time.Time) error {
+	if decision.Row == nil || decision.Row.State != bboltstor.JournalStateInFlight {
+		return nil
+	}
+	if decision.Action != StartupActionPending && decision.Action != StartupActionRetainReconciliation {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if decision.Action == StartupActionPending {
+		if err := recoverInFlightAtStartup(store, decision.ChatID, decision.Row.UUID, now); err != nil {
+			return err
+		}
+		logging.GetLogger().
+			WithString("component", "memory-startup").
+			WithInt64("chat_id", decision.ChatID).
+			WithString("uuid", decision.Row.UUID).
+			WithString("state", bboltstor.JournalStatePending).
+			Info("journal row recovered to pending at startup")
+		return nil
+	}
+	var err error
+	if decision.Row.MutationStarted == nil {
+		err = quarantineMarkerlessAtStartup(store, decision.ChatID, decision.Row.UUID, startupRecoveryKind, startupRecoveryMessage, now)
+	} else {
+		err = quarantineJob(store, decision.ChatID, decision.Row.UUID, startupRecoveryKind, startupRecoveryMessage, now)
+	}
+	if err != nil {
+		return err
+	}
+	logging.GetLogger().
+		WithString("component", "memory-startup").
+		WithInt64("chat_id", decision.ChatID).
+		WithString("uuid", decision.Row.UUID).
+		WithString("state", bboltstor.JournalStateNeedsReconciliation).
+		Warn("journal row quarantined at startup")
+	return nil
+}
+
+// recoverInFlightAtStartup returns one in-flight row with an explicitly
+// false marker to pending. The claim-time attempt count is preserved and
+// the persisted next_attempt_at is left as-is: the durable schedule, not
+// the scan, decides when the row is next due. The row keeps its false
+// marker and every other field; only the state and the update timestamp
+// change. Refusing anything but the expected combination keeps a re-run
+// after a partially failed startup idempotent.
+func recoverInFlightAtStartup(store JournalStore, chatID int64, uuid string, now time.Time) error {
+	err := store.UpdateJournalRow(chatID, uuid, func(row *bboltstor.JournalRow) error {
+		if row.State != bboltstor.JournalStateInFlight {
+			return refusef("row state is %q, want %q; only an in-flight row can be recovered at startup", row.State, bboltstor.JournalStateInFlight)
+		}
+		if !markerFalse(*row) {
+			return refusef("mutation marker is %s; startup recovery requires an explicitly false marker, an ambiguous row must be quarantined", markerState(*row))
+		}
+		row.State = bboltstor.JournalStatePending
+		row.UpdatedAt = now
+		return nil
+	})
+	if err != nil {
+		return fmtNote("recovering the in-flight journal row at startup", chatID, uuid, err)
+	}
+	return nil
+}
+
+// quarantineMarkerlessAtStartup quarantines an in-flight row whose marker
+// is absent. The storage codec never persists an absent marker, so the
+// write materializes the conservative explicit value: true records that
+// the mutation boundary may have been crossed, which is exactly why the
+// row is quarantined. A row carrying any explicit marker never takes this
+// path; those quarantine without rewriting the marker. Re-quarantining an
+// already quarantined row is a no-op, keeping a re-run after a partially
+// failed startup idempotent.
+func quarantineMarkerlessAtStartup(store JournalStore, chatID int64, uuid string, kind, sanitizedMsg string, now time.Time) error {
+	err := store.UpdateJournalRow(chatID, uuid, func(row *bboltstor.JournalRow) error {
+		if row.State == bboltstor.JournalStateNeedsReconciliation {
+			return nil
+		}
+		if row.State != bboltstor.JournalStateInFlight {
+			return refusef("row state is %q, want %q; only an in-flight row can be quarantined at startup", row.State, bboltstor.JournalStateInFlight)
+		}
+		if row.MutationStarted != nil {
+			return refusef("mutation marker is %s; an explicit marker is quarantined without rewriting it", markerState(*row))
+		}
+		row.State = bboltstor.JournalStateNeedsReconciliation
+		row.MutationStarted = new(true)
+		row.NextAttemptAt = time.Time{}
+		row.LastErrorKind = kind
+		row.LastErrorMessage = sanitizedMsg
+		row.UpdatedAt = now
+		return nil
+	})
+	if err != nil {
+		return fmtNote("quarantining the marker-less journal row at startup", chatID, uuid, err)
+	}
+	return nil
+}
+
 // startupChatAccumulator folds one chat's decisions while the scan
 // streams; its contents publish as the StartupChatSummary once the stream
 // closes and cleanup deletions settle.
@@ -266,15 +381,20 @@ type startupChatAccumulator struct {
 }
 
 // RunStartupScan streams the whole journal through the discovery reader,
-// classifies every record, aggregates per chat, then deletes
-// completed-cleanup rows locally with a bounded bookkeeping-only retry.
-// It performs no engine or LLM calls, no graph mutations, no state
-// rewrites other than the completed-cleanup deletions, and starts no
-// goroutines. The returned result is the scheduler/gate/admission input;
-// dispatching pending work is the live service's job after startup.
-// Cancellation between deletions aborts the cleanup loop and is reported
-// as cleanup failures for the rows not yet deleted; the classification
-// result is never discarded.
+// classifies every record, durably persists each in-flight row's
+// disposition (recovered to pending, or quarantined) for every classified
+// row — including rows of chats the aggregation ends up blocking — then
+// aggregates per chat and deletes completed-cleanup rows locally with a
+// bounded bookkeeping-only retry. The persistence pass runs after the
+// stream closes because the storage seam iterates rows inside a read
+// transaction that a nested write transaction would deadlock on; the
+// scan has still not returned until every disposition is durable, so no
+// scheduling decision can observe an unpersisted classification. It
+// performs no engine or LLM calls, no graph mutations, and starts no
+// goroutines. A persistence error or a canceled context observed by a
+// write-needing row aborts the scan and is returned; cancellation
+// between deletions aborts only the cleanup loop and is reported as
+// cleanup failures for the rows not yet deleted.
 func RunStartupScan(ctx context.Context, store JournalStore) (*StartupResult, error) {
 	if ctx == nil {
 		ctx = context.TODO()
@@ -282,9 +402,11 @@ func RunStartupScan(ctx context.Context, store JournalStore) (*StartupResult, er
 	result := &StartupResult{Chats: make(map[int64]*StartupChatSummary)}
 	accs := make(map[int64]*startupChatAccumulator)
 	var quarantinedKeys, corruptKeys []string
+	var decisions []StartupRowDecision
 
 	err := ScanJournal(store, func(rec ScanRecord) error {
 		decision := ClassifyStartupRecord(rec.ChatID, rec)
+		decisions = append(decisions, decision)
 		acc := accs[rec.ChatID]
 		if acc == nil {
 			acc = &startupChatAccumulator{summary: StartupChatSummary{ChatID: rec.ChatID}}
@@ -311,6 +433,16 @@ func RunStartupScan(ctx context.Context, store JournalStore) (*StartupResult, er
 	})
 	if err != nil {
 		return nil, err
+	}
+
+	// Persist every classified row's disposition after the stream closed:
+	// the gate inside skips rows needing no write, and a blocked chat's
+	// suppressed rows transition here too because the pass runs over the
+	// classification, not the aggregated scheduling input.
+	for _, decision := range decisions {
+		if err := persistStartupDisposition(ctx, store, decision, time.Now().UTC()); err != nil {
+			return nil, err
+		}
 	}
 
 	for _, chatID := range slices.Sorted(maps.Keys(accs)) {

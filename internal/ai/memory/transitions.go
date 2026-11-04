@@ -23,6 +23,40 @@ func markerTrue(row bboltstor.JournalRow) bool {
 	return row.MutationStarted != nil && *row.MutationStarted
 }
 
+// durablePendingHead returns the durable pending row with the lowest
+// sequence for one chat, or nil when the chat holds no pending row.
+// Journal keys are UUIDs with no sequence index, so the read is a scan of
+// the chat's rows, bounded by the per-chat retained-row admission limit;
+// the fold keeps only the lowest-sequence pending row regardless of the
+// order rows are visited in. Rows in any other state are not pending and
+// are skipped: their handling (retention, blocking) belongs to the
+// startup scan and the outcome table. A row that fails to decode
+// surfaces its typed error — a dispatch decision must never be made from
+// a journal that could not be read in full.
+func durablePendingHead(store JournalStore, chatID int64) (*bboltstor.JournalRow, error) {
+	var head *bboltstor.JournalRow
+	err := store.ForEachChatJournalRow(chatID, func(key string, raw []byte) error {
+		row, err := bboltstor.DecodeJournalRow(key, raw)
+		if err != nil {
+			return err
+		}
+		if row.State != bboltstor.JournalStatePending {
+			return nil
+		}
+		if head == nil || row.Sequence < head.Sequence {
+			rowCopy := row
+			head = &rowCopy
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf(
+			"reading the durable pending rows of chat %d failed: %w; no dispatch decision can be made for this chat until its journal is readable",
+			chatID, err)
+	}
+	return head, nil
+}
+
 // errTransitionRefused marks refusals (wrong state, non-false marker
 // where false is required, absent marker, decode failure of the stored
 // row) so the scheduler can distinguish "this row must block its chat"

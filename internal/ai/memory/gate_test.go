@@ -278,3 +278,157 @@ func TestGateNonRevocabilityContract(t *testing.T) {
 		t.Fatal("the remote completion after release was lost")
 	}
 }
+
+// acquireResult carries one asynchronous Acquire outcome back to the
+// driving test goroutine.
+type acquireResult struct {
+	claim *chatClaim
+	err   error
+}
+
+// pauseableBlocklist wraps the scheduler's registry and pauses inside the
+// FIRST MutationsBlocked call made while paused, letting a test quarantine
+// the chat between a waiter's admission check and its token acquisition.
+type pauseableBlocklist struct {
+	scheduler *scheduler
+	pause     atomic.Bool
+	once      sync.Once
+	checked   chan struct{}
+	resume    chan struct{}
+}
+
+func (b *pauseableBlocklist) MutationsBlocked(chatID int64) bool {
+	blocked := b.scheduler.MutationsBlocked(chatID)
+	if b.pause.Load() {
+		b.once.Do(func() {
+			close(b.checked)
+			<-b.resume
+		})
+	}
+	return blocked
+}
+
+// TestMutationGateWaiterRefusedAfterChatQuarantine proves a waiter whose
+// admission check passed is still refused when the chat is quarantined
+// while it waits for the token: it receives the refusal, holds no claim,
+// and the chat stays blocked.
+func TestMutationGateWaiterRefusedAfterChatQuarantine(t *testing.T) {
+	const chatID = int64(991002)
+	sched := newScheduler(nil, nil, fastCfg(1))
+	defer sched.shutdownCancel()
+
+	blocklist := &pauseableBlocklist{
+		scheduler: sched,
+		checked:   make(chan struct{}),
+		resume:    make(chan struct{}),
+	}
+	gate := newMutationGate(blocklist)
+	workerClaim, err := gate.Acquire(t.Context(), chatID)
+	require.NoError(t, err)
+
+	blocklist.pause.Store(true)
+	waiterResult := make(chan acquireResult, 1)
+	go func() {
+		claim, err := gate.Acquire(t.Context(), chatID)
+		waiterResult <- acquireResult{claim: claim, err: err}
+	}()
+
+	select {
+	case <-blocklist.checked:
+	case <-time.After(2 * time.Second):
+		workerClaim.Release()
+		t.Fatal("waiter did not reach its admission check while the worker claim was held")
+	}
+
+	// MutationsBlocked returned false inside the waiter's locked admission
+	// check. Quarantine the chat before letting that already-admitted
+	// waiter continue and before releasing the worker token.
+	sched.blockChat(chatID)
+	close(blocklist.resume)
+	// Barrier: taking g.mu proves the waiter finished its admission
+	// critical section and is parked on the token receive before the
+	// handoff below.
+	gate.mu.Lock()
+	gate.mu.Unlock() //nolint:staticcheck // deliberate empty critical section: acquiring the mutex proves the waiter finished its admission before the token handoff
+
+	workerClaim.Release()
+	select {
+	case result := <-waiterResult:
+		require.Error(t, result.err, "a waiter whose chat was quarantined while it waited must be refused")
+		require.Nil(t, result.claim, "the refused waiter must not hold the token")
+		assert.Contains(t, result.err.Error(), "blocked by a needs-reconciliation or corrupt journal row")
+	case <-time.After(2 * time.Second):
+		t.Fatal("waiter did not finish after the worker released the token")
+	}
+	require.True(t, sched.MutationsBlocked(chatID), "the chat stays quarantined")
+}
+
+// TestMutationGateRefusalReturnsToken proves a post-acquire refusal hands
+// the token back instead of losing it: after the refusal, a fresh acquire
+// on the unblocked chat succeeds immediately.
+func TestMutationGateRefusalReturnsToken(t *testing.T) {
+	blocked := newFakeBlocklist()
+	gate := newMutationGate(blocked)
+	const chat = int64(61)
+
+	claimA, err := gate.Acquire(t.Context(), chat)
+	require.NoError(t, err)
+
+	waiterResult := make(chan acquireResult, 1)
+	go func() {
+		claim, err := gate.Acquire(t.Context(), chat)
+		waiterResult <- acquireResult{claim: claim, err: err}
+	}()
+	// Real time only: let the waiter park on the token channel before the
+	// chat is blocked, so the refusal exercises the post-acquire recheck
+	// rather than the admission check (the existing FIFO-test pattern).
+	time.Sleep(50 * time.Millisecond)
+	blocked.set(chat, true)
+	claimA.Release()
+
+	select {
+	case result := <-waiterResult:
+		require.Error(t, result.err, "the waiter must be refused when its chat is blocked while it waits")
+		require.Nil(t, result.claim, "the refused waiter must not hold the token")
+		assert.Contains(t, result.err.Error(), "blocked by a needs-reconciliation or corrupt journal row")
+	case <-time.After(2 * time.Second):
+		t.Fatal("waiter did not finish after the worker released the token")
+	}
+
+	blocked.set(chat, false)
+	next, err := gate.Acquire(t.Context(), chat)
+	require.NoError(t, err, "the refusal must return the token instead of starving later acquirers")
+	next.Release()
+}
+
+// TestMutationGateCloseDuringWaitAdmittedWaiterDrains proves the
+// post-acquire recheck refuses quarantine, not shutdown: a waiter that
+// passed admission before the gate closed still acquires and drains.
+func TestMutationGateCloseDuringWaitAdmittedWaiterDrains(t *testing.T) {
+	gate := newMutationGate(newFakeBlocklist())
+	const chat = int64(71)
+
+	claimA, err := gate.Acquire(t.Context(), chat)
+	require.NoError(t, err)
+
+	waiterResult := make(chan acquireResult, 1)
+	go func() {
+		claim, err := gate.Acquire(t.Context(), chat)
+		waiterResult <- acquireResult{claim: claim, err: err}
+	}()
+	// Real time only: let the waiter park on the token channel before the
+	// gate closes, so the close lands between admission and acquisition.
+	time.Sleep(50 * time.Millisecond)
+
+	gate.Close()
+	claimA.Release()
+
+	select {
+	case result := <-waiterResult:
+		require.NoError(t, result.err, "an admitted waiter must drain across a gate close")
+		require.NotNil(t, result.claim, "an admitted waiter must still receive the claim")
+		result.claim.Release()
+	case <-time.After(2 * time.Second):
+		t.Fatal("admitted waiter did not acquire after the gate closed")
+	}
+}

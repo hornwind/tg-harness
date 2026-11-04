@@ -18,9 +18,10 @@ const truncationMarker = "...[truncated]"
 // It replaces invalid UTF-8 sequences with the replacement character and
 // truncates to at most MaxLoggedErrorBytes bytes, cutting only at rune
 // boundaries so the output stays valid UTF-8. Input that already fits and
-// is valid passes through unchanged. Returned tool errors keep their full
-// actionable text; only log fields and journal-persisted error text pass
-// through here.
+// is valid passes through unchanged. Log fields, journal-persisted error
+// text, and the detail portion of tool errors returned to the model pass
+// through here; each call site keeps its operation name and recovery
+// guidance outside the sanitized span.
 func SanitizeErrorText(s string) string {
 	if len(s) <= MaxLoggedErrorBytes && utf8.ValidString(s) {
 		return s

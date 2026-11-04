@@ -220,3 +220,30 @@ func (r *Repository) ForEachJournalRow(visit func(chatID int64, key string, raw 
 		return nil
 	})
 }
+
+// ForEachChatJournalRow streams every journal row of one chat: resolve the
+// chat's root bucket by its exact decimal name, read only the nested
+// gmjournal bucket, and hand each row's key and raw bytes to visit. A chat
+// root or journal bucket that does not exist means the chat holds no
+// journal rows, which is an empty scan rather than an error — callers use
+// this on the dispatch path where absence is a definitive answer, not a
+// setup failure. The scan runs in one DB.View; it never writes, and visit
+// errors abort and propagate unchanged (the caller owns retry policy).
+func (r *Repository) ForEachChatJournalRow(chatID int64, visit func(key string, raw []byte) error) error {
+	return r.DB.View(func(tx *bbolt.Tx) error {
+		root := tx.Bucket(fmt.Appendf(nil, "%d", chatID))
+		if root == nil {
+			return nil
+		}
+		journal := root.Bucket([]byte(JournalBucketName))
+		if journal == nil {
+			return nil
+		}
+		return journal.ForEach(func(rowKey, rowVal []byte) error {
+			if rowVal == nil {
+				return nil // nested buckets inside gmjournal are not rows
+			}
+			return visit(string(rowKey), rowVal)
+		})
+	})
+}
