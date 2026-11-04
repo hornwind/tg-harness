@@ -15,6 +15,8 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/hornwind/tg-harness/internal/ai/memory"
+	"github.com/hornwind/tg-harness/internal/graphmemory"
+	"github.com/hornwind/tg-harness/internal/graphmemory/models"
 	"github.com/hornwind/tg-harness/pkg/logging"
 )
 
@@ -108,6 +110,12 @@ func TestGraphtoolsLoggingFieldsAndNoPayloadLeak(t *testing.T) {
 			"CANARY-SOURCE-1d9e",
 			"CANARY-QUERY-6a3f",
 			"CANARY-BAD-UUID-c52d",
+			"CANARY-TRIPLET-FACT-77aa",
+			"CANARY-TRIPLET-SRCNAME-31bb",
+			"CANARY-TRIPLET-TGTNAME-52cc",
+			"CANARY-TRIPLET-EDGE-93dd",
+			"CANARY-EP-READ-SUMMARY-a1b2",
+			"CANARY-BAD-EP-UUID-e3f4",
 		}
 		lifecycle := &fakeLifecycle{}
 
@@ -133,6 +141,35 @@ func TestGraphtoolsLoggingFieldsAndNoPayloadLeak(t *testing.T) {
 		// the canary proves the bounded echo never crosses into logs.
 		deleter := NewDeleteEntityEdgeTool(&scriptedDeleter{}, testLimits())
 		_, err = deleter.Call(ctx, fmt.Sprintf(`{"edge_uuid":"%s"}`, markers[4]))
+		require.Error(t, err)
+
+		// add_triplet: the fact text, both endpoint names, and the edge
+		// name are raw arguments; none may cross into any log entry.
+		adder := newAddTripletTool(&fakeTripletAdder{result: scriptedTripletResult(
+			"33333333-3333-3333-3333-333333333333",
+			"123e4567-e89b-12d3-a456-426614174000",
+			"987e6543-21c0-b19a-9c21-654321098765")}, testResultCaps())
+		_, err = adder.Call(ctx, fmt.Sprintf(
+			`{"source_node_name":"%s","edge_name":"%s","fact":"%s","target_node_name":"%s"}`,
+			markers[6], markers[8], markers[5], markers[7]))
+		require.NoError(t, err)
+
+		// get_episode_entities: shaped result content (a node summary) must
+		// stay out of logs even though the result is a success payload.
+		episodeReader := &fakeEpisodeEntityReader{result: graphmemory.EpisodeContents{
+			Nodes: []models.EntityNode{{
+				UUID: canonicalUUID, Name: "n", Labels: []string{"Entity"}, Summary: markers[9],
+			}},
+		}}
+		_, err = newGetEpisodeEntitiesTool(episodeReader, testResultCaps()).Call(ctx,
+			fmt.Sprintf(`{"episode_uuids":[%q]}`, canonicalUUID))
+		require.NoError(t, err)
+
+		// delete_episode: the invalid episode UUID echoes into the returned
+		// error by design; the canary proves the bounded echo never crosses
+		// into logs.
+		_, err = newDeleteEpisodeTool(&scriptedEpisodeDeleter{}).Call(ctx,
+			fmt.Sprintf(`{"uuid":"%s"}`, markers[10]))
 		require.Error(t, err)
 
 		entries := logs.All()

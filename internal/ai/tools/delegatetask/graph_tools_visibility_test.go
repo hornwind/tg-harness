@@ -8,20 +8,23 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// graphToolNames are the five main-conversation-only graph memory tool
-// names; every visibility assertion below iterates this exact set.
+// graphToolNames are the main-conversation-only graph memory tool names;
+// every visibility assertion below iterates this exact set.
 var graphToolNames = []string{
 	"add_memory",
 	"search_nodes",
 	"search_memory_facts",
 	"get_episodes",
 	"delete_entity_edge",
+	"get_episode_entities",
+	"delete_episode",
+	"add_triplet",
 }
 
 // TestGraphTools_ForkKeepsSchemasForPrefixParity pins the fork exception:
 // a real fork renders the full, unfiltered schema array so the shared token
-// prefix with the main conversation stays byte-identical, so all five
-// graph names remain visible in fork prompts.
+// prefix with the main conversation stays byte-identical, so every graph
+// name remains visible in fork prompts.
 func TestGraphTools_ForkKeepsSchemasForPrefixParity(t *testing.T) {
 	schemas := &mockSchemaProvider{tools: seededSortedTools()}
 
@@ -36,7 +39,7 @@ func TestGraphTools_ForkKeepsSchemasForPrefixParity(t *testing.T) {
 }
 
 // TestGraphTools_IsolatedLeafOmitsSchemas pins the isolated construction:
-// the shared exclusion list carries the five graph names, so isolated leaf
+// the shared exclusion list carries the graph names, so isolated leaf
 // prompts never see their schemas while control fixtures survive.
 func TestGraphTools_IsolatedLeafOmitsSchemas(t *testing.T) {
 	schemas := &mockSchemaProvider{tools: seededSortedTools()}

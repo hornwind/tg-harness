@@ -107,6 +107,9 @@ func TestSubagentExcludedTools_CanonicalContents(t *testing.T) {
 		"search_memory_facts",
 		"get_episodes",
 		"delete_entity_edge",
+		"get_episode_entities",
+		"delete_episode",
+		"add_triplet",
 	}
 	assert.Equal(t, expected, SubagentExcludedTools)
 }

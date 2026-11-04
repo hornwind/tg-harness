@@ -40,6 +40,18 @@ func (neverEngine) GetNodesByUUIDs(context.Context, string, []string) ([]models.
 	panic("the add_memory admission path must never reach the engine")
 }
 
+var _ memory.EnginePort = neverEngine{}
+
+func (neverEngine) GetEpisodeEntities(context.Context, string, []string) (graphmemory.EpisodeContents, error) {
+	panic("the add_memory admission path must never reach the engine")
+}
+func (neverEngine) DeleteEpisode(context.Context, *string, string) (graphmemory.ScopedEpisodeRemovalResult, error) {
+	panic("the add_memory admission path must never reach the engine")
+}
+func (neverEngine) AddTriplet(context.Context, graphmemory.ScopedTripletInput) (graphmemory.ScopedTripletResult, error) {
+	panic("the add_memory admission path must never reach the engine")
+}
+
 type seededScanRow struct {
 	chatID int64
 	key    string
@@ -115,14 +127,18 @@ func registerAddMemoryOverService(t *testing.T, store *probeStore) (Tool, *memor
 		}
 		return nil
 	}, Deps{
-		Submitter:     svc, // the production wiring under test
-		Lifecycle:     svc,
-		NodeSearcher:  &fakeNodeSearcher{},
-		FactSearcher:  &fakeFactSearcher{},
-		EpisodeLister: &fakeEpisodeLister{},
-		EdgeDeleter:   &fakeEdgeDeleter{},
-		Limits:        testLimits(),
-		EpisodeLimits: EpisodeLimits{Default: 10, Max: 50},
+		Submitter:           svc, // the production wiring under test
+		Lifecycle:           svc,
+		NodeSearcher:        &fakeNodeSearcher{},
+		FactSearcher:        &fakeFactSearcher{},
+		EpisodeLister:       &fakeEpisodeLister{},
+		EdgeDeleter:         &fakeEdgeDeleter{},
+		EpisodeEntityReader: svc, // the production wiring binds the service here too
+		EpisodeDeleter:      svc, // the production wiring binds the service here too
+		TripletAdder:        svc, // the production wiring binds the service here too
+		ResultCaps:          ResultCaps{NodeCap: 10, FactsCap: 20, ResultBudgetBytes: 16 * 1024},
+		Limits:              testLimits(),
+		EpisodeLimits:       EpisodeLimits{Default: 10, Max: 50},
 	}))
 	require.NotNil(t, add)
 	return add, svc

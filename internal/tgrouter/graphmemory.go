@@ -43,19 +43,21 @@ type graphMemoryDeps struct {
 // The concrete service satisfies the handle; the service and one shaper
 // value satisfy the registration helper's seams.
 var (
-	_ graphMemoryHandle        = (*memory.Service)(nil)
-	_ graphtools.ToolLifecycle = (*memory.Service)(nil)
-	_ graphtools.EdgeDeleter   = (*memory.Service)(nil)
-	_ memory.EpisodeSubmitter  = (*memory.Service)(nil)
-	_ graphtools.NodeSearcher  = (*memory.SearchShaper)(nil)
-	_ graphtools.FactSearcher  = (*memory.SearchShaper)(nil)
-	_ graphtools.EpisodeLister = (*memory.SearchShaper)(nil)
+	_ graphMemoryHandle              = (*memory.Service)(nil)
+	_ graphtools.ToolLifecycle       = (*memory.Service)(nil)
+	_ graphtools.EdgeDeleter         = (*memory.Service)(nil)
+	_ graphtools.TripletAdder        = (*memory.Service)(nil)
+	_ graphtools.EpisodeEntityReader = (*memory.Service)(nil)
+	_ memory.EpisodeSubmitter        = (*memory.Service)(nil)
+	_ graphtools.NodeSearcher        = (*memory.SearchShaper)(nil)
+	_ graphtools.FactSearcher        = (*memory.SearchShaper)(nil)
+	_ graphtools.EpisodeLister       = (*memory.SearchShaper)(nil)
 )
 
 // wireGraphMemory constructs and registers the graph-memory service when
 // graphmemory.enabled is true. The message handler must already exist: the
 // service is constructed after the handler has built its tool executor and
-// initialized its current tools, and the five graph tools are registered
+// initialized its current tools, and the graph tools are registered
 // into the executor's live registry before any consumer (cron, consumers,
 // tool-catalog snapshots) can read that registry. When the feature is
 // disabled, nothing is constructed, scanned, registered, or written: a nil
@@ -99,7 +101,7 @@ func wireGraphMemoryWith(ctx context.Context, executor *tools.ToolExecutor, repo
 		// The registration helper registers eagerly one tool at a time and
 		// does not roll back, so a failure can leave some graph tools live
 		// in the executor over a service this branch is about to close:
-		// withdraw the five names first (absent ones are the
+		// withdraw the graph tool names first (absent ones are the
 		// never-registered case), then close the handle.
 		unregisterGraphTools(executor)
 		_ = h.Close()
@@ -111,7 +113,7 @@ func wireGraphMemoryWith(ctx context.Context, executor *tools.ToolExecutor, repo
 	return h, nil
 }
 
-// unregisterGraphTools withdraws the five graph-tool registrations after a
+// unregisterGraphTools withdraws the graph-tool registrations after a
 // failed wiring, so a degraded startup never leaves dead graph tools in the
 // executor's live registry (the registration helper registers eagerly and
 // does not roll back). Absent names are the expected partial-registration
@@ -261,16 +263,24 @@ func graphMemoryProductionDeps(cfg *config.Config, registry *core.BackendRegistr
 					// in-flight add_memory joins the close drain set and
 					// a locally blocked chat is refused before the
 					// journal admission transaction.
-					Submitter:     svc,
-					Lifecycle:     svc,
-					NodeSearcher:  shaper,
-					FactSearcher:  shaper,
-					EpisodeLister: shaper,
-					EdgeDeleter:   svc,
-					Limits:        g.Tools,
+					Submitter:           svc,
+					Lifecycle:           svc,
+					NodeSearcher:        shaper,
+					FactSearcher:        shaper,
+					EpisodeLister:       shaper,
+					EpisodeEntityReader: svc,
+					EdgeDeleter:         svc,
+					EpisodeDeleter:      svc,
+					TripletAdder:        svc,
+					Limits:              g.Tools,
 					EpisodeLimits: graphtools.EpisodeLimits{
 						Default: g.Search.EpisodesDefaultLimit,
 						Max:     g.Search.EpisodesMaxLimit,
+					},
+					ResultCaps: graphtools.ResultCaps{
+						NodeCap:           g.Search.NodeCap,
+						FactsCap:          g.Search.FactsCap,
+						ResultBudgetBytes: g.Search.ResultBudgetBytes,
 					},
 				},
 			)

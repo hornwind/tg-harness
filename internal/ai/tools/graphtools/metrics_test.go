@@ -13,6 +13,7 @@ import (
 
 	"github.com/hornwind/tg-harness/internal/ai/memory"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/internal/graphmemory"
 	"github.com/hornwind/tg-harness/internal/metrics"
 )
 
@@ -50,7 +51,7 @@ func tupleValue(chatID, tool, result string) float64 {
 }
 
 // sumGraphToolCalls sums every tool_calls_total sample whose tool label is
-// one of the five graph tools, across all chat_id and result values.
+// one of the graph tools, across all chat_id and result values.
 func sumGraphToolCalls(t *testing.T) float64 {
 	t.Helper()
 	names := make(map[string]struct{}, len(ToolNames()))
@@ -78,11 +79,11 @@ func sumGraphToolCalls(t *testing.T) float64 {
 	return sum
 }
 
-// TestGraphtoolsMetricIncrements drives every exit of the five Call paths
-// and asserts each invocation increments metrics.ToolCallsTotal exactly
-// once with the exact expected label tuple. Every subtest uses before/after
-// deltas because all subtests share the process-global registry; the
-// per-tool whole-vector sum guards against double counting.
+// TestGraphtoolsMetricIncrements drives every exit of every graph tool
+// Call path and asserts each invocation increments metrics.ToolCallsTotal
+// exactly once with the exact expected label tuple. Every subtest uses
+// before/after deltas because all subtests share the process-global
+// registry; the per-tool whole-vector sum guards against double counting.
 func TestGraphtoolsMetricIncrements(t *testing.T) {
 	const chat = int64(424242)
 	chatLabel := fmt.Sprintf("%d", chat)
@@ -149,6 +150,61 @@ func TestGraphtoolsMetricIncrements(t *testing.T) {
 				{err: fmt.Errorf("%w: engine dispatch failed", memory.ErrDeleteUnknownOutcome)},
 			}}),
 			input: deleteInput(canonicalUUID), ctx: mainScopeCtx(t, chat), chatLabel: chatLabel, wantResult: "error",
+		},
+		{
+			name: "get_episode_entities results", tool: newGetEpisodeEntitiesTool(&fakeEpisodeEntityReader{
+				result: episodeEntitiesContents(1, 0),
+			}, testResultCaps()),
+			input: validEpisodeEntitiesInput(), ctx: mainScopeCtx(t, chat), chatLabel: chatLabel, wantResult: "results",
+		},
+		{
+			name: "get_episode_entities no results", tool: newGetEpisodeEntitiesTool(&fakeEpisodeEntityReader{
+				result: episodeEntitiesContents(0, 0),
+			}, testResultCaps()),
+			input: validEpisodeEntitiesInput(), ctx: mainScopeCtx(t, chat), chatLabel: chatLabel, wantResult: "no_results",
+		},
+		{
+			name: "get_episode_entities seam error", tool: newGetEpisodeEntitiesTool(&fakeEpisodeEntityReader{
+				err: errors.New("backend unavailable"),
+			}, testResultCaps()),
+			input: validEpisodeEntitiesInput(), ctx: mainScopeCtx(t, chat), chatLabel: chatLabel, wantResult: "error",
+		},
+		{
+			name: "delete_episode deleted one", tool: newDeleteEpisodeTool(&scriptedEpisodeDeleter{steps: []scriptedEpisodeStep{{
+				res: graphmemory.ScopedEpisodeRemovalResult{EpisodeDeleted: 1, SummaryRefresh: graphmemory.SummaryRefreshComplete},
+			}}}),
+			input: episodeInput(canonicalUUID), ctx: mainScopeCtx(t, chat), chatLabel: chatLabel, wantResult: "deleted",
+		},
+		{
+			name: "delete_episode deleted zero", tool: newDeleteEpisodeTool(&scriptedEpisodeDeleter{steps: []scriptedEpisodeStep{{
+				res: graphmemory.ScopedEpisodeRemovalResult{SummaryRefresh: graphmemory.SummaryRefreshComplete},
+			}}}),
+			input: episodeInput(canonicalUUID), ctx: mainScopeCtx(t, chat), chatLabel: chatLabel, wantResult: "deleted_zero",
+		},
+		{
+			name: "delete_episode completed with warning", tool: newDeleteEpisodeTool(&scriptedEpisodeDeleter{steps: []scriptedEpisodeStep{{
+				res: graphmemory.ScopedEpisodeRemovalResult{EpisodeDeleted: 1, SummaryRefresh: graphmemory.SummaryRefreshIncompleteOrUnknown},
+			}}}),
+			input: episodeInput(canonicalUUID), ctx: mainScopeCtx(t, chat), chatLabel: chatLabel, wantResult: "deleted_with_warning",
+		},
+		{
+			name: "delete_episode partial or unknown", tool: newDeleteEpisodeTool(&scriptedEpisodeDeleter{steps: []scriptedEpisodeStep{
+				{err: fmt.Errorf("%w: engine dispatch failed", memory.ErrDeleteEpisodeUnknownOutcome)},
+			}}),
+			input: episodeInput(canonicalUUID), ctx: mainScopeCtx(t, chat), chatLabel: chatLabel, wantResult: "error",
+		},
+		{
+			name: "add_triplet completed", tool: newAddTripletTool(&fakeTripletAdder{result: scriptedTripletResult(
+				"33333333-3333-3333-3333-333333333333",
+				"123e4567-e89b-12d3-a456-426614174000",
+				"987e6543-21c0-b19a-9c21-654321098765")}, testResultCaps()),
+			input: validTripletInput(), ctx: mainScopeCtx(t, chat), chatLabel: chatLabel, wantResult: "completed",
+		},
+		{
+			name: "add_triplet partial or unknown", tool: newAddTripletTool(&fakeTripletAdder{
+				err: fmt.Errorf("%w: engine dispatch failed", memory.ErrAddTripletUnknownOutcome),
+			}, testResultCaps()),
+			input: validTripletInput(), ctx: mainScopeCtx(t, chat), chatLabel: chatLabel, wantResult: "error",
 		},
 		{
 			// A main scope without a request ID fails the guard's chat-ID

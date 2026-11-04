@@ -1017,12 +1017,15 @@ func finalTextResponse(text string) *llms.ContentResponse {
 func seededCronTools() []llms.Tool {
 	names := []string{
 		"add_memory",
+		"add_triplet",
 		"agent",
 		"aletheia_solve",
 		"attach_files",
 		"context_compaction",
 		"delegate_task",
 		"delete_entity_edge",
+		"delete_episode",
+		"get_episode_entities",
 		"get_episodes",
 		"get_weather",
 		"image_generation",
@@ -1146,6 +1149,9 @@ func TestProcessSubagentFlow_ForkRequestMatchesMainPath(t *testing.T) {
 		"search_memory_facts",
 		"get_episodes",
 		"delete_entity_edge",
+		"get_episode_entities",
+		"delete_episode",
+		"add_triplet",
 	} {
 		assert.NotContains(t, cronToolNames(holder.Tools), name)
 	}

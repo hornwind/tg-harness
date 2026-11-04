@@ -100,10 +100,10 @@ func TestToolSearchPairExcluded(t *testing.T) {
 	assert.NotContains(t, filteredNames, "call_tool")
 }
 
-// TestGraphToolsExcluded pins the graph-memory five on the query surface:
-// every name sits in the local mirror, the spawn-time exclusion list equals
-// the shared wiki basis, and the declarations the query agent receives omit
-// all five while a control fixture survives.
+// TestGraphToolsExcluded pins the graph-memory tool names on the query
+// surface: every name sits in the local mirror, the spawn-time exclusion
+// list equals the shared wiki basis, and the declarations the query agent
+// receives omit every one while a control fixture survives.
 func TestGraphToolsExcluded(t *testing.T) {
 	graphNames := []string{
 		"add_memory",
@@ -111,6 +111,9 @@ func TestGraphToolsExcluded(t *testing.T) {
 		"search_memory_facts",
 		"get_episodes",
 		"delete_entity_edge",
+		"get_episode_entities",
+		"delete_episode",
+		"add_triplet",
 	}
 	for _, name := range graphNames {
 		assert.Contains(t, queryExcludedTools, name)

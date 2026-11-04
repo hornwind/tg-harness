@@ -15,7 +15,7 @@ type trustedScope struct {
 	group  string
 }
 
-// requireMainScope enforces the execution precondition shared by all five
+// requireMainScope enforces the execution precondition shared by all graph
 // tools: a ToolScope marker explicitly present on the request context AND
 // equal to ScopeMain, plus a nonzero chat ID from trusted host state.
 // ScopeMain is the zero value of ToolScope, so a missing marker is NOT

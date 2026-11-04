@@ -115,9 +115,9 @@ func TestWireGraphMemoryRegisterFailureUnregistersOnlyGraphTools(t *testing.T) {
 	require.NoError(t, executor.RegisterTool(fakeRegisteredTool{name: unrelated}))
 	t.Cleanup(func() { _ = executor.RemoveTool(unrelated) })
 
-	// Partial registration: two of the five graph names landed before the
-	// failure; the registration helper registers eagerly and does not roll
-	// back on its own.
+	// Partial registration: two graph names landed before the failure; the
+	// registration helper registers eagerly and does not roll back on its
+	// own.
 	require.NoError(t, executor.RegisterTool(fakeRegisteredTool{name: graphtools.ToolNameAddMemory}))
 	require.NoError(t, executor.RegisterTool(fakeRegisteredTool{name: graphtools.ToolNameSearchNodes}))
 
@@ -144,9 +144,9 @@ func TestWireGraphMemoryRegisterFailureUnregistersOnlyGraphTools(t *testing.T) {
 	require.Equal(t, 1, log.count())
 	require.NotContains(t, handle.closed, graphtools.ToolNameAddMemory)
 	require.NotContains(t, handle.closed, graphtools.ToolNameSearchNodes)
-	// Exactly the five graph names were withdrawal candidates: every graph
-	// name is gone from the executor, while the unrelated tool registered
-	// before the failure remains listed and resolvable.
+	// Exactly the graph names were withdrawal candidates: every graph name
+	// is gone from the executor, while the unrelated tool registered before
+	// the failure remains listed and resolvable.
 	names := executor.ListTools()
 	for _, name := range graphtools.ToolNames() {
 		require.NotContains(t, names, name)

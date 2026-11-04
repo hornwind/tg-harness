@@ -66,12 +66,15 @@ func toolNames(tools []llms.Tool) []string {
 func seededSortedTools() []llms.Tool {
 	names := []string{
 		"add_memory",
+		"add_triplet",
 		"agent",
 		"aletheia_solve",
 		"attach_files",
 		"context_compaction",
 		"delegate_task",
 		"delete_entity_edge",
+		"delete_episode",
+		"get_episode_entities",
 		"get_episodes",
 		"get_weather",
 		"image_generation",

@@ -143,6 +143,9 @@ var aletheiaExcludedToolNames = []string{
 	"search_memory_facts",
 	"get_episodes",
 	"delete_entity_edge",
+	"get_episode_entities",
+	"delete_episode",
+	"add_triplet",
 }
 
 // aletheiaTools adapts the live registry for the Aletheia tool provider,

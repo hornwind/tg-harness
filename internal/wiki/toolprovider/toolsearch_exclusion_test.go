@@ -59,8 +59,8 @@ func TestToolSearchPairExcluded(t *testing.T) {
 	}
 }
 
-// TestGraphToolsExcluded pins the graph-memory five on the wiki provider
-// surface: all five names sit in DefaultExcludedTools, and with them
+// TestGraphToolsExcluded pins the graph-memory tool names on the wiki
+// provider surface: every name sits in DefaultExcludedTools, and with them
 // actually registered the filtered declarations omit every one while the
 // unfiltered control path still serves them.
 func TestGraphToolsExcluded(t *testing.T) {
@@ -70,6 +70,9 @@ func TestGraphToolsExcluded(t *testing.T) {
 		"search_memory_facts",
 		"get_episodes",
 		"delete_entity_edge",
+		"get_episode_entities",
+		"delete_episode",
+		"add_triplet",
 	}
 	for _, name := range graphNames {
 		if !slices.Contains(DefaultExcludedTools, name) {

@@ -146,18 +146,22 @@ func newRealSubmitter(t *testing.T) *memory.Submitter {
 func testDeps(t *testing.T) Deps {
 	t.Helper()
 	return Deps{
-		Submitter:     newRealSubmitter(t),
-		Lifecycle:     &fakeLifecycle{},
-		NodeSearcher:  &fakeNodeSearcher{},
-		FactSearcher:  &fakeFactSearcher{},
-		EpisodeLister: &fakeEpisodeLister{},
-		EdgeDeleter:   &fakeEdgeDeleter{},
-		Limits:        testLimits(),
-		EpisodeLimits: EpisodeLimits{Default: 10, Max: 50},
+		Submitter:           newRealSubmitter(t),
+		Lifecycle:           &fakeLifecycle{},
+		NodeSearcher:        &fakeNodeSearcher{},
+		FactSearcher:        &fakeFactSearcher{},
+		EpisodeLister:       &fakeEpisodeLister{},
+		EdgeDeleter:         &fakeEdgeDeleter{},
+		EpisodeEntityReader: &fakeEpisodeEntityReader{},
+		EpisodeDeleter:      &scriptedEpisodeDeleter{},
+		TripletAdder:        &fakeTripletAdder{},
+		ResultCaps:          ResultCaps{NodeCap: 10, FactsCap: 20, ResultBudgetBytes: 16 * 1024},
+		Limits:              testLimits(),
+		EpisodeLimits:       EpisodeLimits{Default: 10, Max: 50},
 	}
 }
 
-func TestRegisterToolsRegistersAllFive(t *testing.T) {
+func TestRegisterToolsRegistersAllEight(t *testing.T) {
 	t.Run("registers the canonical names in order", func(t *testing.T) {
 		var registered []string
 		err := RegisterTools(func(tool Tool) error {
@@ -192,6 +196,8 @@ func TestDepsValidation(t *testing.T) {
 		{name: "nil fact searcher", mutate: func(d *Deps) { d.FactSearcher = nil }, wantIn: "FactSearcher is nil"},
 		{name: "nil episode lister", mutate: func(d *Deps) { d.EpisodeLister = nil }, wantIn: "EpisodeLister is nil"},
 		{name: "nil edge deleter", mutate: func(d *Deps) { d.EdgeDeleter = nil }, wantIn: "EdgeDeleter is nil"},
+		{name: "nil episode entity reader", mutate: func(d *Deps) { d.EpisodeEntityReader = nil }, wantIn: "EpisodeEntityReader is nil"},
+		{name: "nil episode deleter", mutate: func(d *Deps) { d.EpisodeDeleter = nil }, wantIn: "EpisodeDeleter is nil"},
 		{name: "zero raw args cap", mutate: func(d *Deps) { d.Limits.MaxRawArgsBytes = 0 }, wantIn: "Limits.MaxRawArgsBytes must be positive"},
 		{name: "zero name cap", mutate: func(d *Deps) { d.Limits.MaxNameBytes = 0 }, wantIn: "Limits.MaxNameBytes must be positive"},
 		{name: "zero text cap", mutate: func(d *Deps) { d.Limits.MaxTextBytes = 0 }, wantIn: "Limits.MaxTextBytes must be positive"},
