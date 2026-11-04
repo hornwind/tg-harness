@@ -1,4 +1,4 @@
-// Package graphtools implements the five model-facing graph-memory tools:
+// Package graphtools implements the model-facing graph-memory tools:
 // durable episode admission (add_memory), three reads over the chat's
 // graph memory (search_nodes, search_memory_facts, get_episodes), and
 // single-edge deletion (delete_entity_edge). Every Call guards on an
@@ -18,14 +18,17 @@ import (
 // Canonical tool names; provider filters and tests reference these
 // constants so no string can drift.
 const (
-	ToolNameAddMemory         = "add_memory"
-	ToolNameSearchNodes       = "search_nodes"
-	ToolNameSearchMemoryFacts = "search_memory_facts"
-	ToolNameGetEpisodes       = "get_episodes"
-	ToolNameDeleteEntityEdge  = "delete_entity_edge"
+	ToolNameAddMemory          = "add_memory"
+	ToolNameSearchNodes        = "search_nodes"
+	ToolNameSearchMemoryFacts  = "search_memory_facts"
+	ToolNameGetEpisodes        = "get_episodes"
+	ToolNameDeleteEntityEdge   = "delete_entity_edge"
+	ToolNameGetEpisodeEntities = "get_episode_entities"
+	ToolNameDeleteEpisode      = "delete_episode"
+	ToolNameAddTriplet         = "add_triplet"
 )
 
-// ToolNames returns the five canonical names in registration order.
+// ToolNames returns the canonical graph-tool names in registration order.
 func ToolNames() []string {
 	return []string{
 		ToolNameAddMemory,
@@ -33,6 +36,9 @@ func ToolNames() []string {
 		ToolNameSearchMemoryFacts,
 		ToolNameGetEpisodes,
 		ToolNameDeleteEntityEdge,
+		ToolNameGetEpisodeEntities,
+		ToolNameDeleteEpisode,
+		ToolNameAddTriplet,
 	}
 }
 
@@ -102,20 +108,24 @@ type EpisodeLimits struct {
 	Max     int
 }
 
-// Deps binds the memory-service seams and effective limits the five tools
+// Deps binds the memory-service seams and effective limits the tools
 // use after their guards and argument validation pass. Submitter is the
 // memory service in production: its Submit carries close-time admission
 // (drain-set counting) and blocked-chat refusal ahead of the journal
 // admission transaction.
 type Deps struct {
-	Submitter     memory.EpisodeSubmitter
-	Lifecycle     ToolLifecycle
-	NodeSearcher  NodeSearcher
-	FactSearcher  FactSearcher
-	EpisodeLister EpisodeLister
-	EdgeDeleter   EdgeDeleter
-	Limits        config.GraphMemoryToolLimitsConfig
-	EpisodeLimits EpisodeLimits
+	Submitter           memory.EpisodeSubmitter
+	Lifecycle           ToolLifecycle
+	NodeSearcher        NodeSearcher
+	FactSearcher        FactSearcher
+	EpisodeLister       EpisodeLister
+	EdgeDeleter         EdgeDeleter
+	EpisodeEntityReader EpisodeEntityReader
+	EpisodeDeleter      EpisodeDeleter
+	TripletAdder        TripletAdder
+	ResultCaps          ResultCaps
+	Limits              config.GraphMemoryToolLimitsConfig
+	EpisodeLimits       EpisodeLimits
 }
 
 // validate rejects any nil seam or non-positive limit, naming the field.
@@ -140,6 +150,15 @@ func (d Deps) validate() error {
 	if d.EdgeDeleter == nil {
 		return fmt.Errorf("graphtools deps are incomplete: EdgeDeleter is nil; bind the delete_entity_edge seam before registering the graph tools")
 	}
+	if d.EpisodeEntityReader == nil {
+		return fmt.Errorf("graphtools deps are incomplete: EpisodeEntityReader is nil; bind the memory service so get_episode_entities admission and the scoped lookup are wired before registering the graph tools")
+	}
+	if d.EpisodeDeleter == nil {
+		return fmt.Errorf("graphtools deps are incomplete: EpisodeDeleter is nil; bind the delete_episode seam before registering the graph tools")
+	}
+	if d.TripletAdder == nil {
+		return fmt.Errorf("graphtools deps are incomplete: TripletAdder is nil; bind the memory service so add_triplet admission carries gate and preflight refusal")
+	}
 	for _, n := range []struct {
 		field string
 		value int
@@ -151,6 +170,9 @@ func (d Deps) validate() error {
 		{"Limits.MaxQueryBytes", d.Limits.MaxQueryBytes},
 		{"EpisodeLimits.Default", d.EpisodeLimits.Default},
 		{"EpisodeLimits.Max", d.EpisodeLimits.Max},
+		{"ResultCaps.NodeCap", d.ResultCaps.NodeCap},
+		{"ResultCaps.FactsCap", d.ResultCaps.FactsCap},
+		{"ResultCaps.ResultBudgetBytes", d.ResultCaps.ResultBudgetBytes},
 	} {
 		if n.value <= 0 {
 			return fmt.Errorf("graphtools deps are incomplete: %s must be positive, got %d; fix the graphmemory configuration wiring before registering the graph tools", n.field, n.value)
@@ -159,7 +181,7 @@ func (d Deps) validate() error {
 	return nil
 }
 
-// RegisterTools constructs all five tools and registers each eagerly
+// RegisterTools constructs all tools and registers each eagerly
 // through register in canonical order.
 func RegisterTools(register RegisterFunc, deps Deps) error {
 	if register == nil {
@@ -174,6 +196,9 @@ func RegisterTools(register RegisterFunc, deps Deps) error {
 		NewSearchMemoryFactsTool(deps.Lifecycle, deps.FactSearcher, deps.Limits),
 		NewGetEpisodesTool(deps.Lifecycle, deps.EpisodeLister, deps.Limits),
 		NewDeleteEntityEdgeTool(deps.EdgeDeleter, deps.Limits),
+		NewGetEpisodeEntitiesTool(deps.EpisodeEntityReader, deps.Limits, deps.ResultCaps),
+		NewDeleteEpisodeTool(deps.EpisodeDeleter, deps.Limits, deps.ResultCaps),
+		NewAddTripletTool(deps.TripletAdder, deps.Limits, deps.ResultCaps),
 	}
 	for _, tool := range tools {
 		if err := register(tool); err != nil {

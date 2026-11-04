@@ -38,7 +38,7 @@ func TestScopeExclusionsPerScope(t *testing.T) {
 	assert.Equal(t, wikiScopeExclusions, ScopeExclusions(requeststate.ScopeWiki, orch))
 }
 
-// TestNeverDeferrableMatchesSpecList pins the exact 21-name guard set so any
+// TestNeverDeferrableMatchesSpecList pins the exact 24-name guard set so any
 // addition or removal is a conscious decision.
 func TestNeverDeferrableMatchesSpecList(t *testing.T) {
 	want := []string{
@@ -63,6 +63,9 @@ func TestNeverDeferrableMatchesSpecList(t *testing.T) {
 		"search_memory_facts",
 		"get_episodes",
 		"delete_entity_edge",
+		"get_episode_entities",
+		"delete_episode",
+		"add_triplet",
 	}
 	assert.Equal(t, want, neverDeferrableTools)
 }

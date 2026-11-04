@@ -12,14 +12,18 @@ import (
 
 // Result vocabulary for metrics.ToolCallsTotal. The universal error value
 // comes from the metrics package; these refine the nil-error exits only.
-// The search tools share the results/no_results pair; deletion mirrors its
-// own JSON envelope values instead of implying an existence oracle.
+// The search tools and the episode-association read share the
+// results/no_results pair; the deletion tools mirror their own JSON
+// envelope values instead of implying an existence oracle, and the triplet
+// write reports the engine completion outcome it already returns.
 const (
-	resultAccepted    metrics.ToolResult = "accepted"
-	resultResults     metrics.ToolResult = "results"
-	resultNoResults   metrics.ToolResult = "no_results"
-	resultDeleted     metrics.ToolResult = "deleted"
-	resultDeletedZero metrics.ToolResult = "deleted_zero"
+	resultAccepted           metrics.ToolResult = "accepted"
+	resultResults            metrics.ToolResult = "results"
+	resultNoResults          metrics.ToolResult = "no_results"
+	resultDeleted            metrics.ToolResult = "deleted"
+	resultDeletedZero        metrics.ToolResult = "deleted_zero"
+	resultDeletedWithWarning metrics.ToolResult = "deleted_with_warning"
+	resultCompleted          metrics.ToolResult = "completed"
 )
 
 // sanitizedErr bounds an error for a log field. Returned tool errors
@@ -33,7 +37,7 @@ func sanitizedErr(err error) error {
 }
 
 // logToolFailure is the one failure event shared by every error exit of
-// all five Call paths: tool name, chat scope, and bounded error text only.
+// every graph tool Call path: tool name, chat scope, and bounded error text only.
 // Raw arguments and payload fields never reach it.
 func logToolFailure(ctx context.Context, toolName string, err error) {
 	chatID, exists := requeststate.GetChatIDFromContext(ctx)

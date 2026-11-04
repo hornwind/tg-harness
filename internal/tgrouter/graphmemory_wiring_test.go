@@ -9,8 +9,12 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/hornwind/tg-harness/internal/ai/memory"
 	"github.com/hornwind/tg-harness/internal/ai/tools"
+	"github.com/hornwind/tg-harness/internal/ai/tools/graphtools"
+	"github.com/hornwind/tg-harness/internal/graphmemory"
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
+	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/stretchr/testify/require"
 	bolt "go.etcd.io/bbolt"
@@ -201,6 +205,110 @@ func TestWireGraphMemoryEnabledOrderingBeforeReturn(t *testing.T) {
 	// and start already observed in order.
 	log.add("handle-returned")
 	require.Equal(t, []string{"build", "start", "register", "handle-returned"}, log.snapshot())
+}
+
+// scriptedGraphSeams satisfies every graphtools.Deps seam with no-op
+// methods: registration only checks the seams are non-nil, no method ever
+// runs, so no engine, service, or LLM is involved.
+type scriptedGraphSeams struct{}
+
+func (scriptedGraphSeams) Submit(context.Context, memory.SubmitRequest) memory.SubmitResult {
+	return memory.SubmitResult{}
+}
+func (scriptedGraphSeams) BeginCall() error { return nil }
+func (scriptedGraphSeams) EndCall()         {}
+func (scriptedGraphSeams) OpContext() context.Context {
+	return context.Background()
+}
+func (scriptedGraphSeams) SearchNodes(context.Context, string, string) (string, error) {
+	return "", nil
+}
+func (scriptedGraphSeams) SearchMemoryFacts(context.Context, string, string) (string, error) {
+	return "", nil
+}
+func (scriptedGraphSeams) ListEpisodes(context.Context, string, *int) (string, error) {
+	return "", nil
+}
+func (scriptedGraphSeams) DeleteEntityEdge(context.Context, int64, string) (int, error) {
+	return 0, nil
+}
+func (scriptedGraphSeams) GetEpisodeEntities(context.Context, int64, []string) (graphmemory.EpisodeContents, error) {
+	return graphmemory.EpisodeContents{}, nil
+}
+func (scriptedGraphSeams) DeleteEpisode(context.Context, int64, string) (graphmemory.ScopedEpisodeRemovalResult, error) {
+	return graphmemory.ScopedEpisodeRemovalResult{}, nil
+}
+func (scriptedGraphSeams) AddTriplet(context.Context, int64, memory.TripletRequest) (graphmemory.ScopedTripletResult, error) {
+	return graphmemory.ScopedTripletResult{}, nil
+}
+
+// TestWireGraphMemoryRegisterStepRegistersAllGraphTools pins the register
+// step's contract on the live executor: the real registration helper is
+// asked for exactly the canonical graph names in order, every one is
+// resolvable in the executor before wireGraphMemoryWith returns, and the
+// step ordering still holds.
+func TestWireGraphMemoryRegisterStepRegistersAllGraphTools(t *testing.T) {
+	log := &eventLog{}
+	handle := &recordingHandle{log: log}
+	executor := newLifecycleExecutor(t)
+	seams := scriptedGraphSeams{}
+	for _, name := range graphtools.ToolNames() {
+		t.Cleanup(func() { _ = executor.RemoveTool(name) })
+	}
+
+	var registered []string
+	deps := graphMemoryDeps{
+		enabled: func() bool { return true },
+		buildService: func(context.Context, *bboltstor.Repository) (graphMemoryHandle, error) {
+			log.add("build")
+			return handle, nil
+		},
+		start: func(context.Context, graphMemoryHandle) error {
+			log.add("start")
+			return nil
+		},
+		register: func(exec *tools.ToolExecutor, _ graphMemoryHandle) error {
+			log.add("register")
+			return graphtools.RegisterTools(
+				func(tool graphtools.Tool) error {
+					registered = append(registered, tool.Name())
+					return exec.RegisterTool(tool)
+				},
+				graphtools.Deps{
+					Submitter:           seams,
+					Lifecycle:           seams,
+					NodeSearcher:        seams,
+					FactSearcher:        seams,
+					EpisodeLister:       seams,
+					EdgeDeleter:         seams,
+					EpisodeEntityReader: seams,
+					EpisodeDeleter:      seams,
+					TripletAdder:        seams,
+					ResultCaps:          graphtools.ResultCaps{NodeCap: 10, FactsCap: 20, ResultBudgetBytes: 16 * 1024},
+					Limits: config.GraphMemoryToolLimitsConfig{
+						MaxRawArgsBytes:           16 * 1024,
+						MaxNameBytes:              512,
+						MaxTextBytes:              16 * 1024,
+						MaxSourceDescriptionBytes: 512,
+						MaxQueryBytes:             512,
+					},
+					EpisodeLimits: graphtools.EpisodeLimits{Default: 10, Max: 50},
+				},
+			)
+		},
+	}
+
+	h, err := wireGraphMemoryWith(t.Context(), executor, nil, deps)
+
+	require.NoError(t, err)
+	require.Equal(t, handle, h)
+	require.Equal(t, graphtools.ToolNames(), registered)
+	log.add("handle-returned")
+	require.Equal(t, []string{"build", "start", "register", "handle-returned"}, log.snapshot())
+	names := executor.ListTools()
+	for _, name := range graphtools.ToolNames() {
+		require.Contains(t, names, name)
+	}
 }
 
 func TestWireGraphMemoryNilExecutorRejected(t *testing.T) {

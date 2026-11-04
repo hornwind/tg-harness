@@ -11,7 +11,7 @@ import (
 )
 
 func TestSchemaRoster(t *testing.T) {
-	want := []string{"add_memory", "search_nodes", "search_memory_facts", "get_episodes", "delete_entity_edge"}
+	want := []string{"add_memory", "search_nodes", "search_memory_facts", "get_episodes", "delete_entity_edge", "get_episode_entities", "delete_episode", "add_triplet"}
 	assert.Equal(t, want, ToolNames())
 
 	limits := testLimits()
@@ -21,13 +21,19 @@ func TestSchemaRoster(t *testing.T) {
 		NewSearchMemoryFactsTool(&fakeLifecycle{}, nil, limits),
 		NewGetEpisodesTool(&fakeLifecycle{}, nil, limits),
 		NewDeleteEntityEdgeTool(nil, limits),
+		NewGetEpisodeEntitiesTool(nil, limits, testResultCaps()),
+		NewDeleteEpisodeTool(nil, limits, testResultCaps()),
+		NewAddTripletTool(nil, limits, ResultCaps{NodeCap: 10, FactsCap: 20, ResultBudgetBytes: 16 * 1024}),
 	}
 	required := map[string][]string{
-		ToolNameAddMemory:         {"name", "text"},
-		ToolNameSearchNodes:       {"query"},
-		ToolNameSearchMemoryFacts: {"query"},
-		ToolNameGetEpisodes:       {},
-		ToolNameDeleteEntityEdge:  {"edge_uuid"},
+		ToolNameAddMemory:          {"name", "text"},
+		ToolNameSearchNodes:        {"query"},
+		ToolNameSearchMemoryFacts:  {"query"},
+		ToolNameGetEpisodes:        {},
+		ToolNameDeleteEntityEdge:   {"edge_uuid"},
+		ToolNameGetEpisodeEntities: {"episode_uuids"},
+		ToolNameDeleteEpisode:      {"uuid"},
+		ToolNameAddTriplet:         {"source_node_name", "edge_name", "fact", "target_node_name"},
 	}
 	for i, tool := range tools {
 		name := want[i]
@@ -53,18 +59,24 @@ func TestSchemaRoster(t *testing.T) {
 
 func TestNoScopeLikeArguments(t *testing.T) {
 	expectedKeys := map[string][]string{
-		ToolNameAddMemory:         {"name", "source_description", "text"},
-		ToolNameSearchNodes:       {"query"},
-		ToolNameSearchMemoryFacts: {"query"},
-		ToolNameGetEpisodes:       {"limit"},
-		ToolNameDeleteEntityEdge:  {"edge_uuid"},
+		ToolNameAddMemory:          {"name", "source_description", "text"},
+		ToolNameSearchNodes:        {"query"},
+		ToolNameSearchMemoryFacts:  {"query"},
+		ToolNameGetEpisodes:        {"limit"},
+		ToolNameDeleteEntityEdge:   {"edge_uuid"},
+		ToolNameGetEpisodeEntities: {"episode_uuids"},
+		ToolNameDeleteEpisode:      {"uuid"},
+		ToolNameAddTriplet:         {"edge_name", "fact", "source_node_name", "source_node_uuid", "target_node_name", "target_node_uuid"},
 	}
 	allParams := map[string]map[string]any{
-		ToolNameAddMemory:         addMemoryParameters,
-		ToolNameSearchNodes:       searchNodesParameters,
-		ToolNameSearchMemoryFacts: searchMemoryFactsParameters,
-		ToolNameGetEpisodes:       getEpisodesParameters,
-		ToolNameDeleteEntityEdge:  deleteEntityEdgeParameters,
+		ToolNameAddMemory:          addMemoryParameters,
+		ToolNameSearchNodes:        searchNodesParameters,
+		ToolNameSearchMemoryFacts:  searchMemoryFactsParameters,
+		ToolNameGetEpisodes:        getEpisodesParameters,
+		ToolNameDeleteEntityEdge:   deleteEntityEdgeParameters,
+		ToolNameGetEpisodeEntities: getEpisodeEntitiesParameters,
+		ToolNameDeleteEpisode:      deleteEpisodeParameters,
+		ToolNameAddTriplet:         addTripletParameters,
 	}
 	banned := []string{"scope", "group", "chat", "chat_id", "chatid"}
 	for name, params := range allParams {
@@ -90,6 +102,7 @@ func TestDescriptions(t *testing.T) {
 		{name: ToolNameSearchMemoryFacts, desc: searchMemoryFactsDescription, has: []string{"2048"}},
 		{name: ToolNameGetEpisodes, desc: getEpisodesDescription, has: []string{"10", "50", "not current facts"}},
 		{name: ToolNameDeleteEntityEdge, desc: deleteEntityEdgeDescription, has: []string{"deleted count", "0 or 1"}},
+		{name: ToolNameGetEpisodeEntities, desc: getEpisodeEntitiesDescription, has: []string{"association", "truncated"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

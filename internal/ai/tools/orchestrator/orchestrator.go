@@ -54,6 +54,9 @@ var orchestratorExcludedTools = []string{
 	"search_memory_facts",
 	"get_episodes",
 	"delete_entity_edge",
+	"get_episode_entities",
+	"delete_episode",
+	"add_triplet",
 }
 
 // ExcludedTools returns a clone of the session toolset exclusion list. The

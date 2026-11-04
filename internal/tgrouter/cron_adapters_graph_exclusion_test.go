@@ -62,7 +62,7 @@ func cronWireConfig(t *testing.T) {
 
 // TestCronAdapter_SchemaPathsExcludeGraphAndTaskTools pins the wire-level
 // composed exclusion: through BOTH adapter schema paths the cron wire omits
-// the task tools and the five graph memory names, while a control fixture
+// the task tools and the graph memory names, while a control fixture
 // survives and the executor's unfiltered array still carries everything,
 // so the filtering is the adapter's doing, not empty fixtures. A verbatim
 // forward in GetFilteredToolSchemas would re-expose the task tools here.
@@ -90,6 +90,9 @@ func TestCronAdapter_SchemaPathsExcludeGraphAndTaskTools(t *testing.T) {
 		"search_memory_facts",
 		"get_episodes",
 		"delete_entity_edge",
+		"get_episode_entities",
+		"delete_episode",
+		"add_triplet",
 	}
 	const control = "cron_wire_probe"
 	fixtures := append(slices.Clone(graphNames), control)
