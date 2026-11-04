@@ -133,6 +133,24 @@ func (f *deleteFakeEngine) GetNodesByUUIDs(context.Context, string, []string) ([
 	return nil, nil
 }
 
+// The scoped-operation seams below are not scripted in this fake: it
+// exists for gate serialization between AddEpisode and edge deletion,
+// and the new mutation seams gain recording and enter/exit tracking only
+// when a gate test needs them.
+func (f *deleteFakeEngine) GetEpisodeEntities(context.Context, string, []string) (graphmemory.EpisodeContents, error) {
+	return graphmemory.EpisodeContents{}, nil
+}
+
+// The SummaryRefresh field has no valid zero value, so the stub spells
+// out the complete state instead of leaking the empty-string one.
+func (f *deleteFakeEngine) DeleteEpisode(context.Context, *string, string) (graphmemory.ScopedEpisodeRemovalResult, error) {
+	return graphmemory.ScopedEpisodeRemovalResult{SummaryRefresh: graphmemory.SummaryRefreshComplete}, nil
+}
+
+func (f *deleteFakeEngine) AddTriplet(context.Context, graphmemory.ScopedTripletInput) (graphmemory.ScopedTripletResult, error) {
+	return graphmemory.ScopedTripletResult{}, nil
+}
+
 // deleteEnv bundles one temp bbolt repository, the scripted fake engine,
 // and the service built over both. The scheduler is never started: the
 // delete entry point and the gate are exercisable without dispatch.

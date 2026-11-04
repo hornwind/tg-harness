@@ -41,6 +41,12 @@ type hydrationCall struct {
 	UUIDs []string
 }
 
+// episodeEntityCall records one scoped episode-association lookup.
+type episodeEntityCall struct {
+	Group string
+	UUIDs []string
+}
+
 // fakeSearchPort implements EnginePort with canned read data and records
 // every call. The write methods are unreachable on the read paths and
 // fail the test if reached. Read methods are plain recorders: search
@@ -48,18 +54,21 @@ type hydrationCall struct {
 // episode retrieval ignores filter semantics, and hydration resolves
 // against the scripted UUID map, treating absent keys as misses.
 type fakeSearchPort struct {
-	searchInputs   []search.SearchInput
-	episodeFilters []graphmemory.EpisodeFilter
-	hydrationCalls []hydrationCall
+	searchInputs       []search.SearchInput
+	episodeFilters     []graphmemory.EpisodeFilter
+	hydrationCalls     []hydrationCall
+	episodeEntityCalls []episodeEntityCall
 
-	nodes        []models.EntityNode
-	edges        []models.EntityEdge
-	episodes     []models.EpisodicNode
-	nodesByUUIDs map[string]models.EntityNode
+	nodes           []models.EntityNode
+	edges           []models.EntityEdge
+	episodes        []models.EpisodicNode
+	nodesByUUIDs    map[string]models.EntityNode
+	episodeContents graphmemory.EpisodeContents
 
-	searchErr    error
-	hydrationErr error
-	episodesErr  error
+	searchErr          error
+	hydrationErr       error
+	episodesErr        error
+	episodeEntitiesErr error
 }
 
 var _ EnginePort = (*fakeSearchPort)(nil)
@@ -100,6 +109,22 @@ func (f *fakeSearchPort) GetNodesByUUIDs(_ context.Context, group string, uuids 
 
 func (f *fakeSearchPort) DeleteEntityEdge(context.Context, *string, string) (graphmemory.DeleteEntityEdgeResult, error) {
 	return graphmemory.DeleteEntityEdgeResult{}, fmt.Errorf("unexpected DeleteEntityEdge call on the read-path fake")
+}
+
+func (f *fakeSearchPort) GetEpisodeEntities(_ context.Context, group string, episodeUUIDs []string) (graphmemory.EpisodeContents, error) {
+	f.episodeEntityCalls = append(f.episodeEntityCalls, episodeEntityCall{Group: group, UUIDs: append([]string(nil), episodeUUIDs...)})
+	if f.episodeEntitiesErr != nil {
+		return graphmemory.EpisodeContents{}, f.episodeEntitiesErr
+	}
+	return f.episodeContents, nil
+}
+
+func (f *fakeSearchPort) DeleteEpisode(context.Context, *string, string) (graphmemory.ScopedEpisodeRemovalResult, error) {
+	return graphmemory.ScopedEpisodeRemovalResult{}, fmt.Errorf("unexpected DeleteEpisode call on the read-path fake")
+}
+
+func (f *fakeSearchPort) AddTriplet(context.Context, graphmemory.ScopedTripletInput) (graphmemory.ScopedTripletResult, error) {
+	return graphmemory.ScopedTripletResult{}, fmt.Errorf("unexpected AddTriplet call on the read-path fake")
 }
 
 // decoded endpoint shapes keep raw keys visible so absence assertions
@@ -545,5 +570,5 @@ func TestSearchFactsEmptyResultAtExactBudgetFloor(t *testing.T) {
 	out, err := shaper.SearchMemoryFacts(t.Context(), "7", "anything")
 	require.NoError(t, err, "a budget at the validated floor must encode an empty fact result")
 	assert.Contains(t, out, `"results":[]`)
-	assert.Len(t, out, cfg.ResultBudgetBytes, "runtime empty encode length equals the validation floor")
+	assert.LessOrEqual(t, len(out), cfg.ResultBudgetBytes, "an empty fact result fits inside the eight-tool floor")
 }

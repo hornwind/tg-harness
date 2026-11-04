@@ -1,5 +1,5 @@
-// Package envelope is the shared leaf codec for the graph read tools'
-// result envelopes: the envelope shapes, the budget-bounded encoder, and
+// Package envelope is the shared leaf codec for the graph tools' result
+// envelopes: the envelope shapes, the budget-bounded encoder, and
 // the empty-envelope floor that configuration validation derives its
 // minimum budget from. It deliberately imports neither pkg/config nor
 // internal/ai/memory so the runtime shaper and config validation encode
@@ -40,6 +40,7 @@ type FactEnvelope struct {
 
 type FactResult struct {
 	UUID      string       `json:"uuid"`
+	Name      string       `json:"name,omitempty"`
 	Text      string       `json:"text"`
 	Source    FactEndpoint `json:"source"`
 	Target    FactEndpoint `json:"target"`
@@ -106,7 +107,7 @@ func EncodeUnderBudget(e Clippable, budget int) ([]byte, error) {
 	for len(encoded) > budget {
 		if !e.trimStep() {
 			return nil, fmt.Errorf(
-				"graph memory result encoding failed: the %d-byte result budget cannot hold even the minimal empty result envelope; raise graphmemory.search.result_budget_bytes above the minimal envelope length",
+				"graph memory result encoding failed: the %d-byte result budget cannot hold even the minimal mandatory result envelope; raise graphmemory.search.result_budget_bytes above the minimal envelope length",
 				budget)
 		}
 		e.markTruncated()
@@ -229,18 +230,47 @@ func emptyEncodedLen(e Clippable) int {
 	return len(encoded)
 }
 
-// MinBudgetBytes returns the encoded size of the largest empty envelope
-// across the read tool kinds at the given fact candidate limit; the
-// result budget must be at least this large or a successful empty result
-// cannot be emitted. The empty FactEnvelope carries a non-nil empty
-// Results slice (encoding as [] rather than null, matching runtime
-// construction) and scan_limited false, which is both what an empty
-// result carries at a positive candidate limit and the byte-wise larger
-// spelling, so the floor never underestimates.
+// MinBudgetBytes returns the encoded size of the largest mandatory minimal
+// envelope across the graph tool kinds at the given fact candidate limit;
+// the result budget must be at least this large or a successful minimal
+// result cannot be emitted. The read envelopes contribute their empty
+// forms (the empty FactEnvelope carries a non-nil empty Results slice,
+// encoding as [] rather than null, and scan_limited false, the byte-wise
+// larger spelling). The two mutation completion envelopes contribute their
+// mandatory cores at the widest spellings: longest outcome, canonical
+// 36-byte UUIDs, widest int64 counts. Both floor at the longest outcome
+// spelling even where a tool cannot currently reach it, so the floor is
+// immune to which outcomes each tool emits. Warnings floor as an empty
+// array only: warning codes never enter the floor. The two fixed-shape
+// tools are pinned against this floor by a cross-package test where their
+// constant responses live.
 func MinBudgetBytes(factCandidateLimit int) int {
 	return max(
 		emptyEncodedLen(&NodeEnvelope{Results: []NodeResult{}}),
 		emptyEncodedLen(&FactEnvelope{Results: []FactResult{}, CandidateLimit: factCandidateLimit}),
 		emptyEncodedLen(&EpisodeEnvelope{Results: []EpisodeResult{}}),
+		emptyEncodedLen(&EpisodeEntitiesEnvelope{
+			RequestedEpisodes: floorWorstEpisodeRequests,
+			Nodes:             []NodeResult{},
+			Edges:             []FactResult{},
+		}),
+		emptyEncodedLen(&EpisodeDeletionEnvelope{
+			Outcome:        floorWorstOutcome,
+			UUID:           floorWorstUUID,
+			Deleted:        1,
+			Affected:       DeletionAffected{FactsDeleted: floorWorstCount, FactsUpdated: floorWorstCount, EntitiesDeleted: floorWorstCount},
+			SummaryRefresh: floorWorstSummaryRefresh,
+			Warnings:       []Warning{},
+		}),
+		emptyEncodedLen(&TripletEnvelope{
+			Outcome:        floorWorstOutcome,
+			SourceNodeUUID: floorWorstUUID,
+			TargetNodeUUID: floorWorstUUID,
+			EdgeUUID:       floorWorstUUID,
+			Affected:       TripletAffected{NodesSaved: floorWorstCount, EdgesSaved: floorWorstCount},
+			Nodes:          []NodeResult{},
+			Edges:          []FactResult{},
+			Warnings:       []Warning{},
+		}),
 	)
 }

@@ -10,17 +10,30 @@ import (
 
 // EnginePort is the narrow engine surface the memory service consumes:
 // episode creation with the caller's UUID and mutation-boundary hook,
-// search, episode retrieval, group-scoped single-edge deletion, and
-// group-scoped node hydration. Satisfied structurally by
-// *graphmemory.GraphMemory; scripted fakes in tests implement exactly
-// this. Search stays recipe-blind here: the port exposes no recipe or
-// reranking choice, so only RRF recipes are reachable through it.
+// search, episode retrieval, group-scoped single-edge deletion,
+// group-scoped node hydration, group-scoped batch episode association
+// lookup, group-scoped episode removal with typed cleanup outcomes, and
+// scoped episode-less triplet addition. Bridged to
+// *graphmemory.GraphMemory by NewEngineAdapter (port method names differ
+// from the engine helper names, so only the adapter satisfies this
+// interface); scripted fakes in tests implement exactly this. Search
+// stays recipe-blind here: the port exposes no recipe or reranking
+// choice, so only RRF recipes are reachable through it.
 type EnginePort interface {
 	AddEpisode(ctx context.Context, req graphmemory.AddEpisodeRequest) (*graphmemory.AddEpisodeResult, error)
 	Search(ctx context.Context, in search.SearchInput) (search.Results, error)
 	RetrieveEpisodes(ctx context.Context, f graphmemory.EpisodeFilter) ([]models.EpisodicNode, error)
 	DeleteEntityEdge(ctx context.Context, groupID *string, edgeUUID string) (graphmemory.DeleteEntityEdgeResult, error)
 	GetNodesByUUIDs(ctx context.Context, groupID string, uuids []string) ([]models.EntityNode, error)
+	// Scoped episode association read: episodes absent from the group
+	// are omitted; storage failures are errors.
+	GetEpisodeEntities(ctx context.Context, groupID string, episodeUUIDs []string) (graphmemory.EpisodeContents, error)
+	// Scoped episode removal: a resolved miss returns the zero counts
+	// with SummaryRefreshComplete; partial or unknown cleanup returns
+	// the engine's typed error.
+	DeleteEpisode(ctx context.Context, groupID *string, episodeUUID string) (graphmemory.ScopedEpisodeRemovalResult, error)
+	// Scoped episode-less triplet write carrying its typed outcome.
+	AddTriplet(ctx context.Context, in graphmemory.ScopedTripletInput) (graphmemory.ScopedTripletResult, error)
 }
 
 // engineAdapter binds the concrete engine to the port. Construction
@@ -53,4 +66,16 @@ func (a engineAdapter) DeleteEntityEdge(ctx context.Context, groupID *string, ed
 
 func (a engineAdapter) GetNodesByUUIDs(ctx context.Context, groupID string, uuids []string) ([]models.EntityNode, error) {
 	return a.g.GetNodesByUUIDs(ctx, groupID, uuids)
+}
+
+func (a engineAdapter) GetEpisodeEntities(ctx context.Context, groupID string, episodeUUIDs []string) (graphmemory.EpisodeContents, error) {
+	return a.g.GetNodesAndEdgesByEpisodeUUIDs(ctx, groupID, episodeUUIDs)
+}
+
+func (a engineAdapter) DeleteEpisode(ctx context.Context, groupID *string, episodeUUID string) (graphmemory.ScopedEpisodeRemovalResult, error) {
+	return a.g.RemoveEpisodeScoped(ctx, groupID, episodeUUID)
+}
+
+func (a engineAdapter) AddTriplet(ctx context.Context, in graphmemory.ScopedTripletInput) (graphmemory.ScopedTripletResult, error) {
+	return a.g.AddTripletScoped(ctx, in)
 }

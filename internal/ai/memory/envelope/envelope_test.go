@@ -165,25 +165,27 @@ func TestEncodeUnderBudgetMinimalEnvelopeImpossible(t *testing.T) {
 	_, err := EncodeUnderBudget(&env, 10)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "graphmemory.search.result_budget_bytes")
-	assert.Contains(t, err.Error(), "cannot hold even the minimal empty result envelope")
+	assert.Contains(t, err.Error(), "cannot hold even the minimal mandatory result envelope")
 }
 
+// TestMinBudgetBytes checks the read-side coverage of the budget floor.
+// The exact eight-tool floor value, dominated by the mutation completion
+// envelopes and pinned against hand-written JSON literals, is proven by
+// the tool envelope tests.
 func TestMinBudgetBytes(t *testing.T) {
-	tests := []struct {
-		name           string
-		candidateLimit int
-		want           int
-	}{
-		{"default candidate limit 60", 60, 74},
-		{"single digit limit", 6, 73},
-		{"three digit limit", 600, 75},
-		{"ten digit limit at the overflow bound", math.MaxInt32 - 1, 82},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, MinBudgetBytes(tt.candidateLimit))
-		})
-	}
+	t.Run("floor covers every read envelope's empty encoding", func(t *testing.T) {
+		for _, candidateLimit := range []int{6, 60, 600, math.MaxInt32 - 1} {
+			assert.GreaterOrEqual(t, MinBudgetBytes(candidateLimit),
+				emptyEncodedLen(&NodeEnvelope{Results: []NodeResult{}}),
+				"candidate limit %d", candidateLimit)
+			assert.GreaterOrEqual(t, MinBudgetBytes(candidateLimit),
+				emptyEncodedLen(&FactEnvelope{Results: []FactResult{}, CandidateLimit: candidateLimit}),
+				"candidate limit %d", candidateLimit)
+			assert.GreaterOrEqual(t, MinBudgetBytes(candidateLimit),
+				emptyEncodedLen(&EpisodeEnvelope{Results: []EpisodeResult{}}),
+				"candidate limit %d", candidateLimit)
+		}
+	})
 
 	t.Run("empty fact envelope encodes results as an array, never null", func(t *testing.T) {
 		encoded, err := json.Marshal(&FactEnvelope{Results: []FactResult{}, CandidateLimit: 60})
@@ -198,5 +200,14 @@ func TestMinBudgetBytes(t *testing.T) {
 		require.NoError(t, err)
 		assert.NotContains(t, string(encoded), "src")
 		assert.NotContains(t, string(encoded), "tgt")
+	})
+
+	t.Run("fact edge name is optional and backward compatible", func(t *testing.T) {
+		encoded, err := json.Marshal(FactResult{UUID: "f"})
+		require.NoError(t, err)
+		assert.NotContains(t, string(encoded), "name", "an absent edge name must not encode")
+		named, err := json.Marshal(FactResult{UUID: "f", Name: "KNOWS"})
+		require.NoError(t, err)
+		assert.Contains(t, string(named), `"name":"KNOWS"`)
 	})
 }
