@@ -74,19 +74,29 @@ type Submitter struct {
 	notifier AdmissionNotifier
 }
 
-// NewSubmitter validates the limits (all three must be positive; a zero
-// limit would silently reject every admission) and normalizes a nil
-// notifier to a no-op. Wiring maps the journal configuration keys into
-// limits at construction time.
-func NewSubmitter(store JournalStore, limits bboltstor.JournalAdmissionLimits, notifier AdmissionNotifier) (*Submitter, error) {
+// validateSubmitterLimits rejects the limit sets that would silently
+// refuse every admission: all three must be positive. It is separate
+// from NewSubmitter so a caller can reject bad limits before it commits
+// any durable side effect that the failed construction would strand.
+func validateSubmitterLimits(limits bboltstor.JournalAdmissionLimits) error {
 	if limits.PerChatLimit <= 0 {
-		return nil, fmt.Errorf("submitter limits are invalid: PerChatLimit must be positive, got %d; a zero limit would silently refuse every admission", limits.PerChatLimit)
+		return fmt.Errorf("submitter limits are invalid: PerChatLimit must be positive, got %d; a zero limit would silently refuse every admission", limits.PerChatLimit)
 	}
 	if limits.GlobalLimit <= 0 {
-		return nil, fmt.Errorf("submitter limits are invalid: GlobalLimit must be positive, got %d; a zero limit would silently refuse every admission", limits.GlobalLimit)
+		return fmt.Errorf("submitter limits are invalid: GlobalLimit must be positive, got %d; a zero limit would silently refuse every admission", limits.GlobalLimit)
 	}
 	if limits.MaxEntryBytes <= 0 {
-		return nil, fmt.Errorf("submitter limits are invalid: MaxEntryBytes must be positive, got %d; a zero limit would silently refuse every admission", limits.MaxEntryBytes)
+		return fmt.Errorf("submitter limits are invalid: MaxEntryBytes must be positive, got %d; a zero limit would silently refuse every admission", limits.MaxEntryBytes)
+	}
+	return nil
+}
+
+// NewSubmitter validates the limits and normalizes a nil notifier to a
+// no-op. Wiring maps the journal configuration keys into limits at
+// construction time.
+func NewSubmitter(store JournalStore, limits bboltstor.JournalAdmissionLimits, notifier AdmissionNotifier) (*Submitter, error) {
+	if err := validateSubmitterLimits(limits); err != nil {
+		return nil, err
 	}
 	if notifier == nil {
 		notifier = noopNotifier{}

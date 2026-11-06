@@ -401,7 +401,7 @@ func newSyncOpsEnv(t *testing.T, cfg SchedulerConfig, drainGrace time.Duration) 
 	eng := newSyncOpsFakeEngine()
 	rec := &orderRecorder{}
 	closer := &fakeCloser{rec: rec}
-	svc, err := NewService(eng, JournalStore(repo), testLimits(), cfg, ServiceOptions{Repo: repo, DrainGrace: drainGrace, EngineCloser: closer})
+	svc, err := NewService(eng, JournalStore(repo), testLimits(), cfg, ServiceOptions{Repo: repo, DrainGrace: drainGrace, EngineCloser: closer, Target: testTargetIdentity()})
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		require.NoError(t, svc.Close())

@@ -99,6 +99,36 @@ func (s *probeStore) AdmitJournalRow(chatID int64, adm bboltstor.JournalAdmissio
 	return s.JournalStore.AdmitJournalRow(chatID, adm, limits, now)
 }
 
+// testTargetIdentity is the storage identity these fixtures bind their
+// journal to. No graph destination is involved, so the value only has to
+// agree between the stored binding and the service options.
+func testTargetIdentity() memory.TargetIdentity {
+	return memory.TargetIdentity{
+		Provider: "falkordb",
+		Endpoint: "127.0.0.1:6379",
+		Database: "graph-keys",
+		Routing:  "falkordb-graph-keys.v1",
+	}
+}
+
+// bindTarget records the fixture binding on repo. A journal that already
+// carries a binding is compared rather than scanned, so the probe's
+// fabricated scan rows reach only the startup scan, which is the path
+// these fixtures exercise.
+func bindTarget(t *testing.T, repo *bboltstor.Repository) {
+	t.Helper()
+	at := time.Now().UTC()
+	require.NoError(t, repo.PutJournalTarget(bboltstor.JournalTargetRecord{
+		Version:   bboltstor.JournalTargetEntryVersion,
+		Provider:  testTargetIdentity().Provider,
+		Endpoint:  testTargetIdentity().Endpoint,
+		Database:  testTargetIdentity().Database,
+		Routing:   testTargetIdentity().Routing,
+		CreatedAt: at,
+		UpdatedAt: at,
+	}))
+}
+
 // registerAddMemoryOverService mirrors the production register closure:
 // a real *memory.Service over a temp bbolt repository, tools registered
 // through RegisterTools with the same Deps shape tgrouter passes.
@@ -108,13 +138,14 @@ func registerAddMemoryOverService(t *testing.T, store *probeStore) (Tool, *memor
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = repo.DB.Close() })
 	store.JournalStore = repo
+	bindTarget(t, repo)
 
 	svc, err := memory.NewService(
 		neverEngine{},
 		store,
 		bboltstor.JournalAdmissionLimits{PerChatLimit: 64, GlobalLimit: 1024, MaxEntryBytes: 64 * 1024},
 		memory.SchedulerConfig{WorkerConcurrency: 1, RetryBase: time.Millisecond, RetryCap: 2 * time.Millisecond, MaxAttempts: 2, JobTimeout: 50 * time.Millisecond},
-		memory.ServiceOptions{Repo: repo, DrainGrace: 50 * time.Millisecond},
+		memory.ServiceOptions{Repo: repo, DrainGrace: 50 * time.Millisecond, Target: testTargetIdentity()},
 	)
 	require.NoError(t, err)
 	require.NoError(t, svc.Start(t.Context())) // scan runs; fabricated seeds install local blocks

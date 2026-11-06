@@ -527,7 +527,7 @@ func (env *scriptedEnv) baseConfig() *Config {
 
 func (env *scriptedEnv) rebuild(cfg Config) {
 	env.t.Helper()
-	g, err := New(env.root, env.llm, env.emb, nil, cfg)
+	g, err := New(falkorStorageFor(env.root), env.llm, env.emb, nil, cfg)
 	if err != nil {
 		env.t.Fatalf("New: %v", err)
 	}
@@ -537,9 +537,14 @@ func (env *scriptedEnv) rebuild(cfg Config) {
 
 func (env *scriptedEnv) wire(g *GraphMemory) {
 	g.bindScope = env.scopedOps
-	g.newSearcher = func(*driver.GraphView, string) (search.Searcher, error) {
-		return env.searcher, nil
-	}
+}
+
+// scriptedScopeSearchers serves the scripted edge searcher for every
+// scope, the seam the edge-resolution and dedupe paths consume.
+type scriptedScopeSearchers struct{ searcher search.Searcher }
+
+func (s scriptedScopeSearchers) Searchers([]string) (search.ScopeSearcherSet, error) {
+	return search.ScopeSearcherSet{Edge: s.searcher}, nil
 }
 
 // scopedOps assembles the scripted operation set of one scope. The
@@ -559,6 +564,7 @@ func (env *scriptedEnv) scopedOps(groupID *string) scopedStorage {
 		removal:     scopedRemovalHelpers{groupScopedRemoval: env.helpers, group: group},
 		deletion:    scopedDeletion{scriptedHelperOps: env.helpers, group: group},
 		community:   scopedCommunityQueries{fakeCommunityQueries: env.commQ, group: group, key: env.root.View(groupID).GraphKey()},
+		searchers:   scriptedScopeSearchers{searcher: env.searcher},
 	}
 }
 

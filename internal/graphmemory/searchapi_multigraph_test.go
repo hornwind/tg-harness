@@ -27,11 +27,17 @@ func newSearchAPIMemory(t *testing.T, groupID string) *GraphMemory {
 		t.Fatalf("driver.New: %v", err)
 	}
 	t.Cleanup(func() { _ = root.Close() })
-	g, err := New(root, &scriptedLLM{}, &fakeEmbedder{}, nil, Config{GroupID: groupID})
+	g, err := New(falkorStorageFor(root), &scriptedLLM{}, &fakeEmbedder{}, nil, Config{GroupID: groupID})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 	return g
+}
+
+// falkorRoot returns the lazy root behind one of these test memories, the
+// authority the storage boundary maps a search scope through.
+func falkorRoot(g *GraphMemory) *driver.Root {
+	return g.storage.(*falkorStorage).root
 }
 
 // The search group scope resolves each graph the way group routing
@@ -44,14 +50,17 @@ func TestSearchGroupScopeViewRouting(t *testing.T) {
 	defaultConfigured := newSearchAPIMemory(t, "")
 	groupConfigured := newSearchAPIMemory(t, "c")
 
+	// The storage boundary resolves a search scope through the same view
+	// constructor asserted here, so pinning the resolved graph key pins the
+	// routing; the dependency construction proves the scope assembles.
 	assertKey := func(g *GraphMemory, groupID *string, want string) {
 		t.Helper()
-		view, err := g.searchView(groupID)
+		group, err := g.resolveGroup(groupID)
 		if err != nil {
 			t.Fatalf("scope %v: %v", groupID, err)
 		}
-		if view.GraphKey() != want {
-			t.Fatalf("scope %v resolved graph key %q, want %q", groupID, view.GraphKey(), want)
+		if key := falkorRoot(g).View(group).GraphKey(); key != want {
+			t.Fatalf("scope %v resolved graph key %q, want %q", groupID, key, want)
 		}
 		if _, err := g.searchGroupDeps(groupID); err != nil {
 			t.Fatalf("deps for scope %v: %v", groupID, err)

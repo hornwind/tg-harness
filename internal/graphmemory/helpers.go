@@ -473,10 +473,11 @@ func (g *GraphMemory) AddTriplet(ctx context.Context, source, target models.Enti
 	// Pair-scoped duplicate candidates first, then the graph-wide
 	// invalidation candidates minus the pair's entries, so the dedupe
 	// prompt never shows one fact under two indices.
-	searcher, err := g.newSearcher(bound.view, bound.group)
+	searchers, err := bound.ops.searchers.Searchers([]string{bound.group})
 	if err != nil {
 		return AddTripletResult{}, err
 	}
+	searcher := searchers.Edge
 	query := search.Query{Text: edge.Fact, Embedding: edge.FactEmbedding}
 	pairFilter := pairSearchFilter(edge)
 	pairCandidates, err := search.Run(ctx, searcher, search.EdgeHybridRRF, query, &pairFilter)

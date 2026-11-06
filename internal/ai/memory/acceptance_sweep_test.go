@@ -231,7 +231,7 @@ func newSweepEnv(t *testing.T, cfg SchedulerConfig, drainGrace time.Duration) *s
 	require.NoError(t, err)
 	rec := &orderRecorder{}
 	eng := newSweepEngine(rec)
-	svc, err := NewService(eng, JournalStore(repo), testLimits(), cfg, ServiceOptions{Repo: repo, DrainGrace: drainGrace})
+	svc, err := NewService(eng, JournalStore(repo), testLimits(), cfg, ServiceOptions{Repo: repo, DrainGrace: drainGrace, Target: testTargetIdentity()})
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		require.NoError(t, svc.Close())

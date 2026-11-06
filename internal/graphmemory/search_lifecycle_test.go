@@ -33,7 +33,7 @@ func newSearchLifecycleEnv(t *testing.T) (*GraphMemory, *fakeEmbedder) {
 	}
 	t.Cleanup(func() { _ = root.Close() })
 	emb := &fakeEmbedder{}
-	g, err := New(root, &scriptedLLM{}, emb, nil, Config{GroupID: testGroupID})
+	g, err := New(falkorStorageFor(root), &scriptedLLM{}, emb, nil, Config{GroupID: testGroupID})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

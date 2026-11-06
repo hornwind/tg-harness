@@ -871,10 +871,11 @@ func (g *GraphMemory) resolveExtractedEdges(ctx context.Context, bound boundStor
 	if len(edges) == 0 {
 		return nil, nil, nil, nil
 	}
-	searcher, err := g.newSearcher(bound.view, bound.group)
+	searchers, err := bound.ops.searchers.Searchers([]string{bound.group})
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	searcher := searchers.Edge
 
 	uuidEntityMap := make(map[string]models.EntityNode, len(nodes))
 	for _, node := range nodes {

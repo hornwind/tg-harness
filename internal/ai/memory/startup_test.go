@@ -240,6 +240,22 @@ func (r *recordingStore) AdmitJournalRow(chatID int64, adm bboltstor.JournalAdmi
 	return r.JournalStore.AdmitJournalRow(chatID, adm, limits, now)
 }
 
+func (r *recordingStore) GetJournalTarget() (bboltstor.JournalTargetRecord, error) {
+	r.record("GetJournalTarget")
+	return r.JournalStore.GetJournalTarget()
+}
+
+func (r *recordingStore) PutJournalTarget(rec bboltstor.JournalTargetRecord) error {
+	r.record("PutJournalTarget")
+	return r.JournalStore.PutJournalTarget(rec)
+}
+
+func (r *recordingStore) reset() {
+	r.mu.Lock()
+	r.methods = nil
+	r.mu.Unlock()
+}
+
 func (r *recordingStore) calledMethods() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -549,12 +565,16 @@ func newStartHarness(t *testing.T, wrap ...func(JournalStore) JournalStore) (*bb
 	t.Helper()
 	repo, _ := openScanTestRepo(t)
 	t.Cleanup(func() { repo.Close() })
+	// The binding is pre-written so these fixtures exercise the startup
+	// scan alone; store wrappers that fail global scans must not turn a
+	// construction-time bind into the failure under test.
+	bindTestTarget(t, repo)
 	store := JournalStore(repo)
 	if len(wrap) > 0 && wrap[0] != nil {
 		store = wrap[0](store)
 	}
 	engine := newFakeEngine(store, map[string]int64{})
-	svc, err := NewService(engine, store, testLimits(), fastCfg(2), ServiceOptions{Repo: repo})
+	svc, err := NewService(engine, store, testLimits(), fastCfg(2), ServiceOptions{Repo: repo, Target: testTargetIdentity()})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, svc.Close()) })
 	return repo, engine, svc
@@ -816,10 +836,13 @@ func TestServiceStartScanStoreAllowlist(t *testing.T) {
 	seedRow(t, repo, engine, chatID, "ep-inflight-true", bboltstor.JournalStateInFlight, matrixMarkerTrue, 3, nil)
 	seedRow(t, repo, engine, chatID, "ep-done", bboltstor.JournalStateCompletedCleanup, matrixMarkerTrue, 4, nil)
 
+	// Reset after construction so the allowlist covers the startup path
+	// alone, not the construction-time binding read.
+	recorder.reset()
 	require.NoError(t, svc.Start(t.Context()))
 
 	assert.Zero(t, engine.entryCount(), "no engine interaction of any kind may occur during the scan")
-	allow := map[string]bool{"ForEachJournalRow": true, "UpdateJournalRow": true, "DeleteJournalRow": true}
+	allow := map[string]bool{"ForEachJournalRow": true, "UpdateJournalRow": true, "DeleteJournalRow": true, "GetJournalTarget": true}
 	called := recorder.calledMethods()
 	assert.Contains(t, called, "ForEachJournalRow")
 	assert.Contains(t, called, "UpdateJournalRow", "the in-flight true row is quarantined through UpdateJournalRow")

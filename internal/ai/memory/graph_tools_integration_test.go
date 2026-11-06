@@ -170,7 +170,12 @@ func TestIntegration_GraphToolsServiceEndToEndReal(t *testing.T) {
 		t.Fatalf("teardown client: %v", err)
 	}
 
-	g, err := graphmemory.New(root, corpusLLM{responses: map[string]string{
+	storage, err := graphmemory.NewFalkorStorage(root)
+	if err != nil {
+		_ = root.Close()
+		t.Fatalf("graphmemory.NewFalkorStorage: %v", err)
+	}
+	g, err := graphmemory.New(storage, corpusLLM{responses: map[string]string{
 		"ExtractedEntities":  liveCorpusResponse(t, "nodes_valid"),
 		"ExtractedEdges":     liveCorpusResponse(t, "edges_valid"),
 		"EdgeTimestamps":     liveCorpusResponse(t, "ts_naive"),
@@ -193,6 +198,7 @@ func TestIntegration_GraphToolsServiceEndToEndReal(t *testing.T) {
 		Repo:         repo,
 		EngineCloser: root,
 		DrainGrace:   5 * time.Second,
+		Target:       testTargetIdentity(),
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)

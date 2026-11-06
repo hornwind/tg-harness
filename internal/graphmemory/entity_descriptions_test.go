@@ -56,7 +56,7 @@ func TestNewAcceptsCustomTypesWithEmptyAttributeSets(t *testing.T) {
 			"Place":  "A location",
 		},
 	}
-	g, err := New(newLazyRoot(t), &scriptedLLM{responses: map[string]string{}}, &fakeEmbedder{}, nil, cfg)
+	g, err := New(falkorStorageFor(newLazyRoot(t)), &scriptedLLM{responses: map[string]string{}}, &fakeEmbedder{}, nil, cfg)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -72,7 +72,7 @@ func TestNewAcceptsCustomTypesWithEmptyAttributeSets(t *testing.T) {
 
 func TestNewRejectsEntityAsCustomTypeName(t *testing.T) {
 	t.Parallel()
-	_, err := New(newLazyRoot(t), &scriptedLLM{responses: map[string]string{}}, &fakeEmbedder{}, nil, Config{
+	_, err := New(falkorStorageFor(newLazyRoot(t)), &scriptedLLM{responses: map[string]string{}}, &fakeEmbedder{}, nil, Config{
 		CustomEntityTypes: map[string][]models.FieldDescriptor{"Entity": nil},
 	})
 	if err == nil {
@@ -86,7 +86,7 @@ func TestNewRejectsEntityAsCustomTypeName(t *testing.T) {
 
 func TestNewRejectsOrphanEntityTypeDescription(t *testing.T) {
 	t.Parallel()
-	_, err := New(newLazyRoot(t), &scriptedLLM{responses: map[string]string{}}, &fakeEmbedder{}, nil, Config{
+	_, err := New(falkorStorageFor(newLazyRoot(t)), &scriptedLLM{responses: map[string]string{}}, &fakeEmbedder{}, nil, Config{
 		CustomEntityTypes: map[string][]models.FieldDescriptor{"Person": nil},
 		CustomEntityTypeDescriptions: map[string]string{
 			"Ghost": "a description with no type",
@@ -103,7 +103,7 @@ func TestNewRejectsOrphanEntityTypeDescription(t *testing.T) {
 
 func TestNewRejectsDuplicateExcludedEntityTypes(t *testing.T) {
 	t.Parallel()
-	_, err := New(newLazyRoot(t), &scriptedLLM{responses: map[string]string{}}, &fakeEmbedder{}, nil, Config{
+	_, err := New(falkorStorageFor(newLazyRoot(t)), &scriptedLLM{responses: map[string]string{}}, &fakeEmbedder{}, nil, Config{
 		CustomEntityTypes:   map[string][]models.FieldDescriptor{"Person": nil},
 		ExcludedEntityTypes: []string{"Person", "Person"},
 	})

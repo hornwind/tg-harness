@@ -12,7 +12,6 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/embedders"
 	"github.com/hornwind/tg-harness/internal/graphmemory"
 	"github.com/hornwind/tg-harness/internal/graphmemory/crossencoder"
-	"github.com/hornwind/tg-harness/internal/graphmemory/driver"
 	"github.com/hornwind/tg-harness/internal/graphmemory/embedder"
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
 	"github.com/hornwind/tg-harness/internal/graphmemory/llm"
@@ -116,7 +115,7 @@ func (doneAgent) Execute(_ context.Context, _ *[]llms.MessageContent, _ ...llms.
 }
 
 // graphMemoryCtor is the newGraphMemory seam's signature.
-type graphMemoryCtor = func(*driver.Root, llm.LLMClient, embedder.Embedder, crossencoder.CrossEncoder, graphmemory.Config) (*graphmemory.GraphMemory, error)
+type graphMemoryCtor = func(graphmemory.Storage, llm.LLMClient, embedder.Embedder, crossencoder.CrossEncoder, graphmemory.Config) (*graphmemory.GraphMemory, error)
 
 // withGraphMemorySeam swaps the newGraphMemory seam for wrap and restores
 // the original when the test ends.
@@ -136,7 +135,7 @@ func TestBuildRejectsDisabledAndNil(t *testing.T) {
 		p := f.params
 		p.Config = &disabledCfg
 
-		gm, err := BuildGraphMemory(p)
+		gm, _, err := BuildGraphMemory(p)
 		require.Error(t, err)
 		assert.Nil(t, gm)
 		assert.Contains(t, err.Error(), "graphmemory.enabled: true")
@@ -174,7 +173,7 @@ func TestBuildRejectsDisabledAndNil(t *testing.T) {
 			p := f.params
 			tc.mutate(&p)
 
-			gm, err := BuildGraphMemory(p)
+			gm, _, err := BuildGraphMemory(p)
 			require.Error(t, err)
 			assert.Nil(t, gm)
 			assert.Contains(t, err.Error(), tc.want)
@@ -199,7 +198,7 @@ func TestBuildFailsClosedOnMissingRuntimeDeps(t *testing.T) {
 		p := f.params
 		p.Config = &cfg
 
-		gm, err := BuildGraphMemory(p)
+		gm, _, err := BuildGraphMemory(p)
 		require.Error(t, err)
 		assert.Nil(t, gm)
 		assert.Contains(t, err.Error(), "graphwire-build-skipped")
@@ -212,7 +211,7 @@ func TestBuildFailsClosedOnMissingRuntimeDeps(t *testing.T) {
 		p := f.params
 		p.Config = &cfg
 
-		gm, err := BuildGraphMemory(p)
+		gm, _, err := BuildGraphMemory(p)
 		require.Error(t, err)
 		assert.Nil(t, gm)
 		assert.Contains(t, err.Error(), "graphwire-embed-missing")
@@ -233,7 +232,7 @@ func TestBuildFailsClosedOnMissingRuntimeDeps(t *testing.T) {
 		p := f.params
 		p.Config = &cfg
 
-		gm, err := BuildGraphMemory(p)
+		gm, _, err := BuildGraphMemory(p)
 		require.Error(t, err)
 		assert.Nil(t, gm)
 		assert.Contains(t, err.Error(), "dimension mismatch")
@@ -245,42 +244,42 @@ func TestBuildFailsClosedOnMissingRuntimeDeps(t *testing.T) {
 	})
 }
 
-func TestBuildClosesRootOnLateFailure(t *testing.T) {
+func TestBuildClosesStorageOnLateFailure(t *testing.T) {
 	// No public input can fail steps 6-8 after steps 1-5 pass, so the
 	// seam is the only workable trigger for a late failure.
 	withGraphMemorySeam(t, func(orig graphMemoryCtor) graphMemoryCtor {
-		return func(root *driver.Root, gen llm.LLMClient, emb embedder.Embedder, ce crossencoder.CrossEncoder, cfg graphmemory.Config) (*graphmemory.GraphMemory, error) {
+		return func(backend graphmemory.Storage, gen llm.LLMClient, emb embedder.Embedder, ce crossencoder.CrossEncoder, cfg graphmemory.Config) (*graphmemory.GraphMemory, error) {
 			return nil, grapherr.NewValidationError(opBuild, "forced assembly failure")
 		}
 	})
-	origClose := closeRoot
+	origClose := closeStorage
 	var closes atomic.Int32
-	closeRoot = func(r *driver.Root) error {
+	closeStorage = func(s graphmemory.Storage) error {
 		closes.Add(1)
-		return origClose(r)
+		return origClose(s)
 	}
-	t.Cleanup(func() { closeRoot = origClose })
+	t.Cleanup(func() { closeStorage = origClose })
 
 	f := newBuildFixture(t)
-	gm, err := BuildGraphMemory(f.params)
+	gm, _, err := BuildGraphMemory(f.params)
 	require.Error(t, err)
 	assert.Nil(t, gm)
 	assert.EqualValues(t, 1, closes.Load())
 }
 
 func TestBuildOwnershipContract(t *testing.T) {
-	origClose := closeRoot
+	origClose := closeStorage
 	var closes atomic.Int32
-	closeRoot = func(r *driver.Root) error {
+	closeStorage = func(s graphmemory.Storage) error {
 		closes.Add(1)
-		return origClose(r)
+		return origClose(s)
 	}
-	t.Cleanup(func() { closeRoot = origClose })
+	t.Cleanup(func() { closeStorage = origClose })
 
 	f := newBuildFixture(t)
 	f.params.Logger = logging.GetLogger()
 
-	gm, err := BuildGraphMemory(f.params)
+	gm, _, err := BuildGraphMemory(f.params)
 	require.NoError(t, err)
 	require.NotNil(t, gm)
 	// Success never closes the root: only the caller's Close may.
@@ -304,14 +303,35 @@ func TestBuildOwnershipContract(t *testing.T) {
 }
 
 func TestBuildNoNetwork(t *testing.T) {
-	// The fixture address has nothing listening: success alone proves
-	// construction is lazy (a dialing root would block to timeout).
-	f := newBuildFixture(t)
+	// Every leg ends at an address where nothing listens: success alone
+	// proves construction is lazy (a dialing client would block to timeout,
+	// and first use would fail).
+	for _, tc := range []struct {
+		name     string
+		provider string
+		boltURI  string
+		want     string
+	}{
+		{"falkordb", config.GraphMemoryBackendFalkorDB, "", falkorGraphNamespace},
+		{"memgraph", config.GraphMemoryBackendMemgraph, "bolt://127.0.0.1:1", config.GraphMemoryBackendMemgraph},
+		{"neo4j", config.GraphMemoryBackendNeo4j, "bolt://127.0.0.1:1", config.GraphMemoryBackendNeo4j},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newBuildFixture(t)
+			p := withBackend(f.params, tc.provider)
+			if tc.boltURI != "" {
+				cfg := *p.Config
+				cfg.GraphMemory.Bolt = config.GraphMemoryBoltConfig{URI: tc.boltURI}
+				p.Config = &cfg
+			}
 
-	gm, err := BuildGraphMemory(f.params)
-	require.NoError(t, err)
-	require.NotNil(t, gm)
-	t.Cleanup(func() { _ = gm.Close() })
+			gm, target, err := BuildGraphMemory(p)
+			require.NoError(t, err)
+			require.NotNil(t, gm)
+			t.Cleanup(func() { _ = gm.Close() })
+			assert.Equal(t, tc.want, target.Database)
+		})
+	}
 }
 
 func TestBuildNilCrossEncoderRecipes(t *testing.T) {
@@ -319,17 +339,17 @@ func TestBuildNilCrossEncoderRecipes(t *testing.T) {
 	var ceArg crossencoder.CrossEncoder
 	var cfgArg graphmemory.Config
 	withGraphMemorySeam(t, func(orig graphMemoryCtor) graphMemoryCtor {
-		return func(root *driver.Root, gen llm.LLMClient, emb embedder.Embedder, ce crossencoder.CrossEncoder, cfg graphmemory.Config) (*graphmemory.GraphMemory, error) {
+		return func(backend graphmemory.Storage, gen llm.LLMClient, emb embedder.Embedder, ce crossencoder.CrossEncoder, cfg graphmemory.Config) (*graphmemory.GraphMemory, error) {
 			ceArg = ce
 			cfgArg = cfg
-			return orig(root, gen, emb, ce, cfg)
+			return orig(backend, gen, emb, ce, cfg)
 		}
 	})
 
 	f := newBuildFixture(t)
 	f.params.Logger = logger
 
-	gm, err := BuildGraphMemory(f.params)
+	gm, _, err := BuildGraphMemory(f.params)
 	require.NoError(t, err)
 	require.NotNil(t, gm) // proves the seam ran and captured real arguments
 	t.Cleanup(func() { _ = gm.Close() })

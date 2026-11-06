@@ -52,7 +52,7 @@ func TestSearchThreadsDriverVectorDimension(t *testing.T) {
 		{0.1, 0.2, 0.3},           // short
 		{0.1, 0.2, 0.3, 0.4, 0.5}, // long
 	} {
-		g, err := New(root, &scriptedLLM{}, &declaringEmbedder{declared: 4, answer: answer}, nil, Config{})
+		g, err := New(falkorStorageFor(root), &scriptedLLM{}, &declaringEmbedder{declared: 4, answer: answer}, nil, Config{})
 		if err != nil {
 			t.Fatalf("New: %v", err)
 		}

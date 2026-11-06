@@ -77,7 +77,7 @@ func newEdgeAttrEnv(t *testing.T, mutate func(*Config)) (*scriptedEnv, *schemaCa
 	if mutate != nil {
 		mutate(cfg)
 	}
-	g, err := New(env.root, rec, env.emb, nil, *cfg)
+	g, err := New(falkorStorageFor(env.root), rec, env.emb, nil, *cfg)
 	requireNoError(t, err)
 	env.wire(g)
 	env.g = g
@@ -373,7 +373,7 @@ func TestNewCustomEdgeTypesValidation(t *testing.T) {
 		cfg := env.baseConfig()
 		withEdgeAttrTypes(cfg)
 		cfg.CustomEdgeTypes["9bad"] = []models.FieldDescriptor{{Name: "role", Type: models.FieldString}}
-		_, err := New(env.root, env.llm, env.emb, nil, *cfg)
+		_, err := New(falkorStorageFor(env.root), env.llm, env.emb, nil, *cfg)
 		ge := requireValidationError(t, err)
 		if !strings.Contains(ge.Error(), "9bad") {
 			t.Fatalf("error must name the edge type: %v", err)
@@ -388,7 +388,7 @@ func TestNewCustomEdgeTypesValidation(t *testing.T) {
 			{Name: "role", Type: models.FieldString},
 			{Name: "role", Type: models.FieldString},
 		}
-		_, err := New(env.root, env.llm, env.emb, nil, *cfg)
+		_, err := New(falkorStorageFor(env.root), env.llm, env.emb, nil, *cfg)
 		ge := requireValidationError(t, err)
 		if !strings.Contains(ge.Error(), "EMPLOYED_BY") {
 			t.Fatalf("error must name the edge type: %v", err)

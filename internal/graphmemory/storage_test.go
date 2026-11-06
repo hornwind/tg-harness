@@ -1,6 +1,18 @@
 package graphmemory
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/hornwind/tg-harness/internal/graphmemory/driver"
+)
+
+// falkorStorageFor wraps a lazy driver root with the FalkorDB storage
+// boundary: the production wiring shape construction sites outside this
+// package build. Tests that need the real adapter behind the contracts
+// use it instead of assembling the per-scope sets themselves.
+func falkorStorageFor(root *driver.Root) Storage {
+	return newFalkorStorage(root, similarityQueries{root: root})
+}
 
 // TestResolveGroupScopeValue pins the shared scope-resolution rule: nil
 // resolves to the reserved default sentinel implicitly, the explicit

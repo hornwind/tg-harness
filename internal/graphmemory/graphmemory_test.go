@@ -27,7 +27,7 @@ func TestNewGraphMemoryNilLoggerResolvesToGlobal(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = root.Close() })
 
-	g, err := New(root, &scriptedLLM{responses: map[string]string{}}, &fakeEmbedder{}, nil, Config{})
+	g, err := New(falkorStorageFor(root), &scriptedLLM{responses: map[string]string{}}, &fakeEmbedder{}, nil, Config{})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

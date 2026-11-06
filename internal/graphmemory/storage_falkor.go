@@ -2,10 +2,14 @@ package graphmemory
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/hornwind/tg-harness/internal/graphmemory/driver"
+	"github.com/hornwind/tg-harness/internal/graphmemory/embedder"
+	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
 	"github.com/hornwind/tg-harness/internal/graphmemory/models"
+	"github.com/hornwind/tg-harness/internal/graphmemory/search"
 )
 
 // falkorStorage binds the FalkorDB persistence adapter to the backend
@@ -13,6 +17,16 @@ import (
 type falkorStorage struct {
 	root   *driver.Root
 	scoped func(groupID *string) scopedStorage
+}
+
+// NewFalkorStorage wraps the FalkorDB root as the backend-neutral storage
+// boundary. The root is lazy: no connection is established here. The
+// caller keeps ownership of the value and must call Close.
+func NewFalkorStorage(root *driver.Root) (Storage, error) {
+	if root == nil {
+		return nil, grapherr.NewValidationError(opNewGraphMemory, "the FalkorDB root is required: pass the root the composition root constructed")
+	}
+	return newFalkorStorage(root, similarityQueries{root: root}), nil
 }
 
 // newFalkorStorage assembles the FalkorDB storage boundary over the root
@@ -24,6 +38,7 @@ type falkorStorage struct {
 // place the bundle is put together.
 func newFalkorStorage(root *driver.Root, similar similarityQueries) *falkorStorage {
 	persistence := driver.NewFalkorPersistence(root)
+	exec := searchExecutor{root: root}
 	return &falkorStorage{
 		root: root,
 		scoped: func(groupID *string) scopedStorage {
@@ -31,6 +46,7 @@ func newFalkorStorage(root *driver.Root, similar similarityQueries) *falkorStora
 			bound := persistence.Scope(groupID)
 			lookups := bound.Lookups()
 			community := bound.CommunityQueries()
+			searchers, reader, embeddings, distances, mentions := falkorSearchSeams(exec, view)
 			return scopedStorage{
 				episodes:    bound.Episodes(),
 				entities:    bound.Entities(),
@@ -69,9 +85,108 @@ func newFalkorStorage(root *driver.Root, similar similarityQueries) *falkorStora
 					endpointsLabeled:    community.CommunityEndpointsLabeled,
 					endpointsUnlabeled:  community.CommunityEndpointsUnlabeled,
 				},
+				searchers:  searchers,
+				reader:     reader,
+				embeddings: embeddings,
+				distances:  distances,
+				mentions:   mentions,
 			}
 		},
 	}
+}
+
+// falkorSearchSeams builds the search collaborator set of one scope over
+// the scope's borrowed view. The four constructors reject only nil
+// collaborators, and both are constructed here, so a rejection cannot
+// occur; if one ever did, its seam stays nil and the search layer names
+// the missing collaborator rather than degrading silently.
+func falkorSearchSeams(exec searchExecutor, view *driver.GraphView) (search.ScopeSearchers, search.EntityReader, search.EmbeddingReader, search.NodeDistanceRanker, search.MentionCounter) {
+	var (
+		searchers  search.ScopeSearchers
+		embeddings search.EmbeddingReader
+		distances  search.NodeDistanceRanker
+		mentions   search.MentionCounter
+	)
+	if built, err := driver.NewProductionScopeSearchers(exec, view, exec.root.RelationshipVectorSupported); err == nil {
+		searchers = built
+	}
+	if built, err := driver.NewProductionEmbeddings(exec, view); err == nil {
+		embeddings = built
+	}
+	if built, err := driver.NewProductionDistances(exec, view); err == nil {
+		distances = built
+	}
+	if built, err := driver.NewProductionMentions(exec, view); err == nil {
+		mentions = built
+	}
+	return searchers, viewReader{view: view}, embeddings, distances, mentions
+}
+
+// searchExecutor adapts the root driver's raw statement dispatch to the
+// FalkorDB adapter's Executor seam; the searcher gates readiness through
+// the view, so this adapter only dispatches.
+type searchExecutor struct{ root *driver.Root }
+
+// Execute dispatches one statement through the root.
+func (e searchExecutor) Execute(ctx context.Context, key, query string, params map[string]any) ([]map[string]any, error) {
+	return e.root.Execute(ctx, key, query, params)
+}
+
+// viewReader hydrates candidate UUIDs through the driver's typed
+// repositories over the scope's view. The repositories' read projections
+// omit the stored vectors; the MMR paths load those through the embedding
+// reader instead.
+type viewReader struct {
+	view *driver.GraphView
+}
+
+// EdgesByUUIDs hydrates relationship candidates.
+func (r viewReader) EdgesByUUIDs(ctx context.Context, uuids []string) ([]models.EntityEdge, error) {
+	return r.view.Edges().GetEntityEdgeByUUIDs(ctx, uuids)
+}
+
+// NodesByUUIDs hydrates entity candidates.
+func (r viewReader) NodesByUUIDs(ctx context.Context, uuids []string) ([]models.EntityNode, error) {
+	return r.view.EntityNodes().GetByUUIDs(ctx, uuids)
+}
+
+// CommunitiesByUUIDs hydrates community candidates.
+func (r viewReader) CommunitiesByUUIDs(ctx context.Context, uuids []string) ([]models.CommunityNode, error) {
+	return r.view.Communities().GetByUUIDs(ctx, uuids)
+}
+
+// EpisodesByUUIDs hydrates episode candidates.
+func (r viewReader) EpisodesByUUIDs(ctx context.Context, uuids []string) ([]models.EpisodicNode, error) {
+	return r.view.Episodes().GetByUUIDs(ctx, uuids)
+}
+
+// isNotFound reports whether err marks a lookup that found no record. Two
+// sentinels mean the same thing here: the shared taxonomy's
+// grapherr.ErrNotFound, which every newer adapter wraps, and the FalkorDB
+// adapter's own driver.ErrNotFound, which its not-found errors have wrapped
+// since before the shared taxonomy existed. Accepting both keeps adapter
+// packages out of the callers above the boundary and avoids rewriting
+// adapter errors at the seam.
+func isNotFound(err error) bool {
+	return errors.Is(err, grapherr.ErrNotFound) || driver.IsNotFound(err)
+}
+
+// similarityQueries is the ingestion similarity candidate lookup: the one
+// query the pipeline still runs through this package. The statement pair,
+// the exact/approximate dispatch and the row decoding belong to the
+// FalkorDB adapter; this seam keeps the query's width validation, which
+// the root owns and which must run before any dispatch.
+type similarityQueries struct{ root *driver.Root }
+
+func (q similarityQueries) nodeSimilarity(ctx context.Context, view *driver.GraphView, vector []float32, groupID string, limit int, minScore float64) ([]models.EntityNode, error) {
+	const op = "node-similarity"
+	// The root's configured width is the authority: the index DDL builds
+	// it and stored batches are prevalidated against it, so a deployment
+	// on a non-default width must not have its queries rejected here.
+	if err := embedder.CheckQuery(vector, q.root.VectorDimension()); err != nil {
+		return nil, grapherr.NewValidationError(op, err.Error())
+	}
+	return q.root.IngestionNodeSimilarity(ctx, view, vector, groupID, limit, minScore)
 }
 
 // Scope returns the operations bound to one group scope.
@@ -94,7 +209,7 @@ func (s *falkorStorage) Close() error {
 	return s.root.Close()
 }
 
-var _ storage = (*falkorStorage)(nil)
+var _ Storage = (*falkorStorage)(nil)
 
 // scopedQueries implements the pipeline query contract for one scope: the
 // four store lookups delegate to the adapter, the similarity candidate

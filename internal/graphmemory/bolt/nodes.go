@@ -831,20 +831,19 @@ func prevalidateSagas(nodes []models.SagaNode) error {
 }
 
 // validateEntityLabels rejects a label that cannot be interpolated and a
-// label naming another node kind. A node carries exactly one kind label, so an
-// entity node labeled as an episode would answer both kinds' lookups and
-// corrupt every typed-identity read. The entity kind label itself is tolerated
-// because the chain appends it anyway.
+// custom label naming another reserved kind. A node carries exactly one kind
+// label, so an entity node labeled as an episode would answer both kinds'
+// lookups and corrupt every typed-identity read. The reserved namespace rule
+// itself lives with the ownership enumeration, so the write side and the read
+// side cannot disagree about it.
 func validateEntityLabels(index int, labels []string) error {
 	for _, label := range labels {
 		if err := models.ValidateLabel(label); err != nil {
 			return batchValidationErrorWithCause(opSaveEntityNodes, index, recordEntityNode, fmt.Sprintf("label %q rejected", label), err)
 		}
-		switch nodeKind(label) {
-		case kindEpisodicNode, kindCommunityNode, kindSagaNode:
-			return batchValidationError(opSaveEntityNodes, index, recordEntityNode, fmt.Sprintf(
-				"label %q names another node kind: an entity node carrying it would be classified as both kinds and answer both kinds' lookups. Remove the label and retry", label))
-		}
+	}
+	if err := ValidateCustomLabels(labels); err != nil {
+		return batchValidationError(opSaveEntityNodes, index, recordEntityNode, rejectionDetail(err))
 	}
 	return nil
 }

@@ -165,7 +165,7 @@ func newDeleteEnv(t *testing.T) *deleteEnv {
 	repo, err := bboltstor.OpenOrCreateRepository(filepath.Join(t.TempDir(), "delete.db"), "")
 	require.NoError(t, err)
 	eng := newDeleteFakeEngine()
-	svc, err := NewService(eng, JournalStore(repo), testLimits(), fastCfg(2), ServiceOptions{Repo: repo})
+	svc, err := NewService(eng, JournalStore(repo), testLimits(), fastCfg(2), ServiceOptions{Repo: repo, Target: testTargetIdentity()})
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		require.NoError(t, svc.Close())

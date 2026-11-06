@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/hornwind/tg-harness/internal/graphmemory/driver"
 	"github.com/hornwind/tg-harness/internal/graphmemory/fanout"
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
 	"github.com/hornwind/tg-harness/internal/graphmemory/models"
@@ -84,7 +83,7 @@ func (g *GraphMemory) RemoveEpisodeScoped(ctx context.Context, groupID *string, 
 	// not-found miss maps to the zero result - a genuine failure never
 	// masquerades as a miss.
 	episode, err := bound.ops.episodes.GetByUUID(ctx, episodeUUID)
-	if driver.IsNotFound(err) {
+	if isNotFound(err) {
 		return zero, nil
 	}
 	if err != nil {

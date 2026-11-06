@@ -250,7 +250,7 @@ func (g *GraphMemory) BulkAddEpisodes(ctx context.Context, groupID *string, inpu
 	if err := g.ensureEdgeEmbeddings(ctx, opBulkAddEpisodes, edgesToSave); err != nil {
 		return nil, err
 	}
-	if err := prevalidateBulkBatch(episodes, hydrated, edgesToSave, g.root.VectorDimension()); err != nil {
+	if err := prevalidateBulkBatch(episodes, hydrated, edgesToSave, g.storage.VectorDimension()); err != nil {
 		return nil, err
 	}
 	if err := bound.ops.episodes.SaveBatch(ctx, episodes); err != nil {

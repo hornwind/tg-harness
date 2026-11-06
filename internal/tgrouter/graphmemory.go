@@ -201,9 +201,11 @@ func graphMemoryProductionDeps(cfg *config.Config, registry *core.BackendRegistr
 			if err != nil {
 				return nil, err
 			}
-			// Step 2: graphwire closes its own driver root on internal
-			// failure, so a BuildGraphMemory error never leaks a root here.
-			gm, err := graphwire.BuildGraphMemory(graphwire.ConstructParams{
+			// Step 2: graphwire closes the storage backend it constructed
+			// on internal failure, so a BuildGraphMemory error never leaks
+			// one here. The target identity is consumed by the durable
+			// journal binding.
+			gm, target, err := graphwire.BuildGraphMemory(graphwire.ConstructParams{
 				Config:    cfg,
 				Registry:  registry,
 				Pool:      pool,
@@ -237,6 +239,16 @@ func graphMemoryProductionDeps(cfg *config.Config, registry *core.BackendRegistr
 					Repo:         repo,
 					EngineCloser: gm,
 					DrainGrace:   timing.drainGrace,
+					// The journal namespace is durably bound to the
+					// destination graphwire actually constructed; the
+					// identity is copied field by field so this package
+					// never imports the composition root.
+					Target: memory.TargetIdentity{
+						Provider: target.Provider,
+						Endpoint: target.Endpoint,
+						Database: target.Database,
+						Routing:  target.Routing,
+					},
 				},
 			)
 			if err != nil {

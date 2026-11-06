@@ -239,7 +239,7 @@ func newSweepStack(t *testing.T, tune func(*memory.SchedulerConfig), caps Result
 		repo,
 		bboltstor.JournalAdmissionLimits{PerChatLimit: 64, GlobalLimit: 1024, MaxEntryBytes: 64 * 1024},
 		cfg,
-		memory.ServiceOptions{Repo: repo, DrainGrace: 50 * time.Millisecond},
+		memory.ServiceOptions{Repo: repo, DrainGrace: 50 * time.Millisecond, Target: testTargetIdentity()},
 	)
 	require.NoError(t, err)
 	require.NoError(t, svc.Start(t.Context()))
