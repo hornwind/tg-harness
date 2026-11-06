@@ -4,15 +4,19 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 	"testing"
 
-	"github.com/hornwind/tg-harness/internal/graphmemory/driver"
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
 	"github.com/hornwind/tg-harness/internal/graphmemory/models"
 )
 
-func (f *fakeEpisodeHelpers) deleteRelatesToEdges(_ context.Context, _ *driver.GraphView, uuids []string) error {
+func (f *fakeEpisodeHelpers) DeleteRelatesToEdges(ctx context.Context, uuids []string) error {
+	return f.deleteRelatesToEdgesIn(ctx, "", uuids)
+}
+
+// deleteRelatesToEdgesIn is the group-aware form: the scope binding
+// supplies the group the dispatch was bound to.
+func (f *fakeEpisodeHelpers) deleteRelatesToEdgesIn(_ context.Context, _ string, uuids []string) error {
 	f.store.record("relates-to-delete")
 	f.store.mu.Lock()
 	defer f.store.mu.Unlock()
@@ -22,7 +26,13 @@ func (f *fakeEpisodeHelpers) deleteRelatesToEdges(_ context.Context, _ *driver.G
 	return nil
 }
 
-func (f *fakeEpisodeHelpers) deleteEpisodicNode(_ context.Context, _ *driver.GraphView, uuid string) error {
+func (f *fakeEpisodeHelpers) DeleteEpisodicNode(ctx context.Context, uuid string) error {
+	return f.deleteEpisodicNodeIn(ctx, "", uuid)
+}
+
+// deleteEpisodicNodeIn is the group-aware form: the scope binding
+// supplies the group the dispatch was bound to.
+func (f *fakeEpisodeHelpers) deleteEpisodicNodeIn(_ context.Context, _ string, uuid string) error {
 	f.store.record("episodic-node-delete")
 	f.store.mu.Lock()
 	defer f.store.mu.Unlock()
@@ -40,14 +50,38 @@ func (f *fakeEpisodeHelpers) deleteEpisodicNode(_ context.Context, _ *driver.Gra
 	return nil
 }
 
-// scriptedPredicateHelpers records the dispatched view groups and UUIDs
-// and scripts dispatch failures. The delegate runs first so a scripted
+// scriptedHelperOps is the full fake surface a scope binding installs:
+// the episode maintenance contract, the incident read and the
+// kind-restricted deletes, each group-aware form carrying the bound group.
+type scriptedHelperOps interface {
+	groupScopedRemoval
+	deleteRelatesToEdgesIn(ctx context.Context, group string, uuids []string) error
+	deleteEpisodicNodeIn(ctx context.Context, group string, uuid string) error
+}
+
+// scopedDeletion binds the kind-restricted deletes to one resolved group:
+// the contract methods carry no group, so the binding supplies it and a
+// scenario can observe which scope each dispatch was bound to.
+type scopedDeletion struct {
+	scriptedHelperOps
+	group string
+}
+
+func (d scopedDeletion) DeleteRelatesToEdges(ctx context.Context, uuids []string) error {
+	return d.scriptedHelperOps.deleteRelatesToEdgesIn(ctx, d.group, uuids)
+}
+
+func (d scopedDeletion) DeleteEpisodicNode(ctx context.Context, uuid string) error {
+	return d.scriptedHelperOps.deleteEpisodicNodeIn(ctx, d.group, uuid)
+}
+
+// scriptedPredicateHelpers records the dispatched groups and UUIDs and
+// scripts dispatch failures. The delegate runs first so a scripted
 // failure still records the marker and mutates the store: the dispatch
 // happened and the remote outcome is unknown, which is the semantics
 // under test.
 type scriptedPredicateHelpers struct {
 	*fakeEpisodeHelpers
-	*fakeQueries
 	edgeGroups    []string
 	edgeUUIDs     [][]string
 	episodeGroups []string
@@ -56,34 +90,32 @@ type scriptedPredicateHelpers struct {
 	episodeErr    error
 }
 
-func (h *scriptedPredicateHelpers) deleteRelatesToEdges(ctx context.Context, view *driver.GraphView, uuids []string) error {
-	h.edgeGroups = append(h.edgeGroups, view.GroupID())
+func (h *scriptedPredicateHelpers) deleteRelatesToEdgesIn(ctx context.Context, group string, uuids []string) error {
+	h.edgeGroups = append(h.edgeGroups, group)
 	h.edgeUUIDs = append(h.edgeUUIDs, slices.Clone(uuids))
-	if err := h.fakeEpisodeHelpers.deleteRelatesToEdges(ctx, view, uuids); err != nil {
+	if err := h.fakeEpisodeHelpers.deleteRelatesToEdgesIn(ctx, group, uuids); err != nil {
 		return err
 	}
 	return h.edgeErr
 }
 
-func (h *scriptedPredicateHelpers) deleteEpisodicNode(ctx context.Context, view *driver.GraphView, uuid string) error {
-	h.episodeGroups = append(h.episodeGroups, view.GroupID())
+func (h *scriptedPredicateHelpers) deleteEpisodicNodeIn(ctx context.Context, group string, uuid string) error {
+	h.episodeGroups = append(h.episodeGroups, group)
 	h.episodeUUIDs = append(h.episodeUUIDs, uuid)
-	if err := h.fakeEpisodeHelpers.deleteEpisodicNode(ctx, view, uuid); err != nil {
+	if err := h.fakeEpisodeHelpers.deleteEpisodicNodeIn(ctx, group, uuid); err != nil {
 		return err
 	}
 	return h.episodeErr
 }
 
 // predicateRoutingEnv builds the scripted env with the predicate fake
-// installed on the queries seam, so the seam resolution picks it up.
+// installed on the scope binding, so every bound scope reaches it.
 func predicateRoutingEnv(t *testing.T) (*scriptedEnv, *scriptedPredicateHelpers) {
 	t.Helper()
 	env := newScriptedEnv(t)
-	helpers := &scriptedPredicateHelpers{
-		fakeEpisodeHelpers: newFakeEpisodeHelpers(env.store),
-		fakeQueries:        env.queries,
-	}
-	env.g.queries = helpers
+	helpers := &scriptedPredicateHelpers{fakeEpisodeHelpers: newFakeEpisodeHelpers(env.store)}
+	env.helpers = helpers
+	env.wire(env.g)
 	return env, helpers
 }
 
@@ -94,83 +126,37 @@ func seedPredicateEdge(store *recordingStores) {
 	})
 }
 
-func TestDeletionPredicateConstruction(t *testing.T) {
-	t.Parallel()
-	// Runtime value assertions on the constant text: each destructive
-	// statement must name its one record kind and no other, so a UUID
-	// collision across kinds can never authorize deleting the wrong
-	// record.
-	tests := []struct {
-		name      string
-		statement string
-		required  []string
-		forbidden []string
-	}{
-		{
-			name:      "relates-to edge delete is RELATES_TO-only",
-			statement: qDeleteRelatesToEdges,
-			required:  []string{"RELATES_TO", "DELETE e"},
-			forbidden: []string{"MENTIONS", "HAS_MEMBER"},
-		},
-		{
-			name:      "episodic node delete is Episodic-only",
-			statement: qDeleteEpisodicNode,
-			required:  []string{":Episodic", "DETACH DELETE", "RETURN edge_uuids"},
-			forbidden: []string{":Entity", ":Community"},
-		},
-		{
-			name:      "entity node delete stays Entity-only",
-			statement: qDeleteEntityNodes,
-			required:  []string{":Entity"},
-			forbidden: []string{":Episodic", ":Community"},
-		},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			for _, want := range tc.required {
-				if !strings.Contains(tc.statement, want) {
-					t.Errorf("statement must contain %q:\n%s", want, tc.statement)
-				}
-			}
-			for _, banned := range tc.forbidden {
-				if strings.Contains(tc.statement, banned) {
-					t.Errorf("statement must not contain %q:\n%s", banned, tc.statement)
-				}
-			}
-		})
-	}
-}
-
 func TestDeletionPredicatesSeamResolution(t *testing.T) {
 	t.Parallel()
-	t.Run("plain scripted env falls back to the root-backed implementation", func(t *testing.T) {
+	t.Run("bound scope carries the deletion operations", func(t *testing.T) {
 		t.Parallel()
 		env := newScriptedEnv(t)
-		resolved := env.g.deletionPredicates()
-		if _, ok := resolved.(rootEpisodeHelpers); !ok {
-			t.Fatalf("a queries seam without the predicate operations must resolve to the root-backed helpers, got %T", resolved)
+		bound := boundFor(t, env, testGroupID)
+		if bound.ops.deletion == nil {
+			t.Fatal("the bound scope must carry a deletion operation set; the delete paths have no fallback")
+		}
+		seedPredicateEdge(env.store)
+		if err := bound.ops.deletion.DeleteRelatesToEdges(t.Context(), []string{"edge-1"}); err != nil {
+			t.Fatalf("edge delete through the bound set: %v", err)
+		}
+		if _, ok := helperStoredEdge(env.store, "edge-1"); ok {
+			t.Fatal("the seeded edge must leave the store through the bound set")
 		}
 	})
 
-	t.Run("widened env picks up the installed fake", func(t *testing.T) {
+	t.Run("installed fake is the one the scope binds", func(t *testing.T) {
 		t.Parallel()
-		env := newHelpersEnv(t)
-		predicates := env.g.deletionPredicates()
-		if _, ok := predicates.(helperEnvFake); !ok {
-			t.Fatalf("the widened queries seam must carry the predicate operations, got %T", predicates)
-		}
+		env, helpers := predicateRoutingEnv(t)
 		seedPredicateEdge(env.store)
 		helperSeedEpisode(env.store, "ep-1", helperTimeBase)
 		helperSeedNode(env.store, "node-1", "Lin", "summary of Lin")
 		helperSeedMention(env.store, "ep-1", "node-1")
-		groupID := testGroupID
-		view := env.root.View(&groupID)
 
-		if err := predicates.deleteRelatesToEdges(t.Context(), view, []string{"edge-1"}); err != nil {
+		bound := boundFor(t, env, testGroupID)
+		if err := bound.ops.deletion.DeleteRelatesToEdges(t.Context(), []string{"edge-1"}); err != nil {
 			t.Fatalf("edge delete through the seam: %v", err)
 		}
-		if err := predicates.deleteEpisodicNode(t.Context(), view, "ep-1"); err != nil {
+		if err := bound.ops.deletion.DeleteEpisodicNode(t.Context(), "ep-1"); err != nil {
 			t.Fatalf("episode delete through the seam: %v", err)
 		}
 
@@ -190,6 +176,10 @@ func TestDeletionPredicatesSeamResolution(t *testing.T) {
 		if !slices.Contains(order, "episodic-node-delete") {
 			t.Fatalf("the write order must carry the episode-delete marker, got %v", order)
 		}
+		if !slices.Equal(helpers.edgeGroups, []string{testGroupID}) || !slices.Equal(helpers.episodeGroups, []string{testGroupID}) {
+			t.Fatalf("dispatch groups = %v / %v, want both bound to %s",
+				helpers.edgeGroups, helpers.episodeGroups, testGroupID)
+		}
 	})
 }
 
@@ -205,10 +195,10 @@ func TestDeletionPredicateRouting(t *testing.T) {
 
 		edgeGroup := testGroupID
 		episodeGroup := "othergroup"
-		if err := env.g.deletionPredicates().deleteRelatesToEdges(t.Context(), env.root.View(&edgeGroup), []string{"edge-1"}); err != nil {
+		if err := boundFor(t, env, edgeGroup).ops.deletion.DeleteRelatesToEdges(t.Context(), []string{"edge-1"}); err != nil {
 			t.Fatalf("edge delete dispatch: %v", err)
 		}
-		if err := env.g.deletionPredicates().deleteEpisodicNode(t.Context(), env.root.View(&episodeGroup), "ep-1"); err != nil {
+		if err := boundFor(t, env, episodeGroup).ops.deletion.DeleteEpisodicNode(t.Context(), "ep-1"); err != nil {
 			t.Fatalf("episode delete dispatch: %v", err)
 		}
 
@@ -239,11 +229,9 @@ func TestDeletionPredicateRouting(t *testing.T) {
 		t.Parallel()
 		env, helpers := predicateRoutingEnv(t)
 		seedPredicateEdge(env.store)
-		groupID := testGroupID
-		view := env.root.View(&groupID)
 		helpers.edgeErr = grapherr.NewTransportError("scripted", errors.New("connection reset"))
 
-		err := env.g.deletionPredicates().deleteRelatesToEdges(t.Context(), view, []string{"edge-1"})
+		err := boundFor(t, env, testGroupID).ops.deletion.DeleteRelatesToEdges(t.Context(), []string{"edge-1"})
 		if !errors.Is(err, helpers.edgeErr) {
 			t.Fatalf("the scripted dispatch failure must surface, got %v", err)
 		}
@@ -261,11 +249,9 @@ func TestDeletionPredicateRouting(t *testing.T) {
 		helperSeedEpisode(env.store, "ep-1", helperTimeBase)
 		helperSeedNode(env.store, "node-1", "Lin", "summary of Lin")
 		helperSeedMention(env.store, "ep-1", "node-1")
-		groupID := testGroupID
-		view := env.root.View(&groupID)
 		helpers.episodeErr = grapherr.NewTransportError("scripted", errors.New("connection reset"))
 
-		err := env.g.deletionPredicates().deleteEpisodicNode(t.Context(), view, "ep-1")
+		err := boundFor(t, env, testGroupID).ops.deletion.DeleteEpisodicNode(t.Context(), "ep-1")
 		if !errors.Is(err, helpers.episodeErr) {
 			t.Fatalf("the scripted dispatch failure must surface, got %v", err)
 		}
@@ -276,21 +262,4 @@ func TestDeletionPredicateRouting(t *testing.T) {
 			t.Fatalf("the dispatch marker must be recorded even on failure, got %v", env.store.writeOrder())
 		}
 	})
-}
-
-func TestDeleteRelatesToEdgesEmptyInputSkipsDispatch(t *testing.T) {
-	t.Parallel()
-	env := newScriptedEnv(t)
-	h := rootEpisodeHelpers{rootQueries{root: env.root}}
-	groupID := testGroupID
-	view := env.root.View(&groupID)
-	if err := h.deleteRelatesToEdges(t.Context(), view, nil); err != nil {
-		t.Fatalf("a nil uuid list must be a no-op, got %v", err)
-	}
-	if err := h.deleteRelatesToEdges(t.Context(), view, []string{}); err != nil {
-		t.Fatalf("an empty uuid list must be a no-op, got %v", err)
-	}
-	if order := env.store.writeOrder(); len(order) != 0 {
-		t.Fatalf("no statement may be dispatched for an empty list, got %v", order)
-	}
 }

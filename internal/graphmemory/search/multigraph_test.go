@@ -1,4 +1,4 @@
-package search
+package search_test
 
 import (
 	"context"
@@ -11,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hornwind/tg-harness/internal/graphmemory/driver"
 	"github.com/hornwind/tg-harness/internal/graphmemory/models"
+	"github.com/hornwind/tg-harness/internal/graphmemory/search"
 )
 
 // keyedRows scripts the rows of one statement shape on one graph key,
@@ -141,18 +143,18 @@ func newMultigraphEnv() *multigraphEnv {
 	}
 }
 
-func (env *multigraphEnv) depsFor(groupID *string) (Deps, error) {
+func (env *multigraphEnv) depsFor(groupID *string) (search.Deps, error) {
 	env.resolved = append(env.resolved, groupID)
 	key := testDefaultKey
 	if groupID != nil {
 		key = *groupID
 	}
 	if err, scripted := env.failing[key]; scripted {
-		return Deps{}, err
+		return search.Deps{}, err
 	}
-	searchers, err := NewProductionScopeSearchers(env.exec, fakeView{key: key}, func() bool { return env.relVectors })
+	searchers, err := driver.NewProductionScopeSearchers(env.exec, fakeView{key: key}, func() bool { return env.relVectors })
 	if err != nil {
-		return Deps{}, err
+		return search.Deps{}, err
 	}
 	reader := &taggedReader{
 		key:   key,
@@ -160,7 +162,7 @@ func (env *multigraphEnv) depsFor(groupID *string) (Deps, error) {
 		edges: env.edgesByGkey[key],
 	}
 	env.readers[key] = reader
-	return Deps{Searchers: searchers, Reader: reader, Embedder: env.embed}, nil
+	return search.Deps{Searchers: searchers, Reader: reader, Embedder: env.embed}, nil
 }
 
 // scriptNodeGraph scripts both node retrieval methods on one graph key
@@ -208,13 +210,13 @@ func TestEntryMultigraphRoutesEachGroupToItsOwnGraph(t *testing.T) {
 			scriptNodeGraph(env, "a", "node-a")
 			scriptNodeGraph(env, "b", "node-b")
 
-			got, err := EntryMultigraph(t.Context(), SearchInput{
+			got, err := search.EntryMultigraph(t.Context(), search.SearchInput{
 				Query:    "shared needle",
 				GroupIDs: order,
-				Recipe:   &NodeHybridRRF,
+				Recipe:   &search.NodeHybridRRF,
 			}, env.depsFor)
 			if err != nil {
-				t.Fatalf("EntryMultigraph: %v", err)
+				t.Fatalf("search.EntryMultigraph: %v", err)
 			}
 
 			// The scopes resolved are the requested groups, in input
@@ -313,13 +315,13 @@ func TestEntryMultigraphNoFilterRunsOnceOnConfiguredGraph(t *testing.T) {
 			env := newMultigraphEnv()
 			scriptNodeGraph(env, testDefaultKey, "node-default")
 
-			got, err := EntryMultigraph(t.Context(), SearchInput{
+			got, err := search.EntryMultigraph(t.Context(), search.SearchInput{
 				Query:    "configured graph needle",
 				GroupIDs: groupIDs,
-				Recipe:   &NodeHybridRRF,
+				Recipe:   &search.NodeHybridRRF,
 			}, env.depsFor)
 			if err != nil {
-				t.Fatalf("EntryMultigraph: %v", err)
+				t.Fatalf("search.EntryMultigraph: %v", err)
 			}
 
 			if len(env.resolved) != 1 || env.resolved[0] != nil {
@@ -351,13 +353,13 @@ func TestEntryMultigraphSingleGroupRoutesToItsOwnGraph(t *testing.T) {
 	env := newMultigraphEnv()
 	scriptNodeGraph(env, "solo", "node-solo")
 
-	got, err := EntryMultigraph(t.Context(), SearchInput{
+	got, err := search.EntryMultigraph(t.Context(), search.SearchInput{
 		Query:    "needle",
 		GroupIDs: []string{"solo"},
-		Recipe:   &NodeHybridRRF,
+		Recipe:   &search.NodeHybridRRF,
 	}, env.depsFor)
 	if err != nil {
-		t.Fatalf("EntryMultigraph: %v", err)
+		t.Fatalf("search.EntryMultigraph: %v", err)
 	}
 
 	if len(env.resolved) != 1 || env.resolved[0] == nil || *env.resolved[0] != "solo" {
@@ -389,13 +391,13 @@ func TestEntryMultigraphRoutesEligibleEdgeANNPerGroup(t *testing.T) {
 	scriptEdgeGraph(env, "a", "edge-a")
 	scriptEdgeGraph(env, "b", "edge-b")
 
-	got, err := EntryMultigraph(t.Context(), SearchInput{
+	got, err := search.EntryMultigraph(t.Context(), search.SearchInput{
 		Query:    "shared fact needle",
 		GroupIDs: []string{"a", "b"},
-		Recipe:   &EdgeHybridRRF,
+		Recipe:   &search.EdgeHybridRRF,
 	}, env.depsFor)
 	if err != nil {
-		t.Fatalf("EntryMultigraph: %v", err)
+		t.Fatalf("search.EntryMultigraph: %v", err)
 	}
 
 	ann := env.exec.matching("db.idx.vector.queryRelationships")
@@ -433,10 +435,10 @@ func TestEntryMultigraphInvalidGroupFailsBeforeAnyDispatch(t *testing.T) {
 	env := newMultigraphEnv()
 	scriptNodeGraph(env, "a", "node-a")
 
-	_, err := EntryMultigraph(t.Context(), SearchInput{
+	_, err := search.EntryMultigraph(t.Context(), search.SearchInput{
 		Query:    "needle",
 		GroupIDs: []string{"a", "bad group!"},
-		Recipe:   &NodeHybridRRF,
+		Recipe:   &search.NodeHybridRRF,
 	}, env.depsFor)
 	if err == nil {
 		t.Fatal("an invalid group ID must fail the search")
@@ -457,18 +459,18 @@ func TestEntryMultigraphDepsFailureFailsCall(t *testing.T) {
 	scriptNodeGraph(env, "a", "node-a")
 	env.failing["b"] = errors.New("no such graph")
 
-	if _, err := EntryMultigraph(t.Context(), SearchInput{
+	if _, err := search.EntryMultigraph(t.Context(), search.SearchInput{
 		Query:    "needle",
 		GroupIDs: []string{"a", "b"},
-		Recipe:   &NodeHybridRRF,
+		Recipe:   &search.NodeHybridRRF,
 	}, env.depsFor); err == nil {
 		t.Fatal("a group whose dependencies cannot resolve must fail the search")
 	}
 
-	if _, err := EntryMultigraph(t.Context(), SearchInput{
+	if _, err := search.EntryMultigraph(t.Context(), search.SearchInput{
 		Query:    "needle",
 		GroupIDs: []string{"a"},
-		Recipe:   &NodeHybridRRF,
+		Recipe:   &search.NodeHybridRRF,
 	}, nil); err == nil {
 		t.Fatal("a nil group-scope resolver must fail the search")
 	}
@@ -486,18 +488,18 @@ type holdNodeSearcher struct {
 	err     error
 }
 
-func (s *holdNodeSearcher) NodeCandidates(_ context.Context, _ Method, _ Query, _ int, _ float64, _ *NodeSearchFilter) ([]Candidate, error) {
+func (s *holdNodeSearcher) NodeCandidates(_ context.Context, _ search.Method, _ search.Query, _ int, _ float64, _ *search.NodeSearchFilter) ([]search.Candidate, error) {
 	s.entered <- s.group
 	<-s.gate
 	if s.err != nil {
 		return nil, s.err
 	}
-	return []Candidate{{UUID: s.uuid}}, nil
+	return []search.Candidate{{UUID: s.uuid}}, nil
 }
 
 // holdEnv wires one held group search: its own searcher, reader and
 // dependency set, with a node its hydration can resolve.
-func holdEnv(entered chan string, group string, maxCoroutines int, err error) (*holdNodeSearcher, *taggedReader, Deps) {
+func holdEnv(entered chan string, group string, maxCoroutines int, err error) (*holdNodeSearcher, *taggedReader, search.Deps) {
 	uuid := fmt.Sprintf("node-%s", group)
 	hold := &holdNodeSearcher{
 		entered: entered,
@@ -509,8 +511,8 @@ func holdEnv(entered chan string, group string, maxCoroutines int, err error) (*
 	reader := &taggedReader{nodes: map[string]models.EntityNode{
 		uuid: {UUID: uuid, Name: uuid, GroupID: group},
 	}}
-	deps := Deps{
-		Searchers:     &fakeScopeSearchers{set: ScopeSearcherSet{Node: hold}},
+	deps := search.Deps{
+		Searchers:     &fakeScopeSearchers{set: search.ScopeSearcherSet{Node: hold}},
 		Reader:        reader,
 		MaxCoroutines: maxCoroutines,
 	}
@@ -529,22 +531,22 @@ func TestEntryMultigraphGroupSearchesBoundedConcurrentOrderPreserved(t *testing.
 	entered := make(chan string)
 	holds := map[string]*holdNodeSearcher{}
 	readers := map[string]*taggedReader{}
-	built := map[string]Deps{}
+	built := map[string]search.Deps{}
 	for _, group := range groups {
 		hold, reader, deps := holdEnv(entered, group, 2, nil)
 		holds[group] = hold
 		readers[group] = reader
 		built[group] = deps
 	}
-	depsFor := func(groupID *string) (Deps, error) { return built[*groupID], nil } //nolint:unparam // the signature is fixed by the GroupScopeDeps seam and the fake never fails
+	depsFor := func(groupID *string) (search.Deps, error) { return built[*groupID], nil } //nolint:unparam // the signature is fixed by the GroupScopeDeps seam and the fake never fails
 
 	type outcome struct {
-		results Results
+		results search.Results
 		err     error
 	}
 	done := make(chan outcome, 1)
 	go func() {
-		res, err := EntryMultigraph(t.Context(), SearchInput{Query: "needle", GroupIDs: groups, Recipe: bm25OnlyRecipe()}, depsFor)
+		res, err := search.EntryMultigraph(t.Context(), search.SearchInput{Query: "needle", GroupIDs: groups, Recipe: bm25OnlyRecipe()}, depsFor)
 		done <- outcome{results: res, err: err}
 	}()
 
@@ -603,7 +605,7 @@ func TestEntryMultigraphGroupSearchesBoundedConcurrentOrderPreserved(t *testing.
 	select {
 	case got := <-done:
 		if got.err != nil {
-			t.Fatalf("EntryMultigraph: %v", got.err)
+			t.Fatalf("search.EntryMultigraph: %v", got.err)
 		}
 		want := []string{"node-g1", "node-g2", "node-g3"}
 		if !slices.Equal(nodeUUIDs(got.results.Nodes), want) {
@@ -624,16 +626,16 @@ func TestEntryMultigraphFailingGroupSparesStartedSibling(t *testing.T) {
 	entered := make(chan string)
 	okHold, okReader, okDeps := holdEnv(entered, "ok", 0, nil)
 	boomHold, _, boomDeps := holdEnv(entered, "boom", 0, sentinel)
-	built := map[string]Deps{"ok": okDeps, "boom": boomDeps}
-	depsFor := func(groupID *string) (Deps, error) { return built[*groupID], nil } //nolint:unparam // the signature is fixed by the GroupScopeDeps seam and the fake never fails
+	built := map[string]search.Deps{"ok": okDeps, "boom": boomDeps}
+	depsFor := func(groupID *string) (search.Deps, error) { return built[*groupID], nil } //nolint:unparam // the signature is fixed by the GroupScopeDeps seam and the fake never fails
 
 	type outcome struct {
-		results Results
+		results search.Results
 		err     error
 	}
 	done := make(chan outcome, 1)
 	go func() {
-		res, err := EntryMultigraph(t.Context(), SearchInput{Query: "needle", GroupIDs: []string{"ok", "boom"}, Recipe: bm25OnlyRecipe()}, depsFor)
+		res, err := search.EntryMultigraph(t.Context(), search.SearchInput{Query: "needle", GroupIDs: []string{"ok", "boom"}, Recipe: bm25OnlyRecipe()}, depsFor)
 		done <- outcome{results: res, err: err}
 	}()
 
@@ -668,4 +670,64 @@ func TestEntryMultigraphFailingGroupSparesStartedSibling(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the search did not finish after both groups were released")
 	}
+}
+
+// execCall is one recorded statement dispatch.
+type execCall struct {
+	key    string
+	query  string
+	params map[string]any
+}
+
+// fakeView satisfies the adapter's view seam with a fixed graph key.
+type fakeView struct {
+	key string
+}
+
+func (v fakeView) GraphKey() string                    { return v.key }
+func (v fakeView) EnsureReady(_ context.Context) error { return nil }
+
+const testDefaultKey = "default_db"
+
+// fakeEmbedder answers every batch with one fixed vector.
+type fakeEmbedder struct {
+	vector []float32
+}
+
+func (f *fakeEmbedder) EmbedBatch(_ context.Context, texts []string) ([][]float32, error) {
+	return [][]float32{slices.Clone(f.vector)}, nil
+}
+
+// lookupEntities returns the found entities in the requested UUID order.
+func lookupEntities[T any](uuids []string, fetch func(string) (T, bool)) []T {
+	out := make([]T, 0, len(uuids))
+	for _, uuid := range uuids {
+		if entity, ok := fetch(uuid); ok {
+			out = append(out, entity)
+		}
+	}
+	return out
+}
+
+// fakeScopeSearchers binds one fixed searcher set for every group scope.
+type fakeScopeSearchers struct {
+	set search.ScopeSearcherSet
+}
+
+func (f *fakeScopeSearchers) Searchers(_ []string) (search.ScopeSearcherSet, error) {
+	return f.set, nil
+}
+
+// bm25OnlyRecipe builds a recipe no vector consumer touches: fulltext
+// alone with plain RRF, the shape that must take the zero-vector path.
+func bm25OnlyRecipe() *search.Recipe {
+	return &search.Recipe{Name: "bm25-only", Scope: search.ScopeNode, Methods: []search.Method{search.MethodBM25}, Reranker: search.RerankerRRF, Limit: 10}
+}
+
+func nodeUUIDs(nodes []models.EntityNode) []string {
+	out := make([]string, len(nodes))
+	for i, node := range nodes {
+		out[i] = node.UUID
+	}
+	return out
 }

@@ -1,4 +1,4 @@
-package search
+package driver
 
 import (
 	"context"
@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
+	"github.com/hornwind/tg-harness/internal/graphmemory/search"
 	"github.com/hornwind/tg-harness/internal/graphmemory/utils"
 )
 
@@ -17,7 +18,7 @@ func TestProductionNodeBM25Statement(t *testing.T) {
 	t.Parallel()
 	searcher, exec := testSearcher(t, []string{"g1"}, false)
 	exec.views = []map[string]any{{"uuid": "n1", "score": 2.5}}
-	got, err := searcher.NodeCandidates(t.Context(), MethodBM25, Query{Text: "quick fox"}, 10, 0, &NodeSearchFilter{NodeLabels: []string{"Person"}})
+	got, err := searcher.NodeCandidates(t.Context(), search.MethodBM25, search.Query{Text: "quick fox"}, 10, 0, &search.NodeSearchFilter{NodeLabels: []string{"Person"}})
 	if err != nil {
 		t.Fatalf("NodeCandidates: %v", err)
 	}
@@ -40,7 +41,7 @@ func TestProductionNodeBM25Statement(t *testing.T) {
 	}
 	// A sanitized-empty query dispatches nothing.
 	exec.calls = nil
-	if got, err := searcher.NodeCandidates(t.Context(), MethodBM25, Query{Text: "the and of"}, 10, 0, nil); err != nil || got != nil {
+	if got, err := searcher.NodeCandidates(t.Context(), search.MethodBM25, search.Query{Text: "the and of"}, 10, 0, nil); err != nil || got != nil {
 		t.Fatalf("empty sanitized query: candidates=%v err=%v, want no dispatch", got, err)
 	}
 	if len(exec.calls) != 0 {
@@ -54,7 +55,7 @@ func TestProductionNodeSimilarityStatement(t *testing.T) {
 	t.Parallel()
 	searcher, exec := testSearcher(t, nil, true)
 	exec.views = []map[string]any{{"uuid": "n1", "score": 0.75}}
-	got, err := searcher.NodeCandidates(t.Context(), MethodCosineSimilarity, Query{Embedding: testVector(4)}, 5, 0.6, &NodeSearchFilter{NodeLabels: []string{"Place"}})
+	got, err := searcher.NodeCandidates(t.Context(), search.MethodCosineSimilarity, search.Query{Embedding: testVector(4)}, 5, 0.6, &search.NodeSearchFilter{NodeLabels: []string{"Place"}})
 	if err != nil {
 		t.Fatalf("NodeCandidates: %v", err)
 	}
@@ -93,7 +94,7 @@ func TestProductionNodeBFSStatement(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewFalkorSearcher: %v", err)
 	}
-	got, err := searcher.NodeCandidates(t.Context(), MethodBFS, Query{BFSOriginNodeUUIDs: []string{"o1", "o2"}}, 8, 0, nil)
+	got, err := searcher.NodeCandidates(t.Context(), search.MethodBFS, search.Query{BFSOriginNodeUUIDs: []string{"o1", "o2"}}, 8, 0, nil)
 	if err != nil {
 		t.Fatalf("NodeCandidates: %v", err)
 	}
@@ -121,14 +122,14 @@ func TestProductionNodeBFSStatement(t *testing.T) {
 		t.Fatalf("origin param = %v", call.params["bfs_origin_node_uuids"])
 	}
 	exec.calls = nil
-	if _, err := searcher.NodeCandidates(t.Context(), MethodBFS, Query{}, 8, 0, nil); err != nil {
+	if _, err := searcher.NodeCandidates(t.Context(), search.MethodBFS, search.Query{}, 8, 0, nil); err != nil {
 		t.Fatalf("no-origin BFS: %v", err)
 	}
 	if len(exec.calls) != 0 {
 		t.Fatalf("no-origin BFS dispatched %d statements", len(exec.calls))
 	}
 	// The unknown-method rejection names the node scope.
-	if _, err := searcher.NodeCandidates(t.Context(), Method(9), Query{}, 8, 0, nil); err == nil {
+	if _, err := searcher.NodeCandidates(t.Context(), search.Method(9), search.Query{}, 8, 0, nil); err == nil {
 		t.Fatal("unknown node method must fail")
 	}
 }
@@ -139,7 +140,7 @@ func TestProductionEpisodeCandidatesStatement(t *testing.T) {
 	t.Parallel()
 	searcher, exec := testSearcher(t, []string{"g1"}, false)
 	exec.views = []map[string]any{{"uuid": "e1", "score": 1.5}}
-	got, err := searcher.EpisodeCandidates(t.Context(), Query{Text: "bicycle"}, 7)
+	got, err := searcher.EpisodeCandidates(t.Context(), search.Query{Text: "bicycle"}, 7)
 	if err != nil {
 		t.Fatalf("EpisodeCandidates: %v", err)
 	}
@@ -174,7 +175,7 @@ func TestProductionCommunityCandidatesStatements(t *testing.T) {
 		t.Parallel()
 		searcher, exec := testSearcher(t, []string{"g1"}, false)
 		exec.views = []map[string]any{{"uuid": "c1", "score": 3.25}}
-		got, err := searcher.CommunityCandidates(t.Context(), MethodBM25, Query{Text: "neighbors"}, 4, 0)
+		got, err := searcher.CommunityCandidates(t.Context(), search.MethodBM25, search.Query{Text: "neighbors"}, 4, 0)
 		if err != nil {
 			t.Fatalf("CommunityCandidates: %v", err)
 		}
@@ -197,7 +198,7 @@ func TestProductionCommunityCandidatesStatements(t *testing.T) {
 		t.Parallel()
 		searcher, exec := testSearcher(t, nil, false)
 		exec.views = []map[string]any{{"uuid": "c1", "score": 0.2}}
-		got, err := searcher.CommunityCandidates(t.Context(), MethodCosineSimilarity, Query{Embedding: testVector(4)}, 6, 0.6)
+		got, err := searcher.CommunityCandidates(t.Context(), search.MethodCosineSimilarity, search.Query{Embedding: testVector(4)}, 6, 0.6)
 		if err != nil {
 			t.Fatalf("CommunityCandidates: %v", err)
 		}
@@ -215,7 +216,7 @@ func TestProductionCommunityCandidatesStatements(t *testing.T) {
 	t.Run("unknown_method", func(t *testing.T) {
 		t.Parallel()
 		searcher, _ := testSearcher(t, nil, false)
-		if _, err := searcher.CommunityCandidates(t.Context(), MethodBFS, Query{}, 6, 0); err == nil {
+		if _, err := searcher.CommunityCandidates(t.Context(), search.MethodBFS, search.Query{}, 6, 0); err == nil {
 			t.Fatal("community retrieval is the fixed bm25+cosine pair; BFS must fail")
 		}
 	})

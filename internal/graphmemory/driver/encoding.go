@@ -5,7 +5,9 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/hornwind/tg-harness/internal/graphmemory/codec"
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
 	"github.com/hornwind/tg-harness/internal/graphmemory/models"
 )
@@ -32,14 +34,17 @@ var edgeBaseKeys = []string{
 }
 
 // EncodeProperties converts model attributes to parameter-safe values:
-// datetimes must already be strings produced by utils.FormatPythonISO (a
-// time.Time value is rejected here with that instruction), NUL bytes are
-// stripped from strings and string arrays (the pinned client renders U+0000
-// as the four characters \x00, which the server stores literally instead of
-// rejecting), model-level nil becomes the NullValue sentinel so the value
-// round-trips as property removal, and every other shape goes through
-// ToParam, which rejects nested maps, non-finite floats and nil containers
-// with the offending key path in the message. Whitespace is never trimmed.
+// every value first passes the canonical value domain (shape validation,
+// then the width normalization that folds every integer width into int64
+// and float32 into float64), then the encoding rules below apply. Datetimes
+// must already be strings produced by utils.FormatPythonISO (a time.Time
+// value is rejected with that instruction), NUL bytes are stripped from
+// strings and string arrays (the pinned client renders U+0000 as the four
+// characters \x00, which the server stores literally instead of rejecting),
+// model-level nil becomes the NullValue sentinel so the value round-trips
+// as property removal, and every other shape goes through ToParam, which
+// rejects nested maps, non-finite floats and nil containers with the
+// offending key path in the message. Whitespace is never trimmed.
 func EncodeProperties(attrs map[string]any) (map[string]any, error) {
 	out := make(map[string]any, len(attrs))
 	for _, key := range slices.Sorted(maps.Keys(attrs)) {
@@ -64,18 +69,28 @@ func encodePropertyValue(value any, key string) (any, error) {
 			stripped[i] = stripNUL(element)
 		}
 		return stripped, nil
+	case time.Time:
+		// The canonical value layer rejects timestamps too; this branch
+		// keeps the parameter layer's recovery instruction, which names
+		// the ISO formatter callers must use.
+		return ToParam(value, key)
 	case []any:
-		// Decoded records hand arrays back in the client's []any shape;
-		// every element is enforced and stripped exactly like a typed
-		// slice's, with the element index in the error path.
+		// Decoded records hand arrays back in the client's []any shape:
+		// every element passes the canonical value layer and is stripped
+		// exactly like a typed slice's, with the element index in the
+		// error path.
 		encoded := make([]any, len(typed))
 		for i, element := range typed {
 			path := fmt.Sprintf("%s[%d]", key, i)
-			if text, ok := element.(string); ok {
+			normalized, err := codec.NormalizeValue(element, path)
+			if err != nil {
+				return nil, err
+			}
+			if text, ok := normalized.(string); ok {
 				encoded[i] = stripNUL(text)
 				continue
 			}
-			converted, err := ToParam(element, path)
+			converted, err := ToParam(normalized, path)
 			if err != nil {
 				return nil, err
 			}
@@ -83,7 +98,11 @@ func encodePropertyValue(value any, key string) (any, error) {
 		}
 		return encoded, nil
 	default:
-		return ToParam(value, key)
+		normalized, err := codec.NormalizeValue(value, key)
+		if err != nil {
+			return nil, err
+		}
+		return ToParam(normalized, key)
 	}
 }
 

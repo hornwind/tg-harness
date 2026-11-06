@@ -958,3 +958,150 @@ func assertAttributeValidationError(t *testing.T, err error, want string) {
 		t.Errorf("the error does not contain %q: %v", want, err)
 	}
 }
+
+// Boundary magnitudes pinned by their float64 bit patterns, so the
+// expectations name the represented value instead of recomputing it from the
+// input lexeme under test.
+const (
+	bitsTwoPow53MinusOne = 0x433FFFFFFFFFFFFF
+	bitsTwoPow53         = 0x4340000000000000
+	bitsMinInt64         = 0xC3E0000000000000
+	bitsTwoPow63         = 0x43E0000000000000
+)
+
+// TestBoundaryKnownInt covers the known-integer column of the width matrix:
+// the full signed 64-bit range reaches the caller exactly, and only the value
+// past MaxInt64 is rejected.
+func TestBoundaryKnownInt(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		raw     string
+		want    int64
+		wantErr string
+	}{
+		{name: "2^53-1", raw: `{"age": 9007199254740991}`, want: 9007199254740991},
+		{name: "2^53", raw: `{"age": 9007199254740992}`, want: 9007199254740992},
+		{name: "2^53+1", raw: `{"age": 9007199254740993}`, want: 9007199254740993},
+		{name: "MinInt64", raw: `{"age": -9223372036854775808}`, want: math.MinInt64},
+		{name: "MaxInt64", raw: `{"age": 9223372036854775807}`, want: math.MaxInt64},
+		{name: "MaxInt64+1", raw: `{"age": 9223372036854775808}`, wantErr: "outside the int64 range"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			merged, err := ParseExtractAttributes(c.raw, typedFieldSet(t), true, nil, logging.GetLogger())
+			if c.wantErr != "" {
+				assertAttributeValidationError(t, err, c.wantErr)
+				return
+			}
+			if err != nil {
+				t.Fatalf("an in-range integer must parse: %v", err)
+			}
+			if got := merged["age"]; got != c.want {
+				t.Errorf("age = %#v, want %#v", got, c.want)
+			}
+		})
+	}
+}
+
+// TestBoundaryKnownFloat covers the known-float column of the width matrix:
+// the float domain is wider than signed64, so every lexeme is accepted and
+// the two values past 2^53 round to their pinned nearest float64 instead of
+// being rejected.
+func TestBoundaryKnownFloat(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		raw  string
+		bits uint64
+	}{
+		{name: "2^53-1", raw: `{"score": 9007199254740991}`, bits: bitsTwoPow53MinusOne},
+		{name: "2^53", raw: `{"score": 9007199254740992}`, bits: bitsTwoPow53},
+		{name: "2^53+1", raw: `{"score": 9007199254740993}`, bits: bitsTwoPow53},
+		{name: "MinInt64", raw: `{"score": -9223372036854775808}`, bits: bitsMinInt64},
+		{name: "MaxInt64", raw: `{"score": 9223372036854775807}`, bits: bitsTwoPow63},
+		{name: "MaxInt64+1", raw: `{"score": 9223372036854775808}`, bits: bitsTwoPow63},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			merged, err := ParseExtractAttributes(c.raw, typedFieldSet(t), true, nil, logging.GetLogger())
+			if err != nil {
+				t.Fatalf("a known float field accepts every finite lexeme: %v", err)
+			}
+			got, ok := merged["score"].(float64)
+			if !ok {
+				t.Fatalf("score has Go type %T, want float64", merged["score"])
+			}
+			if bits := math.Float64bits(got); bits != c.bits {
+				t.Errorf("score bits = %#x, want %#x", bits, c.bits)
+			}
+		})
+	}
+}
+
+// TestBoundaryUnclaimed covers the unclaimed-number column of the width
+// matrix: an unclaimed integer lexeme keeps the generic float64 profile only
+// when the conversion is exact, because silently rounding it would change
+// the extracted value. Float-syntax lexemes stay accepted: only integer
+// lexemes carry the exactness gate.
+func TestBoundaryUnclaimed(t *testing.T) {
+	t.Parallel()
+	accepted := []struct {
+		name string
+		raw  string
+		bits uint64
+	}{
+		{name: "2^53-1", raw: `{"x": 9007199254740991}`, bits: bitsTwoPow53MinusOne},
+		{name: "2^53", raw: `{"x": 9007199254740992}`, bits: bitsTwoPow53},
+		{name: "MinInt64", raw: `{"x": -9223372036854775808}`, bits: bitsMinInt64},
+	}
+	for _, c := range accepted {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			merged, err := ParseExtractAttributes(c.raw, typedFieldSet(t), true, nil, logging.GetLogger())
+			if err != nil {
+				t.Fatalf("an exactly representable unclaimed number must parse: %v", err)
+			}
+			got, ok := merged["x"].(float64)
+			if !ok {
+				t.Fatalf("x has Go type %T, want float64", merged["x"])
+			}
+			if bits := math.Float64bits(got); bits != c.bits {
+				t.Errorf("x bits = %#x, want %#x", bits, c.bits)
+			}
+		})
+	}
+
+	rejected := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{name: "2^53+1", raw: `{"x": 9007199254740993}`, want: "not exactly representable as a float64 number"},
+		{name: "MaxInt64", raw: `{"x": 9223372036854775807}`, want: "not exactly representable as a float64 number"},
+		{name: "MaxInt64+1", raw: `{"x": 9223372036854775808}`, want: "outside the signed 64-bit range"},
+	}
+	for _, c := range rejected {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			merged, err := ParseExtractAttributes(c.raw, typedFieldSet(t), true, nil, logging.GetLogger())
+			if err == nil {
+				t.Fatalf("the lexeme must be rejected (%s), but it parsed and stored %#v for x: the silent rounding changes the extracted value", c.want, merged["x"])
+			}
+			assertAttributeValidationError(t, err, c.want)
+		})
+	}
+
+	t.Run("float-syntax wide value stays accepted", func(t *testing.T) {
+		t.Parallel()
+		merged, err := ParseExtractAttributes(`{"x": 9.3e18}`, typedFieldSet(t), true, nil, logging.GetLogger())
+		if err != nil {
+			t.Fatalf("a float-syntax lexeme carries no exactness gate: %v", err)
+		}
+		if got, ok := merged["x"].(float64); !ok || got != 9.3e18 {
+			t.Errorf("x = %#v, want the float64 9.3e18", merged["x"])
+		}
+	})
+}

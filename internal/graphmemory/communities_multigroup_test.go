@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hornwind/tg-harness/internal/graphmemory/driver"
 	"github.com/hornwind/tg-harness/internal/graphmemory/models"
 )
 
@@ -58,7 +57,7 @@ func (r *viewRoutingRecorder) routedEdgeKeys() []string {
 // graph key onto each persisted value while delegating to the underlying
 // fake, so the plain saved-value helpers keep working.
 type viewRoutedNodeStore struct {
-	inner communityNodeStore
+	inner storeCommunities
 	key   string
 	rec   *viewRoutingRecorder
 }
@@ -72,7 +71,7 @@ func (s viewRoutedNodeStore) SaveBatch(ctx context.Context, nodes []models.Commu
 }
 
 type viewRoutedMembershipStore struct {
-	inner membershipStore
+	inner storeMemberships
 	key   string
 	rec   *viewRoutingRecorder
 }
@@ -85,18 +84,16 @@ func (s viewRoutedMembershipStore) SaveMembershipBatch(ctx context.Context, edge
 	return nil
 }
 
-// wrapReposWithViewRouting rebinds the env's repos seam so community
-// writes record the graph key of the view the bundle was built from.
-// Must run after installCommunityFakes, which resets the seam.
+// wrapReposWithViewRouting rebinds the env's scope binding so community
+// writes record the graph key the scope routes to. Must run after
+// installCommunityFakes, which resets the binding.
 func wrapReposWithViewRouting(env *scriptedEnv, rec *viewRoutingRecorder) {
-	inner := env.g.reposFor
-	env.g.reposFor = func(view *driver.GraphView) repoBundle {
-		bundle := inner(view)
-		key := view.GraphKey()
-		bundle.communityNodes = viewRoutedNodeStore{inner: bundle.communityNodes, key: key, rec: rec}
+	env.wrapOpsGrouped(func(groupID *string, bundle scopedStorage) scopedStorage {
+		key := env.root.View(groupID).GraphKey()
+		bundle.communities = viewRoutedNodeStore{inner: bundle.communities, key: key, rec: rec}
 		bundle.memberships = viewRoutedMembershipStore{inner: bundle.memberships, key: key, rec: rec}
 		return bundle
-	}
+	})
 }
 
 // seedMultigroupEntities seeds one fully connected entity cluster into a
@@ -117,10 +114,10 @@ func seedMultigroupEntities(env *scriptedEnv, q *fakeCommunityQueries, groupID s
 		})
 	}
 	for _, node := range entities {
-		neighbors := make([]communityNeighbor, 0, n-1)
+		neighbors := make([]NeighborCount, 0, n-1)
 		for _, other := range entities {
 			if other.UUID != node.UUID {
-				neighbors = append(neighbors, communityNeighbor{NodeUUID: other.UUID, EdgeCount: 1})
+				neighbors = append(neighbors, NeighborCount{NodeUUID: other.UUID, EdgeCount: 1})
 			}
 		}
 		q.neighbors[node.UUID] = neighbors

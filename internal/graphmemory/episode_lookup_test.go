@@ -10,7 +10,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/hornwind/tg-harness/internal/graphmemory/driver"
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
 	"github.com/hornwind/tg-harness/internal/graphmemory/models"
 )
@@ -20,7 +19,7 @@ import (
 // mirrors the production repo's empty-list short-circuit: only a
 // non-empty list counts as a statement dispatch.
 type keyEpisodes struct {
-	episodesStore
+	storeEpisodes
 	episodes map[string]models.EpisodicNode
 	calls    *int
 }
@@ -45,7 +44,7 @@ func (k keyEpisodes) GetByUUIDs(_ context.Context, uuids []string) ([]models.Epi
 
 // keyEdges is keyEpisodes' edge-store counterpart over GetEntityEdgeByUUIDs.
 type keyEdges struct {
-	edgesStore
+	storeEdges
 	edges map[string]models.EntityEdge
 	calls *int
 }
@@ -70,7 +69,7 @@ func (k keyEdges) GetEntityEdgeByUUIDs(_ context.Context, uuids []string) ([]mod
 // wired store, so a scenario can prove a genuine storage failure is never
 // mistaken for absence.
 type failingEpisodes struct {
-	episodesStore
+	storeEpisodes
 	fail func(uuids []string) error
 }
 
@@ -78,14 +77,14 @@ func (f failingEpisodes) GetByUUIDs(ctx context.Context, uuids []string) ([]mode
 	if err := f.fail(uuids); err != nil {
 		return nil, err
 	}
-	return f.episodesStore.GetByUUIDs(ctx, uuids)
+	return f.storeEpisodes.GetByUUIDs(ctx, uuids)
 }
 
 // failingEntityEdges fails the batch edge read before delegating to the
 // wired store. Named differently from the before-persist fake because both
 // live in this package's test scope.
 type failingEntityEdges struct {
-	edgesStore
+	storeEdges
 	fail func(uuids []string) error
 }
 
@@ -93,28 +92,20 @@ func (f failingEntityEdges) GetEntityEdgeByUUIDs(ctx context.Context, uuids []st
 	if err := f.fail(uuids); err != nil {
 		return nil, err
 	}
-	return f.edgesStore.GetEntityEdgeByUUIDs(ctx, uuids)
+	return f.storeEdges.GetEntityEdgeByUUIDs(ctx, uuids)
 }
 
-// scopedQueries combines the scripted queries seam with the episode-helper
-// operations, embedding the INTERFACE (not the concrete helper) so a
-// recording or failing wrapper installed as the embedded value wins the
-// mentionedNodes dispatch.
-type scopedQueries struct {
-	*fakeQueries
-	episodeHelpers
-}
-
-// recordingMentions records every mentionedNodes invocation and optionally
-// fails it before delegating to the shared-store implementation.
+// recordingMentions records every MentionedNodes invocation and
+// optionally fails it before delegating to the shared-store
+// implementation.
 type recordingMentions struct {
-	episodeHelpers
+	*fakeEpisodeHelpers
 	mu     sync.Mutex
 	calls  [][]string
 	failOn func(uuids []string) error
 }
 
-func (r *recordingMentions) mentionedNodes(ctx context.Context, view *driver.GraphView, uuids []string) ([]models.EntityNode, error) {
+func (r *recordingMentions) MentionedNodes(ctx context.Context, uuids []string) ([]models.EntityNode, error) {
 	r.mu.Lock()
 	r.calls = append(r.calls, slices.Clone(uuids))
 	r.mu.Unlock()
@@ -123,7 +114,7 @@ func (r *recordingMentions) mentionedNodes(ctx context.Context, view *driver.Gra
 			return nil, err
 		}
 	}
-	return r.episodeHelpers.mentionedNodes(ctx, view, uuids)
+	return r.fakeEpisodeHelpers.MentionedNodes(ctx, uuids)
 }
 
 func (r *recordingMentions) recordedCalls() [][]string {
@@ -132,7 +123,7 @@ func (r *recordingMentions) recordedCalls() [][]string {
 	return slices.Clone(r.calls)
 }
 
-// scopedEpisodeLookup rides the reposFor seam with one episode and one
+// scopedEpisodeLookup rides the scope-binding seam with one episode and one
 // edge store per graph key and records every view resolution, while a
 // recordingMentions wrapper rides the queries seam so the MENTIONS
 // traversal's inputs stay observable. Mentioned entities still resolve
@@ -156,14 +147,15 @@ func newScopedEpisodeLookup(t *testing.T) *scopedEpisodeLookup {
 		episodes: map[string]map[string]models.EpisodicNode{},
 		edges:    map[string]map[string]models.EntityEdge{},
 	}
-	scenario.rec = &recordingMentions{episodeHelpers: newFakeEpisodeHelpers(env.store)}
-	env.g.queries = scopedQueries{fakeQueries: env.queries, episodeHelpers: scenario.rec}
-	env.g.reposFor = func(view *driver.GraphView) repoBundle {
-		scenario.queriedKeys = append(scenario.queriedKeys, view.GraphKey())
-		return repoBundle{
-			episodes: keyEpisodes{episodes: scenario.episodes[view.GraphKey()], calls: &scenario.episodeReads},
-			edges:    keyEdges{edges: scenario.edges[view.GraphKey()], calls: &scenario.edgeReads},
-		}
+	scenario.rec = &recordingMentions{fakeEpisodeHelpers: newFakeEpisodeHelpers(env.store)}
+	env.helpers = scenario.rec
+	env.g.bindScope = func(groupID *string) scopedStorage {
+		key := env.root.View(groupID).GraphKey()
+		scenario.queriedKeys = append(scenario.queriedKeys, key)
+		bundle := env.scopedOps(groupID)
+		bundle.episodes = keyEpisodes{episodes: scenario.episodes[key], calls: &scenario.episodeReads}
+		bundle.edges = keyEdges{edges: scenario.edges[key], calls: &scenario.edgeReads}
+		return bundle
 	}
 	return scenario
 }
@@ -279,8 +271,8 @@ func TestGetNodesAndEdgesByEpisodeUUIDsOmitsMissingAndStale(t *testing.T) {
 	t.Parallel()
 
 	env := newScriptedEnv(t)
-	rec := &recordingMentions{episodeHelpers: newFakeEpisodeHelpers(env.store)}
-	env.g.queries = scopedQueries{fakeQueries: env.queries, episodeHelpers: rec}
+	rec := &recordingMentions{fakeEpisodeHelpers: newFakeEpisodeHelpers(env.store)}
+	env.helpers = rec
 	helperSeedEpisode(env.store, "ep-here", helperTimeBase, "edge-real", "edge-stale")
 	helperSeedNode(env.store, "node-real", "Lin", "summary of Lin")
 	helperSeedMention(env.store, "ep-here", "node-real")
@@ -320,22 +312,19 @@ func TestGetNodesAndEdgesByEpisodeUUIDsStorageFailureIsError(t *testing.T) {
 		})
 	}
 	// wrapStores overrides the wired bundle behind one wrapping delegate.
-	wrapStores := func(env *scriptedEnv, wrap func(repoBundle) repoBundle) {
-		base := env.g.reposFor
-		env.g.reposFor = func(view *driver.GraphView) repoBundle {
-			return wrap(base(view))
-		}
+	wrapStores := func(env *scriptedEnv, wrap func(scopedStorage) scopedStorage) {
+		env.wrapOps(wrap)
 	}
 
 	t.Run("episode read fails", func(t *testing.T) {
 		t.Parallel()
 		env := newScriptedEnv(t)
 		seed(env)
-		rec := &recordingMentions{episodeHelpers: newFakeEpisodeHelpers(env.store)}
-		env.g.queries = scopedQueries{fakeQueries: env.queries, episodeHelpers: rec}
+		rec := &recordingMentions{fakeEpisodeHelpers: newFakeEpisodeHelpers(env.store)}
+		env.helpers = rec
 		sentinel := errors.New("scripted storage failure")
-		wrapStores(env, func(b repoBundle) repoBundle {
-			b.episodes = failingEpisodes{episodesStore: b.episodes, fail: func([]string) error {
+		wrapStores(env, func(b scopedStorage) scopedStorage {
+			b.episodes = failingEpisodes{storeEpisodes: b.episodes, fail: func([]string) error {
 				return grapherr.QueryError(opEpisodeContentsByUUIDs, sentinel)
 			}}
 			return b
@@ -360,11 +349,11 @@ func TestGetNodesAndEdgesByEpisodeUUIDsStorageFailureIsError(t *testing.T) {
 		t.Parallel()
 		env := newScriptedEnv(t)
 		seed(env)
-		rec := &recordingMentions{episodeHelpers: newFakeEpisodeHelpers(env.store)}
-		env.g.queries = scopedQueries{fakeQueries: env.queries, episodeHelpers: rec}
+		rec := &recordingMentions{fakeEpisodeHelpers: newFakeEpisodeHelpers(env.store)}
+		env.helpers = rec
 		sentinel := errors.New("scripted storage failure")
-		wrapStores(env, func(b repoBundle) repoBundle {
-			b.edges = failingEntityEdges{edgesStore: b.edges, fail: func([]string) error {
+		wrapStores(env, func(b scopedStorage) scopedStorage {
+			b.edges = failingEntityEdges{storeEdges: b.edges, fail: func([]string) error {
 				return grapherr.QueryError(opEpisodeContentsByUUIDs, sentinel)
 			}}
 			return b
@@ -391,10 +380,10 @@ func TestGetNodesAndEdgesByEpisodeUUIDsStorageFailureIsError(t *testing.T) {
 		seed(env)
 		sentinel := errors.New("scripted storage failure")
 		rec := &recordingMentions{
-			episodeHelpers: newFakeEpisodeHelpers(env.store),
-			failOn:         func([]string) error { return grapherr.QueryError(opEpisodeContentsByUUIDs, sentinel) },
+			fakeEpisodeHelpers: newFakeEpisodeHelpers(env.store),
+			failOn:             func([]string) error { return grapherr.QueryError(opEpisodeContentsByUUIDs, sentinel) },
 		}
-		env.g.queries = scopedQueries{fakeQueries: env.queries, episodeHelpers: rec}
+		env.helpers = rec
 
 		contents, err := env.g.GetNodesAndEdgesByEpisodeUUIDs(t.Context(), testGroupID, []string{"ep-here"})
 		if err == nil {
@@ -418,8 +407,8 @@ func TestGetNodesAndEdgesByEpisodeUUIDsStorageFailureIsError(t *testing.T) {
 		t.Parallel()
 		env := newScriptedEnv(t)
 		seed(env)
-		rec := &recordingMentions{episodeHelpers: newFakeEpisodeHelpers(env.store)}
-		env.g.queries = scopedQueries{fakeQueries: env.queries, episodeHelpers: rec}
+		rec := &recordingMentions{fakeEpisodeHelpers: newFakeEpisodeHelpers(env.store)}
+		env.helpers = rec
 
 		contents, err := env.g.GetNodesAndEdgesByEpisodeUUIDs(t.Context(), testGroupID, []string{"ep-here"})
 		requireNoError(t, err)

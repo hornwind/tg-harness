@@ -7,7 +7,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/hornwind/tg-harness/internal/graphmemory/driver"
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
 	"github.com/hornwind/tg-harness/internal/graphmemory/models"
 )
@@ -40,23 +39,20 @@ func (s scopedEdges) GetEntityEdgeByUUIDs(ctx context.Context, uuids []string) (
 	return visible, nil
 }
 
-// scriptedDeleteHelpers records the delete leg's dispatched view group and
+// scriptedDeleteHelpers records the group the delete leg was bound to and
 // scripts the dispatch failure. The delegate runs first so a scripted
 // failure still records the "relates-to-delete" marker and mutates the
 // store: the dispatch happened and the remote outcome is unknown, which is
-// the semantics under test. Embedding both pointer fakes keeps one value
-// satisfying the combined queries-plus-helpers seam the production
-// resolution picks up.
+// the semantics under test.
 type scriptedDeleteHelpers struct {
 	*fakeEpisodeHelpers
-	*fakeQueries
 	gotGroups []string
 	err       error
 }
 
-func (h *scriptedDeleteHelpers) deleteRelatesToEdges(ctx context.Context, view *driver.GraphView, uuids []string) error {
-	h.gotGroups = append(h.gotGroups, view.GroupID())
-	if err := h.fakeEpisodeHelpers.deleteRelatesToEdges(ctx, view, uuids); err != nil {
+func (h *scriptedDeleteHelpers) deleteRelatesToEdgesIn(ctx context.Context, group string, uuids []string) error {
+	h.gotGroups = append(h.gotGroups, group)
+	if err := h.fakeEpisodeHelpers.deleteRelatesToEdgesIn(ctx, group, uuids); err != nil {
 		return err
 	}
 	return h.err
@@ -78,20 +74,13 @@ func newEdgeDeleteEnv(t *testing.T) *edgeDeleteEnv {
 		env: env,
 		helpers: &scriptedDeleteHelpers{
 			fakeEpisodeHelpers: newFakeEpisodeHelpers(env.store),
-			fakeQueries:        env.queries,
 		},
 	}
-	env.g.queries = scenario.helpers
-	env.g.reposFor = func(view *driver.GraphView) repoBundle {
-		return repoBundle{
-			episodes:       env.store,
-			entities:       nodeRepoAdapter{env.store},
-			edges:          scopedEdges{recordingStores: env.store, groupID: view.GroupID(), err: scenario.resolveErr},
-			sagas:          sagaRepoAdapter{env.store},
-			communityNodes: env.commStores,
-			memberships:    env.commStores,
-		}
-	}
+	env.helpers = scenario.helpers
+	env.wrapOpsGrouped(func(groupID *string, bundle scopedStorage) scopedStorage {
+		bundle.edges = scopedEdges{recordingStores: env.store, groupID: resolveGroupScopeValue(groupID).GroupID, err: scenario.resolveErr}
+		return bundle
+	})
 	return scenario
 }
 

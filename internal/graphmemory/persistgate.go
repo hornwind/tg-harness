@@ -52,7 +52,7 @@ func persistGateFrom(ctx context.Context) *persistGate {
 // the embedded interface untouched, so lookups and the readiness/index
 // setup that rides first-use dispatch never fire the hook.
 type gatedEpisodes struct {
-	episodesStore
+	storeEpisodes
 	gate *persistGate
 }
 
@@ -60,11 +60,11 @@ func (s gatedEpisodes) SaveBatch(ctx context.Context, episodes []models.Episodic
 	if err := s.gate.beforeWrite(ctx); err != nil {
 		return err
 	}
-	return s.episodesStore.SaveBatch(ctx, episodes)
+	return s.storeEpisodes.SaveBatch(ctx, episodes)
 }
 
 type gatedEntities struct {
-	entitiesStore
+	storeEntities
 	gate *persistGate
 }
 
@@ -72,11 +72,11 @@ func (s gatedEntities) SaveBatch(ctx context.Context, nodes []models.EntityNode)
 	if err := s.gate.beforeWrite(ctx); err != nil {
 		return err
 	}
-	return s.entitiesStore.SaveBatch(ctx, nodes)
+	return s.storeEntities.SaveBatch(ctx, nodes)
 }
 
 type gatedEdges struct {
-	edgesStore
+	storeEdges
 	gate *persistGate
 }
 
@@ -84,39 +84,39 @@ func (s gatedEdges) SaveEpisodeGetOrUpdate(ctx context.Context, episode models.E
 	if err := s.gate.beforeWrite(ctx); err != nil {
 		return models.EpisodicNode{}, err
 	}
-	return s.edgesStore.SaveEpisodeGetOrUpdate(ctx, episode)
+	return s.storeEdges.SaveEpisodeGetOrUpdate(ctx, episode)
 }
 
 func (s gatedEdges) SaveMentionsBatch(ctx context.Context, edges []models.MentionsEdge) error {
 	if err := s.gate.beforeWrite(ctx); err != nil {
 		return err
 	}
-	return s.edgesStore.SaveMentionsBatch(ctx, edges)
+	return s.storeEdges.SaveMentionsBatch(ctx, edges)
 }
 
 func (s gatedEdges) SaveEntityEdgeBatch(ctx context.Context, edges []models.EntityEdge) error {
 	if err := s.gate.beforeWrite(ctx); err != nil {
 		return err
 	}
-	return s.edgesStore.SaveEntityEdgeBatch(ctx, edges)
+	return s.storeEdges.SaveEntityEdgeBatch(ctx, edges)
 }
 
 func (s gatedEdges) SaveNextEpisodeBatch(ctx context.Context, edges []models.NextEpisodeEdge) error {
 	if err := s.gate.beforeWrite(ctx); err != nil {
 		return err
 	}
-	return s.edgesStore.SaveNextEpisodeBatch(ctx, edges)
+	return s.storeEdges.SaveNextEpisodeBatch(ctx, edges)
 }
 
 func (s gatedEdges) SaveHasEpisodeBatch(ctx context.Context, edges []models.HasEpisodeEdge) error {
 	if err := s.gate.beforeWrite(ctx); err != nil {
 		return err
 	}
-	return s.edgesStore.SaveHasEpisodeBatch(ctx, edges)
+	return s.storeEdges.SaveHasEpisodeBatch(ctx, edges)
 }
 
 type gatedSagas struct {
-	sagasStore
+	storeSagas
 	gate *persistGate
 }
 
@@ -124,11 +124,11 @@ func (s gatedSagas) Save(ctx context.Context, saga models.SagaNode) error {
 	if err := s.gate.beforeWrite(ctx); err != nil {
 		return err
 	}
-	return s.sagasStore.Save(ctx, saga)
+	return s.storeSagas.Save(ctx, saga)
 }
 
 type gatedCommunities struct {
-	communityNodeStore
+	storeCommunities
 	gate *persistGate
 }
 
@@ -136,11 +136,11 @@ func (s gatedCommunities) SaveBatch(ctx context.Context, nodes []models.Communit
 	if err := s.gate.beforeWrite(ctx); err != nil {
 		return err
 	}
-	return s.communityNodeStore.SaveBatch(ctx, nodes)
+	return s.storeCommunities.SaveBatch(ctx, nodes)
 }
 
 type gatedMemberships struct {
-	membershipStore
+	storeMemberships
 	gate *persistGate
 }
 
@@ -148,17 +148,17 @@ func (s gatedMemberships) SaveMembershipBatch(ctx context.Context, edges []model
 	if err := s.gate.beforeWrite(ctx); err != nil {
 		return err
 	}
-	return s.membershipStore.SaveMembershipBatch(ctx, edges)
+	return s.storeMemberships.SaveMembershipBatch(ctx, edges)
 }
 
 // withGate wraps every store of the bundle so all semantic writes fire the
 // gate first, whatever path fetched or holds the bundle.
-func (b repoBundle) withGate(gate *persistGate) repoBundle {
-	b.episodes = gatedEpisodes{episodesStore: b.episodes, gate: gate}
-	b.entities = gatedEntities{entitiesStore: b.entities, gate: gate}
-	b.edges = gatedEdges{edgesStore: b.edges, gate: gate}
-	b.sagas = gatedSagas{sagasStore: b.sagas, gate: gate}
-	b.communityNodes = gatedCommunities{communityNodeStore: b.communityNodes, gate: gate}
-	b.memberships = gatedMemberships{membershipStore: b.memberships, gate: gate}
+func (b scopedStorage) withGate(gate *persistGate) scopedStorage {
+	b.episodes = gatedEpisodes{storeEpisodes: b.episodes, gate: gate}
+	b.entities = gatedEntities{storeEntities: b.entities, gate: gate}
+	b.edges = gatedEdges{storeEdges: b.edges, gate: gate}
+	b.sagas = gatedSagas{storeSagas: b.sagas, gate: gate}
+	b.communities = gatedCommunities{storeCommunities: b.communities, gate: gate}
+	b.memberships = gatedMemberships{storeMemberships: b.memberships, gate: gate}
 	return b
 }

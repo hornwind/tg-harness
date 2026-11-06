@@ -184,7 +184,7 @@ func (e falkorExecutor) Execute(_ context.Context, key, query string, params map
 // can prove the approximate route was actually taken, statement by
 // statement.
 type recordingExec struct {
-	inner   search.Executor
+	inner   driver.Executor
 	queries []string
 }
 
@@ -199,7 +199,7 @@ func (r *recordingExec) Execute(ctx context.Context, key, query string, params m
 type gateServer struct {
 	root   *driver.Root
 	client *falkordb.FalkorDB
-	exec   search.Executor
+	exec   driver.Executor
 }
 
 func newGateServer(t *testing.T) *gateServer {
@@ -338,10 +338,10 @@ func (s *gateServer) logIndexOptions(t *testing.T, physGroup string) {
 // searcher builds a searcher on one view; hnsw selects whether
 // relationship vector indexing is reported supported, which is exactly the
 // dispatch seam between the approximate and exact routes.
-func (s *gateServer) searcher(t *testing.T, physGroup string, exec search.Executor, hnsw bool) search.Searcher {
+func (s *gateServer) searcher(t *testing.T, physGroup string, exec driver.Executor, hnsw bool) search.Searcher {
 	t.Helper()
 	supported := func() bool { return hnsw }
-	sh, err := search.NewFalkorSearcher(exec, s.root.View(&physGroup), []string{physGroup}, supported)
+	sh, err := driver.NewFalkorSearcher(exec, s.root.View(&physGroup), []string{physGroup}, supported)
 	if err != nil {
 		t.Fatalf("NewFalkorSearcher for group %s: %v", physGroup, err)
 	}
@@ -559,7 +559,7 @@ func TestANNRouteProofNodeAndCommunityQueriesUseHNSW(t *testing.T) {
 	// Relationship-vector support is reported unsupported on purpose: the
 	// node and community indexes are readiness requirements and must route
 	// approximate regardless of the relationship capability.
-	searcher, err := search.NewFalkorSearcher(rec, view, []string{physGroup}, func() bool { return false })
+	searcher, err := driver.NewFalkorSearcher(rec, view, []string{physGroup}, func() bool { return false })
 	if err != nil {
 		t.Fatalf("NewFalkorSearcher for group %s: %v", physGroup, err)
 	}

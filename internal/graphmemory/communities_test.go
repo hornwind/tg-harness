@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hornwind/tg-harness/internal/graphmemory/driver"
 	"github.com/hornwind/tg-harness/internal/graphmemory/embedder"
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
 	"github.com/hornwind/tg-harness/internal/graphmemory/llm"
@@ -67,7 +66,7 @@ type fakeCommunityQueries struct {
 	entities        []models.EntityNode
 	entitiesByGroup map[string][]models.EntityNode // per-group scripting; wins over entities
 	matchKeys       []string                       // graph keys every endpoint match resolved through
-	neighbors       map[string][]communityNeighbor
+	neighbors       map[string][]NeighborCount
 	membership      map[string]models.CommunityNode
 	defaultMember   *models.CommunityNode // every entity resolves to this membership
 	neighborComms   map[string][]models.CommunityNode
@@ -83,11 +82,15 @@ type fakeCommunityQueries struct {
 	neighborPeak  atomic.Int64
 	inFlight      atomic.Int64
 	removals      []string
+
+	// onNeighbor, when set, runs at the head of every neighbor query so a
+	// scenario can hold the projection phase open.
+	onNeighbor func(ctx context.Context)
 }
 
 func newFakeCommunityQueries() *fakeCommunityQueries {
 	return &fakeCommunityQueries{
-		neighbors:     map[string][]communityNeighbor{},
+		neighbors:     map[string][]NeighborCount{},
 		membership:    map[string]models.CommunityNode{},
 		neighborComms: map[string][]models.CommunityNode{},
 		labeledFound:  true,
@@ -122,7 +125,9 @@ func (f *fakeCommunityQueries) removalsFor(groupID string) int {
 	return len(slices.DeleteFunc(slices.Clone(f.removals), func(id string) bool { return id != groupID }))
 }
 
-func (f *fakeCommunityQueries) groupEntities(_ context.Context, _ *driver.GraphView, groupID string) ([]models.EntityNode, error) {
+// groupEntitiesFor lists the entities of one group: the scope binding
+// supplies the group, the contract method carries none.
+func (f *fakeCommunityQueries) groupEntitiesFor(_ context.Context, groupID string) ([]models.EntityNode, error) {
 	f.record("group-entities")
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -132,6 +137,12 @@ func (f *fakeCommunityQueries) groupEntities(_ context.Context, _ *driver.GraphV
 	return slices.Clone(f.entities), nil
 }
 
+// GroupEntities lists the entities of the unbound scope; every scripted
+// binding wraps this fake and supplies its group explicitly.
+func (f *fakeCommunityQueries) GroupEntities(ctx context.Context) ([]models.EntityNode, error) {
+	return f.groupEntitiesFor(ctx, "")
+}
+
 // matchGraphKeys returns the graph keys every endpoint match ran through.
 func (f *fakeCommunityQueries) matchGraphKeys() []string {
 	f.mu.Lock()
@@ -139,13 +150,16 @@ func (f *fakeCommunityQueries) matchGraphKeys() []string {
 	return slices.Clone(f.matchKeys)
 }
 
-func (f *fakeCommunityQueries) recordMatch(view *driver.GraphView) {
+func (f *fakeCommunityQueries) recordMatchKey(key string) {
 	f.mu.Lock()
-	f.matchKeys = append(f.matchKeys, view.GraphKey())
+	f.matchKeys = append(f.matchKeys, key)
 	f.mu.Unlock()
 }
 
-func (f *fakeCommunityQueries) neighborsWithCounts(_ context.Context, _ *driver.GraphView, _ string, nodeUUID string) ([]communityNeighbor, error) {
+func (f *fakeCommunityQueries) NeighborsWithCounts(ctx context.Context, nodeUUID string) ([]NeighborCount, error) {
+	if f.onNeighbor != nil {
+		f.onNeighbor(ctx)
+	}
 	current := f.inFlight.Add(1)
 	for {
 		peak := f.neighborPeak.Load()
@@ -161,15 +175,23 @@ func (f *fakeCommunityQueries) neighborsWithCounts(_ context.Context, _ *driver.
 	return slices.Clone(f.neighbors[nodeUUID]), nil
 }
 
-func (f *fakeCommunityQueries) removeGroups(_ context.Context, _ *driver.GraphView, groupIDs []string) error {
+// removeGroupsFor deletes one group's communities: the scope binding
+// supplies the group, the contract method carries none.
+func (f *fakeCommunityQueries) removeGroupsFor(_ context.Context, groupID string) error {
 	f.record("remove")
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.removals = append(f.removals, groupIDs...)
+	f.removals = append(f.removals, groupID)
 	return nil
 }
 
-func (f *fakeCommunityQueries) membershipCommunity(_ context.Context, _ *driver.GraphView, entityUUID string) (models.CommunityNode, bool, error) {
+// RemoveGroups deletes the unbound scope's communities; every scripted
+// binding wraps this fake and supplies its group explicitly.
+func (f *fakeCommunityQueries) RemoveGroups(ctx context.Context) error {
+	return f.removeGroupsFor(ctx, "")
+}
+
+func (f *fakeCommunityQueries) MembershipCommunity(_ context.Context, entityUUID string) (models.CommunityNode, bool, error) {
 	f.record("membership")
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -180,16 +202,15 @@ func (f *fakeCommunityQueries) membershipCommunity(_ context.Context, _ *driver.
 	return community, ok, nil
 }
 
-func (f *fakeCommunityQueries) neighborCommunities(_ context.Context, _ *driver.GraphView, entityUUID string) ([]models.CommunityNode, error) {
+func (f *fakeCommunityQueries) NeighborCommunities(_ context.Context, entityUUID string) ([]models.CommunityNode, error) {
 	f.record("neighbor-comms")
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.neighborComms[entityUUID]), nil
 }
 
-func (f *fakeCommunityQueries) communityEndpointsLabeled(_ context.Context, view *driver.GraphView, _, _ string) (bool, error) {
+func (f *fakeCommunityQueries) CommunityEndpointsLabeled(_ context.Context, _, _ string) (bool, error) {
 	f.record("match-labeled")
-	f.recordMatch(view)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.labeledFail != nil {
@@ -198,15 +219,41 @@ func (f *fakeCommunityQueries) communityEndpointsLabeled(_ context.Context, view
 	return f.labeledFound, nil
 }
 
-func (f *fakeCommunityQueries) communityEndpointsUnlabeled(_ context.Context, view *driver.GraphView, _, _ string) (bool, error) {
+func (f *fakeCommunityQueries) CommunityEndpointsUnlabeled(_ context.Context, _, _ string) (bool, error) {
 	f.record("match-unlabeled")
-	f.recordMatch(view)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.fallbackFail != nil {
 		return false, f.fallbackFail
 	}
 	return f.fallbackFound, nil
+}
+
+// scopedCommunityQueries binds the community fake to one resolved scope:
+// the group-dependent calls receive the bound group and the endpoint
+// matches record the graph key the scope routes to.
+type scopedCommunityQueries struct {
+	*fakeCommunityQueries
+	group string
+	key   string
+}
+
+func (s scopedCommunityQueries) GroupEntities(ctx context.Context) ([]models.EntityNode, error) {
+	return s.fakeCommunityQueries.groupEntitiesFor(ctx, s.group)
+}
+
+func (s scopedCommunityQueries) RemoveGroups(ctx context.Context) error {
+	return s.fakeCommunityQueries.removeGroupsFor(ctx, s.group)
+}
+
+func (s scopedCommunityQueries) CommunityEndpointsLabeled(ctx context.Context, communityUUID, entityUUID string) (bool, error) {
+	s.recordMatchKey(s.key)
+	return s.fakeCommunityQueries.CommunityEndpointsLabeled(ctx, communityUUID, entityUUID)
+}
+
+func (s scopedCommunityQueries) CommunityEndpointsUnlabeled(ctx context.Context, communityUUID, entityUUID string) (bool, error) {
+	s.recordMatchKey(s.key)
+	return s.fakeCommunityQueries.CommunityEndpointsUnlabeled(ctx, communityUUID, entityUUID)
 }
 
 // fakeCommunityStores records the community write paths.
@@ -291,12 +338,6 @@ func installCommunityFakes(env *scriptedEnv, q *fakeCommunityQueries, s *fakeCom
 	env.wire(env.g)
 }
 
-// groupView borrows the env's default group view.
-func groupView(env *scriptedEnv) *driver.GraphView {
-	id := testGroupID
-	return env.g.root.View(&id)
-}
-
 // communityFixture mirrors testdata/parity/pipeline/community_build.json.
 type communityFixture struct {
 	GroupID string `json:"group_id"`
@@ -342,11 +383,11 @@ var fixtureEntityNames = map[string]string{
 // entity store and the fake query seam, and returns them.
 func seedFixtureEntities(t *testing.T, env *scriptedEnv, q *fakeCommunityQueries, fixture communityFixture) []models.EntityNode {
 	t.Helper()
-	fixtureNeighbors := make(map[string][]communityNeighbor, len(fixture.Projection))
+	fixtureNeighbors := make(map[string][]NeighborCount, len(fixture.Projection))
 	for uuid, entries := range fixture.Projection {
-		neighbors := make([]communityNeighbor, 0, len(entries))
+		neighbors := make([]NeighborCount, 0, len(entries))
 		for _, entry := range entries {
-			neighbors = append(neighbors, communityNeighbor{NodeUUID: entry.NodeUUID, EdgeCount: entry.EdgeCount})
+			neighbors = append(neighbors, NeighborCount{NodeUUID: entry.NodeUUID, EdgeCount: entry.EdgeCount})
 		}
 		fixtureNeighbors[uuid] = neighbors
 	}
@@ -393,11 +434,11 @@ func TestLabelPropagationFixtureClusters(t *testing.T) {
 	for _, cluster := range fixture.Computed.ExpectedClusters {
 		order = append(order, cluster...)
 	}
-	projection := make(map[string][]communityNeighbor, len(fixture.Projection))
+	projection := make(map[string][]NeighborCount, len(fixture.Projection))
 	for uuid, entries := range fixture.Projection {
-		neighbors := make([]communityNeighbor, 0, len(entries))
+		neighbors := make([]NeighborCount, 0, len(entries))
 		for _, entry := range entries {
-			neighbors = append(neighbors, communityNeighbor{NodeUUID: entry.NodeUUID, EdgeCount: entry.EdgeCount})
+			neighbors = append(neighbors, NeighborCount{NodeUUID: entry.NodeUUID, EdgeCount: entry.EdgeCount})
 		}
 		projection[uuid] = neighbors
 	}
@@ -495,7 +536,7 @@ func TestLabelPropagationTerminates(t *testing.T) {
 		t.Parallel()
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
-		projection := map[string][]communityNeighbor{
+		projection := map[string][]NeighborCount{
 			"a": {{NodeUUID: "b", EdgeCount: 2}},
 			"b": {{NodeUUID: "a", EdgeCount: 2}},
 		}
@@ -510,7 +551,7 @@ func TestLabelPropagationTerminates(t *testing.T) {
 		t.Parallel()
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
-		projection := map[string][]communityNeighbor{
+		projection := map[string][]NeighborCount{
 			"a": {{NodeUUID: "b", EdgeCount: 2}},
 			"b": {{NodeUUID: "a", EdgeCount: 2}, {NodeUUID: "c", EdgeCount: 2}},
 			"c": {{NodeUUID: "b", EdgeCount: 2}},
@@ -529,7 +570,7 @@ func TestLabelPropagationPreCancelledContext(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	projection := map[string][]communityNeighbor{
+	projection := map[string][]NeighborCount{
 		"a": {{NodeUUID: "b", EdgeCount: 2}},
 		"b": {{NodeUUID: "a", EdgeCount: 2}},
 	}
@@ -539,34 +580,13 @@ func TestLabelPropagationPreCancelledContext(t *testing.T) {
 	}
 }
 
-// gatedNeighborQueries wraps the community query fake so the projection
-// phase's final neighbor call reports completion and then holds until the
-// operation context is canceled or a bounded window passes: Close lands
-// while the build is admitted with label propagation next in line. Only
-// the build goroutine touches the counter; the channel close hands the
-// signal to the test goroutine.
-type gatedNeighborQueries struct {
-	*fakeCommunityQueries
-	remaining int
-	last      chan struct{}
-}
-
-func (g *gatedNeighborQueries) neighborsWithCounts(ctx context.Context, view *driver.GraphView, groupID, nodeUUID string) ([]communityNeighbor, error) {
-	g.remaining--
-	if g.remaining == 0 {
-		close(g.last)
-		select {
-		case <-ctx.Done():
-		case <-time.After(5 * time.Second):
-		}
-	}
-	return g.fakeCommunityQueries.neighborsWithCounts(ctx, view, groupID, nodeUUID)
-}
-
 // Close must drain a community build sitting in front of label
 // propagation on a graph that never converges under the pinned
 // synchronous scheme: the build ends with the Canceled error and Close
-// returns instead of blocking on the drain.
+// returns instead of blocking on the drain. The neighbor hook holds the
+// projection phase open until the operation context is canceled or a
+// bounded window passes; only the build goroutine touches the counter, so
+// the channel close hands the signal to the test goroutine.
 func TestCloseDrainsInProgressCommunityBuild(t *testing.T) {
 	t.Parallel()
 	env := newScriptedEnv(t)
@@ -575,19 +595,32 @@ func TestCloseDrainsInProgressCommunityBuild(t *testing.T) {
 		{UUID: "node-a", GroupID: testGroupID, Name: "Alpha", CreatedAt: helperTimeBase},
 		{UUID: "node-b", GroupID: testGroupID, Name: "Beta", CreatedAt: helperTimeBase},
 	}
-	q.neighbors = map[string][]communityNeighbor{
+	q.neighbors = map[string][]NeighborCount{
 		"node-a": {{NodeUUID: "node-b", EdgeCount: 2}},
 		"node-b": {{NodeUUID: "node-a", EdgeCount: 2}},
 	}
-	gated := &gatedNeighborQueries{fakeCommunityQueries: q, remaining: 2, last: make(chan struct{})}
-	env.g.communities = gated
+	last := make(chan struct{})
+	remaining := 2
+	q.onNeighbor = func(ctx context.Context) {
+		remaining--
+		if remaining != 0 {
+			return
+		}
+		close(last)
+		select {
+		case <-ctx.Done():
+		case <-time.After(5 * time.Second):
+		}
+	}
+	env.commQ = q
+	env.wire(env.g)
 
 	outcome := make(chan error, 1)
 	go func() {
 		_, _, err := env.g.BuildCommunities(env.t.Context(), []string{testGroupID})
 		outcome <- err
 	}()
-	<-gated.last
+	<-last
 
 	if err := env.g.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
@@ -633,10 +666,10 @@ func TestCommunityEdgesMatchLabelExplicitly(t *testing.T) {
 	env := newScriptedEnv(t)
 	q := newFakeCommunityQueries()
 	installCommunityFakes(env, q, newFakeCommunityStores())
-	view := groupView(env)
+	bound := boundFor(t, env, testGroupID)
 
 	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
-	edges, err := env.g.matchCommunityTargets(t.Context(), view, []candidateEdge{{
+	edges, err := env.g.matchCommunityTargets(t.Context(), bound, []candidateEdge{{
 		UUID:          "memb-1",
 		CommunityUUID: "comm-1",
 		EntityUUID:    "entity-1",
@@ -670,9 +703,9 @@ func TestCommunityEdgeTwoQueryFallback(t *testing.T) {
 		q.labeledFound = false
 		q.fallbackFound = true
 		installCommunityFakes(env, q, newFakeCommunityStores())
-		view := groupView(env)
+		bound := boundFor(t, env, testGroupID)
 
-		edges, err := env.g.matchCommunityTargets(t.Context(), view, []candidateEdge{{
+		edges, err := env.g.matchCommunityTargets(t.Context(), bound, []candidateEdge{{
 			UUID: "memb-1", CommunityUUID: "comm-1", EntityUUID: "entity-1", GroupID: testGroupID,
 		}})
 		if err != nil {
@@ -694,7 +727,7 @@ func TestCommunityEdgeTwoQueryFallback(t *testing.T) {
 		q.fallbackFound = false
 		installCommunityFakes(env, q, newFakeCommunityStores())
 
-		_, err := env.g.matchCommunityTargets(t.Context(), groupView(env), []candidateEdge{{
+		_, err := env.g.matchCommunityTargets(t.Context(), boundFor(t, env, testGroupID), []candidateEdge{{
 			UUID: "memb-1", CommunityUUID: "comm-1", EntityUUID: "ghost", GroupID: testGroupID,
 		}})
 		requireQueryKind(t, err)
@@ -711,7 +744,7 @@ func TestCommunityEdgeTwoQueryFallback(t *testing.T) {
 		q.fallbackFail = errors.New("storage unavailable")
 		installCommunityFakes(env, q, newFakeCommunityStores())
 
-		_, err := env.g.matchCommunityTargets(t.Context(), groupView(env), []candidateEdge{{
+		_, err := env.g.matchCommunityTargets(t.Context(), boundFor(t, env, testGroupID), []candidateEdge{{
 			UUID: "memb-1", CommunityUUID: "comm-1", EntityUUID: "entity-1", GroupID: testGroupID,
 		}})
 		requireQueryKind(t, err)
@@ -741,7 +774,7 @@ func TestEpisodeDrivenUpdatePopulatesResults(t *testing.T) {
 		}
 		q.membership["lin-uuid"] = existing
 
-		communities, edges, err := env.g.updateCommunitiesForEpisode(t.Context(), groupView(env),
+		communities, edges, err := env.g.updateCommunitiesForEpisode(t.Context(), boundFor(t, env, testGroupID),
 			&models.EpisodicNode{UUID: "ep-1", GroupID: testGroupID},
 			[]models.EntityNode{{UUID: "lin-uuid", GroupID: testGroupID, Name: "Lin Zhao", Summary: "lin summary"}})
 		if err != nil {
@@ -789,7 +822,7 @@ func TestEpisodeDrivenUpdatePopulatesResults(t *testing.T) {
 		communityB := models.CommunityNode{UUID: "comm-b", GroupID: testGroupID, Name: "B", Summary: "sum B"}
 		q.neighborComms["lin-uuid"] = []models.CommunityNode{communityA, communityA, communityB}
 
-		communities, edges, err := env.g.updateCommunitiesForEpisode(t.Context(), groupView(env),
+		communities, edges, err := env.g.updateCommunitiesForEpisode(t.Context(), boundFor(t, env, testGroupID),
 			&models.EpisodicNode{UUID: "ep-1", GroupID: testGroupID},
 			[]models.EntityNode{{UUID: "lin-uuid", GroupID: testGroupID, Name: "Lin Zhao", Summary: "lin summary"}})
 		if err != nil {
@@ -826,7 +859,7 @@ func TestEpisodeDrivenUpdatePopulatesResults(t *testing.T) {
 		// communities exist: the pinned paths have no deletion site here
 		// (remove runs only in the build path, community_operations.py:301-328),
 		// so the update changes nothing and deletes nothing.
-		communities, edges, err := env.g.updateCommunitiesForEpisode(t.Context(), groupView(env),
+		communities, edges, err := env.g.updateCommunitiesForEpisode(t.Context(), boundFor(t, env, testGroupID),
 			&models.EpisodicNode{UUID: "ep-1", GroupID: testGroupID},
 			[]models.EntityNode{{UUID: "lin-uuid", GroupID: testGroupID, Name: "Lin Zhao", Summary: "lin summary"}})
 		if err != nil {
@@ -1029,7 +1062,7 @@ func TestDetermineEntityCommunityModeSelection(t *testing.T) {
 		existing := models.CommunityNode{UUID: "comm-1", GroupID: testGroupID, Name: "existing"}
 		q.membership["entity-1"] = existing
 
-		community, isNew, err := env.g.determineEntityCommunity(t.Context(), groupView(env), "entity-1")
+		community, isNew, err := env.g.determineEntityCommunity(t.Context(), boundFor(t, env, testGroupID), "entity-1")
 		if err != nil {
 			t.Fatalf("determineEntityCommunity: %v", err)
 		}
@@ -1053,7 +1086,7 @@ func TestDetermineEntityCommunityModeSelection(t *testing.T) {
 		communityB := models.CommunityNode{UUID: "comm-b", GroupID: testGroupID}
 		q.neighborComms["entity-1"] = []models.CommunityNode{communityB, communityA, communityA}
 
-		community, isNew, err := env.g.determineEntityCommunity(t.Context(), groupView(env), "entity-1")
+		community, isNew, err := env.g.determineEntityCommunity(t.Context(), boundFor(t, env, testGroupID), "entity-1")
 		if err != nil {
 			t.Fatalf("determineEntityCommunity: %v", err)
 		}
@@ -1071,7 +1104,7 @@ func TestDetermineEntityCommunityModeSelection(t *testing.T) {
 		communityB := models.CommunityNode{UUID: "comm-b", GroupID: testGroupID}
 		q.neighborComms["entity-1"] = []models.CommunityNode{communityA, communityB}
 
-		community, isNew, err := env.g.determineEntityCommunity(t.Context(), groupView(env), "entity-1")
+		community, isNew, err := env.g.determineEntityCommunity(t.Context(), boundFor(t, env, testGroupID), "entity-1")
 		if err != nil {
 			t.Fatalf("determineEntityCommunity: %v", err)
 		}
@@ -1086,7 +1119,7 @@ func TestDetermineEntityCommunityModeSelection(t *testing.T) {
 		q := newFakeCommunityQueries()
 		installCommunityFakes(env, q, newFakeCommunityStores())
 
-		community, isNew, err := env.g.determineEntityCommunity(t.Context(), groupView(env), "entity-1")
+		community, isNew, err := env.g.determineEntityCommunity(t.Context(), boundFor(t, env, testGroupID), "entity-1")
 		if err != nil {
 			t.Fatalf("determineEntityCommunity: %v", err)
 		}

@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hornwind/tg-harness/internal/graphmemory/driver"
 	"github.com/hornwind/tg-harness/internal/graphmemory/fanout"
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
 	"github.com/hornwind/tg-harness/internal/graphmemory/llm"
@@ -42,34 +41,6 @@ const summaryRebuildBatchSize = 10
 // supplies none.
 const episodeWindowDefault = 3
 
-// episodeHelpers names the store operations the episode helper surface
-// needs beyond the typed repositories' CRUD: the MENTIONS-based node and
-// episode lookups, the per-node mention count behind the only-this-episode
-// test, the hard deletes of the remove flow and the windowed episode
-// retrieval. The production implementation dispatches fixed parameterized
-// statements through the root driver; the seam rides the queries seam, so
-// tests substitute one fake implementing both interfaces.
-type episodeHelpers interface {
-	mentionedNodes(ctx context.Context, view *driver.GraphView, episodeUUIDs []string) ([]models.EntityNode, error)
-	nodeEpisodeCount(ctx context.Context, view *driver.GraphView, nodeUUID string) (int, error)
-	episodesByNode(ctx context.Context, view *driver.GraphView, nodeUUID string) ([]models.EpisodicNode, error)
-	deleteEntityEdges(ctx context.Context, view *driver.GraphView, uuids []string) error
-	deleteEntityNodes(ctx context.Context, view *driver.GraphView, uuids []string) error
-	deleteEpisode(ctx context.Context, view *driver.GraphView, uuid string) error
-	retrieveEpisodes(ctx context.Context, view *driver.GraphView, reference time.Time, lastN int, source *models.SourceKind, saga *string) ([]models.EpisodicNode, error)
-}
-
-// episodeHelpers resolves the episode-helpers seam: a queries seam that
-// also carries the helper operations wins (the scripted tests install one
-// combined fake), otherwise the root-backed production implementation
-// serves the call.
-func (g *GraphMemory) episodeHelpers() episodeHelpers {
-	if helpers, ok := g.queries.(episodeHelpers); ok {
-		return helpers
-	}
-	return rootEpisodeHelpers{rootQueries{root: g.root}}
-}
-
 // RemoveEpisode deletes one episode and its attribution edges, then
 // repairs what the pinned baseline repairs. The repair is deliberately
 // partial: incident NEXT_EPISODE and HAS_EPISODE edges die with the
@@ -85,14 +56,12 @@ func (g *GraphMemory) RemoveEpisode(ctx context.Context, episodeUUID string) err
 	}
 	defer release()
 
-	view, err := g.resolveGroupScope(nil)
+	bound, err := g.bound(ctx, nil)
 	if err != nil {
 		return err
 	}
-	repos := g.repos(ctx, view)
-	helpers := g.episodeHelpers()
 
-	episode, err := repos.episodes.GetByUUID(ctx, episodeUUID)
+	episode, err := bound.ops.episodes.GetByUUID(ctx, episodeUUID)
 	if err != nil {
 		return err
 	}
@@ -101,7 +70,7 @@ func (g *GraphMemory) RemoveEpisode(ctx context.Context, episodeUUID string) err
 	// UUID list, not a graph traversal, and only edges this episode
 	// attributes are touched: dropping the UUID leaves other supporters ->
 	// update; no supporters left -> hard delete.
-	stored, err := repos.edges.GetEntityEdgeByUUIDs(ctx, episode.EntityEdges)
+	stored, err := bound.ops.edges.GetEntityEdgeByUUIDs(ctx, episode.EntityEdges)
 	if err != nil {
 		return err
 	}
@@ -124,7 +93,7 @@ func (g *GraphMemory) RemoveEpisode(ctx context.Context, episodeUUID string) err
 	// runs before the episode delete, so this episode's MENTIONS edge is
 	// still part of the count. The DISTINCT collapse keeps one entry per
 	// node no matter how many MENTIONS edges name it.
-	nodes, err := helpers.mentionedNodes(ctx, view, []string{episode.UUID})
+	nodes, err := bound.ops.helpers.MentionedNodes(ctx, []string{episode.UUID})
 	if err != nil {
 		return err
 	}
@@ -132,7 +101,7 @@ func (g *GraphMemory) RemoveEpisode(ctx context.Context, episodeUUID string) err
 	deleted := make(map[string]struct{}, len(nodes))
 	var deleteNodes []models.EntityNode
 	for _, node := range nodes {
-		count, err := helpers.nodeEpisodeCount(ctx, view, node.UUID)
+		count, err := bound.ops.helpers.NodeEpisodeCount(ctx, node.UUID)
 		if err != nil {
 			return err
 		}
@@ -159,17 +128,17 @@ func (g *GraphMemory) RemoveEpisode(ctx context.Context, episodeUUID string) err
 		if err := g.embedEdgeFacts(ctx, op, updateEdges); err != nil {
 			return err
 		}
-		if err := repos.edges.SaveEntityEdgeBatch(ctx, updateEdges); err != nil {
+		if err := bound.ops.edges.SaveEntityEdgeBatch(ctx, updateEdges); err != nil {
 			return err
 		}
 	}
-	if err := helpers.deleteEntityEdges(ctx, view, edgeUUIDs(deleteEdges)); err != nil {
+	if err := bound.ops.helpers.DeleteEntityEdges(ctx, edgeUUIDs(deleteEdges)); err != nil {
 		return err
 	}
-	if err := helpers.deleteEntityNodes(ctx, view, nodeUUIDs(deleteNodes)); err != nil {
+	if err := bound.ops.helpers.DeleteEntityNodes(ctx, nodeUUIDs(deleteNodes)); err != nil {
 		return err
 	}
-	if err := helpers.deleteEpisode(ctx, view, episode.UUID); err != nil {
+	if err := bound.ops.helpers.DeleteEpisode(ctx, episode.UUID); err != nil {
 		return err
 	}
 
@@ -179,7 +148,7 @@ func (g *GraphMemory) RemoveEpisode(ctx context.Context, episodeUUID string) err
 	// fails the removal, so the fan-out's own error (possible only from
 	// cancellation, since the worker cannot fail) is discarded with it.
 	_, _ = fanout.RunBounded(ctx, g.maxCoroutines, len(surviving), func(ctx context.Context, i int) (struct{}, error) {
-		g.rebuildNodeSummaryAfterRemoval(ctx, view, repos, &surviving[i], episode.UUID)
+		g.rebuildNodeSummaryAfterRemoval(ctx, bound, &surviving[i], episode.UUID)
 		return struct{}{}, nil
 	})
 	return nil
@@ -206,10 +175,10 @@ func nodeUUIDs(nodes []models.EntityNode) []string {
 // node's prior summary in memory, logs, and leaves the removal
 // succeeding; the node is only saved after its full rebuild succeeds, so
 // a failed rebuild never writes a partial summary.
-func (g *GraphMemory) rebuildNodeSummaryAfterRemoval(ctx context.Context, view *driver.GraphView, repos repoBundle, node *models.EntityNode, removedEpisodeUUID string) {
+func (g *GraphMemory) rebuildNodeSummaryAfterRemoval(ctx context.Context, bound boundStorage, node *models.EntityNode, removedEpisodeUUID string) {
 	const op = opRebuildSummary
 	prior := node.Summary
-	if err := g.rebuildSummary(ctx, view, repos, node, removedEpisodeUUID); err != nil {
+	if err := g.rebuildSummary(ctx, bound, node, removedEpisodeUUID); err != nil {
 		node.Summary = prior
 		g.logger.WithString("op", op).
 			WithString("node_uuid", node.UUID).
@@ -219,9 +188,9 @@ func (g *GraphMemory) rebuildNodeSummaryAfterRemoval(ctx context.Context, view *
 	}
 }
 
-func (g *GraphMemory) rebuildSummary(ctx context.Context, view *driver.GraphView, repos repoBundle, node *models.EntityNode, removedEpisodeUUID string) error {
+func (g *GraphMemory) rebuildSummary(ctx context.Context, bound boundStorage, node *models.EntityNode, removedEpisodeUUID string) error {
 	const op = opRebuildSummary
-	episodes, err := g.episodeHelpers().episodesByNode(ctx, view, node.UUID)
+	episodes, err := bound.ops.helpers.EpisodesByNode(ctx, node.UUID)
 	if err != nil {
 		return err
 	}
@@ -258,7 +227,7 @@ func (g *GraphMemory) rebuildSummary(ctx context.Context, view *driver.GraphView
 		return err
 	}
 	*node = one[0]
-	return repos.entities.SaveBatch(ctx, one)
+	return bound.ops.entities.SaveBatch(ctx, one)
 }
 
 // episodeEffectiveTime picks the episode's ordering key: valid_at when
@@ -376,12 +345,11 @@ func (g *GraphMemory) DeleteEntityEdge(ctx context.Context, groupID *string, edg
 		return DeleteEntityEdgeResult{}, grapherr.NewValidationError(op,
 			"the edge UUID is blank: pass the UUID of the entity edge to delete from the group")
 	}
-	view, err := g.resolveGroupScope(groupID)
+	bound, err := g.bound(ctx, groupID)
 	if err != nil {
 		return DeleteEntityEdgeResult{}, err
 	}
-	repos := g.repos(ctx, view)
-	stored, err := repos.edges.GetEntityEdgeByUUIDs(ctx, []string{edgeUUID})
+	stored, err := bound.ops.edges.GetEntityEdgeByUUIDs(ctx, []string{edgeUUID})
 	if err != nil {
 		return DeleteEntityEdgeResult{}, err
 	}
@@ -390,7 +358,7 @@ func (g *GraphMemory) DeleteEntityEdge(ctx context.Context, groupID *string, edg
 		// stay indistinguishable and no delete statement is dispatched.
 		return DeleteEntityEdgeResult{Deleted: 0}, nil
 	}
-	if err := g.deletionPredicates().deleteRelatesToEdges(ctx, view, []string{edgeUUID}); err != nil {
+	if err := bound.ops.deletion.DeleteRelatesToEdges(ctx, []string{edgeUUID}); err != nil {
 		return DeleteEntityEdgeResult{}, &DeleteEntityEdgeError{Err: err}
 	}
 	return DeleteEntityEdgeResult{Deleted: 1}, nil
@@ -432,11 +400,10 @@ func (g *GraphMemory) AddTriplet(ctx context.Context, source, target models.Enti
 		return AddTripletResult{}, grapherr.NewValidationError(op,
 			"the target node name is empty: pass the entity's name so the endpoint can be resolved against the store or created")
 	}
-	view, err := g.resolveGroupScope(&edge.GroupID)
+	bound, err := g.bound(ctx, &edge.GroupID)
 	if err != nil {
 		return AddTripletResult{}, err
 	}
-	repos := g.repos(ctx, view)
 
 	// Caller-supplied vectors win; missing ones are generated up front
 	// because the duplicate searches ride them as query vectors.
@@ -450,11 +417,11 @@ func (g *GraphMemory) AddTriplet(ctx context.Context, source, target models.Enti
 	}
 	source, target, edge = endpoints[0], endpoints[1], edgeBox[0]
 
-	resolvedSource, err := g.resolveTripletEndpoint(ctx, view, repos, source)
+	resolvedSource, err := g.resolveTripletEndpoint(ctx, bound, source)
 	if err != nil {
 		return AddTripletResult{}, err
 	}
-	resolvedTarget, err := g.resolveTripletEndpoint(ctx, view, repos, target)
+	resolvedTarget, err := g.resolveTripletEndpoint(ctx, bound, target)
 	if err != nil {
 		return AddTripletResult{}, err
 	}
@@ -490,7 +457,7 @@ func (g *GraphMemory) AddTriplet(ctx context.Context, source, target models.Enti
 
 	// A stored edge carrying this UUID must not be silently overwritten
 	// when its endpoints differ; a fresh UUID forks a new edge instead.
-	existingEdges, err := repos.edges.GetEntityEdgeByUUIDs(ctx, []string{edge.UUID})
+	existingEdges, err := bound.ops.edges.GetEntityEdgeByUUIDs(ctx, []string{edge.UUID})
 	if err != nil {
 		return AddTripletResult{}, err
 	}
@@ -506,7 +473,7 @@ func (g *GraphMemory) AddTriplet(ctx context.Context, source, target models.Enti
 	// Pair-scoped duplicate candidates first, then the graph-wide
 	// invalidation candidates minus the pair's entries, so the dedupe
 	// prompt never shows one fact under two indices.
-	searcher, err := g.newSearcher(view, view.GroupID())
+	searcher, err := g.newSearcher(bound.view, bound.group)
 	if err != nil {
 		return AddTripletResult{}, err
 	}
@@ -520,7 +487,7 @@ func (g *GraphMemory) AddTriplet(ctx context.Context, source, target models.Enti
 	if err != nil {
 		return AddTripletResult{}, err
 	}
-	related, err := g.hydrateEdgeCandidates(ctx, repos, pairCandidates)
+	related, err := g.hydrateEdgeCandidates(ctx, bound.ops, pairCandidates)
 	if err != nil {
 		return AddTripletResult{}, err
 	}
@@ -529,7 +496,7 @@ func (g *GraphMemory) AddTriplet(ctx context.Context, source, target models.Enti
 	// orientation may win the dedupe, exactly like the extraction path.
 	// Requested endpoints that are equal keep self-loop candidates.
 	related = samePairEdges(edge, related)
-	graphWide, err := g.hydrateEdgeCandidates(ctx, repos, graphCandidates)
+	graphWide, err := g.hydrateEdgeCandidates(ctx, bound.ops, graphCandidates)
 	if err != nil {
 		return AddTripletResult{}, err
 	}
@@ -584,10 +551,10 @@ func (g *GraphMemory) AddTriplet(ctx context.Context, source, target models.Enti
 	// dispatched-and-unknown, never as a predispatch failure.
 	var boundary dispatchBoundary
 	boundary.Cross()
-	if err := repos.entities.SaveBatch(ctx, nodes); err != nil {
+	if err := bound.ops.entities.SaveBatch(ctx, nodes); err != nil {
 		return AddTripletResult{}, boundary.wrapFailure(op, edge.UUID, err)
 	}
-	if err := repos.edges.SaveEntityEdgeBatch(ctx, edges); err != nil {
+	if err := bound.ops.edges.SaveEntityEdgeBatch(ctx, edges); err != nil {
 		return AddTripletResult{}, boundary.wrapFailure(op, edge.UUID, err)
 	}
 	return AddTripletResult{Nodes: nodes, Edges: edges}, nil
@@ -597,15 +564,15 @@ func (g *GraphMemory) AddTriplet(ctx context.Context, source, target models.Enti
 // the given UUID wins unchanged; a missing UUID falls back to name-based
 // resolution against store candidates, which may map the name onto an
 // existing node or leave it new.
-func (g *GraphMemory) resolveTripletEndpoint(ctx context.Context, view *driver.GraphView, repos repoBundle, node models.EntityNode) (models.EntityNode, error) {
-	stored, err := repos.entities.GetByUUIDs(ctx, []string{node.UUID})
+func (g *GraphMemory) resolveTripletEndpoint(ctx context.Context, bound boundStorage, node models.EntityNode) (models.EntityNode, error) {
+	stored, err := bound.ops.entities.GetByUUIDs(ctx, []string{node.UUID})
 	if err != nil {
 		return models.EntityNode{}, err
 	}
 	if len(stored) == 1 {
 		return stored[0], nil
 	}
-	resolved, _, err := g.resolveNodes(ctx, view, []models.EntityNode{node}, models.EpisodicNode{}, nil)
+	resolved, _, err := g.resolveNodes(ctx, bound, []models.EntityNode{node}, models.EpisodicNode{}, nil)
 	if err != nil {
 		return models.EntityNode{}, err
 	}
@@ -700,7 +667,7 @@ func (g *GraphMemory) RetrieveEpisodes(ctx context.Context, f EpisodeFilter) ([]
 	}
 	groupIDs := f.GroupIDs
 	if len(groupIDs) == 0 {
-		groupIDs = []string{g.root.View(nil).GroupID()}
+		groupIDs = []string{resolveGroupScopeValue(nil).GroupID}
 	}
 	for _, groupID := range groupIDs {
 		if err := models.ValidateGroupID(groupID); err != nil {
@@ -708,11 +675,13 @@ func (g *GraphMemory) RetrieveEpisodes(ctx context.Context, f EpisodeFilter) ([]
 				"the filter group ID %q is invalid: %s", groupID, err.Error()))
 		}
 	}
-	helpers := g.episodeHelpers()
 	var merged []models.EpisodicNode
 	for _, groupID := range groupIDs {
-		view := g.root.View(&groupID)
-		episodes, err := helpers.retrieveEpisodes(ctx, view, *f.EndTime, lastN, f.Source, f.SagaID)
+		bound, err := g.bound(ctx, &groupID)
+		if err != nil {
+			return nil, err
+		}
+		episodes, err := bound.ops.helpers.RetrieveEpisodes(ctx, *f.EndTime, lastN, f.Source, f.SagaID)
 		if err != nil {
 			return nil, err
 		}
@@ -738,20 +707,19 @@ func (g *GraphMemory) GetNodesAndEdgesByEpisode(ctx context.Context, episodeUUID
 	}
 	defer release()
 
-	view, err := g.resolveGroupScope(nil)
+	bound, err := g.bound(ctx, nil)
 	if err != nil {
 		return EpisodeContents{}, err
 	}
-	repos := g.repos(ctx, view)
-	episode, err := repos.episodes.GetByUUID(ctx, episodeUUID)
+	episode, err := bound.ops.episodes.GetByUUID(ctx, episodeUUID)
 	if err != nil {
 		return EpisodeContents{}, err
 	}
-	edges, err := repos.edges.GetEntityEdgeByUUIDs(ctx, episode.EntityEdges)
+	edges, err := bound.ops.edges.GetEntityEdgeByUUIDs(ctx, episode.EntityEdges)
 	if err != nil {
 		return EpisodeContents{}, err
 	}
-	nodes, err := g.episodeHelpers().mentionedNodes(ctx, view, []string{episode.UUID})
+	nodes, err := bound.ops.helpers.MentionedNodes(ctx, []string{episode.UUID})
 	if err != nil {
 		return EpisodeContents{}, err
 	}
@@ -772,11 +740,11 @@ func (g *GraphMemory) GetNodesByUUIDs(ctx context.Context, groupID string, uuids
 	}
 	defer release()
 
-	view, err := g.resolveGroupScope(&groupID)
+	bound, err := g.bound(ctx, &groupID)
 	if err != nil {
 		return nil, err
 	}
-	return g.repos(ctx, view).entities.GetByUUIDs(ctx, uuids)
+	return bound.ops.entities.GetByUUIDs(ctx, uuids)
 }
 
 // BuildCommunities runs community construction over the given groups:
@@ -796,7 +764,7 @@ func (g *GraphMemory) BuildCommunities(ctx context.Context, groupIDs []string) (
 
 	scoped := groupIDs
 	if len(scoped) == 0 {
-		scoped = []string{g.root.View(nil).GroupID()}
+		scoped = []string{resolveGroupScopeValue(nil).GroupID}
 	}
 	for _, groupID := range scoped {
 		if err := models.ValidateGroupID(groupID); err != nil {
@@ -807,173 +775,6 @@ func (g *GraphMemory) BuildCommunities(ctx context.Context, groupIDs []string) (
 	return g.buildAndSaveCommunities(ctx, scoped)
 }
 
-// Production episodeHelpers over the injected root driver. Every
-// statement is fixed text with bound parameters dispatched through the
-// shared view-gated path; the deletes skip dispatch on empty inputs,
-// which matches an empty IN-list match.
-
-type rootEpisodeHelpers struct{ rootQueries }
-
-// qMentionedNodes loads the distinct entities the episodes mention
-// (falkordb graph_ops.py:214-221, same shape as search_utils.py:131-158).
-const qMentionedNodes = `
-MATCH (episode:Episodic)-[:MENTIONS]->(n:Entity)
-WHERE episode.uuid IN $uuids
-RETURN DISTINCT
-n.uuid AS uuid,
-n.name AS name,
-n.group_id AS group_id,
-n.created_at AS created_at,
-n.summary AS summary,
-labels(n) AS labels,
-properties(n) AS attributes`
-
-// qNodeEpisodeCount counts the MENTIONS edges pointing at one entity:
-// the count decides whether the node dies with the removed episode
-// (graphiti.py:2206-2212).
-const qNodeEpisodeCount = `
-MATCH (e:Episodic)-[:MENTIONS]->(n:Entity {uuid: $uuid})
-RETURN count(*) AS episode_count`
-
-// qEpisodesByNode lists the distinct episodes mentioning one entity, the
-// input of that node's summary rebuild (episode_node_ops.py:225-238).
-const qEpisodesByNode = `
-MATCH (e:Episodic)-[r:MENTIONS]->(n:Entity {uuid: $entity_node_uuid})
-RETURN DISTINCT
-e.uuid AS uuid,
-e.name AS name,
-e.group_id AS group_id,
-e.created_at AS created_at,
-e.source AS source,
-e.source_description AS source_description,
-e.content AS content,
-e.valid_at AS valid_at,
-e.entity_edges AS entity_edges`
-
-// qDeleteEntityEdges hard-deletes edges by UUID across the MENTIONS,
-// RELATES_TO and HAS_MEMBER kinds (entity_edge_ops.py:115-129).
-const qDeleteEntityEdges = `
-MATCH (n)-[e:MENTIONS|RELATES_TO|HAS_MEMBER]->(m)
-WHERE e.uuid IN $uuids
-DELETE e`
-
-// qDeleteEntityNodes hard-deletes entity nodes with their incident edges
-// (entity_node_ops.py:131-145).
-const qDeleteEntityNodes = `
-MATCH (n:Entity)
-WHERE n.uuid IN $uuids
-DETACH DELETE n`
-
-// qDeleteEpisode is the episode's detach delete: the node and every
-// incident edge go together, which is what kills the saga-chain edges
-// without relinking (episode_node_ops.py:82-102).
-const qDeleteEpisode = `
-MATCH (n {uuid: $uuid})
-WHERE n:Entity OR n:Episodic OR n:Community
-OPTIONAL MATCH (n)-[r]-()
-WITH collect(r.uuid) AS edge_uuids, n
-DETACH DELETE n
-RETURN edge_uuids`
-
-// qRetrieveEpisodesWindow is the group-scoped window query: the
-// reference-time upper bound, the optional source filter, newest first,
-// limited, then reversed into chronological order by the caller. The %s
-// hole takes the optional source clause.
-const qRetrieveEpisodesWindow = `
-MATCH (e:Episodic)
-WHERE e.valid_at <= $reference_time
-AND e.group_id IN $group_ids%s
-RETURN
-e.uuid AS uuid,
-e.name AS name,
-e.group_id AS group_id,
-e.created_at AS created_at,
-e.source AS source,
-e.source_description AS source_description,
-e.content AS content,
-e.valid_at AS valid_at,
-e.entity_edges AS entity_edges
-ORDER BY e.valid_at DESC, e.created_at DESC
-LIMIT $num_episodes`
-
-// qRetrieveEpisodesSaga is the saga-scoped variant: episodes of the named
-// saga within the group (episode_node_ops.py:240-299, the pinned
-// FalkorDB implementation of graphiti.py:1251-1260).
-const qRetrieveEpisodesSaga = `
-MATCH (s:Saga {name: $saga_name, group_id: $group_id})-[:HAS_EPISODE]->(e:Episodic)
-WHERE e.valid_at <= $reference_time%s
-RETURN
-e.uuid AS uuid,
-e.name AS name,
-e.group_id AS group_id,
-e.created_at AS created_at,
-e.source AS source,
-e.source_description AS source_description,
-e.content AS content,
-e.valid_at AS valid_at,
-e.entity_edges AS entity_edges
-ORDER BY e.valid_at DESC, e.created_at DESC
-LIMIT $num_episodes`
-
-func (h rootEpisodeHelpers) mentionedNodes(ctx context.Context, view *driver.GraphView, episodeUUIDs []string) ([]models.EntityNode, error) {
-	if len(episodeUUIDs) == 0 {
-		return nil, nil
-	}
-	rows, err := h.execViewQuery(ctx, view, "mentioned-nodes", qMentionedNodes, map[string]any{
-		"uuids": episodeUUIDs,
-	})
-	if err != nil {
-		return nil, err
-	}
-	nodes, err := entityNodesFromRows(rows)
-	if err != nil {
-		return nil, grapherr.QueryError("mentioned-nodes", err)
-	}
-	return nodes, nil
-}
-
-func (h rootEpisodeHelpers) nodeEpisodeCount(ctx context.Context, view *driver.GraphView, nodeUUID string) (int, error) {
-	const op = "node-episode-count"
-	rows, err := h.execViewQuery(ctx, view, op, qNodeEpisodeCount, map[string]any{
-		"uuid": nodeUUID,
-	})
-	if err != nil {
-		return 0, err
-	}
-	if len(rows) == 0 {
-		return 0, grapherr.QueryError(op, fmt.Errorf(
-			"the MENTIONS count query for entity %s returned no rows; the graph may be inconsistent. Re-run the removal or inspect the entity's mentions",
-			nodeUUID))
-	}
-	count, err := rowInt(rows[0], "episode_count")
-	if err != nil {
-		return 0, grapherr.QueryError(op, err)
-	}
-	return count, nil
-}
-
-func (h rootEpisodeHelpers) episodesByNode(ctx context.Context, view *driver.GraphView, nodeUUID string) ([]models.EpisodicNode, error) {
-	const op = "episodes-by-node"
-	rows, err := h.execViewQuery(ctx, view, op, qEpisodesByNode, map[string]any{
-		"entity_node_uuid": nodeUUID,
-	})
-	if err != nil {
-		return nil, err
-	}
-	episodes, err := episodesFromRows(rows)
-	if err != nil {
-		return nil, grapherr.QueryError(op, err)
-	}
-	return episodes, nil
-}
-
-// distinctByUUID mirrors the RETURN DISTINCT the MENTIONS lookups carry
-// in their pinned form: one entry per node or episode. The server
-// collapses duplicate rows through the query's DISTINCT; the consume
-// sites collapse again, so duplicated MENTIONS edges (for example a
-// replayed episode add) can never surface as duplicate survivors, double
-// rebuilds or shifted batch boundaries even if a regression drops the
-// keyword between query construction and the store.
 func distinctByUUID[T any](items []T, uuid func(T) string) []T {
 	if len(items) < 2 {
 		return items
@@ -993,64 +794,3 @@ func distinctByUUID[T any](items []T, uuid func(T) string) []T {
 
 func nodeUUID(node models.EntityNode) string      { return node.UUID }
 func episodeUUID(item models.EpisodicNode) string { return item.UUID }
-
-func (h rootEpisodeHelpers) deleteEntityEdges(ctx context.Context, view *driver.GraphView, uuids []string) error {
-	if len(uuids) == 0 {
-		return nil
-	}
-	_, err := h.execViewQuery(ctx, view, "delete-entity-edges", qDeleteEntityEdges, map[string]any{
-		"uuids": uuids,
-	})
-	return err
-}
-
-func (h rootEpisodeHelpers) deleteEntityNodes(ctx context.Context, view *driver.GraphView, uuids []string) error {
-	if len(uuids) == 0 {
-		return nil
-	}
-	_, err := h.execViewQuery(ctx, view, "delete-entity-nodes", qDeleteEntityNodes, map[string]any{
-		"uuids": uuids,
-	})
-	return err
-}
-
-func (h rootEpisodeHelpers) deleteEpisode(ctx context.Context, view *driver.GraphView, uuid string) error {
-	_, err := h.execViewQuery(ctx, view, "delete-episode", qDeleteEpisode, map[string]any{
-		"uuid": uuid,
-	})
-	return err
-}
-
-func (h rootEpisodeHelpers) retrieveEpisodes(ctx context.Context, view *driver.GraphView, reference time.Time, lastN int, source *models.SourceKind, saga *string) ([]models.EpisodicNode, error) {
-	const op = "retrieve-episodes"
-	sourceClause := ""
-	params := map[string]any{
-		"reference_time": utils.FormatPythonISO(reference),
-		"num_episodes":   lastN,
-	}
-	if source != nil {
-		sourceClause = "\nAND e.source = $source"
-		params["source"] = string(*source)
-	}
-	var query string
-	if saga != nil {
-		query = fmt.Sprintf(qRetrieveEpisodesSaga, sourceClause)
-		params["saga_name"] = *saga
-		params["group_id"] = view.GroupID()
-	} else {
-		query = fmt.Sprintf(qRetrieveEpisodesWindow, sourceClause)
-		params["group_ids"] = []string{view.GroupID()}
-	}
-	rows, err := h.execViewQuery(ctx, view, op, query, params)
-	if err != nil {
-		return nil, err
-	}
-	episodes, err := episodesFromRows(rows)
-	if err != nil {
-		return nil, grapherr.QueryError(op, err)
-	}
-	// The query returns newest first; the documented contract is
-	// chronological order, so reverse in place.
-	slices.Reverse(episodes)
-	return episodes, nil
-}

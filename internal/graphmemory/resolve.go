@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hornwind/tg-harness/internal/graphmemory/driver"
 	"github.com/hornwind/tg-harness/internal/graphmemory/fanout"
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
 	"github.com/hornwind/tg-harness/internal/graphmemory/llm"
@@ -270,12 +269,12 @@ func specificLabels(labels []string) []string {
 // the extracted-UUID to resolved-UUID map. Nodes without candidates stay
 // as-is; nodes with exactly one exact-name match resolve deterministically;
 // the rest escalate to one LLM dedupe call.
-func (g *GraphMemory) resolveNodes(ctx context.Context, view *driver.GraphView, extracted []models.EntityNode, episode models.EpisodicNode, prev []models.EpisodicNode) ([]models.EntityNode, map[string]string, error) {
+func (g *GraphMemory) resolveNodes(ctx context.Context, bound boundStorage, extracted []models.EntityNode, episode models.EpisodicNode, prev []models.EpisodicNode) ([]models.EntityNode, map[string]string, error) {
 	const op = "resolve-nodes"
 	if len(extracted) == 0 {
 		return nil, map[string]string{}, nil
 	}
-	candidates, err := g.collectNodeCandidates(ctx, view, extracted)
+	candidates, err := g.collectNodeCandidates(ctx, bound, extracted)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -323,9 +322,8 @@ func (g *GraphMemory) resolveNodes(ctx context.Context, view *driver.GraphView, 
 // collectNodeCandidates returns, per extracted node, the merged
 // exact-name and cosine-similarity candidate lists in that order with
 // UUID-deduplicated entries.
-func (g *GraphMemory) collectNodeCandidates(ctx context.Context, view *driver.GraphView, extracted []models.EntityNode) ([][]models.EntityNode, error) {
+func (g *GraphMemory) collectNodeCandidates(ctx context.Context, bound boundStorage, extracted []models.EntityNode) ([][]models.EntityNode, error) {
 	const op = "collect-node-candidates"
-	groupID := view.GroupID()
 
 	exactByName := make([][]models.EntityNode, len(extracted))
 	names := make([]string, 0, len(extracted))
@@ -335,7 +333,7 @@ func (g *GraphMemory) collectNodeCandidates(ctx context.Context, view *driver.Gr
 		}
 	}
 	if len(names) > 0 {
-		exactNodes, err := g.queries.nodesByNames(ctx, view, names, groupID)
+		exactNodes, err := bound.ops.queries.NodesByNames(ctx, names)
 		if err != nil {
 			return nil, err
 		}
@@ -375,7 +373,7 @@ func (g *GraphMemory) collectNodeCandidates(ctx context.Context, view *driver.Gr
 				len(vectors), len(queries)))
 		}
 		results, err := fanout.RunBounded(ctx, g.maxCoroutines, len(queries), func(ctx context.Context, i int) ([]models.EntityNode, error) {
-			return g.queries.nodeSimilarity(ctx, view, vectors[i], groupID, nodeDedupCandidateLimit, nodeDedupCosineMinScore)
+			return bound.ops.queries.NodeSimilarity(ctx, vectors[i], nodeDedupCandidateLimit, nodeDedupCosineMinScore)
 		})
 		if err != nil {
 			return nil, err
@@ -748,7 +746,7 @@ func resolveEdgePointers(edges []models.EntityEdge, uuidMap map[string]string) [
 // extraction into the resolved node set. Nodes resolved for this episode
 // are not persisted yet and are invisible to store search, so match by name
 // first and send only the remainder through node resolution.
-func (g *GraphMemory) mergeMaterializedEndpointNodes(ctx context.Context, view *driver.GraphView, materialized []models.EntityNode, episode models.EpisodicNode, prev []models.EpisodicNode, nodes []models.EntityNode, uuidMap map[string]string) ([]models.EntityNode, map[string]string, error) {
+func (g *GraphMemory) mergeMaterializedEndpointNodes(ctx context.Context, bound boundStorage, materialized []models.EntityNode, episode models.EpisodicNode, prev []models.EpisodicNode, nodes []models.EntityNode, uuidMap map[string]string) ([]models.EntityNode, map[string]string, error) {
 	nodesByName := make(map[string]models.EntityNode, len(nodes))
 	knownUUIDs := make(map[string]struct{}, len(nodes))
 	for _, node := range nodes {
@@ -769,7 +767,7 @@ func (g *GraphMemory) mergeMaterializedEndpointNodes(ctx context.Context, view *
 	if len(unresolved) == 0 {
 		return nodes, uuidMap, nil
 	}
-	resolvedNodes, materializedUUIDMap, err := g.resolveNodes(ctx, view, unresolved, episode, prev)
+	resolvedNodes, materializedUUIDMap, err := g.resolveNodes(ctx, bound, unresolved, episode, prev)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -868,12 +866,12 @@ func (g *GraphMemory) enforceEdgeTypeSignatures(edges []models.EntityEdge, match
 // graph: embed the facts, run the endpoint-pair-filtered and the
 // unfiltered edge searches per edge, dedupe through the LLM, apply
 // temporal invalidation and re-embed the resolved and invalidated sets.
-func (g *GraphMemory) resolveExtractedEdges(ctx context.Context, repos repoBundle, view *driver.GraphView, episode models.EpisodicNode, edges []models.EntityEdge, nodes []models.EntityNode) (resolved, invalidated, newEdges []models.EntityEdge, err error) {
+func (g *GraphMemory) resolveExtractedEdges(ctx context.Context, bound boundStorage, episode models.EpisodicNode, edges []models.EntityEdge, nodes []models.EntityNode) (resolved, invalidated, newEdges []models.EntityEdge, err error) {
 	const op = "resolve-edges"
 	if len(edges) == 0 {
 		return nil, nil, nil, nil
 	}
-	searcher, err := g.newSearcher(view, view.GroupID())
+	searcher, err := g.newSearcher(bound.view, bound.group)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -897,7 +895,7 @@ func (g *GraphMemory) resolveExtractedEdges(ctx context.Context, repos repoBundl
 		}
 	}
 	if len(missingUUIDs) > 0 {
-		missing, err := repos.entities.GetByUUIDs(ctx, missingUUIDs)
+		missing, err := bound.ops.entities.GetByUUIDs(ctx, missingUUIDs)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -946,7 +944,7 @@ func (g *GraphMemory) resolveExtractedEdges(ctx context.Context, repos repoBundl
 		if err != nil {
 			return nil, err
 		}
-		return g.hydrateEdgeCandidates(ctx, repos, candidates)
+		return g.hydrateEdgeCandidates(ctx, bound.ops, candidates)
 	})
 	if err != nil {
 		return nil, nil, nil, err
@@ -959,7 +957,7 @@ func (g *GraphMemory) resolveExtractedEdges(ctx context.Context, repos repoBundl
 		if err != nil {
 			return nil, err
 		}
-		return g.hydrateEdgeCandidates(ctx, repos, candidates)
+		return g.hydrateEdgeCandidates(ctx, bound.ops, candidates)
 	})
 	if err != nil {
 		return nil, nil, nil, err
@@ -1045,7 +1043,7 @@ func samePairEdges(extracted models.EntityEdge, candidates []models.EntityEdge) 
 }
 
 // hydrateEdgeCandidates loads the full entity edges behind candidate UUIDs.
-func (g *GraphMemory) hydrateEdgeCandidates(ctx context.Context, repos repoBundle, candidates []search.Candidate) ([]models.EntityEdge, error) {
+func (g *GraphMemory) hydrateEdgeCandidates(ctx context.Context, ops scopedStorage, candidates []search.Candidate) ([]models.EntityEdge, error) {
 	if len(candidates) == 0 {
 		return nil, nil
 	}
@@ -1053,7 +1051,7 @@ func (g *GraphMemory) hydrateEdgeCandidates(ctx context.Context, repos repoBundl
 	for i, candidate := range candidates {
 		uuids[i] = candidate.UUID
 	}
-	return repos.edges.GetEntityEdgeByUUIDs(ctx, uuids)
+	return ops.edges.GetEntityEdgeByUUIDs(ctx, uuids)
 }
 
 // embedEdgeFacts embeds the facts of every edge carrying one, in place, as

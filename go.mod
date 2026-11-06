@@ -14,6 +14,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/h2non/bimg v1.1.9
 	github.com/mark3labs/mcp-go v1.3.0
+	github.com/neo4j/neo4j-go-driver/v5 v5.28.6
 	github.com/netresearch/go-cron v0.16.1
 	github.com/nikolalohinski/gonja v1.5.3
 	github.com/pkoukk/tiktoken-go v0.1.8

@@ -17,7 +17,6 @@ import (
 
 	"golang.org/x/crypto/blake2b"
 
-	"github.com/hornwind/tg-harness/internal/graphmemory/driver"
 	"github.com/hornwind/tg-harness/internal/graphmemory/embedder"
 	"github.com/hornwind/tg-harness/internal/graphmemory/fanout"
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
@@ -111,18 +110,17 @@ func (g *GraphMemory) BulkAddEpisodes(ctx context.Context, groupID *string, inpu
 	}
 
 	now := g.clock.Now().UTC()
-	view, err := g.resolveGroupScope(groupID)
+	bound, err := g.bound(ctx, groupID)
 	if err != nil {
 		return nil, err
 	}
-	repos := g.repos(ctx, view)
 
 	// Pinned inputs fetch the stored episode (caller name and content are
 	// discarded); the rest mint fresh episode nodes.
 	episodes := make([]models.EpisodicNode, len(inputs))
 	for i := range inputs {
 		if inputs[i].EpisodeUUID != nil {
-			episode, err := repos.episodes.GetByUUID(ctx, *inputs[i].EpisodeUUID)
+			episode, err := bound.ops.episodes.GetByUUID(ctx, *inputs[i].EpisodeUUID)
 			if err != nil {
 				return nil, err
 			}
@@ -137,7 +135,7 @@ func (g *GraphMemory) BulkAddEpisodes(ctx context.Context, groupID *string, inpu
 		// only creation stamps are UTC.
 		episodes[i] = models.EpisodicNode{
 			UUID:              uuid,
-			GroupID:           view.GroupID(),
+			GroupID:           bound.group,
 			Name:              inputs[i].Name,
 			Content:           inputs[i].Content,
 			Source:            inputs[i].Source,
@@ -149,13 +147,13 @@ func (g *GraphMemory) BulkAddEpisodes(ctx context.Context, groupID *string, inpu
 
 	// Persistence point 1: every episode is stored before any extraction
 	// begins.
-	if err := repos.episodes.SaveBatch(ctx, episodes); err != nil {
+	if err := bound.ops.episodes.SaveBatch(ctx, episodes); err != nil {
 		return nil, err
 	}
 
 	// Per-episode prior context, window three, fanned out per episode.
 	prevs, err := fanout.RunBounded(ctx, g.maxCoroutines, len(episodes), func(ctx context.Context, i int) ([]models.EpisodicNode, error) {
-		return g.queries.priorEpisodes(ctx, view, episodes[i].ValidAt, episodes[i].Source, bulkContextWindow)
+		return bound.ops.queries.PriorEpisodes(ctx, episodes[i].ValidAt, episodes[i].Source, bulkContextWindow)
 	})
 	if err != nil {
 		return nil, err
@@ -183,7 +181,7 @@ func (g *GraphMemory) BulkAddEpisodes(ctx context.Context, groupID *string, inpu
 		uuidMap  map[string]string
 	}
 	firstPass, err := fanout.RunBounded(ctx, g.maxCoroutines, len(episodes), func(ctx context.Context, i int) (nodePass, error) {
-		resolved, uuidMap, err := g.resolveNodes(ctx, view, extractedNodesBulk[i], episodes[i], prevs[i])
+		resolved, uuidMap, err := g.resolveNodes(ctx, bound, extractedNodesBulk[i], episodes[i], prevs[i])
 		return nodePass{resolved: resolved, uuidMap: uuidMap}, err
 	})
 	if err != nil {
@@ -227,7 +225,7 @@ func (g *GraphMemory) BulkAddEpisodes(ctx context.Context, groupID *string, inpu
 	}
 
 	// Store resolution in three disjoint phases.
-	hydrated, resolved, invalidated, finalUUIDMap, err := g.resolveNodesAndEdgesBulk(ctx, repos, view, episodes, prevs, nodesByEpisode, edgesByEpisode)
+	hydrated, resolved, invalidated, finalUUIDMap, err := g.resolveNodesAndEdgesBulk(ctx, bound, episodes, prevs, nodesByEpisode, edgesByEpisode)
 	if err != nil {
 		return nil, err
 	}
@@ -255,28 +253,28 @@ func (g *GraphMemory) BulkAddEpisodes(ctx context.Context, groupID *string, inpu
 	if err := prevalidateBulkBatch(episodes, hydrated, edgesToSave, g.root.VectorDimension()); err != nil {
 		return nil, err
 	}
-	if err := repos.episodes.SaveBatch(ctx, episodes); err != nil {
+	if err := bound.ops.episodes.SaveBatch(ctx, episodes); err != nil {
 		return nil, err
 	}
 	if len(hydrated) > 0 {
-		if err := repos.entities.SaveBatch(ctx, hydrated); err != nil {
+		if err := bound.ops.entities.SaveBatch(ctx, hydrated); err != nil {
 			return nil, err
 		}
 	}
 	if len(resolvedEpisodicEdges) > 0 {
-		if err := repos.edges.SaveMentionsBatch(ctx, resolvedEpisodicEdges); err != nil {
+		if err := bound.ops.edges.SaveMentionsBatch(ctx, resolvedEpisodicEdges); err != nil {
 			return nil, err
 		}
 	}
 	if len(edgesToSave) > 0 {
-		if err := repos.edges.SaveEntityEdgeBatch(ctx, edgesToSave); err != nil {
+		if err := bound.ops.edges.SaveEntityEdgeBatch(ctx, edgesToSave); err != nil {
 			return nil, err
 		}
 	}
 
 	// Bulk saga: one chain over the whole batch, anchored to the earliest
 	// reference time and ordered by it.
-	if err := g.processBulkSaga(ctx, repos, view, episodes, now); err != nil {
+	if err := g.processBulkSaga(ctx, bound, episodes, now); err != nil {
 		return nil, err
 	}
 
@@ -433,7 +431,7 @@ func prevalidateBulkBatch(episodes []models.EpisodicNode, nodes []models.EntityN
 // chain the episodes in reference-time order through NEXT_EPISODE, attach
 // every episode through HAS_EPISODE, then update the watermarks. The
 // originating batch stamps a newly created saga, not wall-clock time.
-func (g *GraphMemory) processBulkSaga(ctx context.Context, repos repoBundle, view *driver.GraphView, episodes []models.EpisodicNode, now time.Time) error {
+func (g *GraphMemory) processBulkSaga(ctx context.Context, bound boundStorage, episodes []models.EpisodicNode, now time.Time) error {
 	const op = "bulk-saga"
 	if g.saga == nil {
 		return nil
@@ -444,7 +442,7 @@ func (g *GraphMemory) processBulkSaga(ctx context.Context, repos repoBundle, vie
 			sagaCreatedAt = episode.ValidAt
 		}
 	}
-	saga, found, err := g.queries.sagaByName(ctx, view, g.saga.Name, view.GroupID())
+	saga, found, err := bound.ops.queries.SagaByName(ctx, g.saga.Name)
 	if err != nil {
 		return err
 	}
@@ -455,18 +453,18 @@ func (g *GraphMemory) processBulkSaga(ctx context.Context, repos repoBundle, vie
 		}
 		saga = models.SagaNode{
 			UUID:      uuid,
-			GroupID:   view.GroupID(),
+			GroupID:   bound.group,
 			Name:      g.saga.Name,
 			CreatedAt: sagaCreatedAt,
 		}
-		if err := repos.sagas.Save(ctx, saga); err != nil {
+		if err := bound.ops.sagas.Save(ctx, saga); err != nil {
 			return err
 		}
 	}
 
 	previousUUID := g.saga.PreviousEpisodeUUID
 	if previousUUID == "" {
-		previousUUID, found, err = g.queries.sagaPreviousEpisode(ctx, view, saga.UUID, "")
+		previousUUID, found, err = bound.ops.queries.SagaPreviousEpisode(ctx, saga.UUID, "")
 		if err != nil {
 			return err
 		}
@@ -484,9 +482,9 @@ func (g *GraphMemory) processBulkSaga(ctx context.Context, repos repoBundle, vie
 			if err != nil {
 				return err
 			}
-			if err := repos.edges.SaveNextEpisodeBatch(ctx, []models.NextEpisodeEdge{{
+			if err := bound.ops.edges.SaveNextEpisodeBatch(ctx, []models.NextEpisodeEdge{{
 				UUID:           uuid,
-				GroupID:        view.GroupID(),
+				GroupID:        bound.group,
 				SourceNodeUUID: previousUUID,
 				TargetNodeUUID: episode.UUID,
 				CreatedAt:      now,
@@ -498,9 +496,9 @@ func (g *GraphMemory) processBulkSaga(ctx context.Context, repos repoBundle, vie
 		if err != nil {
 			return err
 		}
-		if err := repos.edges.SaveHasEpisodeBatch(ctx, []models.HasEpisodeEdge{{
+		if err := bound.ops.edges.SaveHasEpisodeBatch(ctx, []models.HasEpisodeEdge{{
 			UUID:           uuid,
-			GroupID:        view.GroupID(),
+			GroupID:        bound.group,
 			SourceNodeUUID: saga.UUID,
 			TargetNodeUUID: episode.UUID,
 			CreatedAt:      now,
@@ -516,7 +514,7 @@ func (g *GraphMemory) processBulkSaga(ctx context.Context, repos repoBundle, vie
 			saga.FirstEpisodeUUID = sorted[0].UUID
 		}
 		saga.LastEpisodeUUID = sorted[len(sorted)-1].UUID
-		return repos.sagas.Save(ctx, saga)
+		return bound.ops.sagas.Save(ctx, saga)
 	}
 	return nil
 }
@@ -1172,7 +1170,7 @@ func (g *GraphMemory) resolveBulkEdgeDuplicate(ctx context.Context, episode mode
 // three disjoint bounded phases: node resolution per episode (feeding the
 // final UUID map), attribute and summary hydration per episode, then edge
 // resolution per episode over the pointer-remapped, batch-unique edges.
-func (g *GraphMemory) resolveNodesAndEdgesBulk(ctx context.Context, repos repoBundle, view *driver.GraphView, episodes []models.EpisodicNode, prevs [][]models.EpisodicNode, nodesByEpisode [][]models.EntityNode, edgesByEpisode [][]models.EntityEdge) (hydrated []models.EntityNode, resolved, invalidated []models.EntityEdge, uuidMap map[string]string, err error) {
+func (g *GraphMemory) resolveNodesAndEdgesBulk(ctx context.Context, bound boundStorage, episodes []models.EpisodicNode, prevs [][]models.EpisodicNode, nodesByEpisode [][]models.EntityNode, edgesByEpisode [][]models.EntityEdge) (hydrated []models.EntityNode, resolved, invalidated []models.EntityEdge, uuidMap map[string]string, err error) {
 	nodesByUUID := make(map[string]models.EntityNode)
 	for _, nodes := range nodesByEpisode {
 		for _, node := range nodes {
@@ -1200,7 +1198,7 @@ func (g *GraphMemory) resolveNodesAndEdgesBulk(ctx context.Context, repos repoBu
 		uuidMap  map[string]string
 	}
 	firstPass, err := fanout.RunBounded(ctx, g.maxCoroutines, len(episodes), func(ctx context.Context, i int) (nodePass, error) {
-		resolved, uuidMap, err := g.resolveNodes(ctx, view, uniquePerEpisode[i], episodes[i], prevs[i])
+		resolved, uuidMap, err := g.resolveNodes(ctx, bound, uniquePerEpisode[i], episodes[i], prevs[i])
 		return nodePass{resolved: resolved, uuidMap: uuidMap}, err
 	})
 	if err != nil {
@@ -1260,7 +1258,7 @@ func (g *GraphMemory) resolveNodesAndEdgesBulk(ctx context.Context, repos repoBu
 		invalidated []models.EntityEdge
 	}
 	edgeResults, err := fanout.RunBounded(ctx, g.maxCoroutines, len(episodes), func(ctx context.Context, i int) (edgePair, error) {
-		resolvedEdges, invalidatedEdges, _, err := g.resolveExtractedEdges(ctx, repos, view, episodes[i], uniqueEdgesPerEpisode[i], hydrated)
+		resolvedEdges, invalidatedEdges, _, err := g.resolveExtractedEdges(ctx, bound, episodes[i], uniqueEdgesPerEpisode[i], hydrated)
 		return edgePair{resolved: resolvedEdges, invalidated: invalidatedEdges}, err
 	})
 	if err != nil {

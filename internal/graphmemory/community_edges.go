@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/hornwind/tg-harness/internal/graphmemory/driver"
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
 	"github.com/hornwind/tg-harness/internal/graphmemory/models"
 )
@@ -75,24 +74,6 @@ func candidateToEdge(candidate candidateEdge) models.CommunityMembershipEdge {
 	}
 }
 
-// qCommunityEndpointsLabeled resolves both endpoints with explicit
-// labels: the community on the source side and the entity on the target
-// side.
-const qCommunityEndpointsLabeled = `
-MATCH (community:Community {uuid: $community_uuid})
-MATCH (node:Entity {uuid: $entity_uuid})
-RETURN community.uuid AS community_uuid, node.uuid AS entity_uuid`
-
-// qCommunityEndpointsUnlabeled is the pinned FalkorDB save-query match
-// shape, whose target side carries no label constraint because the server
-// lacks label-union syntax (edge_db_queries.py:252-259). It is the
-// approved fallback, not a port target: the primary query above is the
-// registered Go construction.
-const qCommunityEndpointsUnlabeled = `
-MATCH (community:Community {uuid: $community_uuid})
-MATCH (node {uuid: $entity_uuid})
-RETURN community.uuid AS community_uuid, node.uuid AS entity_uuid`
-
 // matchCommunityTargets resolves community-edge endpoints by the labels
 // explicitly. The first query applies the Community and Entity label
 // match; when that cannot apply (the pinned FalkorDB plan cannot express
@@ -100,12 +81,12 @@ RETURN community.uuid AS community_uuid, node.uuid AS entity_uuid`
 // the second, label-free query of the pinned save shape. A fallback
 // failure surfaces as a Query-kind error naming both causes; endpoints
 // found by neither query are a Query-kind error naming the edge.
-func (g *GraphMemory) matchCommunityTargets(ctx context.Context, view *driver.GraphView, edges []candidateEdge) ([]models.CommunityMembershipEdge, error) {
+func (g *GraphMemory) matchCommunityTargets(ctx context.Context, bound boundStorage, edges []candidateEdge) ([]models.CommunityMembershipEdge, error) {
 	out := make([]models.CommunityMembershipEdge, 0, len(edges))
 	for _, edge := range edges {
-		found, primaryErr := g.communities.communityEndpointsLabeled(ctx, view, edge.CommunityUUID, edge.EntityUUID)
+		found, primaryErr := bound.ops.community.CommunityEndpointsLabeled(ctx, edge.CommunityUUID, edge.EntityUUID)
 		if primaryErr != nil || !found {
-			fallbackFound, fallbackErr := g.communities.communityEndpointsUnlabeled(ctx, view, edge.CommunityUUID, edge.EntityUUID)
+			fallbackFound, fallbackErr := bound.ops.community.CommunityEndpointsUnlabeled(ctx, edge.CommunityUUID, edge.EntityUUID)
 			if fallbackErr != nil {
 				return nil, grapherr.QueryError(opCommunityEdgeMatch, fmt.Errorf(
 					"community edge %s (community %s to entity %s) could not resolve its endpoints: the label-matched query failed (%s) and the fallback query failed (%s); check that both nodes exist in the graph and retry",
@@ -126,15 +107,15 @@ func (g *GraphMemory) matchCommunityTargets(ctx context.Context, view *driver.Gr
 // batch. The match is part of the edge-save stage: the pinned FalkorDB
 // save statement cannot constrain the target label itself, so the Go
 // layer performs the labeled match first.
-func (g *GraphMemory) saveMembershipEdges(ctx context.Context, repos repoBundle, view *driver.GraphView, edges []candidateEdge) ([]models.CommunityMembershipEdge, error) {
+func (g *GraphMemory) saveMembershipEdges(ctx context.Context, bound boundStorage, edges []candidateEdge) ([]models.CommunityMembershipEdge, error) {
 	if len(edges) == 0 {
 		return nil, nil
 	}
-	resolved, err := g.matchCommunityTargets(ctx, view, edges)
+	resolved, err := g.matchCommunityTargets(ctx, bound, edges)
 	if err != nil {
 		return nil, err
 	}
-	if err := repos.memberships.SaveMembershipBatch(ctx, resolved); err != nil {
+	if err := bound.ops.memberships.SaveMembershipBatch(ctx, resolved); err != nil {
 		return nil, err
 	}
 	return resolved, nil

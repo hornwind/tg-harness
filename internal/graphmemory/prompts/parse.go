@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/hornwind/tg-harness/internal/graphmemory/codec"
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
 	"github.com/hornwind/tg-harness/internal/graphmemory/models"
 	"github.com/hornwind/tg-harness/pkg/logging"
@@ -781,8 +782,28 @@ func convertArrayValue(f models.FieldDescriptor, value any) (any, string) {
 func normalizeUnknownValue(v any) (any, string) {
 	switch x := v.(type) {
 	case json.Number:
-		f, err := x.Float64()
-		if err != nil {
+		// An integer lexeme converts to float64 only when the conversion is
+		// exact: silently rounding 2^53+1 or MaxInt64 to a nearby float64
+		// changes the extracted value, so those lexemes are rejected instead.
+		// Fraction and exponent lexemes are not integer literals and keep the
+		// plain float64 profile below.
+		n, err := x.Int64()
+		switch {
+		case err == nil:
+			f, exact := codec.Float64FromInt64(n)
+			if !exact {
+				return nil, fmt.Sprintf(
+					"the response carries the number %s, which is not exactly representable as a float64 number; request the extraction again with an exactly representable value",
+					x.String())
+			}
+			return f, ""
+		case errors.Is(err, strconv.ErrRange):
+			return nil, fmt.Sprintf(
+				"the response carries the number %s, outside the signed 64-bit range; request the extraction again with a smaller magnitude",
+				x.String())
+		}
+		f, ferr := x.Float64()
+		if ferr != nil {
 			return nil, fmt.Sprintf(
 				"the response carries the number %s, which overflows the finite number range; request the extraction again with a smaller magnitude",
 				x.String())

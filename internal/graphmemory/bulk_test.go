@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hornwind/tg-harness/internal/graphmemory/driver"
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
 	"github.com/hornwind/tg-harness/internal/graphmemory/llm"
 	"github.com/hornwind/tg-harness/internal/graphmemory/models"
@@ -137,7 +136,7 @@ func withBulkEmbedder(mutate func(*bulkEmbedder)) envOption {
 
 // bulkEntityStore wraps the entity repository with a save hook.
 type bulkEntityStore struct {
-	entitiesStore
+	storeEntities
 	onSave func([]models.EntityNode) error
 }
 
@@ -147,7 +146,7 @@ func (s bulkEntityStore) SaveBatch(ctx context.Context, nodes []models.EntityNod
 			return err
 		}
 	}
-	return s.entitiesStore.SaveBatch(ctx, nodes)
+	return s.storeEntities.SaveBatch(ctx, nodes)
 }
 
 func requireValidationError(t *testing.T, err error) *grapherr.Error {
@@ -869,14 +868,13 @@ func TestBulkMidFailureLeavesEpisodesPersisted(t *testing.T) {
 		env.llm.responses["CombinedExtraction"] = bulkCombinedSimple
 		env.llm.responses["BatchEdgeTimestamps"] = bulkTimestamps(1)
 		env.llm.responses["SummarizedEntities"] = `{"summaries":[]}`
-		base := env.g.reposFor
-		env.g.reposFor = func(view *driver.GraphView) repoBundle {
-			bundle := base(view)
-			bundle.entities = bulkEntityStore{entitiesStore: bundle.entities, onSave: func([]models.EntityNode) error {
+		base := env.g.bindScope
+		env.wrapOps(func(bundle scopedStorage) scopedStorage {
+			bundle.entities = bulkEntityStore{storeEntities: bundle.entities, onSave: func([]models.EntityNode) error {
 				return errors.New("entity write rejected: store read-only")
 			}}
 			return bundle
-		}
+		})
 		_, err := env.g.BulkAddEpisodes(t.Context(), nil, bulkInputs("first", "second"))
 		if err == nil || !strings.Contains(err.Error(), "read-only") {
 			t.Fatalf("error = %v, want the final-write failure surfaced", err)
@@ -889,7 +887,7 @@ func TestBulkMidFailureLeavesEpisodesPersisted(t *testing.T) {
 			t.Fatalf("partial entity writes = %v, want none before the failing statement", entities)
 		}
 
-		env.g.reposFor = base
+		env.g.bindScope = base
 		retried := make([]BulkEpisodeInput, len(stored))
 		for i, episode := range stored {
 			pinned := episode.UUID

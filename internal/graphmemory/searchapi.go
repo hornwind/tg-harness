@@ -59,19 +59,19 @@ func (g *GraphMemory) searchView(groupID *string) (*driver.GraphView, error) {
 // gated by the view.
 func (g *GraphMemory) searchDeps(view *driver.GraphView) (search.Deps, error) {
 	exec := searchExecutor{root: g.root}
-	searchers, err := search.NewProductionScopeSearchers(exec, view, g.root.RelationshipVectorSupported)
+	searchers, err := driver.NewProductionScopeSearchers(exec, view, g.root.RelationshipVectorSupported)
 	if err != nil {
 		return search.Deps{}, err
 	}
-	embeddings, err := search.NewProductionEmbeddings(exec, view)
+	embeddings, err := driver.NewProductionEmbeddings(exec, view)
 	if err != nil {
 		return search.Deps{}, err
 	}
-	distances, err := search.NewProductionDistances(exec, view)
+	distances, err := driver.NewProductionDistances(exec, view)
 	if err != nil {
 		return search.Deps{}, err
 	}
-	mentions, err := search.NewProductionMentions(exec, view)
+	mentions, err := driver.NewProductionMentions(exec, view)
 	if err != nil {
 		return search.Deps{}, err
 	}
