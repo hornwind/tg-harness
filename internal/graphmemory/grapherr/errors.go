@@ -58,6 +58,12 @@ func (e *Error) Unwrap() error { return e.Cause }
 // cancellation.
 var ErrShutdown = errors.New("graphmemory: shut down; no further commands are dispatched")
 
+// ErrNotFound marks a lookup that matched no record. Storage adapters
+// wrap it as the cause of their Query-kind not-found errors so callers
+// can distinguish an absent record from a failed lookup with errors.Is,
+// without importing a concrete driver package.
+var ErrNotFound = errors.New("record not found")
+
 // recovery returns the per-kind recovery guidance appended to every
 // message.
 func (k Kind) recovery() string {

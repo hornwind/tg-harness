@@ -1,4 +1,4 @@
-package graphmemory
+package driver
 
 import (
 	"slices"

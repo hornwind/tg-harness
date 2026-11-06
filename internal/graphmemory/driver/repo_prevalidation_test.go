@@ -11,15 +11,16 @@ import (
 )
 
 // Values that pass prevalidation's shape check but fail parameter conversion
-// (non-finite floats, unsupported Go shapes) must reject the whole batch
-// with zero writes dispatched: the first row's MERGE may not leave before
-// the last row's conversion has succeeded.
+// must reject the whole batch with zero writes dispatched: the first row's
+// MERGE may not leave before the last row's conversion has succeeded. Only
+// non-finite numbers reach the conversion stage now: every integer width and
+// float32 normalize into the wire domain first.
 func TestSaveBatchConversionFailureZeroWrites(t *testing.T) {
 	t.Parallel()
 	for name, bad := range map[string]any{
 		"nan-float": math.NaN(),
-		"int32":     int32(1),
-		"int-slice": []int{1},
+		"inf-float": math.Inf(1),
+		"inf-slice": []float64{math.Inf(1)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

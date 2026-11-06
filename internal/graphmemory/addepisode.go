@@ -112,15 +112,14 @@ func (g *GraphMemory) AddEpisode(ctx context.Context, req AddEpisodeRequest) (*A
 	// Step 1: configuration was validated at construction; stamp now.
 	now := g.clock.Now().UTC()
 
-	// Step 2: resolve the request scope and borrow the group's view.
-	view, err := g.resolveScope(req)
+	// Step 2: resolve the request scope and bind the group's storage.
+	bound, err := g.bound(ctx, req.GroupID)
 	if err != nil {
 		return nil, err
 	}
-	repos := g.repos(ctx, view)
 
 	// Step 4: prior-episode context for extraction.
-	prev, err := g.priorContext(ctx, repos, view, req)
+	prev, err := g.priorContext(ctx, bound, req)
 	if err != nil {
 		return nil, err
 	}
@@ -129,7 +128,7 @@ func (g *GraphMemory) AddEpisode(ctx context.Context, req AddEpisodeRequest) (*A
 	// on re-add: caller name, content, source and reference time are
 	// discarded. A supplied UUID no store holds creates the episode with
 	// that UUID verbatim.
-	episode, err := g.getOrCreateEpisode(ctx, repos, req, view, now)
+	episode, err := g.getOrCreateEpisode(ctx, bound, req, now)
 	if err != nil {
 		return nil, err
 	}
@@ -139,7 +138,7 @@ func (g *GraphMemory) AddEpisode(ctx context.Context, req AddEpisodeRequest) (*A
 	if err != nil {
 		return nil, err
 	}
-	nodes, uuidMap, err := g.resolveNodes(ctx, view, extracted, episode, prev)
+	nodes, uuidMap, err := g.resolveNodes(ctx, bound, extracted, episode, prev)
 	if err != nil {
 		return nil, err
 	}
@@ -147,7 +146,7 @@ func (g *GraphMemory) AddEpisode(ctx context.Context, req AddEpisodeRequest) (*A
 	// Step 9: extract edges over the extracted nodes, fold materialized
 	// endpoints into the resolved set, drop the new self-loops, then
 	// resolve against the existing graph.
-	resolvedEdges, invalidatedEdges, newEdges, nodes, err := g.extractAndResolveEdges(ctx, repos, view, episode, prev, &extracted, nodes, uuidMap)
+	resolvedEdges, invalidatedEdges, newEdges, nodes, err := g.extractAndResolveEdges(ctx, bound, episode, prev, &extracted, nodes, uuidMap)
 	if err != nil {
 		return nil, err
 	}
@@ -162,19 +161,19 @@ func (g *GraphMemory) AddEpisode(ctx context.Context, req AddEpisodeRequest) (*A
 
 	// Step 11: MENTIONS, raw-content blanking and the four persistence
 	// points in upstream order.
-	episodicEdges, episode, err := g.processEpisodeData(ctx, repos, episode, hydrated, entityEdges, now, nodeEpisodeIdx)
+	episodicEdges, episode, err := g.processEpisodeData(ctx, bound.ops, episode, hydrated, entityEdges, now, nodeEpisodeIdx)
 	if err != nil {
 		return nil, err
 	}
 
 	// Step 12: saga chain and watermarks.
-	if err := g.processSaga(ctx, repos, view, episode, now); err != nil {
+	if err := g.processSaga(ctx, bound, episode, now); err != nil {
 		return nil, err
 	}
 
 	// Step 13: communities only when enabled; the result fields stay empty
 	// otherwise (and until the community seam is wired).
-	communities, communityEdges, err := g.updateCommunitiesIfEnabled(ctx, view, req, episode, hydrated)
+	communities, communityEdges, err := g.updateCommunitiesIfEnabled(ctx, bound, req, episode, hydrated)
 	if err != nil {
 		return nil, err
 	}
@@ -189,42 +188,48 @@ func (g *GraphMemory) AddEpisode(ctx context.Context, req AddEpisodeRequest) (*A
 	}, nil
 }
 
-// resolveScope resolves the request scope and returns the borrowed view.
-func (g *GraphMemory) resolveScope(req AddEpisodeRequest) (*driver.GraphView, error) {
-	return g.resolveGroupScope(req.GroupID)
-}
-
-// resolveGroupScope resolves the effective group ID (per-call override,
-// then config default; empty means the unset group "_") and validates it
-// before graph-key selection, returning the borrowed view. An explicit
-// per-call empty string is preserved verbatim.
-func (g *GraphMemory) resolveGroupScope(groupID *string) (*driver.GraphView, error) {
+// resolveGroup resolves the effective group ID (per-call override, then
+// config default; empty means the unset group "_") and validates it before
+// graph-key selection. An explicit per-call empty string is preserved
+// verbatim; a nil result means the unset group.
+func (g *GraphMemory) resolveGroup(groupID *string) (*string, error) {
 	if groupID != nil {
 		if err := models.ValidateGroupID(*groupID); err != nil {
 			return nil, grapherr.NewValidationError(opAddEpisode,
 				fmt.Sprintf("the request group ID is invalid: %s", err.Error()))
 		}
-		return g.root.View(groupID), nil
+		return groupID, nil
 	}
 	if g.groupID == "" {
-		return g.root.View(nil), nil
+		return nil, nil
 	}
 	if err := models.ValidateGroupID(g.groupID); err != nil {
 		return nil, grapherr.NewValidationError(opAddEpisode,
 			fmt.Sprintf("the configured group ID is invalid: %s", err.Error()))
 	}
-	return g.root.View(&g.groupID), nil
+	return &g.groupID, nil
+}
+
+// resolveGroupScope resolves the effective group and returns the borrowed
+// view it routes to. The search seam still binds a view; persistence goes
+// through the bound storage set instead.
+func (g *GraphMemory) resolveGroupScope(groupID *string) (*driver.GraphView, error) {
+	group, err := g.resolveGroup(groupID)
+	if err != nil {
+		return nil, err
+	}
+	return g.root.View(group), nil
 }
 
 // priorContext returns the extraction context episodes: the caller's
 // explicit previous UUIDs when supplied (an empty non-nil list means no
 // context), else the prior-episode window of the request's source with
 // limit 10 in chronological order.
-func (g *GraphMemory) priorContext(ctx context.Context, repos repoBundle, view *driver.GraphView, req AddEpisodeRequest) ([]models.EpisodicNode, error) {
+func (g *GraphMemory) priorContext(ctx context.Context, bound boundStorage, req AddEpisodeRequest) ([]models.EpisodicNode, error) {
 	if req.PreviousEpisodeUUIDs != nil {
-		return repos.episodes.GetByUUIDs(ctx, req.PreviousEpisodeUUIDs)
+		return bound.ops.episodes.GetByUUIDs(ctx, req.PreviousEpisodeUUIDs)
 	}
-	return g.queries.priorEpisodes(ctx, view, *req.ReferenceTime, req.Source, relevantSchemaLimit)
+	return bound.ops.queries.PriorEpisodes(ctx, *req.ReferenceTime, req.Source, relevantSchemaLimit)
 }
 
 // getOrCreateEpisode returns a fresh episode node for a new add, the
@@ -233,7 +238,7 @@ func (g *GraphMemory) priorContext(ctx context.Context, repos repoBundle, view *
 // so the caller owns the episode's identity from creation. Only a
 // not-found lookup falls back to construction; every other failure
 // (including the empty-UUID validation reject) surfaces unchanged.
-func (g *GraphMemory) getOrCreateEpisode(ctx context.Context, repos repoBundle, req AddEpisodeRequest, view *driver.GraphView, now time.Time) (models.EpisodicNode, error) {
+func (g *GraphMemory) getOrCreateEpisode(ctx context.Context, bound boundStorage, req AddEpisodeRequest, now time.Time) (models.EpisodicNode, error) {
 	episodeUUID := ""
 	if req.EpisodeUUID == nil {
 		var err error
@@ -242,7 +247,7 @@ func (g *GraphMemory) getOrCreateEpisode(ctx context.Context, repos repoBundle, 
 			return models.EpisodicNode{}, err
 		}
 	} else {
-		episode, err := repos.episodes.GetByUUID(ctx, *req.EpisodeUUID)
+		episode, err := bound.ops.episodes.GetByUUID(ctx, *req.EpisodeUUID)
 		if err == nil {
 			return episode, nil
 		}
@@ -255,7 +260,7 @@ func (g *GraphMemory) getOrCreateEpisode(ctx context.Context, repos repoBundle, 
 	// only creation stamps are UTC.
 	return models.EpisodicNode{
 		UUID:              episodeUUID,
-		GroupID:           view.GroupID(),
+		GroupID:           bound.group,
 		Name:              req.Name,
 		Content:           req.Content,
 		Source:            req.Source,
@@ -268,17 +273,17 @@ func (g *GraphMemory) getOrCreateEpisode(ctx context.Context, repos repoBundle, 
 // extractAndResolveEdges is pipeline step 9: edge extraction over the
 // extracted nodes, materialized-endpoint folding, pointer resolution with
 // the self-loop rule, then resolution against the store's existing edges.
-func (g *GraphMemory) extractAndResolveEdges(ctx context.Context, repos repoBundle, view *driver.GraphView, episode models.EpisodicNode, prev []models.EpisodicNode, extracted *[]models.EntityNode, nodes []models.EntityNode, uuidMap map[string]string) (resolved, invalidated, newEdges []models.EntityEdge, folded []models.EntityNode, err error) {
+func (g *GraphMemory) extractAndResolveEdges(ctx context.Context, bound boundStorage, episode models.EpisodicNode, prev []models.EpisodicNode, extracted *[]models.EntityNode, nodes []models.EntityNode, uuidMap map[string]string) (resolved, invalidated, newEdges []models.EntityEdge, folded []models.EntityNode, err error) {
 	edges, materialized, err := g.extractEdges(ctx, episode, extracted, prev)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
-	nodes, uuidMap, err = g.mergeMaterializedEndpointNodes(ctx, view, materialized, episode, prev, nodes, uuidMap)
+	nodes, uuidMap, err = g.mergeMaterializedEndpointNodes(ctx, bound, materialized, episode, prev, nodes, uuidMap)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
 	edges = resolveEdgePointers(edges, uuidMap)
-	resolved, invalidated, newEdges, err = g.resolveExtractedEdges(ctx, repos, view, episode, edges, nodes)
+	resolved, invalidated, newEdges, err = g.resolveExtractedEdges(ctx, bound, episode, edges, nodes)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
@@ -556,7 +561,7 @@ func truncateAtSentence(text string, maxChars int) string {
 // the stored content when raw storage is disabled, replace the episode's
 // entity-edge list and persist episodes, entity nodes, MENTIONS and
 // RELATES_TO in that order.
-func (g *GraphMemory) processEpisodeData(ctx context.Context, repos repoBundle, episode models.EpisodicNode, nodes []models.EntityNode, entityEdges []models.EntityEdge, now time.Time, nodeEpisodeIndex map[string][]int) ([]models.MentionsEdge, models.EpisodicNode, error) {
+func (g *GraphMemory) processEpisodeData(ctx context.Context, ops scopedStorage, episode models.EpisodicNode, nodes []models.EntityNode, entityEdges []models.EntityEdge, now time.Time, nodeEpisodeIndex map[string][]int) ([]models.MentionsEdge, models.EpisodicNode, error) {
 	const op = "process-episode-data"
 	episodicEdges := buildMentionsEdges(nodes, []string{episode.UUID}, now, nodeEpisodeIndex)
 	for i := range episodicEdges {
@@ -580,7 +585,7 @@ func (g *GraphMemory) processEpisodeData(ctx context.Context, repos repoBundle, 
 	// Episodes first: get-or-update stores a new episode as given and, on
 	// re-add, keeps the stored name/content while adopting the replaced
 	// entity-edge list.
-	episode, err := repos.edges.SaveEpisodeGetOrUpdate(ctx, episode)
+	episode, err := ops.edges.SaveEpisodeGetOrUpdate(ctx, episode)
 	if err != nil {
 		return nil, models.EpisodicNode{}, err
 	}
@@ -590,14 +595,14 @@ func (g *GraphMemory) processEpisodeData(ctx context.Context, repos repoBundle, 
 		if err := g.ensureNodeEmbeddings(ctx, op, nodes); err != nil {
 			return nil, models.EpisodicNode{}, err
 		}
-		if err := repos.entities.SaveBatch(ctx, nodes); err != nil {
+		if err := ops.entities.SaveBatch(ctx, nodes); err != nil {
 			return nil, models.EpisodicNode{}, err
 		}
 	}
 
 	// MENTIONS, then RELATES_TO.
 	if len(episodicEdges) > 0 {
-		if err := repos.edges.SaveMentionsBatch(ctx, episodicEdges); err != nil {
+		if err := ops.edges.SaveMentionsBatch(ctx, episodicEdges); err != nil {
 			return nil, models.EpisodicNode{}, err
 		}
 	}
@@ -605,7 +610,7 @@ func (g *GraphMemory) processEpisodeData(ctx context.Context, repos repoBundle, 
 		if err := g.ensureEdgeEmbeddings(ctx, op, entityEdges); err != nil {
 			return nil, models.EpisodicNode{}, err
 		}
-		if err := repos.edges.SaveEntityEdgeBatch(ctx, entityEdges); err != nil {
+		if err := ops.edges.SaveEntityEdgeBatch(ctx, entityEdges); err != nil {
 			return nil, models.EpisodicNode{}, err
 		}
 	}
@@ -702,7 +707,7 @@ func (g *GraphMemory) ensureEdgeEmbeddings(ctx context.Context, op string, edges
 // the episode through NEXT_EPISODE and HAS_EPISODE and update the
 // first/last-episode watermarks. The originating episode's valid_at stamps
 // a newly created saga, not wall-clock time.
-func (g *GraphMemory) processSaga(ctx context.Context, repos repoBundle, view *driver.GraphView, episode models.EpisodicNode, now time.Time) error {
+func (g *GraphMemory) processSaga(ctx context.Context, bound boundStorage, episode models.EpisodicNode, now time.Time) error {
 	const op = "process-saga"
 	if g.saga == nil {
 		return nil
@@ -711,7 +716,7 @@ func (g *GraphMemory) processSaga(ctx context.Context, repos repoBundle, view *d
 	if sagaCreatedAt.IsZero() {
 		sagaCreatedAt = now
 	}
-	saga, found, err := g.queries.sagaByName(ctx, view, g.saga.Name, view.GroupID())
+	saga, found, err := bound.ops.queries.SagaByName(ctx, g.saga.Name)
 	if err != nil {
 		return err
 	}
@@ -722,18 +727,18 @@ func (g *GraphMemory) processSaga(ctx context.Context, repos repoBundle, view *d
 		}
 		saga = models.SagaNode{
 			UUID:      uuid,
-			GroupID:   view.GroupID(),
+			GroupID:   bound.group,
 			Name:      g.saga.Name,
 			CreatedAt: sagaCreatedAt,
 		}
-		if err := repos.sagas.Save(ctx, saga); err != nil {
+		if err := bound.ops.sagas.Save(ctx, saga); err != nil {
 			return err
 		}
 	}
 
 	previousUUID := g.saga.PreviousEpisodeUUID
 	if previousUUID == "" {
-		previousUUID, found, err = g.queries.sagaPreviousEpisode(ctx, view, saga.UUID, episode.UUID)
+		previousUUID, found, err = bound.ops.queries.SagaPreviousEpisode(ctx, saga.UUID, episode.UUID)
 		if err != nil {
 			return err
 		}
@@ -745,9 +750,9 @@ func (g *GraphMemory) processSaga(ctx context.Context, repos repoBundle, view *d
 		if err != nil {
 			return err
 		}
-		if err := repos.edges.SaveNextEpisodeBatch(ctx, []models.NextEpisodeEdge{{
+		if err := bound.ops.edges.SaveNextEpisodeBatch(ctx, []models.NextEpisodeEdge{{
 			UUID:           uuid,
-			GroupID:        view.GroupID(),
+			GroupID:        bound.group,
 			SourceNodeUUID: previousUUID,
 			TargetNodeUUID: episode.UUID,
 			CreatedAt:      now,
@@ -760,9 +765,9 @@ func (g *GraphMemory) processSaga(ctx context.Context, repos repoBundle, view *d
 	if err != nil {
 		return err
 	}
-	if err := repos.edges.SaveHasEpisodeBatch(ctx, []models.HasEpisodeEdge{{
+	if err := bound.ops.edges.SaveHasEpisodeBatch(ctx, []models.HasEpisodeEdge{{
 		UUID:           uuid,
-		GroupID:        view.GroupID(),
+		GroupID:        bound.group,
 		SourceNodeUUID: saga.UUID,
 		TargetNodeUUID: episode.UUID,
 		CreatedAt:      now,
@@ -774,17 +779,17 @@ func (g *GraphMemory) processSaga(ctx context.Context, repos repoBundle, view *d
 		saga.FirstEpisodeUUID = episode.UUID
 	}
 	saga.LastEpisodeUUID = episode.UUID
-	return repos.sagas.Save(ctx, saga)
+	return bound.ops.sagas.Save(ctx, saga)
 }
 
 // updateCommunitiesIfEnabled is pipeline step 13: empty results unless
 // the per-call flag is set. The seam receives the effective episode and
 // the hydrated nodes.
-func (g *GraphMemory) updateCommunitiesIfEnabled(ctx context.Context, view *driver.GraphView, req AddEpisodeRequest, episode models.EpisodicNode, nodes []models.EntityNode) ([]models.CommunityNode, []models.CommunityMembershipEdge, error) {
+func (g *GraphMemory) updateCommunitiesIfEnabled(ctx context.Context, bound boundStorage, req AddEpisodeRequest, episode models.EpisodicNode, nodes []models.EntityNode) ([]models.CommunityNode, []models.CommunityMembershipEdge, error) {
 	if req.UpdateCommunities == nil || !*req.UpdateCommunities {
 		return nil, nil, nil
 	}
-	return g.updateCommunities(ctx, view, &episode, nodes)
+	return g.updateCommunities(ctx, bound, &episode, nodes)
 }
 
 // newUUID draws one UUID from the injected source.

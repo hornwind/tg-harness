@@ -39,39 +39,6 @@ type ScopedEpisodeRemovalResult struct {
 	SummaryRefresh  SummaryRefreshState
 }
 
-// episodeRemovalHelpers widens the episode-helpers seam with the one
-// operation only the scoped removal needs: the incident RELATES_TO read
-// behind the retention rule. The kind-restricted deletes do NOT live here
-// - they come from the shared deletion-predicates seam. Production rides
-// the root driver; scripted tests install one combined fake (the same
-// interface-upgrade pattern episodeHelpers uses).
-type episodeRemovalHelpers interface {
-	episodeHelpers
-	incidentEntityEdges(ctx context.Context, view *driver.GraphView, nodeUUIDs []string) ([]models.EntityEdge, error)
-}
-
-// episodeRemovalHelpers resolves the removal seam: a queries seam that
-// also carries the removal operations wins (the scripted tests install one
-// combined fake), otherwise the root-backed production implementation
-// serves the call.
-func (g *GraphMemory) episodeRemovalHelpers() episodeRemovalHelpers {
-	if helpers, ok := g.queries.(episodeRemovalHelpers); ok {
-		return helpers
-	}
-	return removalRootHelpers{rootEpisodeHelpers{rootQueries{root: g.root}}}
-}
-
-// removalRootHelpers is the production removal seam over the injected
-// root driver.
-type removalRootHelpers struct{ rootEpisodeHelpers }
-
-func (h removalRootHelpers) incidentEntityEdges(ctx context.Context, view *driver.GraphView, nodeUUIDs []string) ([]models.EntityEdge, error) {
-	if len(nodeUUIDs) == 0 {
-		return nil, nil
-	}
-	return view.Edges().GetIncidentByNodeUUIDs(ctx, nodeUUIDs)
-}
-
 // RemoveEpisodeScoped deletes one episode strictly inside one group's
 // graph and repairs what the retention rules repair. groupID nil means
 // the configured default group (the memory service always passes the
@@ -100,13 +67,10 @@ func (g *GraphMemory) RemoveEpisodeScoped(ctx context.Context, groupID *string, 
 		return ScopedEpisodeRemovalResult{}, grapherr.NewValidationError(op,
 			"the episode UUID is blank: pass the UUID of the episode to delete from the group")
 	}
-	view, err := g.resolveGroupScope(groupID)
+	bound, err := g.bound(ctx, groupID)
 	if err != nil {
 		return ScopedEpisodeRemovalResult{}, err
 	}
-	repos := g.repos(ctx, view)
-	helpers := g.episodeRemovalHelpers()
-	predicates := g.deletionPredicates()
 	var boundary dispatchBoundary
 	zero := ScopedEpisodeRemovalResult{SummaryRefresh: SummaryRefreshComplete}
 
@@ -119,7 +83,7 @@ func (g *GraphMemory) RemoveEpisodeScoped(ctx context.Context, groupID *string, 
 	// group view makes cross-chat UUIDs simply not resolve, and only a
 	// not-found miss maps to the zero result - a genuine failure never
 	// masquerades as a miss.
-	episode, err := repos.episodes.GetByUUID(ctx, episodeUUID)
+	episode, err := bound.ops.episodes.GetByUUID(ctx, episodeUUID)
 	if driver.IsNotFound(err) {
 		return zero, nil
 	}
@@ -132,7 +96,7 @@ func (g *GraphMemory) RemoveEpisodeScoped(ctx context.Context, groupID *string, 
 	// episode does not attribute is skipped (stale list entry or
 	// already-removed support), dropping the UUID leaves other supporters
 	// -> update, no supporters left -> hard delete.
-	stored, err := repos.edges.GetEntityEdgeByUUIDs(ctx, episode.EntityEdges)
+	stored, err := bound.ops.edges.GetEntityEdgeByUUIDs(ctx, episode.EntityEdges)
 	if err != nil {
 		return ScopedEpisodeRemovalResult{}, boundary.wrapFailure(op, episode.UUID, err)
 	}
@@ -159,14 +123,14 @@ func (g *GraphMemory) RemoveEpisodeScoped(ctx context.Context, groupID *string, 
 	// rule is evaluated against post-cleanup state: a node survives on a
 	// mention from any distinct remaining episode, or - once no mentioner
 	// remains - on any incident RELATES_TO edge this removal keeps.
-	nodes, err := helpers.mentionedNodes(ctx, view, []string{episode.UUID})
+	nodes, err := bound.ops.helpers.MentionedNodes(ctx, []string{episode.UUID})
 	if err != nil {
 		return ScopedEpisodeRemovalResult{}, boundary.wrapFailure(op, episode.UUID, err)
 	}
 	nodes = distinctByUUID(nodes, nodeUUID)
 	var deleteNodes, surviving []models.EntityNode
 	for _, node := range nodes {
-		mentioners, err := helpers.episodesByNode(ctx, view, node.UUID)
+		mentioners, err := bound.ops.helpers.EpisodesByNode(ctx, node.UUID)
 		if err != nil {
 			return ScopedEpisodeRemovalResult{}, boundary.wrapFailure(op, episode.UUID, err)
 		}
@@ -179,7 +143,7 @@ func (g *GraphMemory) RemoveEpisodeScoped(ctx context.Context, groupID *string, 
 			surviving = append(surviving, node)
 			continue
 		}
-		incident, err := helpers.incidentEntityEdges(ctx, view, []string{node.UUID})
+		incident, err := bound.ops.removal.IncidentEntityEdges(ctx, []string{node.UUID})
 		if err != nil {
 			return ScopedEpisodeRemovalResult{}, boundary.wrapFailure(op, episode.UUID, err)
 		}
@@ -203,24 +167,24 @@ func (g *GraphMemory) RemoveEpisodeScoped(ctx context.Context, groupID *string, 
 			return ScopedEpisodeRemovalResult{}, boundary.wrapFailure(op, episode.UUID, err)
 		}
 		boundary.Cross()
-		if err := repos.edges.SaveEntityEdgeBatch(ctx, updateEdges); err != nil {
+		if err := bound.ops.edges.SaveEntityEdgeBatch(ctx, updateEdges); err != nil {
 			return ScopedEpisodeRemovalResult{}, boundary.wrapFailure(op, episode.UUID, err)
 		}
 	}
 	if len(deleteEdges) > 0 {
 		boundary.Cross()
-		if err := predicates.deleteRelatesToEdges(ctx, view, edgeUUIDs(deleteEdges)); err != nil {
+		if err := bound.ops.deletion.DeleteRelatesToEdges(ctx, edgeUUIDs(deleteEdges)); err != nil {
 			return ScopedEpisodeRemovalResult{}, boundary.wrapFailure(op, episode.UUID, err)
 		}
 	}
 	if len(deleteNodes) > 0 {
 		boundary.Cross()
-		if err := helpers.deleteEntityNodes(ctx, view, nodeUUIDs(deleteNodes)); err != nil {
+		if err := bound.ops.helpers.DeleteEntityNodes(ctx, nodeUUIDs(deleteNodes)); err != nil {
 			return ScopedEpisodeRemovalResult{}, boundary.wrapFailure(op, episode.UUID, err)
 		}
 	}
 	boundary.Cross()
-	if err := predicates.deleteEpisodicNode(ctx, view, episode.UUID); err != nil {
+	if err := bound.ops.deletion.DeleteEpisodicNode(ctx, episode.UUID); err != nil {
 		return ScopedEpisodeRemovalResult{}, boundary.wrapFailure(op, episode.UUID, err)
 	}
 
@@ -232,7 +196,7 @@ func (g *GraphMemory) RemoveEpisodeScoped(ctx context.Context, groupID *string, 
 	// reset-to-empty summary is persisted with no generation call.
 	incomplete := make([]bool, len(surviving))
 	_, fanErr := fanout.RunBounded(ctx, g.maxCoroutines, len(surviving), func(ctx context.Context, i int) (struct{}, error) {
-		if err := g.rebuildSummary(ctx, view, repos, &surviving[i], episode.UUID); err != nil {
+		if err := g.rebuildSummary(ctx, bound, &surviving[i], episode.UUID); err != nil {
 			incomplete[i] = true
 			g.logger.WithString("op", op).
 				WithString("node_uuid", surviving[i].UUID).

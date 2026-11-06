@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hornwind/tg-harness/internal/graphmemory/driver"
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
 	"github.com/hornwind/tg-harness/internal/graphmemory/models"
 	"github.com/hornwind/tg-harness/internal/graphmemory/search"
@@ -35,7 +34,7 @@ func requireEpisodeLessWrites(t *testing.T, store *recordingStores) {
 // failingNodeRepo fails the entity batch save on demand and delegates every
 // other operation, because the recording store has no failure hook on the
 // batch saves.
-type failingNodeRepo struct{ inner entitiesStore }
+type failingNodeRepo struct{ inner storeEntities }
 
 func (failingNodeRepo) SaveBatch(context.Context, []models.EntityNode) error {
 	return grapherr.QueryError("scripted-node-save", errors.New("the entity batch save failed"))
@@ -47,7 +46,7 @@ func (f failingNodeRepo) GetByUUIDs(ctx context.Context, uuids []string) ([]mode
 
 // failingEdgeRepo fails the edge batch save on demand and delegates every
 // other operation.
-type failingEdgeRepo struct{ inner edgesStore }
+type failingEdgeRepo struct{ inner storeEdges }
 
 func (failingEdgeRepo) SaveEntityEdgeBatch(context.Context, []models.EntityEdge) error {
 	return grapherr.QueryError("scripted-edge-save", errors.New("the edge batch save failed"))
@@ -76,23 +75,19 @@ func (f failingEdgeRepo) GetEntityEdgeByUUIDs(ctx context.Context, uuids []strin
 // failEntitySaves swaps the env's entity repository for one whose batch
 // save always fails, leaving every other slot wired as before.
 func failEntitySaves(env *scriptedEnv) {
-	base := env.g.reposFor
-	env.g.reposFor = func(view *driver.GraphView) repoBundle {
-		bundle := base(view)
+	env.wrapOps(func(bundle scopedStorage) scopedStorage {
 		bundle.entities = failingNodeRepo{bundle.entities}
 		return bundle
-	}
+	})
 }
 
 // failEdgeSaves swaps the env's edge repository for one whose batch save
 // always fails, leaving every other slot wired as before.
 func failEdgeSaves(env *scriptedEnv) {
-	base := env.g.reposFor
-	env.g.reposFor = func(view *driver.GraphView) repoBundle {
-		bundle := base(view)
+	env.wrapOps(func(bundle scopedStorage) scopedStorage {
 		bundle.edges = failingEdgeRepo{bundle.edges}
 		return bundle
-	}
+	})
 }
 
 func TestAddTripletScopedSyntheticSupportSuppressed(t *testing.T) {

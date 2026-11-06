@@ -44,17 +44,16 @@ func (g *GraphMemory) GetNodesAndEdgesByEpisodeUUIDs(ctx context.Context, groupI
 	if len(episodeUUIDs) == 0 {
 		return EpisodeContents{}, nil
 	}
-	view, err := g.resolveGroupScope(&groupID)
+	bound, err := g.bound(ctx, &groupID)
 	if err != nil {
 		return EpisodeContents{}, err
 	}
-	repos := g.repos(ctx, view)
 
 	// Resolve the episodes that exist in this group only: the batch read
 	// treats absent UUIDs as data, not errors. The store returns one row
 	// per requested UUID, so a duplicated input UUID yields duplicated
 	// rows here; collapse them so every later leg sees each episode once.
-	found, err := repos.episodes.GetByUUIDs(ctx, episodeUUIDs)
+	found, err := bound.ops.episodes.GetByUUIDs(ctx, episodeUUIDs)
 	if err != nil {
 		return EpisodeContents{}, err
 	}
@@ -77,7 +76,7 @@ func (g *GraphMemory) GetNodesAndEdgesByEpisodeUUIDs(ctx context.Context, groupI
 	}
 	var edges []models.EntityEdge
 	if len(edgeUUIDs) > 0 {
-		edges, err = repos.edges.GetEntityEdgeByUUIDs(ctx, edgeUUIDs)
+		edges, err = bound.ops.edges.GetEntityEdgeByUUIDs(ctx, edgeUUIDs)
 		if err != nil {
 			return EpisodeContents{}, err
 		}
@@ -93,7 +92,7 @@ func (g *GraphMemory) GetNodesAndEdgesByEpisodeUUIDs(ctx context.Context, groupI
 		for i, episode := range found {
 			foundUUIDs[i] = episode.UUID
 		}
-		nodes, err = g.episodeHelpers().mentionedNodes(ctx, view, foundUUIDs)
+		nodes, err = bound.ops.helpers.MentionedNodes(ctx, foundUUIDs)
 		if err != nil {
 			return EpisodeContents{}, err
 		}

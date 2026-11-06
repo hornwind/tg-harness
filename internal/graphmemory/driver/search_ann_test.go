@@ -1,8 +1,10 @@
-package search
+package driver
 
 import (
 	"strings"
 	"testing"
+
+	"github.com/hornwind/tg-harness/internal/graphmemory/search"
 )
 
 // An unfiltered node similarity query takes the approximate Entity vector
@@ -23,7 +25,7 @@ func TestProductionNodeSimilarityUsesHNSWWhenEligible(t *testing.T) {
 				{"uuid": "orthogonal", "score": 1.0},
 				{"uuid": "opposite", "score": 2.0},
 			}
-			got, err := searcher.NodeCandidates(t.Context(), MethodCosineSimilarity, Query{Embedding: testVector(4)}, 7, 0.6, nil)
+			got, err := searcher.NodeCandidates(t.Context(), search.MethodCosineSimilarity, search.Query{Embedding: testVector(4)}, 7, 0.6, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -52,7 +54,7 @@ func TestProductionNodeSimilarityUsesHNSWWhenEligible(t *testing.T) {
 	}
 	// A typed-nil filter is a no-fields-set filter: still eligible.
 	searcher, exec := testSearcher(t, nil, false)
-	if _, err := searcher.NodeCandidates(t.Context(), MethodCosineSimilarity, Query{Embedding: testVector(4)}, 7, 0, (*NodeSearchFilter)(nil)); err != nil {
+	if _, err := searcher.NodeCandidates(t.Context(), search.MethodCosineSimilarity, search.Query{Embedding: testVector(4)}, 7, 0, (*search.NodeSearchFilter)(nil)); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(exec.calls[0].query, "db.idx.vector.queryNodes('Entity', 'name_embedding'") {
@@ -65,8 +67,8 @@ func TestProductionNodeSimilarityUsesHNSWWhenEligible(t *testing.T) {
 func TestProductionNodeSimilarityFilterStaysExact(t *testing.T) {
 	t.Parallel()
 	searcher, exec := testSearcher(t, []string{"g1"}, true)
-	filter := &NodeSearchFilter{NodeLabels: []string{"Person"}}
-	if _, err := searcher.NodeCandidates(t.Context(), MethodCosineSimilarity, Query{Embedding: testVector(4)}, 7, 0.6, filter); err != nil {
+	filter := &search.NodeSearchFilter{NodeLabels: []string{"Person"}}
+	if _, err := searcher.NodeCandidates(t.Context(), search.MethodCosineSimilarity, search.Query{Embedding: testVector(4)}, 7, 0.6, filter); err != nil {
 		t.Fatal(err)
 	}
 	call := exec.calls[0]
@@ -95,7 +97,7 @@ func TestProductionCommunitySimilarityAlwaysUsesHNSW(t *testing.T) {
 			t.Parallel()
 			searcher, exec := testSearcher(t, groups, false)
 			exec.views = []map[string]any{{"uuid": "c1", "score": 0.5}}
-			got, err := searcher.CommunityCandidates(t.Context(), MethodCosineSimilarity, Query{Embedding: testVector(4)}, 9, 0.5)
+			got, err := searcher.CommunityCandidates(t.Context(), search.MethodCosineSimilarity, search.Query{Embedding: testVector(4)}, 9, 0.5)
 			if err != nil {
 				t.Fatal(err)
 			}

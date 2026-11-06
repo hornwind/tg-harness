@@ -131,7 +131,7 @@ type Config struct {
 
 ## Graph Memory Configuration (`graphmemory`)
 
-The `graphmemory` section configures the durable graph-memory journal and the five main-conversation graph tools. It is disabled by default. When `graphmemory.enabled` is false, the bot constructs no memory service, registers no graph tools, scans no journal buckets, and creates none; existing journal data is preserved untouched. Enabling the section requires the FalkorDB address, both backend tier names, and an embedder reference to resolve against the rest of the configuration.
+The `graphmemory` section configures the durable graph-memory journal and the five main-conversation graph tools. It is disabled by default. When `graphmemory.enabled` is false, the bot constructs no memory service, registers no graph tools, scans no journal buckets, and creates none; existing journal data is preserved untouched. Enabling the section requires the selected provider's endpoint (`addr` for FalkorDB, `bolt.uri` for a Bolt provider), both backend tier names, and an embedder reference to resolve against the rest of the configuration. FalkorDB is the default provider, so a pre-existing configuration needs no new keys.
 
 ```yaml
 graphmemory:
@@ -160,13 +160,18 @@ The example overrides two journal keys and one entity-type group; every other se
 | Key | Type | Default | Meaning |
 |-----|------|---------|---------|
 | `graphmemory.enabled` | bool | `false` | Master switch; when false nothing is constructed or scanned |
-| `graphmemory.addr` | string | `localhost:6379` | FalkorDB address |
-| `graphmemory.username` | string | empty | Optional FalkorDB username |
-| `graphmemory.password` | string | empty | Optional FalkorDB password |
-| `graphmemory.connect_timeout` | duration | `5s` | Driver connect timeout |
-| `graphmemory.read_timeout` | duration | `30s` | Driver read timeout |
-| `graphmemory.write_timeout` | duration | `30s` | Driver write timeout |
-| `graphmemory.query_timeout` | duration | `60s` | Driver query timeout |
+| `graphmemory.database_backend` | string | `falkordb` | Storage provider: exactly `falkordb`, `memgraph`, or `neo4j` (case-sensitive); empty means the legacy default `falkordb` |
+| `graphmemory.addr` | string | `localhost:6379` | FalkorDB address; used only by the `falkordb` provider |
+| `graphmemory.username` | string | empty | Optional FalkorDB username; used only by the `falkordb` provider |
+| `graphmemory.password` | string | empty | Optional FalkorDB password; used only by the `falkordb` provider |
+| `graphmemory.bolt.uri` | string | empty | Bolt server address, e.g. `bolt://localhost:7687`; required when an enabled `memgraph` or `neo4j` provider is selected |
+| `graphmemory.bolt.database` | string | empty | Logical database for the Bolt provider; empty resolves to `memgraph` or `neo4j` per provider at construction |
+| `graphmemory.bolt.username` | string | empty | Bolt username; empty with an empty password selects no authentication |
+| `graphmemory.bolt.password` | string | empty | Bolt password; requires `bolt.username` |
+| `graphmemory.connect_timeout` | duration | `5s` | FalkorDB connect timeout; also bounds Bolt connection establishment |
+| `graphmemory.read_timeout` | duration | `30s` | FalkorDB socket read timeout only; Bolt operations are bounded by contexts and `query_timeout` |
+| `graphmemory.write_timeout` | duration | `30s` | FalkorDB socket write timeout only; Bolt operations are bounded by contexts and `query_timeout` |
+| `graphmemory.query_timeout` | duration | `60s` | Per-statement query bound (FalkorDB server-side; also the ceiling for Bolt query/transaction bounds) |
 | `graphmemory.vector_dimension` | int | `1024` | Must equal the referenced embedder's dimensions |
 | `graphmemory.metric` | string | `cosine` | Vector metric; only `cosine` or empty is supported |
 | `graphmemory.backends.default` | string | none | Default-tier backend name; required when enabled |
@@ -175,6 +180,48 @@ The example overrides two journal keys and one entity-type group; every other se
 | `graphmemory.embedder_name` | string | none | Embedder reference; required when enabled, must match an `embedders` entry |
 
 Backend tier values must name a `models[].name` entry or the implicit `default` alias (which aliases the first configured model).
+
+### Provider selection
+
+`graphmemory.database_backend` selects the storage provider. Only the selected provider's connection fields are read: when `database_backend` selects one provider, the other provider's connection fields are ignored, so a copied legacy `addr` is not a Bolt endpoint and `bolt.*` settings never reach FalkorDB.
+
+Legacy FalkorDB configuration (no `database_backend` key; still valid and unchanged):
+
+```yaml
+graphmemory:
+  enabled: true
+  addr: "localhost:6379"
+  username: "graph"
+  password: "secret"
+```
+
+Memgraph:
+
+```yaml
+graphmemory:
+  enabled: true
+  database_backend: memgraph
+  bolt:
+    uri: "bolt://localhost:7687"
+    database: "memgraph"
+    username: ""
+    password: ""
+```
+
+Neo4j:
+
+```yaml
+graphmemory:
+  enabled: true
+  database_backend: neo4j
+  bolt:
+    uri: "bolt+s://neo4j.example:7687"
+    database: "neo4j"
+    username: "neo4j"
+    password: "secret"
+```
+
+Only direct `bolt://`, `bolt+s://`, and `bolt+ssc://` addresses are accepted. `neo4j://` routing schemes are rejected (routing is unsupported), as are credentials embedded in the URI; set `bolt.username` and `bolt.password` instead. `bolt+s://` verifies the server certificate against the system CA, while `bolt+ssc://` is an explicit choice to trust a self-signed certificate. An empty `bolt.database` resolves to `memgraph` for Memgraph and `neo4j` for Neo4j at construction.
 
 ### Journal keys (`graphmemory.journal`)
 
@@ -222,7 +269,7 @@ Backend tier values must name a `models[].name` entry or the implicit `default` 
 
 ### Validation
 
-Validation runs in two tiers. On every load, disabled or not: duration strings must parse; integer settings must be non-negative; `graphmemory.journal.retry_cap` must be at least `graphmemory.journal.retry_base`; `graphmemory.search.episodes_default_limit` must not exceed `graphmemory.search.episodes_max_limit`; and `graphmemory.search.facts_cap` times `graphmemory.search.overfetch_factor` must stay inside the candidate-limit bound. When the section is enabled, durations and integers must additionally be positive, the required references must resolve (address, both backend tiers, embedder), and `graphmemory.search.result_budget_bytes` must at least hold the minimal empty result envelope.
+Validation runs in two tiers. On every load, disabled or not: duration strings must parse; integer settings must be non-negative; `graphmemory.journal.retry_cap` must be at least `graphmemory.journal.retry_base`; `graphmemory.search.episodes_default_limit` must not exceed `graphmemory.search.episodes_max_limit`; `graphmemory.search.facts_cap` times `graphmemory.search.overfetch_factor` must stay inside the candidate-limit bound; `database_backend` must be empty or one of the three provider names; `bolt.password` requires `bolt.username`; a nonempty `bolt.uri` must be a direct, credential-free Bolt address; and a nonempty `bolt.database` must contain no control characters. These checks perform no I/O, so a malformed section fails the load even while disabled. When the section is enabled, durations and integers must additionally be positive, the required references must resolve (the selected provider's endpoint, both backend tiers, embedder), and `graphmemory.search.result_budget_bytes` must at least hold the minimal empty result envelope.
 
 Semantic entity-type checks (safe labels, unique names, the reserved built-in `Entity` label, byte caps, known exclusions) run at engine construction, not at configuration validation: a bad entity-type list fails service startup with a validation error, not config load.
 

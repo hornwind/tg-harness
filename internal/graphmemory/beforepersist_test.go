@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hornwind/tg-harness/internal/graphmemory/driver"
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
 	"github.com/hornwind/tg-harness/internal/graphmemory/models"
 )
@@ -50,20 +49,17 @@ func (h *recordingHook) count() int {
 	return h.calls
 }
 
-// inject wraps the repos seam below the gate: the accessor resolves the
-// seam first and wraps the result, so the gate fires before an injected
+// inject wraps the scope binding: the binding resolves the operation set
+// first and wraps the result, so the gate fires before an injected
 // failure, exactly as it would fire before a real dispatch.
-func inject(env *scriptedEnv, wrap func(repoBundle) repoBundle) {
-	base := env.g.reposFor
-	env.g.reposFor = func(view *driver.GraphView) repoBundle {
-		return wrap(base(view))
-	}
+func inject(env *scriptedEnv, wrap func(scopedStorage) scopedStorage) {
+	env.wrapOps(wrap)
 }
 
 // failingEdges fails one named write - "episode" (get-or-update),
 // "mentions" or "relates" - without dispatching it.
 type failingEdges struct {
-	edgesStore
+	storeEdges
 	failOn string
 }
 
@@ -71,26 +67,26 @@ func (s failingEdges) SaveEpisodeGetOrUpdate(ctx context.Context, episode models
 	if s.failOn == "episode" {
 		return models.EpisodicNode{}, grapherr.NewTransportError("episode-save", errDispatchLost)
 	}
-	return s.edgesStore.SaveEpisodeGetOrUpdate(ctx, episode)
+	return s.storeEdges.SaveEpisodeGetOrUpdate(ctx, episode)
 }
 
 func (s failingEdges) SaveMentionsBatch(ctx context.Context, edges []models.MentionsEdge) error {
 	if s.failOn == "mentions" {
 		return grapherr.NewTransportError("mentions-save", errDispatchLost)
 	}
-	return s.edgesStore.SaveMentionsBatch(ctx, edges)
+	return s.storeEdges.SaveMentionsBatch(ctx, edges)
 }
 
 func (s failingEdges) SaveEntityEdgeBatch(ctx context.Context, edges []models.EntityEdge) error {
 	if s.failOn == "relates" {
 		return grapherr.NewTransportError("relates-save", errDispatchLost)
 	}
-	return s.edgesStore.SaveEntityEdgeBatch(ctx, edges)
+	return s.storeEdges.SaveEntityEdgeBatch(ctx, edges)
 }
 
 // failingEntities fails the entity-node batch without dispatching it.
 type failingEntities struct {
-	entitiesStore
+	storeEntities
 }
 
 func (s failingEntities) SaveBatch(ctx context.Context, nodes []models.EntityNode) error {
@@ -99,7 +95,7 @@ func (s failingEntities) SaveBatch(ctx context.Context, nodes []models.EntityNod
 
 // failingSagas fails the saga save without dispatching it.
 type failingSagas struct {
-	sagasStore
+	storeSagas
 }
 
 func (s failingSagas) Save(ctx context.Context, saga models.SagaNode) error {
@@ -108,7 +104,7 @@ func (s failingSagas) Save(ctx context.Context, saga models.SagaNode) error {
 
 // failingCommunities fails the community-node batch without dispatching it.
 type failingCommunities struct {
-	communityNodeStore
+	storeCommunities
 }
 
 func (s failingCommunities) SaveBatch(ctx context.Context, nodes []models.CommunityNode) error {
@@ -120,11 +116,11 @@ func (s failingCommunities) SaveBatch(ctx context.Context, nodes []models.Commun
 // commit whose response was lost: the boundary crossing stays observable
 // even though the outcome is uncertain.
 type commitThenFailEdges struct {
-	edgesStore
+	storeEdges
 }
 
 func (s commitThenFailEdges) SaveEpisodeGetOrUpdate(ctx context.Context, episode models.EpisodicNode) (models.EpisodicNode, error) {
-	if _, err := s.edgesStore.SaveEpisodeGetOrUpdate(ctx, episode); err != nil {
+	if _, err := s.storeEdges.SaveEpisodeGetOrUpdate(ctx, episode); err != nil {
 		return models.EpisodicNode{}, err
 	}
 	return models.EpisodicNode{}, grapherr.NewTransportError("episode-save", errDispatchLost)
@@ -134,7 +130,7 @@ func (s commitThenFailEdges) SaveEpisodeGetOrUpdate(ctx context.Context, episode
 // returns the cancellation, proving the fired boundary survives a caller
 // that gave up.
 type blockingEdges struct {
-	edgesStore
+	storeEdges
 }
 
 func (s blockingEdges) SaveEpisodeGetOrUpdate(ctx context.Context, episode models.EpisodicNode) (models.EpisodicNode, error) {
@@ -253,7 +249,11 @@ func TestAddEpisodeBeforePersist(t *testing.T) {
 		env := newScriptedEnv(t)
 		hook := &recordingHook{}
 		gated := withPersistGate(t.Context(), &persistGate{hook: hook.call})
-		bundle := env.g.repos(gated, groupView(env))
+		bound, err := env.g.bound(gated, nil)
+		if err != nil {
+			t.Fatalf("bound: %v", err)
+		}
+		bundle := bound.ops
 		if _, err := bundle.episodes.GetByUUID(t.Context(), "any-episode"); err == nil {
 			t.Fatal("read setup: a missing episode must fail the lookup")
 		}
@@ -278,37 +278,37 @@ func TestAddEpisodeBeforePersist(t *testing.T) {
 			wantPrefix  []string
 			saga        bool
 			communities bool
-			wrap        func(repoBundle) repoBundle
+			wrap        func(scopedStorage) scopedStorage
 		}{
 			{
 				name:       "episode",
 				wantPrefix: nil,
-				wrap: func(b repoBundle) repoBundle {
-					b.edges = failingEdges{edgesStore: b.edges, failOn: "episode"}
+				wrap: func(b scopedStorage) scopedStorage {
+					b.edges = failingEdges{storeEdges: b.edges, failOn: "episode"}
 					return b
 				},
 			},
 			{
 				name:       "entity",
 				wantPrefix: []string{"episode"},
-				wrap: func(b repoBundle) repoBundle {
-					b.entities = failingEntities{entitiesStore: b.entities}
+				wrap: func(b scopedStorage) scopedStorage {
+					b.entities = failingEntities{storeEntities: b.entities}
 					return b
 				},
 			},
 			{
 				name:       "mentions",
 				wantPrefix: []string{"episode", "entity"},
-				wrap: func(b repoBundle) repoBundle {
-					b.edges = failingEdges{edgesStore: b.edges, failOn: "mentions"}
+				wrap: func(b scopedStorage) scopedStorage {
+					b.edges = failingEdges{storeEdges: b.edges, failOn: "mentions"}
 					return b
 				},
 			},
 			{
 				name:       "relates",
 				wantPrefix: []string{"episode", "entity", "mentions"},
-				wrap: func(b repoBundle) repoBundle {
-					b.edges = failingEdges{edgesStore: b.edges, failOn: "relates"}
+				wrap: func(b scopedStorage) scopedStorage {
+					b.edges = failingEdges{storeEdges: b.edges, failOn: "relates"}
 					return b
 				},
 			},
@@ -316,8 +316,8 @@ func TestAddEpisodeBeforePersist(t *testing.T) {
 				name:       "saga",
 				wantPrefix: []string{"episode", "entity", "mentions", "relates"},
 				saga:       true,
-				wrap: func(b repoBundle) repoBundle {
-					b.sagas = failingSagas{sagasStore: b.sagas}
+				wrap: func(b scopedStorage) scopedStorage {
+					b.sagas = failingSagas{storeSagas: b.sagas}
 					return b
 				},
 			},
@@ -325,8 +325,8 @@ func TestAddEpisodeBeforePersist(t *testing.T) {
 				name:        "community",
 				wantPrefix:  []string{"episode", "entity", "mentions", "relates"},
 				communities: true,
-				wrap: func(b repoBundle) repoBundle {
-					b.communityNodes = failingCommunities{communityNodeStore: b.communityNodes}
+				wrap: func(b scopedStorage) scopedStorage {
+					b.communities = failingCommunities{storeCommunities: b.communities}
 					return b
 				},
 			},
@@ -394,8 +394,8 @@ func TestAddEpisodeBeforePersist(t *testing.T) {
 		t.Parallel()
 		env := newScriptedEnv(t)
 		hook := &recordingHook{}
-		inject(env, func(b repoBundle) repoBundle {
-			b.edges = commitThenFailEdges{edgesStore: b.edges}
+		inject(env, func(b scopedStorage) scopedStorage {
+			b.edges = commitThenFailEdges{storeEdges: b.edges}
 			return b
 		})
 		req := env.request()
@@ -422,8 +422,8 @@ func TestAddEpisodeBeforePersist(t *testing.T) {
 		t.Parallel()
 		env := newScriptedEnv(t)
 		hook := &recordingHook{}
-		inject(env, func(b repoBundle) repoBundle {
-			b.edges = blockingEdges{edgesStore: b.edges}
+		inject(env, func(b scopedStorage) scopedStorage {
+			b.edges = blockingEdges{storeEdges: b.edges}
 			return b
 		})
 		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)

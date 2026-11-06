@@ -396,9 +396,8 @@ RETURN e.uuid AS uuid, e.reference_time AS reference_time`)
 		// source side and the Entity label on the target side, and the
 		// fallback drops the target label because the server lacks
 		// label-union syntax.
-		communities := rootCommunityQueries{rootQueries{root: env.root}}
-		view := env.view(group)
-		matched, err := communities.communityEndpointsLabeled(env.t.Context(), view, community.UUID, "dev3a")
+		communities := driver.NewFalkorPersistence(env.root).Scope(&group).CommunityQueries()
+		matched, err := communities.CommunityEndpointsLabeled(env.t.Context(), community.UUID, "dev3a")
 		if err != nil {
 			t.Fatalf("labeled endpoint match: %v", err)
 		}
@@ -407,7 +406,7 @@ RETURN e.uuid AS uuid, e.reference_time AS reference_time`)
 		}
 		// A non-Entity target (an episode) fails the labeled query's Entity
 		// constraint...
-		matched, err = communities.communityEndpointsLabeled(env.t.Context(), view, community.UUID, episode.UUID)
+		matched, err = communities.CommunityEndpointsLabeled(env.t.Context(), community.UUID, episode.UUID)
 		if err != nil {
 			t.Fatalf("labeled endpoint match (episode): %v", err)
 		}
@@ -415,7 +414,7 @@ RETURN e.uuid AS uuid, e.reference_time AS reference_time`)
 			t.Fatal("the labeled query must reject a target outside the Entity label")
 		}
 		// ...and the fallback resolves it by uuid alone.
-		matched, err = communities.communityEndpointsUnlabeled(env.t.Context(), view, community.UUID, episode.UUID)
+		matched, err = communities.CommunityEndpointsUnlabeled(env.t.Context(), community.UUID, episode.UUID)
 		if err != nil {
 			t.Fatalf("unlabeled endpoint fallback: %v", err)
 		}
@@ -423,7 +422,7 @@ RETURN e.uuid AS uuid, e.reference_time AS reference_time`)
 			t.Fatal("the fallback must resolve any existing target node by uuid")
 		}
 		// Neither query resolves a uuid that does not exist at all.
-		matched, err = communities.communityEndpointsUnlabeled(env.t.Context(), view, community.UUID, "dev3nosuchnode")
+		matched, err = communities.CommunityEndpointsUnlabeled(env.t.Context(), community.UUID, "dev3nosuchnode")
 		if err != nil {
 			t.Fatalf("unlabeled endpoint fallback (missing): %v", err)
 		}

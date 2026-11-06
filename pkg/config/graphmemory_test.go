@@ -408,6 +408,8 @@ func runGraphMemoryMutateCases(t *testing.T, cases []graphMemoryMutateCase) {
 // result budgets all start from these values.
 func TestGraphMemoryNumericDefaults(t *testing.T) {
 	g := DefaultGraphMemoryConfig()
+	assert.Equal(t, GraphMemoryBackendFalkorDB, g.DatabaseBackend)
+	assert.Equal(t, GraphMemoryBoltConfig{}, g.Bolt)
 	assert.Equal(t, 4, g.Journal.WorkerConcurrency)
 	assert.Equal(t, "30s", g.Journal.RetryBase)
 	assert.Equal(t, "10m", g.Journal.RetryCap)
@@ -451,6 +453,8 @@ graphmemory:
 		assert.Equal(t, def.Tools, cfg.GraphMemory.Tools)
 		assert.Equal(t, def.EntityTypes, cfg.GraphMemory.EntityTypes)
 		assert.Equal(t, def.Search, cfg.GraphMemory.Search)
+		assert.Equal(t, GraphMemoryBackendFalkorDB, cfg.GraphMemory.DatabaseBackend)
+		assert.Equal(t, GraphMemoryBoltConfig{}, cfg.GraphMemory.Bolt)
 		assert.NoError(t, cfg.validate())
 	})
 
@@ -466,6 +470,8 @@ graphmemory:
 		def := DefaultGraphMemoryConfig()
 		def.Journal.RetryBase = "45s"
 		assert.Equal(t, def, cfg.GraphMemory)
+		assert.Equal(t, GraphMemoryBackendFalkorDB, cfg.GraphMemory.DatabaseBackend)
+		assert.Equal(t, GraphMemoryBoltConfig{}, cfg.GraphMemory.Bolt)
 		assert.NoError(t, cfg.validate())
 	})
 }
@@ -615,6 +621,436 @@ func TestGraphMemorySearchValidation(t *testing.T) {
 			mutate:   func(g *GraphMemoryConfig) { g.Search.ResultBudgetBytes = 0 },
 		},
 	})
+}
+
+// TestGraphMemoryBackendSelection covers provider selection across the
+// enabled gate: an enabled section requires only the selected provider's
+// endpoint, while malformed provider and auth input fails on every section.
+func TestGraphMemoryBackendSelection(t *testing.T) {
+	runGraphMemoryMutateCases(t, []graphMemoryMutateCase{
+		{
+			name:   "enabled explicit falkordb accepted",
+			mutate: func(g *GraphMemoryConfig) { g.DatabaseBackend = GraphMemoryBackendFalkorDB },
+		},
+		{
+			name: "enabled memgraph with bolt uri accepted without addr",
+			mutate: func(g *GraphMemoryConfig) {
+				g.DatabaseBackend = GraphMemoryBackendMemgraph
+				g.Addr = ""
+				g.Bolt.URI = "bolt://localhost:7687"
+			},
+		},
+		{
+			name: "enabled neo4j with bolt uri accepted without addr",
+			mutate: func(g *GraphMemoryConfig) {
+				g.DatabaseBackend = GraphMemoryBackendNeo4j
+				g.Addr = ""
+				g.Bolt.URI = "bolt+s://neo4j.example:7687"
+			},
+		},
+		{
+			// The inactive provider's credentials must not be required, and a
+			// stray legacy pair must not make an enabled Bolt section invalid.
+			name: "enabled bolt provider ignores falkordb credentials",
+			mutate: func(g *GraphMemoryConfig) {
+				g.DatabaseBackend = GraphMemoryBackendMemgraph
+				g.Addr = ""
+				g.Username = "legacy"
+				g.Password = "legacy-secret"
+				g.Bolt.URI = "bolt://localhost:7687"
+			},
+		},
+		{
+			name:    "enabled memgraph missing bolt uri rejected",
+			mutate:  func(g *GraphMemoryConfig) { g.DatabaseBackend = GraphMemoryBackendMemgraph },
+			wantErr: "graphmemory.bolt.uri is required",
+		},
+		{
+			name: "enabled bolt credentials pair accepted",
+			mutate: func(g *GraphMemoryConfig) {
+				g.DatabaseBackend = GraphMemoryBackendMemgraph
+				g.Addr = ""
+				g.Bolt.URI = "bolt://localhost:7687"
+				g.Bolt.Username = "graph"
+				g.Bolt.Password = "secret"
+			},
+		},
+		{
+			name:    "enabled unknown provider rejected",
+			mutate:  func(g *GraphMemoryConfig) { g.DatabaseBackend = "postgres" },
+			wantErr: "graphmemory.database_backend",
+		},
+		{
+			name:    "enabled wrong case provider rejected",
+			mutate:  func(g *GraphMemoryConfig) { g.DatabaseBackend = "Memgraph" },
+			wantErr: "graphmemory.database_backend",
+		},
+		{
+			name:    "enabled padded provider rejected without trimming",
+			mutate:  func(g *GraphMemoryConfig) { g.DatabaseBackend = " memgraph" },
+			wantErr: "graphmemory.database_backend",
+		},
+		{
+			name:     "disabled unknown provider still rejected",
+			disabled: true,
+			mutate:   func(g *GraphMemoryConfig) { g.DatabaseBackend = "postgres" },
+			wantErr:  "graphmemory.database_backend",
+		},
+		{
+			name:     "disabled wrong case provider still rejected",
+			disabled: true,
+			mutate:   func(g *GraphMemoryConfig) { g.DatabaseBackend = "MEMGRAPH" },
+			wantErr:  "graphmemory.database_backend",
+		},
+		{
+			name:     "disabled empty provider accepted",
+			disabled: true,
+			mutate:   func(g *GraphMemoryConfig) { g.DatabaseBackend = "" },
+		},
+		{
+			name:     "disabled bolt uri only accepted",
+			disabled: true,
+			mutate:   func(g *GraphMemoryConfig) { g.Bolt.URI = "bolt://localhost:7687" },
+		},
+		{
+			name:     "disabled bolt username only accepted",
+			disabled: true,
+			mutate:   func(g *GraphMemoryConfig) { g.Bolt.Username = "graph" },
+		},
+		{
+			name:     "disabled zero bolt section accepted",
+			disabled: true,
+			mutate:   func(g *GraphMemoryConfig) { g.Bolt = GraphMemoryBoltConfig{} },
+		},
+		{
+			// A password without a username is malformed input, not a missing
+			// completeness item: it fails on every section and provider.
+			name:    "enabled falkordb bolt password without username rejected",
+			mutate:  func(g *GraphMemoryConfig) { g.Bolt.Password = "secret" },
+			wantErr: "graphmemory.bolt.password",
+		},
+		{
+			name:     "disabled bolt password without username rejected",
+			disabled: true,
+			mutate:   func(g *GraphMemoryConfig) { g.Bolt.Password = "secret" },
+			wantErr:  "graphmemory.bolt.password",
+		},
+		{
+			name:   "enabled falkordb tolerates stray bolt uri",
+			mutate: func(g *GraphMemoryConfig) { g.Bolt.URI = "bolt://localhost:7687" },
+		},
+		{
+			// A weakly typed file value arrives as the string "123".
+			name:    "enabled weakly typed numeric provider rejected",
+			mutate:  func(g *GraphMemoryConfig) { g.DatabaseBackend = "123" },
+			wantErr: "graphmemory.database_backend",
+		},
+	})
+}
+
+// TestGraphMemoryBoltURIValidation covers the static direct-address rules:
+// no routing schemes, no embedded credentials, no unsupported schemes, and a
+// nonempty host. Failures that could echo a secret never quote the URI.
+func TestGraphMemoryBoltURIValidation(t *testing.T) {
+	cases := []struct {
+		name     string
+		uri      string
+		disabled bool
+		wantErr  string
+		redacted bool // the error must not echo the raw URI
+	}{
+		{name: "direct bolt uri accepted", uri: "bolt://localhost:7687"},
+		{name: "tls bolt uri accepted", uri: "bolt+s://graph.example:7687"},
+		{name: "self signed bolt uri accepted", uri: "bolt+ssc://graph.example:7687"},
+		{name: "neo4j routing scheme rejected", uri: "neo4j://localhost:7687", wantErr: "routing"},
+		{name: "neo4j tls routing scheme rejected", uri: "neo4j+s://graph.example:7687", wantErr: "routing"},
+		{name: "neo4j self signed routing scheme rejected", uri: "neo4j+ssc://graph.example:7687", wantErr: "routing"},
+		{name: "http scheme rejected", uri: "http://localhost:7687", wantErr: "not a supported Bolt address"},
+		{
+			// No userinfo, so only the query string could carry a secret; the
+			// unsupported-scheme message must not echo the URI.
+			name:     "unsupported scheme with query credential redacted",
+			uri:      "http://host:1?password=hunter2",
+			wantErr:  "not a supported Bolt address",
+			redacted: true,
+		},
+		{name: "scheme-less address rejected", uri: "localhost:7687", wantErr: "not a supported Bolt address"},
+		{name: "empty host rejected", uri: "bolt://", wantErr: "has no host"},
+		{
+			name:     "empty host with query credential redacted",
+			uri:      "bolt://?password=hunter2",
+			wantErr:  "has no host",
+			redacted: true,
+		},
+		{
+			name:     "unparseable uri rejected while disabled",
+			uri:      "://missing-scheme",
+			disabled: true,
+			wantErr:  "not a parseable URI",
+			redacted: true,
+		},
+		{
+			name:     "embedded credentials rejected while disabled",
+			uri:      "bolt://graph:hunter2@localhost:7687",
+			disabled: true,
+			wantErr:  "embedded credentials",
+			redacted: true,
+		},
+		{
+			// The userinfo check runs before the scheme check, so a routing
+			// URI carrying a password is still reportable without it.
+			name:     "embedded credentials with routing scheme redacted",
+			uri:      "neo4j://graph:hunter2@localhost:7687",
+			wantErr:  "embedded credentials",
+			redacted: true,
+		},
+		{name: "valid uri accepted while disabled", uri: "bolt://localhost:7687", disabled: true},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := graphMemoryBaseConfig()
+			g := validEnabledGraphMemory()
+			if tt.disabled {
+				g = DefaultGraphMemoryConfig()
+			}
+			g.DatabaseBackend = GraphMemoryBackendMemgraph
+			g.Addr = ""
+			g.Bolt.URI = tt.uri
+			cfg.GraphMemory = g
+
+			err := cfg.validate()
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.wantErr)
+			assert.NotContains(t, err.Error(), "hunter2")
+			if tt.redacted {
+				assert.NotContains(t, err.Error(), tt.uri)
+			}
+		})
+	}
+}
+
+// TestGraphMemoryBoltDatabaseValidation covers the static database-name
+// rule: no control characters, enforced even while disabled; empty is
+// allowed because the provider-specific name is resolved at construction.
+func TestGraphMemoryBoltDatabaseValidation(t *testing.T) {
+	cases := []struct {
+		name     string
+		database string
+		disabled bool
+		wantErr  string
+	}{
+		{name: "empty name accepted", database: ""},
+		{name: "provider name accepted", database: "memgraph"},
+		{name: "neo4j name accepted", database: "neo4j"},
+		{name: "custom name accepted", database: "graph_memory_v2"},
+		{name: "newline rejected while disabled", database: "memgraph\n", disabled: true, wantErr: "control characters"},
+		{name: "nul rejected", database: "graph\x00memory", wantErr: "control characters"},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := graphMemoryBaseConfig()
+			g := validEnabledGraphMemory()
+			if tt.disabled {
+				g = DefaultGraphMemoryConfig()
+			}
+			g.DatabaseBackend = GraphMemoryBackendMemgraph
+			g.Addr = ""
+			g.Bolt.URI = "bolt://localhost:7687"
+			g.Bolt.Database = tt.database
+			cfg.GraphMemory = g
+
+			err := cfg.validate()
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.wantErr)
+		})
+	}
+}
+
+// TestGraphMemoryBackendDecode drives the new keys through the production
+// decode path: an omitted backend picks the registered default, an explicit
+// empty value overrides it, the bolt keys decode independently, and a
+// weakly typed value reaches validation as a string.
+func TestGraphMemoryBackendDecode(t *testing.T) {
+	cases := []struct {
+		name            string
+		yaml            string
+		wantLoadErr     string
+		wantBackend     string
+		wantBolt        GraphMemoryBoltConfig
+		wantValidateErr string
+	}{
+		{
+			name: "omitted backend decodes to falkordb with empty bolt",
+			yaml: `
+tgToken: "test-token"
+graphmemory:
+  enabled: false
+`,
+			wantBackend: GraphMemoryBackendFalkorDB,
+		},
+		{
+			name: "explicit empty backend stays empty",
+			yaml: `
+tgToken: "test-token"
+graphmemory:
+  enabled: false
+  database_backend: ""
+`,
+			wantBackend: "",
+		},
+		{
+			name: "memgraph section decodes every bolt key",
+			yaml: `
+tgToken: "test-token"
+graphmemory:
+  enabled: false
+  database_backend: memgraph
+  bolt:
+    uri: "bolt://localhost:7687"
+    database: "memgraph"
+    username: "graph"
+    password: "secret"
+`,
+			wantBackend: GraphMemoryBackendMemgraph,
+			wantBolt: GraphMemoryBoltConfig{
+				URI:      "bolt://localhost:7687",
+				Database: "memgraph",
+				Username: "graph",
+				Password: "secret",
+			},
+		},
+		{
+			name: "single bolt override keeps sibling keys empty",
+			yaml: `
+tgToken: "test-token"
+graphmemory:
+  enabled: false
+  database_backend: neo4j
+  bolt:
+    uri: "bolt://localhost:7687"
+`,
+			wantBackend: GraphMemoryBackendNeo4j,
+			wantBolt:    GraphMemoryBoltConfig{URI: "bolt://localhost:7687"},
+		},
+		{
+			name: "numeric backend decodes as its string and is rejected",
+			yaml: `
+tgToken: "test-token"
+graphmemory:
+  enabled: false
+  database_backend: 123
+`,
+			wantBackend:     "123",
+			wantValidateErr: "graphmemory.database_backend",
+		},
+		{
+			name: "list backend fails the section decode",
+			yaml: `
+tgToken: "test-token"
+graphmemory:
+  enabled: false
+  database_backend: [a]
+`,
+			wantLoadErr: "failed to unmarshal graphmemory",
+		},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := loadGraphMemoryYAML(t, tt.yaml)
+			if tt.wantLoadErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantLoadErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantBackend, cfg.GraphMemory.DatabaseBackend)
+			assert.Equal(t, tt.wantBolt, cfg.GraphMemory.Bolt)
+
+			err = cfg.validate()
+			if tt.wantValidateErr == "" {
+				assert.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.wantValidateErr)
+		})
+	}
+}
+
+// TestGraphMemoryLegacyFalkorDBConfigResolvesIdentically pins the
+// compatibility contract: a legacy enabled section with no database_backend
+// key loads as falkordb, carries no Bolt settings, and validates unchanged.
+func TestGraphMemoryLegacyFalkorDBConfigResolvesIdentically(t *testing.T) {
+	cfg, err := loadGraphMemoryYAML(t, `
+tgToken: "test-token"
+models:
+  - name: "main-model"
+    model: "m1"
+    url: "https://api.example.com/v1"
+    apiKey: "sk-test"
+embedders:
+  - name: "main"
+    url: "https://api.example.com/v1"
+    apiKey: "sk-embed"
+    model: "text-embedding-3-small"
+    dimensions: 1536
+    requestTimeout: "30s"
+graphmemory:
+  enabled: true
+  addr: "falkor.example:6379"
+  username: "graph"
+  password: "super-secret"
+  vector_dimension: 1536
+  backends:
+    default: "main-model"
+    small: "main-model"
+  embedder_name: "main"
+`)
+	require.NoError(t, err)
+	g := cfg.GraphMemory
+	assert.Equal(t, GraphMemoryBackendFalkorDB, g.DatabaseBackend)
+	assert.Equal(t, GraphMemoryBackendFalkorDB, g.ResolvedDatabaseBackend())
+	assert.Equal(t, GraphMemoryBoltConfig{}, g.Bolt)
+	assert.Equal(t, "falkor.example:6379", g.Addr)
+	assert.Equal(t, "graph", g.Username)
+	assert.Equal(t, "super-secret", g.Password)
+	assert.Equal(t, "5s", g.ConnectTimeout)
+	assert.Equal(t, "30s", g.ReadTimeout)
+	assert.Equal(t, "30s", g.WriteTimeout)
+	assert.Equal(t, "60s", g.QueryTimeout)
+	assert.Equal(t, "cosine", g.Metric)
+	assert.Equal(t, 1536, g.VectorDimension)
+	assert.NoError(t, cfg.validate())
+}
+
+// TestResolvedDatabaseBackend pins the single resolution point: an empty
+// value is the legacy default, every provider constant passes through.
+func TestResolvedDatabaseBackend(t *testing.T) {
+	cases := []struct {
+		name       string
+		configured string
+		want       string
+	}{
+		{name: "empty resolves to falkordb", configured: "", want: GraphMemoryBackendFalkorDB},
+		{name: "falkordb passes through", configured: GraphMemoryBackendFalkorDB, want: GraphMemoryBackendFalkorDB},
+		{name: "memgraph passes through", configured: GraphMemoryBackendMemgraph, want: GraphMemoryBackendMemgraph},
+		{name: "neo4j passes through", configured: GraphMemoryBackendNeo4j, want: GraphMemoryBackendNeo4j},
+		{name: "unknown passes through for validation to reject", configured: "postgres", want: "postgres"},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			g := GraphMemoryConfig{DatabaseBackend: tt.configured}
+			assert.Equal(t, tt.want, g.ResolvedDatabaseBackend())
+		})
+	}
 }
 
 // runMutated validates a valid enabled section with the given caps and

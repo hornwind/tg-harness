@@ -13,7 +13,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/hornwind/tg-harness/internal/graphmemory/crossencoder"
 	"github.com/hornwind/tg-harness/internal/graphmemory/driver"
@@ -23,7 +22,6 @@ import (
 	"github.com/hornwind/tg-harness/internal/graphmemory/llm"
 	"github.com/hornwind/tg-harness/internal/graphmemory/models"
 	"github.com/hornwind/tg-harness/internal/graphmemory/search"
-	"github.com/hornwind/tg-harness/internal/graphmemory/utils"
 	"github.com/hornwind/tg-harness/pkg/logging"
 )
 
@@ -75,7 +73,7 @@ type SagaInput struct {
 // (g.updateCommunitiesForEpisode) to the field; it returns the same two
 // slices AddEpisodeResult carries and there is no separate
 // CommunityResults type.
-type communityUpdater func(ctx context.Context, view *driver.GraphView, episode *models.EpisodicNode, nodes []models.EntityNode) ([]models.CommunityNode, []models.CommunityMembershipEdge, error)
+type communityUpdater func(ctx context.Context, bound boundStorage, episode *models.EpisodicNode, nodes []models.EntityNode) ([]models.CommunityNode, []models.CommunityMembershipEdge, error)
 
 // GraphMemory is the synchronous orchestration entry point composing the
 // LLM client, embedder, cross-encoder and root graph driver into the
@@ -118,23 +116,34 @@ type GraphMemory struct {
 	shutdownCtx    context.Context
 	shutdownCancel context.CancelFunc
 
+	// storage is the selected backend's operation boundary; bindScope binds
+	// its per-group operation set. Production binds the backend adapter's
+	// Scope method, scripted tests substitute their own assemblies.
+	storage   storage
+	bindScope func(groupID *string) scopedStorage
+
+	// similarity is the ingestion similarity candidate lookup: it still
+	// runs in this package and is the last query the search seam owns.
+	similarity similarityQueries
+
 	// updateCommunities is the community update seam; New assigns this
 	// task's bound method value, so a per-call flag set always runs the
 	// real episode-driven update.
 	updateCommunities communityUpdater
 
-	// communities is the community store-lookup seam: the group entity
-	// list, the N+1 neighbor projection, the remove-before-rebuild delete,
-	// the membership and neighbor-community lookups and the community-edge
-	// endpoint matches. Tests substitute scripted fakes.
-	communities communityQueries
-
-	// Seams the scripted tests substitute. reposFor resolves per call
-	// against the borrowed view; newSearcher binds the production
-	// FalkorSearcher over the injected root driver's dispatch adapter.
-	reposFor    func(view *driver.GraphView) repoBundle
-	queries     graphQueries
+	// newSearcher binds the production FalkorSearcher over the injected
+	// root driver's dispatch adapter.
 	newSearcher func(view *driver.GraphView, groupID string) (search.Searcher, error)
+}
+
+// boundStorage is the storage of one resolved group: the operation set
+// bound to it, its in-graph group identifier, and the graph view the
+// still view-bound search seam reads. The view leaves once search is
+// extracted.
+type boundStorage struct {
+	group string
+	ops   scopedStorage
+	view  *driver.GraphView
 }
 
 // New validates the configuration and returns the orchestrator. It performs
@@ -271,11 +280,11 @@ func New(root *driver.Root, gen llm.LLMClient, emb embedder.Embedder, ce crossen
 		uuids:                  uuids,
 		shutdownCtx:            shutdownCtx,
 		shutdownCancel:         shutdownCancel,
-		queries:                rootQueries{root: root},
-		communities:            rootCommunityQueries{rootQueries: rootQueries{root: root}},
+		similarity:             similarityQueries{root: root},
 		newSearcher:            productionSearcher(root),
 	}
-	g.reposFor = viewRepos
+	g.storage = newFalkorStorage(root, g.similarity)
+	g.bindScope = g.storage.Scope
 	g.updateCommunities = g.updateCommunitiesForEpisode
 	return g, nil
 }
@@ -363,33 +372,31 @@ func (g *GraphMemory) Close() error {
 	return err
 }
 
-// repos resolves the per-call bundle. A persist gate installed on the call
-// context (only AddEpisode installs one) wraps every store so each semantic
-// write anywhere in the invocation fires the gate first - including nested
-// paths that resolve their own bundle, such as the community updates. A
-// context without a gate returns the bundle unchanged.
-func (g *GraphMemory) repos(ctx context.Context, view *driver.GraphView) repoBundle {
-	bundle := g.reposFor(view)
+// bound resolves the effective group, binds the backend's operation set to
+// it and applies the call's persist gate. A persist gate installed on the
+// call context (only AddEpisode installs one) wraps every store so each
+// semantic write anywhere in the invocation fires the gate first -
+// including nested paths that resolve their own binding, such as the
+// community updates. A context without a gate returns the set unchanged.
+func (g *GraphMemory) bound(ctx context.Context, groupID *string) (boundStorage, error) {
+	group, err := g.resolveGroup(groupID)
+	if err != nil {
+		return boundStorage{}, err
+	}
+	ops := g.bindScope(group)
 	if gate := persistGateFrom(ctx); gate != nil {
-		return bundle.withGate(gate)
+		ops = ops.withGate(gate)
 	}
-	return bundle
-}
-
-func viewRepos(view *driver.GraphView) repoBundle {
-	return repoBundle{
-		episodes:       view.Episodes(),
-		entities:       view.EntityNodes(),
-		edges:          view.Edges(),
-		sagas:          view.Sagas(),
-		communityNodes: view.Communities(),
-		memberships:    view.Edges(),
-	}
+	return boundStorage{
+		group: resolveGroupScopeValue(group).GroupID,
+		ops:   ops,
+		view:  g.root.View(group),
+	}, nil
 }
 
 // searchExecutor adapts the injected root driver's raw statement dispatch
-// to the search layer's Executor seam; the searcher gates readiness through
-// the view, so this adapter only dispatches.
+// to the FalkorDB adapter's Executor seam; the searcher gates readiness
+// through the view, so this adapter only dispatches.
 type searchExecutor struct{ root *driver.Root }
 
 func (e searchExecutor) Execute(ctx context.Context, key, query string, params map[string]any) ([]map[string]any, error) {
@@ -400,221 +407,18 @@ func (e searchExecutor) Execute(ctx context.Context, key, query string, params m
 // root driver's dispatch adapter, scoped to the call's group.
 func productionSearcher(root *driver.Root) func(*driver.GraphView, string) (search.Searcher, error) {
 	return func(view *driver.GraphView, groupID string) (search.Searcher, error) {
-		return search.NewFalkorSearcher(searchExecutor{root: root}, view, []string{groupID}, root.RelationshipVectorSupported)
+		return driver.NewFalkorSearcher(searchExecutor{root: root}, view, []string{groupID}, root.RelationshipVectorSupported)
 	}
 }
 
-// episodesStore, entitiesStore, edgesStore and sagasStore name the typed
-// repository slices the pipeline consumes; the driver's per-view
-// repositories satisfy them structurally and the scripted tests substitute
-// recording fakes.
-type episodesStore interface {
-	GetByUUID(ctx context.Context, uuid string) (models.EpisodicNode, error)
-	GetByUUIDs(ctx context.Context, uuids []string) ([]models.EpisodicNode, error)
-	SaveBatch(ctx context.Context, episodes []models.EpisodicNode) error
-}
+// similarityQueries is the ingestion similarity candidate lookup: the one
+// query the pipeline still runs from this package. The statement pair, the
+// exact/approximate dispatch and the row decoding belong to the FalkorDB
+// adapter; this seam keeps the query's width validation, which the root
+// owns and which must run before any dispatch.
+type similarityQueries struct{ root *driver.Root }
 
-type entitiesStore interface {
-	SaveBatch(ctx context.Context, nodes []models.EntityNode) error
-	GetByUUIDs(ctx context.Context, uuids []string) ([]models.EntityNode, error)
-}
-
-type edgesStore interface {
-	SaveEntityEdgeBatch(ctx context.Context, edges []models.EntityEdge) error
-	SaveMentionsBatch(ctx context.Context, edges []models.MentionsEdge) error
-	SaveNextEpisodeBatch(ctx context.Context, edges []models.NextEpisodeEdge) error
-	SaveHasEpisodeBatch(ctx context.Context, edges []models.HasEpisodeEdge) error
-	SaveEpisodeGetOrUpdate(ctx context.Context, episode models.EpisodicNode) (models.EpisodicNode, error)
-	GetEntityEdgeByUUIDs(ctx context.Context, uuids []string) ([]models.EntityEdge, error)
-}
-
-type sagasStore interface {
-	Save(ctx context.Context, saga models.SagaNode) error
-}
-
-// communityNodeStore and membershipStore name the community write paths:
-// community nodes and HAS_MEMBER edges. Test doubles predating the
-// community work may leave them nil; the episode path only touches them
-// once a community was found or created.
-type communityNodeStore interface {
-	SaveBatch(ctx context.Context, nodes []models.CommunityNode) error
-}
-
-type membershipStore interface {
-	SaveMembershipBatch(ctx context.Context, edges []models.CommunityMembershipEdge) error
-}
-
-type repoBundle struct {
-	episodes       episodesStore
-	entities       entitiesStore
-	edges          edgesStore
-	sagas          sagasStore
-	communityNodes communityNodeStore
-	memberships    membershipStore
-}
-
-// graphQueries names the store lookups the pipeline needs beyond the typed
-// repositories' CRUD: the prior-episode context window, node dedup
-// candidate retrieval and the saga lookups. The production implementation
-// dispatches fixed parameterized statements through the root driver; tests
-// substitute scripted fakes.
-type graphQueries interface {
-	priorEpisodes(ctx context.Context, view *driver.GraphView, reference time.Time, source models.SourceKind, limit int) ([]models.EpisodicNode, error)
-	nodesByNames(ctx context.Context, view *driver.GraphView, names []string, groupID string) ([]models.EntityNode, error)
-	nodeSimilarity(ctx context.Context, view *driver.GraphView, vector []float32, groupID string, limit int, minScore float64) ([]models.EntityNode, error)
-	sagaByName(ctx context.Context, view *driver.GraphView, name, groupID string) (models.SagaNode, bool, error)
-	sagaPreviousEpisode(ctx context.Context, view *driver.GraphView, sagaUUID, currentEpisodeUUID string) (string, bool, error)
-}
-
-// rootQueries is the production graphQueries over the injected root driver.
-// Every statement is fixed text with bound parameters; the view's readiness
-// gate runs before dispatch, mirroring the search layer's exec path.
-type rootQueries struct{ root *driver.Root }
-
-const qPriorEpisodes = `
-MATCH (e:Episodic)
-WHERE e.valid_at <= $reference_time
-AND e.group_id IN $group_ids
-AND e.source = $source
-RETURN
-e.uuid AS uuid,
-e.name AS name,
-e.group_id AS group_id,
-e.created_at AS created_at,
-e.source AS source,
-e.source_description AS source_description,
-e.content AS content,
-e.valid_at AS valid_at,
-e.entity_edges AS entity_edges
-ORDER BY e.valid_at DESC, e.created_at DESC
-LIMIT $num_episodes`
-
-const qNodesByNames = `
-MATCH (n:Entity)
-WHERE n.group_id IN $group_ids
-AND n.name IN $names
-RETURN
-n.uuid AS uuid,
-n.name AS name,
-n.group_id AS group_id,
-n.created_at AS created_at,
-n.summary AS summary,
-labels(n) AS labels,
-properties(n) AS attributes`
-
-const qNodeSimilarity = `
-MATCH (n:Entity)
-WHERE n.group_id IN $group_ids
-WITH n, (2 - vec.cosineDistance(n.name_embedding, vecf32($search_vector)))/2 AS score
-WHERE score > $min_score
-RETURN
-n.uuid AS uuid,
-n.name AS name,
-n.group_id AS group_id,
-n.created_at AS created_at,
-n.summary AS summary,
-labels(n) AS labels,
-properties(n) AS attributes
-ORDER BY score DESC
-LIMIT $limit`
-
-// qNodeSimilarityANN is the approximate dispatch of the ingestion dedup
-// similarity query over the Entity name vector index: the server returns
-// at most k rows ordered by distance ascending, the score column is that
-// raw distance, and the similarity minimum applies to the converted score
-// after retrieval. The group membership condition of the exact scan is
-// omitted: it is graph-key-redundant under routing, which keeps the
-// group-scoped dedup query HNSW-eligible.
-const qNodeSimilarityANN = `
-CALL db.idx.vector.queryNodes('Entity', 'name_embedding', $k, vecf32($search_vector))
-YIELD node AS n, score
-RETURN
-n.uuid AS uuid,
-n.name AS name,
-n.group_id AS group_id,
-n.created_at AS created_at,
-n.summary AS summary,
-labels(n) AS labels,
-properties(n) AS attributes,
-score AS score`
-
-const qSagaByName = `
-MATCH (s:Saga {name: $name, group_id: $group_id})
-RETURN s.uuid AS uuid, s.name AS name, s.group_id AS group_id, s.created_at AS created_at,
-s.first_episode_uuid AS first_episode_uuid, s.last_episode_uuid AS last_episode_uuid`
-
-const qSagaPreviousEpisode = `
-MATCH (s:Saga {uuid: $saga_uuid})-[:HAS_EPISODE]->(e:Episodic)
-WHERE e.uuid <> $current_episode_uuid
-RETURN e.uuid AS uuid
-ORDER BY e.valid_at DESC, e.created_at DESC
-LIMIT 1`
-
-// execViewQuery is the shared dispatch path of the fixed pipeline queries:
-// cancellation check, readiness gate on the view, parameter conversion,
-// then one raw statement through the root driver.
-func (q rootQueries) execViewQuery(ctx context.Context, view *driver.GraphView, op, query string, params map[string]any) ([]map[string]any, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, grapherr.NewCancelledError(op, err)
-	}
-	if err := view.EnsureReady(ctx); err != nil {
-		return nil, err
-	}
-	converted, err := driver.ToParams(params)
-	if err != nil {
-		return nil, err
-	}
-	return q.root.Execute(ctx, view.GraphKey(), query, converted)
-}
-
-func (q rootQueries) priorEpisodes(ctx context.Context, view *driver.GraphView, reference time.Time, source models.SourceKind, limit int) ([]models.EpisodicNode, error) {
-	const op = "prior-episodes"
-	rows, err := q.execViewQuery(ctx, view, op, qPriorEpisodes, map[string]any{
-		"reference_time": utils.FormatPythonISO(reference),
-		"group_ids":      []string{view.GroupID()},
-		"source":         string(source),
-		"num_episodes":   limit,
-	})
-	if err != nil {
-		return nil, err
-	}
-	episodes, err := episodesFromRows(rows)
-	if err != nil {
-		return nil, grapherr.QueryError(op, err)
-	}
-	// The query returns newest first; the pipeline consumes chronological
-	// order, so reverse in place.
-	slices.Reverse(episodes)
-	return episodes, nil
-}
-
-func (q rootQueries) nodesByNames(ctx context.Context, view *driver.GraphView, names []string, groupID string) ([]models.EntityNode, error) {
-	const op = "nodes-by-names"
-	unique := make([]string, 0, len(names))
-	for _, name := range names {
-		if name != "" && !slices.Contains(unique, name) {
-			unique = append(unique, name)
-		}
-	}
-	slices.Sort(unique)
-	if len(unique) == 0 {
-		return nil, nil
-	}
-	rows, err := q.execViewQuery(ctx, view, op, qNodesByNames, map[string]any{
-		"names":     unique,
-		"group_ids": []string{groupID},
-	})
-	if err != nil {
-		return nil, err
-	}
-	nodes, err := entityNodesFromRows(rows)
-	if err != nil {
-		return nil, grapherr.QueryError(op, err)
-	}
-	return nodes, nil
-}
-
-func (q rootQueries) nodeSimilarity(ctx context.Context, view *driver.GraphView, vector []float32, groupID string, limit int, minScore float64) ([]models.EntityNode, error) {
+func (q similarityQueries) nodeSimilarity(ctx context.Context, view *driver.GraphView, vector []float32, groupID string, limit int, minScore float64) ([]models.EntityNode, error) {
 	const op = "node-similarity"
 	// The root's configured width is the authority: the index DDL builds
 	// it and stored batches are prevalidated against it, so a deployment
@@ -622,242 +426,5 @@ func (q rootQueries) nodeSimilarity(ctx context.Context, view *driver.GraphView,
 	if err := embedder.CheckQuery(vector, q.root.VectorDimension()); err != nil {
 		return nil, grapherr.NewValidationError(op, err.Error())
 	}
-	// The dedup query is group-scoped with no filter fields, which makes
-	// it HNSW-eligible under the exact/ANN dispatch contract; the exact
-	// scan stays the path for filter-carrying callers should this seam
-	// grow a filter surface.
-	query, params, exact := nodeSimilarityDispatch(search.Eligible(nil), vector, groupID, limit, minScore)
-	rows, err := q.execViewQuery(ctx, view, op, query, params)
-	if err != nil {
-		return nil, err
-	}
-	if !exact {
-		rows, err = keepRowsAboveSimilarity(rows, minScore)
-		if err != nil {
-			return nil, grapherr.QueryError(op, err)
-		}
-	}
-	nodes, err := entityNodesFromRows(rows)
-	if err != nil {
-		return nil, grapherr.QueryError(op, err)
-	}
-	return nodes, nil
-}
-
-// nodeSimilarityDispatch resolves the ingestion dedup similarity query's
-// statement and parameters. The approximate path takes k equal to the
-// caller's candidate budget, returns the raw index distance in the score
-// column and omits the group membership condition; the exact path scores
-// with the cosine distance function server-side and applies the group and
-// minimum-score conditions inside the statement.
-func nodeSimilarityDispatch(eligible bool, vector []float32, groupID string, limit int, minScore float64) (string, map[string]any, bool) {
-	if eligible {
-		return qNodeSimilarityANN, map[string]any{
-			"k":             limit,
-			"search_vector": vector,
-		}, false
-	}
-	return qNodeSimilarity, map[string]any{
-		"search_vector": vector,
-		"group_ids":     []string{groupID},
-		"limit":         limit,
-		"min_score":     minScore,
-	}, true
-}
-
-// keepRowsAboveSimilarity postfilters approximate rows by the similarity
-// minimum: the score column holds the raw index distance, the monotonic
-// transform to the similarity scale runs here, and the server's
-// distance-ascending order equals similarity-descending, so filtering
-// preserves the ranking.
-func keepRowsAboveSimilarity(rows []map[string]any, minScore float64) ([]map[string]any, error) {
-	out := make([]map[string]any, 0, len(rows))
-	for i, row := range rows {
-		distance, err := rowDistance(row, i)
-		if err != nil {
-			return nil, err
-		}
-		if search.SimilarityFromDistance(distance) > minScore {
-			out = append(out, row)
-		}
-	}
-	return out, nil
-}
-
-// rowDistance reads one approximate row's score column as the raw index
-// distance. Like the search path's rowFloat, every numeric cell shape the
-// pinned client returns converts - falkordb-go hands integer cells back as
-// int64 - so an integer-typed score does not fail the whole dedup query.
-func rowDistance(row map[string]any, i int) (float64, error) {
-	value, present := row["score"]
-	if !present {
-		return 0, fmt.Errorf("row %d has no score column; the projection and the row reader disagree, report the full statement", i)
-	}
-	switch typed := value.(type) {
-	case float64:
-		return typed, nil
-	case int64:
-		return float64(typed), nil
-	case int:
-		return float64(typed), nil
-	default:
-		return 0, fmt.Errorf("row %d score column is %T, not a numeric distance; the projection and the row reader disagree, report the full statement", i, value)
-	}
-}
-
-func (q rootQueries) sagaByName(ctx context.Context, view *driver.GraphView, name, groupID string) (models.SagaNode, bool, error) {
-	const op = "saga-by-name"
-	rows, err := q.execViewQuery(ctx, view, op, qSagaByName, map[string]any{
-		"name":     name,
-		"group_id": groupID,
-	})
-	if err != nil {
-		return models.SagaNode{}, false, err
-	}
-	if len(rows) == 0 {
-		return models.SagaNode{}, false, nil
-	}
-	row := rows[0]
-	createdAt, err := rowTime(row, "created_at")
-	if err != nil {
-		return models.SagaNode{}, false, grapherr.QueryError(op, err)
-	}
-	return models.SagaNode{
-		UUID:             rowStringDefault(row, "uuid"),
-		GroupID:          rowStringDefault(row, "group_id"),
-		Name:             rowStringDefault(row, "name"),
-		CreatedAt:        createdAt,
-		FirstEpisodeUUID: rowStringDefault(row, "first_episode_uuid"),
-		LastEpisodeUUID:  rowStringDefault(row, "last_episode_uuid"),
-	}, true, nil
-}
-
-func (q rootQueries) sagaPreviousEpisode(ctx context.Context, view *driver.GraphView, sagaUUID, currentEpisodeUUID string) (string, bool, error) {
-	const op = "saga-previous-episode"
-	rows, err := q.execViewQuery(ctx, view, op, qSagaPreviousEpisode, map[string]any{
-		"saga_uuid":            sagaUUID,
-		"current_episode_uuid": currentEpisodeUUID,
-	})
-	if err != nil {
-		return "", false, err
-	}
-	if len(rows) == 0 {
-		return "", false, nil
-	}
-	return rowStringDefault(rows[0], "uuid"), true, nil
-}
-
-// Row decoding for the fixed pipeline queries. The pinned client returns
-// scalar properties, string lists for array properties and ISO strings for
-// datetimes; timestamps parse through the shared flexible parser.
-
-func episodesFromRows(rows []map[string]any) ([]models.EpisodicNode, error) {
-	episodes := make([]models.EpisodicNode, 0, len(rows))
-	for i, row := range rows {
-		createdAt, err := rowTime(row, "created_at")
-		if err != nil {
-			return nil, fmt.Errorf("episode row %d: %s", i, err.Error())
-		}
-		validAt, err := rowTime(row, "valid_at")
-		if err != nil {
-			return nil, fmt.Errorf("episode row %d: %s", i, err.Error())
-		}
-		entityEdges, err := rowStringList(row, "entity_edges")
-		if err != nil {
-			return nil, fmt.Errorf("episode row %d: %s", i, err.Error())
-		}
-		episodes = append(episodes, models.EpisodicNode{
-			UUID:              rowStringDefault(row, "uuid"),
-			GroupID:           rowStringDefault(row, "group_id"),
-			Name:              rowStringDefault(row, "name"),
-			Content:           rowStringDefault(row, "content"),
-			Source:            models.SourceKind(rowStringDefault(row, "source")),
-			SourceDescription: rowStringDefault(row, "source_description"),
-			ValidAt:           validAt,
-			CreatedAt:         createdAt,
-			EntityEdges:       entityEdges,
-		})
-	}
-	return episodes, nil
-}
-
-func entityNodesFromRows(rows []map[string]any) ([]models.EntityNode, error) {
-	nodes := make([]models.EntityNode, 0, len(rows))
-	for i, row := range rows {
-		createdAt, err := rowTime(row, "created_at")
-		if err != nil {
-			return nil, fmt.Errorf("entity node row %d: %s", i, err.Error())
-		}
-		labels, err := rowStringList(row, "labels")
-		if err != nil {
-			return nil, fmt.Errorf("entity node row %d: %s", i, err.Error())
-		}
-		// labels(n) carries the implicit Entity label plus any legacy
-		// group-scoped label; the model keeps only the node's own labels.
-		own := make([]string, 0, len(labels))
-		dynamic := fmt.Sprintf("Entity_%s", strings.ReplaceAll(rowStringDefault(row, "group_id"), "-", ""))
-		for _, label := range labels {
-			if label != "Entity" && label != dynamic {
-				own = append(own, label)
-			}
-		}
-		attributes, err := driver.DecodeProperties(rowMap(row, "attributes"))
-		if err != nil {
-			return nil, fmt.Errorf("entity node row %d: %s", i, err.Error())
-		}
-		nodes = append(nodes, models.EntityNode{
-			UUID:       rowStringDefault(row, "uuid"),
-			GroupID:    rowStringDefault(row, "group_id"),
-			Name:       rowStringDefault(row, "name"),
-			Summary:    rowStringDefault(row, "summary"),
-			Labels:     own,
-			Attributes: attributes,
-			CreatedAt:  createdAt,
-		})
-	}
-	return nodes, nil
-}
-
-func rowTime(row map[string]any, column string) (time.Time, error) {
-	switch value := row[column].(type) {
-	case string:
-		parsed, err := utils.ParseFlexible(value)
-		if err != nil {
-			return time.Time{}, fmt.Errorf("column %q holds timestamp %q the parser rejects", column, value)
-		}
-		return parsed, nil
-	case nil:
-		return time.Time{}, fmt.Errorf("column %q is missing", column)
-	default:
-		return time.Time{}, fmt.Errorf("column %q is %T, not a timestamp string", column, value)
-	}
-}
-
-func rowStringList(row map[string]any, column string) ([]string, error) {
-	switch value := row[column].(type) {
-	case nil:
-		return nil, nil
-	case []any:
-		out := make([]string, 0, len(value))
-		for i, item := range value {
-			text, ok := item.(string)
-			if !ok {
-				return nil, fmt.Errorf("column %q element %d is %T, not a string", column, i, item)
-			}
-			out = append(out, text)
-		}
-		return out, nil
-	default:
-		return nil, fmt.Errorf("column %q is %T, not a list", column, value)
-	}
-}
-
-func rowStringDefault(row map[string]any, column string) string {
-	text, _ := row[column].(string)
-	return text
-}
-
-func rowMap(row map[string]any, column string) map[string]any {
-	m, _ := row[column].(map[string]any)
-	return m
+	return q.root.IngestionNodeSimilarity(ctx, view, vector, groupID, limit, minScore)
 }

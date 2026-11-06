@@ -25,7 +25,7 @@ import (
 // failingEntityStore wraps the entity store and fails every save with a
 // query-classified error, the shape a real database failure arrives in.
 type failingEntityStore struct {
-	entitiesStore
+	storeEntities
 	cause error
 }
 
@@ -42,12 +42,11 @@ func (s failingEntityStore) SaveBatch(ctx context.Context, nodes []models.Entity
 func TestPartialWriteDBFailureBetweenPersistencePoints(t *testing.T) {
 	t.Parallel()
 	env := newScriptedEnv(t)
-	base := env.g.reposFor
-	env.g.reposFor = func(view *driver.GraphView) repoBundle {
-		bundle := base(view)
-		bundle.entities = failingEntityStore{entitiesStore: bundle.entities, cause: errors.New("db unavailable")}
+	base := env.g.bindScope
+	env.wrapOps(func(bundle scopedStorage) scopedStorage {
+		bundle.entities = failingEntityStore{storeEntities: bundle.entities, cause: errors.New("db unavailable")}
 		return bundle
-	}
+	})
 
 	_, err := env.add()
 	if err == nil {
@@ -77,7 +76,7 @@ func TestPartialWriteDBFailureBetweenPersistencePoints(t *testing.T) {
 	// Visibility through the public API: a re-add with the persisted UUID
 	// pins get-or-update, proving the partial state is what the next call
 	// reads.
-	env.g.reposFor = base
+	env.g.bindScope = base
 	pinned := persisted[0].UUID
 	req := env.request()
 	req.EpisodeUUID = &pinned
@@ -97,12 +96,10 @@ func TestPartialWriteValidationFailureAfterFirstPoint(t *testing.T) {
 	env := newScriptedEnv(t)
 	env.emb = &shortDimEmbedder{dim: 3}
 	env.rebuild(*env.baseConfig())
-	base := env.g.reposFor
-	env.g.reposFor = func(view *driver.GraphView) repoBundle {
-		bundle := base(view)
-		bundle.entities = dimCheckingEntityStore{entitiesStore: bundle.entities, dim: 4}
+	env.wrapOps(func(bundle scopedStorage) scopedStorage {
+		bundle.entities = dimCheckingEntityStore{storeEntities: bundle.entities, dim: 4}
 		return bundle
-	}
+	})
 
 	_, err := env.add()
 	if err == nil {
@@ -161,7 +158,7 @@ func (s *shortDimEmbedder) EmbedBatch(_ context.Context, texts []string) ([][]fl
 // on the scripted stores: the whole batch rejects with a Validation-kind
 // error before any write when a vector's dimension is wrong.
 type dimCheckingEntityStore struct {
-	entitiesStore
+	storeEntities
 	dim int
 }
 
@@ -173,7 +170,7 @@ func (s dimCheckingEntityStore) SaveBatch(ctx context.Context, nodes []models.En
 				i, len(node.NameEmbedding), s.dim))
 		}
 	}
-	return s.entitiesStore.SaveBatch(ctx, nodes)
+	return s.storeEntities.SaveBatch(ctx, nodes)
 }
 
 // Folded review riders, fake-based hardening additions.
@@ -248,7 +245,7 @@ func TestNodeSimilarityQueryCheckFollowsRootDimension(t *testing.T) {
 		t.Fatalf("driver.New: %v", err)
 	}
 	defer func() { _ = root.Close() }()
-	queries := rootQueries{root: root}
+	queries := similarityQueries{root: root}
 	view := root.View(strPtr("dimcheck"))
 
 	// A vector wider than the root's configured width fails the check

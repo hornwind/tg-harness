@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -31,99 +30,63 @@ type removalHelpersFake struct {
 	failNodeDelete      error
 }
 
-func (f *removalHelpersFake) mentionedNodes(ctx context.Context, view *driver.GraphView, episodeUUIDs []string) ([]models.EntityNode, error) {
+func (f *removalHelpersFake) MentionedNodes(ctx context.Context, episodeUUIDs []string) ([]models.EntityNode, error) {
 	if f.failMentioned != nil {
 		return nil, f.failMentioned
 	}
-	return f.fakeEpisodeHelpers.mentionedNodes(ctx, view, episodeUUIDs)
+	return f.fakeEpisodeHelpers.MentionedNodes(ctx, episodeUUIDs)
 }
 
-func (f *removalHelpersFake) episodesByNode(ctx context.Context, view *driver.GraphView, nodeUUID string) ([]models.EpisodicNode, error) {
+func (f *removalHelpersFake) EpisodesByNode(ctx context.Context, nodeUUID string) ([]models.EpisodicNode, error) {
 	if f.failEpisodesByNode != nil {
 		return nil, f.failEpisodesByNode
 	}
-	return f.fakeEpisodeHelpers.episodesByNode(ctx, view, nodeUUID)
+	return f.fakeEpisodeHelpers.EpisodesByNode(ctx, nodeUUID)
 }
 
-// incidentEntityEdges scans the shared store's fact edges for endpoint
-// membership in either orientation, distinct by UUID. A self-loop edge
-// (source equals target) matches once and counts as incident support.
-func (f *removalHelpersFake) incidentEntityEdges(_ context.Context, _ *driver.GraphView, nodeUUIDs []string) ([]models.EntityEdge, error) {
+func (f *removalHelpersFake) IncidentEntityEdges(ctx context.Context, nodeUUIDs []string) ([]models.EntityEdge, error) {
 	if f.failIncident != nil {
 		return nil, f.failIncident
 	}
-	f.store.mu.Lock()
-	defer f.store.mu.Unlock()
-	set := make(map[string]struct{}, len(nodeUUIDs))
-	for _, uuid := range nodeUUIDs {
-		set[uuid] = struct{}{}
-	}
-	var out []models.EntityEdge
-	for _, edge := range f.store.edges {
-		if _, source := set[edge.SourceNodeUUID]; source {
-			out = append(out, edge)
-			continue
-		}
-		if _, target := set[edge.TargetNodeUUID]; target {
-			out = append(out, edge)
-		}
-	}
-	slices.SortFunc(out, func(a, b models.EntityEdge) int { return strings.Compare(a.UUID, b.UUID) })
-	return distinctByUUID(out, func(edge models.EntityEdge) string { return edge.UUID }), nil
+	return f.fakeEpisodeHelpers.IncidentEntityEdges(ctx, nodeUUIDs)
 }
 
-func (f *removalHelpersFake) deleteRelatesToEdges(ctx context.Context, view *driver.GraphView, uuids []string) error {
-	if err := f.fakeEpisodeHelpers.deleteRelatesToEdges(ctx, view, uuids); err != nil {
+func (f *removalHelpersFake) deleteRelatesToEdgesIn(ctx context.Context, group string, uuids []string) error {
+	if err := f.fakeEpisodeHelpers.deleteRelatesToEdgesIn(ctx, group, uuids); err != nil {
 		return err
 	}
 	return f.failRelatesToDelete
 }
 
-func (f *removalHelpersFake) deleteEpisodicNode(ctx context.Context, view *driver.GraphView, uuid string) error {
-	if err := f.fakeEpisodeHelpers.deleteEpisodicNode(ctx, view, uuid); err != nil {
+func (f *removalHelpersFake) deleteEpisodicNodeIn(ctx context.Context, group string, uuid string) error {
+	if err := f.fakeEpisodeHelpers.deleteEpisodicNodeIn(ctx, group, uuid); err != nil {
 		return err
 	}
 	return f.failEpisodicDelete
 }
 
-func (f *removalHelpersFake) deleteEntityNodes(ctx context.Context, view *driver.GraphView, uuids []string) error {
-	if err := f.fakeEpisodeHelpers.deleteEntityNodes(ctx, view, uuids); err != nil {
+func (f *removalHelpersFake) DeleteEntityNodes(ctx context.Context, uuids []string) error {
+	if err := f.fakeEpisodeHelpers.DeleteEntityNodes(ctx, uuids); err != nil {
 		return err
 	}
 	return f.failNodeDelete
 }
 
-// removalEnvFake is the combined queries seam of the scoped removal path:
-// it satisfies the graph lookups, the episode helpers, the incident read and
-// the deletion predicates at once, exactly what the production seam
-// resolutions pick up from g.queries.
-type removalEnvFake struct {
-	*fakeQueries
-	*removalHelpersFake
-}
-
-// newScopedRemovalEnv builds the scripted env with the removal seam
+// newScopedRemovalEnv builds the scripted env with the removal operations
 // installed over the shared store.
 func newScopedRemovalEnv(t *testing.T) (*scriptedEnv, *removalHelpersFake) {
 	t.Helper()
 	env := newScriptedEnv(t)
 	helpers := &removalHelpersFake{fakeEpisodeHelpers: newFakeEpisodeHelpers(env.store)}
-	env.g.queries = removalEnvFake{env.queries, helpers}
+	env.helpers = helpers
+	env.wire(env.g)
 	return env, helpers
 }
 
-// installRemovalRepos reassigns the env's repo bundle with per-leg
+// installRemovalRepos reassigns the env's operation set with per-leg
 // overrides; a nil override keeps the default recording store.
-func installRemovalRepos(env *scriptedEnv, episodes episodesStore, edges edgesStore, entities entitiesStore) {
-	env.g.reposFor = func(*driver.GraphView) repoBundle {
-		bundle := repoBundle{
-			episodes:       env.store,
-			entities:       nodeRepoAdapter{env.store},
-			edges:          env.store,
-			sagas:          sagaRepoAdapter{env.store},
-			communityNodes: env.commStores,
-			memberships:    env.commStores,
-		}
+func installRemovalRepos(env *scriptedEnv, episodes storeEpisodes, edges storeEdges, entities storeEntities) {
+	env.wrapOps(func(bundle scopedStorage) scopedStorage {
 		if episodes != nil {
 			bundle.episodes = episodes
 		}
@@ -134,7 +97,7 @@ func installRemovalRepos(env *scriptedEnv, episodes episodesStore, edges edgesSt
 			bundle.entities = entities
 		}
 		return bundle
-	}
+	})
 }
 
 // groupFilterEpisodes resolves episodes the way the production per-view

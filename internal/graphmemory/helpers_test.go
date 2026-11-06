@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hornwind/tg-harness/internal/graphmemory/driver"
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
 	"github.com/hornwind/tg-harness/internal/graphmemory/models"
 	"github.com/hornwind/tg-harness/internal/graphmemory/search"
@@ -31,12 +30,12 @@ func newFakeEpisodeHelpers(store *recordingStores) *fakeEpisodeHelpers {
 	return &fakeEpisodeHelpers{store: store}
 }
 
-// mentionedNodes returns one RAW row per MENTIONS edge, deliberately
+// MentionedNodes returns one RAW row per MENTIONS edge, deliberately
 // without deduplication: the pinned query collapses duplicates
 // server-side through RETURN DISTINCT, and the production consume path
 // mirrors that collapse, so the scripted seam must surface raw duplicate
 // rows to keep that behavior under test.
-func (f *fakeEpisodeHelpers) mentionedNodes(_ context.Context, _ *driver.GraphView, episodeUUIDs []string) ([]models.EntityNode, error) {
+func (f *fakeEpisodeHelpers) MentionedNodes(_ context.Context, episodeUUIDs []string) ([]models.EntityNode, error) {
 	f.store.mu.Lock()
 	defer f.store.mu.Unlock()
 	episodeSet := make(map[string]struct{}, len(episodeUUIDs))
@@ -57,7 +56,7 @@ func (f *fakeEpisodeHelpers) mentionedNodes(_ context.Context, _ *driver.GraphVi
 	return out, nil
 }
 
-func (f *fakeEpisodeHelpers) nodeEpisodeCount(_ context.Context, _ *driver.GraphView, nodeUUID string) (int, error) {
+func (f *fakeEpisodeHelpers) NodeEpisodeCount(_ context.Context, nodeUUID string) (int, error) {
 	f.store.mu.Lock()
 	defer f.store.mu.Unlock()
 	// Counts MENTIONS edges, not distinct episodes: a replayed episode
@@ -72,10 +71,10 @@ func (f *fakeEpisodeHelpers) nodeEpisodeCount(_ context.Context, _ *driver.Graph
 	return count, nil
 }
 
-// episodesByNode returns one RAW row per MENTIONS edge, without
+// EpisodesByNode returns one RAW row per MENTIONS edge, without
 // deduplication, mirroring what the store emits before the pinned
 // DISTINCT collapses it.
-func (f *fakeEpisodeHelpers) episodesByNode(_ context.Context, _ *driver.GraphView, nodeUUID string) ([]models.EpisodicNode, error) {
+func (f *fakeEpisodeHelpers) EpisodesByNode(_ context.Context, nodeUUID string) ([]models.EpisodicNode, error) {
 	f.store.mu.Lock()
 	defer f.store.mu.Unlock()
 	var out []models.EpisodicNode
@@ -92,7 +91,7 @@ func (f *fakeEpisodeHelpers) episodesByNode(_ context.Context, _ *driver.GraphVi
 	return out, nil
 }
 
-func (f *fakeEpisodeHelpers) deleteEntityEdges(_ context.Context, _ *driver.GraphView, uuids []string) error {
+func (f *fakeEpisodeHelpers) DeleteEntityEdges(_ context.Context, uuids []string) error {
 	f.store.record("edge-delete")
 	f.store.mu.Lock()
 	defer f.store.mu.Unlock()
@@ -102,7 +101,7 @@ func (f *fakeEpisodeHelpers) deleteEntityEdges(_ context.Context, _ *driver.Grap
 	return nil
 }
 
-func (f *fakeEpisodeHelpers) deleteEntityNodes(_ context.Context, _ *driver.GraphView, uuids []string) error {
+func (f *fakeEpisodeHelpers) DeleteEntityNodes(_ context.Context, uuids []string) error {
 	f.store.record("node-delete")
 	f.store.mu.Lock()
 	defer f.store.mu.Unlock()
@@ -112,7 +111,7 @@ func (f *fakeEpisodeHelpers) deleteEntityNodes(_ context.Context, _ *driver.Grap
 	return nil
 }
 
-func (f *fakeEpisodeHelpers) deleteEpisode(_ context.Context, _ *driver.GraphView, uuid string) error {
+func (f *fakeEpisodeHelpers) DeleteEpisode(_ context.Context, uuid string) error {
 	f.store.record("episode-delete")
 	f.store.mu.Lock()
 	defer f.store.mu.Unlock()
@@ -134,7 +133,19 @@ func (f *fakeEpisodeHelpers) deleteEpisode(_ context.Context, _ *driver.GraphVie
 	return nil
 }
 
-func (f *fakeEpisodeHelpers) retrieveEpisodes(_ context.Context, view *driver.GraphView, reference time.Time, lastN int, source *models.SourceKind, saga *string) ([]models.EpisodicNode, error) {
+// RetrieveEpisodes applies the window over the whole store: the contract
+// method carries no group, so the unfiltered form is the fake's own
+// surface and every scripted binding supplies the group through
+// retrieveEpisodesIn.
+func (f *fakeEpisodeHelpers) RetrieveEpisodes(ctx context.Context, reference time.Time, lastN int, source *models.SourceKind, saga *string) ([]models.EpisodicNode, error) {
+	return f.retrieveEpisodesIn(ctx, nil, reference, lastN, source, saga)
+}
+
+// retrieveEpisodesIn applies the pinned window rules, filtered to one
+// group when the binding supplies it: episodes at or before the
+// reference, saga membership, source, newest-first then reversed in
+// place.
+func (f *fakeEpisodeHelpers) retrieveEpisodesIn(_ context.Context, group *string, reference time.Time, lastN int, source *models.SourceKind, saga *string) ([]models.EpisodicNode, error) {
 	f.store.mu.Lock()
 	defer f.store.mu.Unlock()
 	var sagaUUID string
@@ -153,7 +164,7 @@ func (f *fakeEpisodeHelpers) retrieveEpisodes(_ context.Context, view *driver.Gr
 	}
 	var matches []models.EpisodicNode
 	for _, episode := range f.store.episodes {
-		if episode.GroupID != view.GroupID() {
+		if group != nil && episode.GroupID != *group {
 			continue
 		}
 		if episode.ValidAt.After(reference) {
@@ -182,21 +193,71 @@ func (f *fakeEpisodeHelpers) retrieveEpisodes(_ context.Context, view *driver.Gr
 	return matches, nil
 }
 
-// helperEnvFake widens the scripted queries seam with the episode-helper
-// operations; installing it exercises the same interface upgrade the
-// production seam resolution performs.
-type helperEnvFake struct {
-	*fakeQueries
-	*fakeEpisodeHelpers
+// IncidentEntityEdges scans the shared store's fact edges for endpoint
+// membership in either orientation, distinct by UUID. A self-loop edge
+// (source equals target) matches once and counts as incident support.
+func (f *fakeEpisodeHelpers) IncidentEntityEdges(_ context.Context, nodeUUIDs []string) ([]models.EntityEdge, error) {
+	f.store.mu.Lock()
+	defer f.store.mu.Unlock()
+	set := make(map[string]struct{}, len(nodeUUIDs))
+	for _, uuid := range nodeUUIDs {
+		set[uuid] = struct{}{}
+	}
+	var out []models.EntityEdge
+	for _, edge := range f.store.edges {
+		if _, source := set[edge.SourceNodeUUID]; source {
+			out = append(out, edge)
+			continue
+		}
+		if _, target := set[edge.TargetNodeUUID]; target {
+			out = append(out, edge)
+		}
+	}
+	slices.SortFunc(out, func(a, b models.EntityEdge) int { return strings.Compare(a.UUID, b.UUID) })
+	return distinctByUUID(out, func(edge models.EntityEdge) string { return edge.UUID }), nil
 }
 
-// newHelpersEnv builds the scripted env with the episode-helpers seam
-// installed over the shared store.
+// groupScopedHelpers is the fake's group-aware surface: the episode
+// window filters by the group of the scope it was bound to, which the
+// contract methods no longer receive as an argument.
+type groupScopedHelpers interface {
+	pipelineHelpers
+	retrieveEpisodesIn(ctx context.Context, group *string, reference time.Time, lastN int, source *models.SourceKind, saga *string) ([]models.EpisodicNode, error)
+}
+
+// groupScopedRemoval adds the incident read the retention rule needs.
+type groupScopedRemoval interface {
+	pipelineRemoval
+	retrieveEpisodesIn(ctx context.Context, group *string, reference time.Time, lastN int, source *models.SourceKind, saga *string) ([]models.EpisodicNode, error)
+}
+
+// scopedHelpers binds the scripted helper fake to one resolved group
+// scope. The binding, not the contract, supplies the group.
+type scopedHelpers struct {
+	groupScopedHelpers
+	group string
+}
+
+func (s scopedHelpers) RetrieveEpisodes(ctx context.Context, reference time.Time, lastN int, source *models.SourceKind, saga *string) ([]models.EpisodicNode, error) {
+	return s.groupScopedHelpers.retrieveEpisodesIn(ctx, &s.group, reference, lastN, source, saga)
+}
+
+// scopedRemovalHelpers is scopedHelpers plus the incident read.
+type scopedRemovalHelpers struct {
+	groupScopedRemoval
+	group string
+}
+
+func (s scopedRemovalHelpers) RetrieveEpisodes(ctx context.Context, reference time.Time, lastN int, source *models.SourceKind, saga *string) ([]models.EpisodicNode, error) {
+	return s.groupScopedRemoval.retrieveEpisodesIn(ctx, &s.group, reference, lastN, source, saga)
+}
+
+// newHelpersEnv builds the scripted env with the episode helpers wired
+// over the shared store. Every scripted env is wired that way; the
+// constructor stays as the named fixture the helper tests build on.
 func newHelpersEnv(t *testing.T) *scriptedEnv {
 	t.Helper()
-	env := newScriptedEnv(t)
-	env.g.queries = helperEnvFake{env.queries, newFakeEpisodeHelpers(env.store)}
-	return env
+	return newScriptedEnv(t)
 }
 
 // Seed and read helpers over the recording store's in-memory graph. The
@@ -1292,24 +1353,6 @@ func TestRemoveEpisodeCollapsesDuplicateMentionRows(t *testing.T) {
 	}
 }
 
-// TestEpisodeMentionsQueriesKeepPinnedDistinct pins the pinned keyword
-// itself: both MENTIONS lookups carry RETURN DISTINCT
-// (falkordb graph_ops.py:218, episode_node_ops.py:233), which is the
-// server-side half of the duplicate-row collapse the consume path
-// mirrors. The behavioral half lives in
-// TestRemoveEpisodeCollapsesDuplicateMentionRows.
-func TestEpisodeMentionsQueriesKeepPinnedDistinct(t *testing.T) {
-	t.Parallel()
-	for _, q := range []struct{ name, query string }{
-		{"mentioned-nodes", qMentionedNodes},
-		{"episodes-by-node", qEpisodesByNode},
-	} {
-		if !strings.Contains(q.query, "\nRETURN DISTINCT\n") {
-			t.Errorf("%s query dropped the pinned RETURN DISTINCT; duplicate MENTIONS rows would reach the consume path uncollapsed", q.name)
-		}
-	}
-}
-
 func TestBuildCommunitiesDelegates(t *testing.T) {
 	t.Parallel()
 
@@ -1412,12 +1455,12 @@ func (e viewScopedEntities) GetByUUIDs(_ context.Context, uuids []string) ([]mod
 	return out, nil
 }
 
-// nodesByUUIDsEnv rides the g.reposFor seam with one fake entity store per
-// graph key. queriedKeys records every view resolution (the wrapper
-// resolves the view even for an empty UUID list), while the fake's shared
+// nodesByUUIDsEnv rides the scope binding with one fake entity store per
+// graph key. queriedKeys records every scope resolution (the binding
+// resolves the key even for an empty UUID list), while the fake's shared
 // counter records statement dispatches (calls that passed the empty-list
-// short-circuit). Only entities is filled: the wrapper touches nothing
-// else in the bundle.
+// short-circuit). Only entities is replaced: every other operation set
+// stays wired.
 type nodesByUUIDsEnv struct {
 	env         *scriptedEnv
 	queriedKeys []string
@@ -1427,13 +1470,12 @@ type nodesByUUIDsEnv struct {
 func newNodesByUUIDsEnv(t *testing.T, nodesByKey map[string]map[string]models.EntityNode) *nodesByUUIDsEnv {
 	t.Helper()
 	scenario := &nodesByUUIDsEnv{env: newHelpersEnv(t)}
-	scenario.env.g.reposFor = func(view *driver.GraphView) repoBundle {
-		scenario.queriedKeys = append(scenario.queriedKeys, view.GraphKey())
-		return repoBundle{entities: viewScopedEntities{
-			nodes: nodesByKey[view.GraphKey()],
-			calls: &scenario.dispatches,
-		}}
-	}
+	scenario.env.wrapOpsGrouped(func(groupID *string, bundle scopedStorage) scopedStorage {
+		key := scenario.env.root.View(groupID).GraphKey()
+		scenario.queriedKeys = append(scenario.queriedKeys, key)
+		bundle.entities = viewScopedEntities{nodes: nodesByKey[key], calls: &scenario.dispatches}
+		return bundle
+	})
 	return scenario
 }
 

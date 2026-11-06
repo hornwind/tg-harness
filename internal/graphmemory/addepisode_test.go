@@ -445,14 +445,14 @@ type fakeQueries struct {
 	sagaPrev       map[string]string // saga uuid -> previous episode uuid
 }
 
-func (f *fakeQueries) priorEpisodes(_ context.Context, _ *driver.GraphView, reference time.Time, source models.SourceKind, limit int) ([]models.EpisodicNode, error) {
+func (f *fakeQueries) PriorEpisodes(_ context.Context, reference time.Time, source models.SourceKind, limit int) ([]models.EpisodicNode, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.priorCalls = append(f.priorCalls, priorEpisodeCall{Reference: reference, Source: source, Limit: limit})
 	return slices.Clone(f.priorResult), nil
 }
 
-func (f *fakeQueries) nodesByNames(_ context.Context, _ *driver.GraphView, names []string, _ string) ([]models.EntityNode, error) {
+func (f *fakeQueries) NodesByNames(_ context.Context, names []string) ([]models.EntityNode, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var out []models.EntityNode
@@ -462,21 +462,21 @@ func (f *fakeQueries) nodesByNames(_ context.Context, _ *driver.GraphView, names
 	return out, nil
 }
 
-func (f *fakeQueries) nodeSimilarity(_ context.Context, _ *driver.GraphView, vector []float32, _ string, _ int, _ float64) ([]models.EntityNode, error) {
+func (f *fakeQueries) NodeSimilarity(_ context.Context, vector []float32, _ int, _ float64) ([]models.EntityNode, error) {
 	if f.similarity == nil {
 		return nil, nil
 	}
 	return f.similarity(vector), nil
 }
 
-func (f *fakeQueries) sagaByName(_ context.Context, _ *driver.GraphView, name, _ string) (models.SagaNode, bool, error) {
+func (f *fakeQueries) SagaByName(_ context.Context, name string) (models.SagaNode, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	saga, ok := f.sagasByName[name]
 	return saga, ok, nil
 }
 
-func (f *fakeQueries) sagaPreviousEpisode(_ context.Context, _ *driver.GraphView, sagaUUID, _ string) (string, bool, error) {
+func (f *fakeQueries) SagaPreviousEpisode(_ context.Context, sagaUUID, _ string) (string, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	uuid, ok := f.sagaPrev[sagaUUID]
@@ -496,6 +496,7 @@ type scriptedEnv struct {
 	emb        embedder.Embedder // usually *fakeEmbedder; bulk tests wrap it
 	store      *recordingStores
 	queries    *fakeQueries
+	helpers    scriptedHelperOps // episode maintenance, incident read and kind-restricted deletes over the shared store
 	searcher   *fakeSearcher
 	uuids      *sequenceUUIDs
 	root       *driver.Root
@@ -535,21 +536,58 @@ func (env *scriptedEnv) rebuild(cfg Config) {
 }
 
 func (env *scriptedEnv) wire(g *GraphMemory) {
-	g.reposFor = func(*driver.GraphView) repoBundle {
-		return repoBundle{
-			episodes:       env.store,
-			entities:       nodeRepoAdapter{env.store},
-			edges:          env.store,
-			sagas:          sagaRepoAdapter{env.store},
-			communityNodes: env.commStores,
-			memberships:    env.commStores,
-		}
-	}
-	g.queries = env.queries
-	g.communities = env.commQ
+	g.bindScope = env.scopedOps
 	g.newSearcher = func(*driver.GraphView, string) (search.Searcher, error) {
 		return env.searcher, nil
 	}
+}
+
+// scopedOps assembles the scripted operation set of one scope. The
+// contracts carry no group, so the binding supplies the resolved group to
+// the fakes that filter or record by it.
+func (env *scriptedEnv) scopedOps(groupID *string) scopedStorage {
+	group := resolveGroupScopeValue(groupID).GroupID
+	return scopedStorage{
+		episodes:    env.store,
+		entities:    nodeRepoAdapter{env.store},
+		edges:       env.store,
+		sagas:       sagaRepoAdapter{env.store},
+		communities: env.commStores,
+		memberships: env.commStores,
+		queries:     env.queries,
+		helpers:     scopedHelpers{groupScopedHelpers: env.helpers, group: group},
+		removal:     scopedRemovalHelpers{groupScopedRemoval: env.helpers, group: group},
+		deletion:    scopedDeletion{scriptedHelperOps: env.helpers, group: group},
+		community:   scopedCommunityQueries{fakeCommunityQueries: env.commQ, group: group, key: env.root.View(groupID).GraphKey()},
+	}
+}
+
+// wrapOps layers an override over the wired operation set of every scope.
+func (env *scriptedEnv) wrapOps(wrap func(scopedStorage) scopedStorage) {
+	base := env.g.bindScope
+	env.g.bindScope = func(groupID *string) scopedStorage {
+		return wrap(base(groupID))
+	}
+}
+
+// wrapOpsGrouped is wrapOps for overrides that also need the bound group,
+// such as recording which graph key a scope routes to.
+func (env *scriptedEnv) wrapOpsGrouped(wrap func(groupID *string, b scopedStorage) scopedStorage) {
+	base := env.g.bindScope
+	env.g.bindScope = func(groupID *string) scopedStorage {
+		return wrap(groupID, base(groupID))
+	}
+}
+
+// boundFor resolves one group's binding exactly as the orchestrator does,
+// so a scenario drives the same storage value the public operation would.
+func boundFor(t *testing.T, env *scriptedEnv, groupID string) boundStorage {
+	t.Helper()
+	bound, err := env.g.bound(t.Context(), &groupID)
+	if err != nil {
+		t.Fatalf("bind group %q: %v", groupID, err)
+	}
+	return bound
 }
 
 // nodeRepoAdapter and sagaRepoAdapter widen the recorder to the exact
@@ -627,6 +665,7 @@ func newScriptedEnv(t *testing.T, opts ...envOption) *scriptedEnv {
 	}
 	t.Cleanup(func() { _ = root.Close() })
 
+	store := newRecordingStores()
 	env := &scriptedEnv{
 		t:    t,
 		root: root,
@@ -639,8 +678,9 @@ func newScriptedEnv(t *testing.T, opts ...envOption) *scriptedEnv {
 			"SummarizedEntities": corpusResponse(t, corpusModels, "summaries_valid"),
 		}},
 		emb:        &fakeEmbedder{},
-		store:      newRecordingStores(),
+		store:      store,
 		queries:    &fakeQueries{nameCandidates: map[string][]models.EntityNode{}, sagasByName: map[string]models.SagaNode{}, sagaPrev: map[string]string{}},
+		helpers:    newFakeEpisodeHelpers(store),
 		commQ:      newFakeCommunityQueries(),
 		commStores: newFakeCommunityStores(),
 		uuids:      &sequenceUUIDs{},
@@ -1179,7 +1219,7 @@ func TestAddEpisodeUpdateCommunitiesDefaultFalse(t *testing.T) {
 		env := newScriptedEnv(t)
 		var gotEpisode string
 		var gotNodes int
-		env.g.updateCommunities = func(_ context.Context, _ *driver.GraphView, episode *models.EpisodicNode, nodes []models.EntityNode) ([]models.CommunityNode, []models.CommunityMembershipEdge, error) {
+		env.g.updateCommunities = func(_ context.Context, _ boundStorage, episode *models.EpisodicNode, nodes []models.EntityNode) ([]models.CommunityNode, []models.CommunityMembershipEdge, error) {
 			gotEpisode = episode.UUID
 			gotNodes = len(nodes)
 			return []models.CommunityNode{{UUID: "comm-1", GroupID: testGroupID}},

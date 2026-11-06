@@ -2,11 +2,13 @@
 // Original portions Copyright 2024, Zep Software, Inc. (Apache-2.0).
 // See LICENSE and NOTICE.md in the graphmemory component.
 
-package search
+package driver
 
 import (
 	"fmt"
 	"strings"
+
+	"github.com/hornwind/tg-harness/internal/graphmemory/search"
 )
 
 // maxQueryTokens is the pinned fulltext token budget: a query whose
@@ -140,7 +142,7 @@ WITH e, score, n, m`
 // scored projection ordered descending and limited. An empty assembled
 // fulltext query (sanitize + budget rules) yields no statement at all -
 // upstream returns before dispatching.
-func edgeFulltextStatement(limit int, filter *EdgeSearchFilter, groupIDs []string) (string, map[string]any, error) {
+func edgeFulltextStatement(limit int, filter *search.EdgeSearchFilter, groupIDs []string) (string, map[string]any, error) {
 	params := map[string]any{"limit": limit}
 	var b strings.Builder
 	b.WriteString(qEdgeFulltext)

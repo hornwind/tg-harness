@@ -1,4 +1,4 @@
-package search
+package driver
 
 import (
 	"cmp"
@@ -13,8 +13,8 @@ import (
 
 	falkordb "github.com/FalkorDB/falkordb-go/v2"
 
-	"github.com/hornwind/tg-harness/internal/graphmemory/driver"
 	"github.com/hornwind/tg-harness/internal/graphmemory/models"
+	"github.com/hornwind/tg-harness/internal/graphmemory/search"
 	"github.com/hornwind/tg-harness/internal/graphmemory/utils"
 )
 
@@ -54,7 +54,7 @@ func (e falkorExecutor) Execute(_ context.Context, key, query string, params map
 // and teardown. Cleanup drops every graph key the server lists and
 // verifies the server ends empty.
 type searchTestEnv struct {
-	root  *driver.Root
+	root  *Root
 	view  View
 	exec  falkorExecutor
 	group string
@@ -72,7 +72,7 @@ func newSearchTestEnv(t *testing.T, group string) *searchTestEnv {
 		t.Skipf("skipping: GRAPHMEMORY_TEST_DIGEST %q does not match the pinned digest %q; run against the pinned image and retry", digest, integrationDigest)
 	}
 	const dim = 4
-	root, err := driver.New(driver.Config{
+	root, err := New(Config{
 		Addr:            addr,
 		VectorDimension: dim,
 		Metric:          "cosine",
@@ -273,8 +273,8 @@ func TestIntegration_ExactFilterMatchesBruteForceBaseline(t *testing.T) {
 	slices.SortStableFunc(want, func(a, b baseline) int { return cmp.Compare(b.score, a.score) })
 
 	searcher := env.searcher(t, []string{env.group})
-	filter := &EdgeSearchFilter{ValidAt: [][]DateFilter{{{Date: cutoff, Op: DateGt}}}}
-	got, err := searcher.EdgeCandidates(t.Context(), MethodCosineSimilarity, Query{Embedding: query}, 10, 0.6, filter)
+	filter := &search.EdgeSearchFilter{ValidAt: [][]search.DateFilter{{{Date: cutoff, Op: search.DateGt}}}}
+	got, err := searcher.EdgeCandidates(t.Context(), search.MethodCosineSimilarity, search.Query{Embedding: query}, 10, 0.6, filter)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +317,7 @@ func TestIntegration_EligibleHNSWWithinTolerance(t *testing.T) {
 	want = want[:k]
 
 	searcher := env.searcher(t, []string{env.group})
-	got, err := searcher.EdgeCandidates(t.Context(), MethodCosineSimilarity, Query{Embedding: query}, k, 0, nil)
+	got, err := searcher.EdgeCandidates(t.Context(), search.MethodCosineSimilarity, search.Query{Embedding: query}, k, 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,14 +367,14 @@ func and3(a, b truth) truth {
 
 // compareDates evaluates one comparison against an optional stored
 // instant with null semantics.
-func compareDates(op DateOp, stored *time.Time, bound *time.Time) truth {
+func compareDates(op search.DateOp, stored *time.Time, bound *time.Time) truth {
 	switch op {
-	case DateIsNull:
+	case search.DateIsNull:
 		if stored == nil {
 			return truthTrue
 		}
 		return truthFalse
-	case DateIsNotNull:
+	case search.DateIsNotNull:
 		if stored != nil {
 			return truthTrue
 		}
@@ -384,17 +384,17 @@ func compareDates(op DateOp, stored *time.Time, bound *time.Time) truth {
 		return truthNull
 	}
 	switch op {
-	case DateEq:
+	case search.DateEq:
 		return boolTruth(stored.Equal(*bound))
-	case DateNeq:
+	case search.DateNeq:
 		return boolTruth(!stored.Equal(*bound))
-	case DateGt:
+	case search.DateGt:
 		return boolTruth(stored.After(*bound))
-	case DateLt:
+	case search.DateLt:
 		return boolTruth(stored.Before(*bound))
-	case DateGte:
+	case search.DateGte:
 		return boolTruth(!stored.Before(*bound))
-	case DateLte:
+	case search.DateLte:
 		return boolTruth(!stored.After(*bound))
 	default:
 		return truthNull
@@ -410,7 +410,7 @@ func boolTruth(value bool) truth {
 
 // satisfiesDateGroups evaluates one fixture field's OR-of-AND groups
 // against an edge's stored instant.
-func satisfiesDateGroups(groups [][]DateFilter, stored *time.Time) truth {
+func satisfiesDateGroups(groups [][]search.DateFilter, stored *time.Time) truth {
 	result := truthNull
 	first := true
 	for _, group := range groups {
@@ -473,7 +473,7 @@ func TestIntegration_RestrictiveFixturesMatchExactRoute(t *testing.T) {
 			// fixture contract.
 			continue
 		}
-		got, err := searcher.EdgeCandidates(t.Context(), MethodCosineSimilarity, Query{Embedding: query}, 10, 0, filter)
+		got, err := searcher.EdgeCandidates(t.Context(), search.MethodCosineSimilarity, search.Query{Embedding: query}, 10, 0, filter)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.ID, err)
 		}
@@ -482,7 +482,7 @@ func TestIntegration_RestrictiveFixturesMatchExactRoute(t *testing.T) {
 		var wantUUIDs []string
 		for _, edge := range edges {
 			qualifies := true
-			for field, groups := range map[string][][]DateFilter{
+			for field, groups := range map[string][][]search.DateFilter{
 				"valid_at":   filter.ValidAt,
 				"invalid_at": filter.InvalidAt,
 				"created_at": filter.CreatedAt,
@@ -543,7 +543,7 @@ func TestIntegration_BM25FulltextRoundTrip(t *testing.T) {
 	}
 	env.seed(t, edges)
 	searcher := env.searcher(t, []string{env.group})
-	got, err := searcher.EdgeCandidates(t.Context(), MethodBM25, Query{Text: "fox jumps"}, 10, 0, nil)
+	got, err := searcher.EdgeCandidates(t.Context(), search.MethodBM25, search.Query{Text: "fox jumps"}, 10, 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -564,7 +564,7 @@ func TestIntegration_BM25FulltextRoundTrip(t *testing.T) {
 		}
 	}
 	// An all-stopword query returns nothing without dispatching.
-	empty, err := searcher.EdgeCandidates(t.Context(), MethodBM25, Query{Text: "the and of"}, 10, 0, nil)
+	empty, err := searcher.EdgeCandidates(t.Context(), search.MethodBM25, search.Query{Text: "the and of"}, 10, 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -587,7 +587,7 @@ func TestIntegration_BFSDepthThreeRoundTrip(t *testing.T) {
 	}
 	env.seed(t, edges)
 	searcher := env.searcher(t, []string{env.group})
-	got, err := searcher.EdgeCandidates(t.Context(), MethodBFS, Query{BFSOriginNodeUUIDs: []string{"a"}}, 20, 0, nil)
+	got, err := searcher.EdgeCandidates(t.Context(), search.MethodBFS, search.Query{BFSOriginNodeUUIDs: []string{"a"}}, 20, 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

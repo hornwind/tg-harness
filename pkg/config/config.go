@@ -618,6 +618,7 @@ func setDefaults(v *viper.Viper) {
 
 	// GraphMemory defaults
 	v.SetDefault("graphmemory.enabled", defaultConfig.GraphMemory.Enabled)
+	v.SetDefault("graphmemory.database_backend", defaultConfig.GraphMemory.DatabaseBackend)
 	v.SetDefault("graphmemory.addr", defaultConfig.GraphMemory.Addr)
 	v.SetDefault("graphmemory.connect_timeout", defaultConfig.GraphMemory.ConnectTimeout)
 	v.SetDefault("graphmemory.read_timeout", defaultConfig.GraphMemory.ReadTimeout)

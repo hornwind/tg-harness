@@ -1,7 +1,6 @@
 // Package driver holds the typed repositories, FalkorDB execution, graph
-// views, and index readiness and lifecycle for the graph memory package.
-// It imports models.
-//
-// Placeholder reserving the package path; implementation lands with a
-// later phase of the port.
+// views, index readiness and lifecycle, and the persistence and search
+// adapters over the pinned client. Layers above it work through typed
+// repositories and consumer-owned search seams; statements stay here.
+// It imports models and search.
 package driver

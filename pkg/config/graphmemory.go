@@ -3,10 +3,21 @@ package config
 import (
 	"fmt"
 	"math"
+	"net/url"
 	"slices"
 	"time"
+	"unicode"
 
 	"github.com/hornwind/tg-harness/internal/ai/memory/envelope"
+)
+
+// GraphMemoryBackendFalkorDB, GraphMemoryBackendMemgraph, and
+// GraphMemoryBackendNeo4j are the storage provider names accepted by
+// graphmemory.database_backend. Matching is exact and case-sensitive.
+const (
+	GraphMemoryBackendFalkorDB = "falkordb"
+	GraphMemoryBackendMemgraph = "memgraph"
+	GraphMemoryBackendNeo4j    = "neo4j"
 )
 
 // GraphMemoryBackends maps graphmemory tiers to configured backend NAMES.
@@ -70,17 +81,51 @@ type GraphMemorySearchConfig struct {
 	ResultBudgetBytes    int `yaml:"result_budget_bytes" mapstructure:"result_budget_bytes"`
 }
 
+// GraphMemoryBoltConfig is the connection surface for the Bolt-protocol
+// providers (memgraph, neo4j). It is ignored entirely while the resolved
+// provider is falkordb; likewise the FalkorDB addr/username/password are
+// ignored while a Bolt provider is selected - neither set supplies or
+// overrides the other.
+type GraphMemoryBoltConfig struct {
+	// URI is the direct server address, e.g. bolt://localhost:7687. Only
+	// bolt://, bolt+s:// and bolt+ssc:// are accepted; neo4j routing
+	// schemes are rejected. Credentials must not be embedded in the URI -
+	// use Username/Password.
+	URI string `yaml:"uri" mapstructure:"uri"`
+	// Database names the logical database. Empty resolves at construction
+	// to "memgraph" or "neo4j" per the selected provider; the resolved
+	// name is always passed as a driver option, never into query text.
+	Database string `yaml:"database" mapstructure:"database"`
+	// Username/Password are the Bolt credentials. Both empty select no
+	// authentication; a nonempty Username selects basic authentication.
+	// A Password without a Username is invalid.
+	Username string `yaml:"username" mapstructure:"username"`
+	Password string `yaml:"password" mapstructure:"password"`
+}
+
 // GraphMemoryConfig is the optional graphmemory section. Disabled or
 // omitted, it has no required references and constructs nothing.
 type GraphMemoryConfig struct {
 	Enabled bool `yaml:"enabled" mapstructure:"enabled"`
-	// Addr is the FalkorDB address, e.g. localhost:6379.
+	// DatabaseBackend selects the storage provider: exactly "falkordb",
+	// "memgraph" or "neo4j" (case-sensitive). Empty is the legacy
+	// default and resolves to falkordb.
+	DatabaseBackend string `yaml:"database_backend" mapstructure:"database_backend"`
+	// Addr is the FalkorDB address, e.g. localhost:6379. It is used only by
+	// the falkordb provider and ignored when a Bolt provider is selected.
 	Addr string `yaml:"addr" mapstructure:"addr"`
-	// Username/Password are optional FalkorDB credentials.
+	// Username/Password are optional FalkorDB credentials; used only by the
+	// falkordb provider and ignored when a Bolt provider is selected.
 	Username string `yaml:"username" mapstructure:"username"`
 	Password string `yaml:"password" mapstructure:"password"`
+	// Bolt connection settings for the memgraph/neo4j providers; ignored
+	// while the resolved provider is falkordb. A copied legacy addr is NOT
+	// a Bolt endpoint - set bolt.uri explicitly.
+	Bolt GraphMemoryBoltConfig `yaml:"bolt" mapstructure:"bolt"`
 	// Driver timeouts, duration strings; positive (driver errors on zero).
-	// Tag keys are snake_case and IDENTICAL in both tags (chatwiki.go
+	// ReadTimeout and WriteTimeout are FalkorDB socket timeouts only: Bolt
+	// operation bounds come from ConnectTimeout, QueryTimeout, and caller
+	// contexts. Tag keys are snake_case and IDENTICAL in both tags (chatwiki.go
 	// precedent): viper lowercases file keys and mapstructure matches
 	// case-insensitively but not underscore-insensitively, so divergent
 	// yaml/mapstructure spellings silently drop the file value.
@@ -115,6 +160,7 @@ type GraphMemoryConfig struct {
 func DefaultGraphMemoryConfig() GraphMemoryConfig {
 	return GraphMemoryConfig{
 		Enabled:         false,
+		DatabaseBackend: GraphMemoryBackendFalkorDB,
 		Addr:            "localhost:6379",
 		ConnectTimeout:  "5s",
 		ReadTimeout:     "30s",
@@ -162,6 +208,18 @@ func (c *Config) GetGraphMemoryConfig() *GraphMemoryConfig {
 	return &c.GraphMemory
 }
 
+// ResolvedDatabaseBackend returns the effective storage provider name: an
+// empty database_backend is the legacy omitted value and resolves to
+// falkordb; any other value is returned as configured. Validation rejects
+// unknown nonempty values, so the result is one of the three provider
+// constants for any section that passed validation.
+func (g *GraphMemoryConfig) ResolvedDatabaseBackend() string {
+	if g.DatabaseBackend == "" {
+		return GraphMemoryBackendFalkorDB
+	}
+	return g.DatabaseBackend
+}
+
 // validateGraphMemory enforces the graphmemory section semantics. A disabled
 // or omitted section requires no cross-references, but its own value types
 // must still be well formed so a malformed section fails the load instead of
@@ -203,13 +261,23 @@ func (c *Config) validateGraphMemory() error {
 	if err := validateGraphMemoryNumericLimits(g); err != nil {
 		return err
 	}
+	if err := validateGraphMemoryBackend(g); err != nil {
+		return err
+	}
 
 	if !g.Enabled {
 		return nil
 	}
 
-	if g.Addr == "" {
-		return fmt.Errorf("graphmemory.addr is required when graphmemory is enabled; set the FalkorDB address, e.g. localhost:6379")
+	// Only the selected provider's endpoint is required: a Bolt provider
+	// needs bolt.uri and must not be forced to carry the inactive FalkorDB
+	// address.
+	if g.ResolvedDatabaseBackend() == GraphMemoryBackendFalkorDB {
+		if g.Addr == "" {
+			return fmt.Errorf("graphmemory.addr is required when graphmemory is enabled; set the FalkorDB address, e.g. localhost:6379")
+		}
+	} else if g.Bolt.URI == "" {
+		return fmt.Errorf("graphmemory.bolt.uri is required when graphmemory is enabled and database_backend selects a Bolt provider (memgraph or neo4j); set it to a direct bolt://host:port address")
 	}
 	if g.VectorDimension == 0 {
 		return fmt.Errorf("graphmemory.vector_dimension must be positive when graphmemory is enabled, got 0; set it to the referenced embedder's dimensions")
@@ -252,6 +320,66 @@ func (c *Config) validateGraphMemory() error {
 		return fmt.Errorf("graphmemory.embedder_name %q does not match any embedders entry; add an embedders entry with this name or fix graphmemory.embedder_name", g.EmbedderName)
 	}
 
+	return nil
+}
+
+// validateGraphMemoryBackend enforces provider-selection and Bolt
+// well-formedness on every section, disabled or not: a nonempty unknown
+// provider, a password without a username, a malformed nonempty Bolt URI,
+// and a nonempty database name with control characters all fail the load.
+// It performs no I/O and checks no cross-references.
+func validateGraphMemoryBackend(g *GraphMemoryConfig) error {
+	if g.DatabaseBackend != "" && !slices.Contains([]string{
+		GraphMemoryBackendFalkorDB,
+		GraphMemoryBackendMemgraph,
+		GraphMemoryBackendNeo4j,
+	}, g.DatabaseBackend) {
+		return fmt.Errorf("graphmemory.database_backend %q is not a supported provider; use exactly \"falkordb\", \"memgraph\", or \"neo4j\" (case-sensitive), or leave it unset for \"falkordb\"", g.DatabaseBackend)
+	}
+	// A password without a username is malformed input, not a missing
+	// completeness item, so it fails regardless of provider and enabled state.
+	if g.Bolt.Username == "" && g.Bolt.Password != "" {
+		return fmt.Errorf("graphmemory.bolt.password is set but graphmemory.bolt.username is empty; set the username as well, or clear both to skip authentication")
+	}
+	if g.Bolt.URI != "" {
+		if err := validateGraphMemoryBoltURI(g.Bolt.URI); err != nil {
+			return err
+		}
+	}
+	for _, r := range g.Bolt.Database {
+		if unicode.IsControl(r) {
+			return fmt.Errorf("graphmemory.bolt.database %q contains control characters; use a plain database name without control characters", g.Bolt.Database)
+		}
+	}
+	return nil
+}
+
+// validateGraphMemoryBoltURI applies the static direct-address rules to a
+// nonempty Bolt URI: parseable, no embedded credentials, scheme in
+// {bolt, bolt+s, bolt+ssc} (neo4j routing schemes rejected with a routing
+// message), and a nonempty host. No error echoes the URI: even without
+// userinfo it may carry a credential in its query string.
+func validateGraphMemoryBoltURI(uri string) error {
+	u, err := url.Parse(uri)
+	if err != nil {
+		return fmt.Errorf("graphmemory.bolt.uri is not a parseable URI; use a direct address like bolt://localhost:7687")
+	}
+	// The userinfo check precedes every URI-echoing branch so a password
+	// cannot leak through a later message.
+	if u.User != nil {
+		return fmt.Errorf("graphmemory.bolt.uri contains embedded credentials; remove the user:pass@ part and set graphmemory.bolt.username and graphmemory.bolt.password instead")
+	}
+	switch u.Scheme {
+	case "bolt", "bolt+s", "bolt+ssc":
+		// Direct schemes; url.Parse already lowercases the scheme.
+	case "neo4j", "neo4j+s", "neo4j+ssc":
+		return fmt.Errorf("graphmemory.bolt.uri uses the routing scheme %q; only direct bolt://, bolt+s://, or bolt+ssc:// addresses are supported and cluster routing is deliberately unsupported; point the URI at a single server", u.Scheme)
+	default:
+		return fmt.Errorf("graphmemory.bolt.uri is not a supported Bolt address; use a direct bolt://, bolt+s://, or bolt+ssc:// URI")
+	}
+	if u.Host == "" {
+		return fmt.Errorf("graphmemory.bolt.uri has no host; use a direct address like bolt://localhost:7687")
+	}
 	return nil
 }
 
