@@ -44,7 +44,7 @@ func TestNewAgreesEmbedderWidthWithDriverDimension(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = root.Close() })
 
-	_, err = New(root, &scriptedLLM{}, &dimensionedEmbedder{inner: &fakeEmbedder{}, width: 1024}, nil, Config{})
+	_, err = New(falkorStorageFor(root), &scriptedLLM{}, &dimensionedEmbedder{inner: &fakeEmbedder{}, width: 1024}, nil, Config{})
 	if err == nil {
 		t.Fatal("a 1024-width embedder against a 4-dimension root must fail construction")
 	}
@@ -56,10 +56,10 @@ func TestNewAgreesEmbedderWidthWithDriverDimension(t *testing.T) {
 		t.Fatalf("error = %v, want both widths named", err)
 	}
 
-	if _, err := New(root, &scriptedLLM{}, &dimensionedEmbedder{inner: &fakeEmbedder{}, width: 4}, nil, Config{}); err != nil {
+	if _, err := New(falkorStorageFor(root), &scriptedLLM{}, &dimensionedEmbedder{inner: &fakeEmbedder{}, width: 4}, nil, Config{}); err != nil {
 		t.Fatalf("agreeing widths must construct, got %v", err)
 	}
-	if _, err := New(root, &scriptedLLM{}, &fakeEmbedder{}, nil, Config{}); err != nil {
+	if _, err := New(falkorStorageFor(root), &scriptedLLM{}, &fakeEmbedder{}, nil, Config{}); err != nil {
 		t.Fatalf("an embedder without an exposed width must pass through unchecked, got %v", err)
 	}
 }

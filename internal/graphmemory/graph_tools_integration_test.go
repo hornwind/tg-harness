@@ -99,7 +99,7 @@ func TestIntegration_GraphToolsSuppliedUUIDPersistsAcrossReconnect(t *testing.T)
 	// Close the second root before the harness teardown client verifies
 	// the server ends empty, or the verify step races an open connection.
 	t.Cleanup(func() { _ = root2.Close() })
-	g2, err := New(root2, &scriptedLLM{responses: map[string]string{
+	g2, err := New(falkorStorageFor(root2), &scriptedLLM{responses: map[string]string{
 		"ExtractedEntities":  corpusResponse(t, corpusModels, "nodes_valid"),
 		"ExtractedEdges":     corpusResponse(t, corpusModels, "edges_valid"),
 		"EdgeTimestamps":     corpusResponse(t, corpusModels, "ts_naive"),

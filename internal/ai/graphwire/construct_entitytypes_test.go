@@ -9,7 +9,6 @@ import (
 
 	"github.com/hornwind/tg-harness/internal/graphmemory"
 	"github.com/hornwind/tg-harness/internal/graphmemory/crossencoder"
-	"github.com/hornwind/tg-harness/internal/graphmemory/driver"
 	"github.com/hornwind/tg-harness/internal/graphmemory/embedder"
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
 	"github.com/hornwind/tg-harness/internal/graphmemory/llm"
@@ -26,10 +25,10 @@ func TestBuildThreadsCustomEntityTypes(t *testing.T) {
 	var ceArg crossencoder.CrossEncoder
 	var cfgArg graphmemory.Config
 	withGraphMemorySeam(t, func(orig graphMemoryCtor) graphMemoryCtor {
-		return func(root *driver.Root, gen llm.LLMClient, emb embedder.Embedder, ce crossencoder.CrossEncoder, cfg graphmemory.Config) (*graphmemory.GraphMemory, error) {
+		return func(backend graphmemory.Storage, gen llm.LLMClient, emb embedder.Embedder, ce crossencoder.CrossEncoder, cfg graphmemory.Config) (*graphmemory.GraphMemory, error) {
 			ceArg = ce
 			cfgArg = cfg
-			return orig(root, gen, emb, ce, cfg)
+			return orig(backend, gen, emb, ce, cfg)
 		}
 	})
 
@@ -48,7 +47,7 @@ func TestBuildThreadsCustomEntityTypes(t *testing.T) {
 	p.Config = &cfg
 	p.Logger = logger
 
-	gm, err := BuildGraphMemory(p)
+	gm, _, err := BuildGraphMemory(p)
 	require.NoError(t, err)
 	require.NotNil(t, gm)
 	t.Cleanup(func() { _ = gm.Close() })
@@ -68,9 +67,9 @@ func TestBuildThreadsCustomEntityTypes(t *testing.T) {
 func TestBuildEntityDescriptionsReachExtractionPrompt(t *testing.T) {
 	var cfgArg graphmemory.Config
 	withGraphMemorySeam(t, func(orig graphMemoryCtor) graphMemoryCtor {
-		return func(root *driver.Root, gen llm.LLMClient, emb embedder.Embedder, ce crossencoder.CrossEncoder, cfg graphmemory.Config) (*graphmemory.GraphMemory, error) {
+		return func(backend graphmemory.Storage, gen llm.LLMClient, emb embedder.Embedder, ce crossencoder.CrossEncoder, cfg graphmemory.Config) (*graphmemory.GraphMemory, error) {
 			cfgArg = cfg
-			return orig(root, gen, emb, ce, cfg)
+			return orig(backend, gen, emb, ce, cfg)
 		}
 	})
 
@@ -87,7 +86,7 @@ func TestBuildEntityDescriptionsReachExtractionPrompt(t *testing.T) {
 	p := f.params
 	p.Config = &cfg
 
-	gm, err := BuildGraphMemory(p)
+	gm, _, err := BuildGraphMemory(p)
 	require.NoError(t, err)
 	require.NotNil(t, gm)
 	t.Cleanup(func() { _ = gm.Close() })
@@ -134,9 +133,9 @@ func TestBuildEmptyEntityTypesKeepBuiltInDefault(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var cfgArg graphmemory.Config
 			withGraphMemorySeam(t, func(orig graphMemoryCtor) graphMemoryCtor {
-				return func(root *driver.Root, gen llm.LLMClient, emb embedder.Embedder, ce crossencoder.CrossEncoder, cfg graphmemory.Config) (*graphmemory.GraphMemory, error) {
+				return func(backend graphmemory.Storage, gen llm.LLMClient, emb embedder.Embedder, ce crossencoder.CrossEncoder, cfg graphmemory.Config) (*graphmemory.GraphMemory, error) {
 					cfgArg = cfg
-					return orig(root, gen, emb, ce, cfg)
+					return orig(backend, gen, emb, ce, cfg)
 				}
 			})
 
@@ -146,7 +145,7 @@ func TestBuildEmptyEntityTypesKeepBuiltInDefault(t *testing.T) {
 			p := f.params
 			p.Config = &cfg
 
-			gm, err := BuildGraphMemory(p)
+			gm, _, err := BuildGraphMemory(p)
 			// The real engine constructor (the seam's orig) accepts the
 			// empty maps; no custom type is introduced.
 			require.NoError(t, err)
@@ -195,9 +194,9 @@ func TestBuildRejectsInvalidEntityConfig(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
 			withGraphMemorySeam(t, func(orig graphMemoryCtor) graphMemoryCtor {
-				return func(root *driver.Root, gen llm.LLMClient, emb embedder.Embedder, ce crossencoder.CrossEncoder, cfg graphmemory.Config) (*graphmemory.GraphMemory, error) {
+				return func(backend graphmemory.Storage, gen llm.LLMClient, emb embedder.Embedder, ce crossencoder.CrossEncoder, cfg graphmemory.Config) (*graphmemory.GraphMemory, error) {
 					calls.Add(1)
-					return orig(root, gen, emb, ce, cfg)
+					return orig(backend, gen, emb, ce, cfg)
 				}
 			})
 
@@ -211,7 +210,7 @@ func TestBuildRejectsInvalidEntityConfig(t *testing.T) {
 			p := f.params
 			p.Config = &cfg
 
-			gm, err := BuildGraphMemory(p)
+			gm, _, err := BuildGraphMemory(p)
 			require.Error(t, err)
 			assert.Nil(t, gm)
 			assert.Contains(t, err.Error(), tc.want)

@@ -311,6 +311,14 @@ func (r *Root) VectorDimension() int {
 	return r.cfg.VectorDimension
 }
 
+// Database reports the resolved logical database name every session
+// receives: the configured name, or the provider's own default when the
+// configuration left it empty. The composition root reads it back to
+// identify the storage target it constructed.
+func (r *Root) Database() string {
+	return r.target.database
+}
+
 // opContext derives a context that ends when the caller's context ends or
 // the root shuts down, whichever comes first, and keeps the caller's
 // deadline so the per-statement bound never exceeds it.

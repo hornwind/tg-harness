@@ -48,12 +48,18 @@ func resolveGroupScopeValue(groupID *string) groupScope {
 	return groupScope{GroupID: *groupID, Explicit: true}
 }
 
-// storage is the lifecycle boundary of the selected backend. Consumer:
+// Storage is the lifecycle boundary of the selected backend. Consumer:
 // GraphMemory construction and lifecycle (Close, DeleteGroup) plus the
 // composition root, which constructs the concrete adapter and injects it.
 // Construction stays network-lazy: every method may establish the
 // connection/readiness within the caller's context deadline.
-type storage interface {
+//
+// The name is exported because the composition root outside this package
+// must name it as the parameter type it passes to New. Scope returns the
+// unexported per-scope bundle, so only this package can implement the
+// boundary: per-scope assembly stays consumer-owned, and adapters satisfy
+// the bundle's seams structurally.
+type Storage interface {
 	// Scope resolves the storage operations bound to one validated group.
 	// It performs no I/O beyond what readiness lazily requires and must be
 	// safe for concurrent use.

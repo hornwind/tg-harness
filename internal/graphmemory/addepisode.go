@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hornwind/tg-harness/internal/graphmemory/driver"
 	"github.com/hornwind/tg-harness/internal/graphmemory/embedder"
 	"github.com/hornwind/tg-harness/internal/graphmemory/fanout"
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
@@ -210,17 +209,6 @@ func (g *GraphMemory) resolveGroup(groupID *string) (*string, error) {
 	return &g.groupID, nil
 }
 
-// resolveGroupScope resolves the effective group and returns the borrowed
-// view it routes to. The search seam still binds a view; persistence goes
-// through the bound storage set instead.
-func (g *GraphMemory) resolveGroupScope(groupID *string) (*driver.GraphView, error) {
-	group, err := g.resolveGroup(groupID)
-	if err != nil {
-		return nil, err
-	}
-	return g.root.View(group), nil
-}
-
 // priorContext returns the extraction context episodes: the caller's
 // explicit previous UUIDs when supplied (an empty non-nil list means no
 // context), else the prior-episode window of the request's source with
@@ -251,7 +239,7 @@ func (g *GraphMemory) getOrCreateEpisode(ctx context.Context, bound boundStorage
 		if err == nil {
 			return episode, nil
 		}
-		if !driver.IsNotFound(err) {
+		if !isNotFound(err) {
 			return models.EpisodicNode{}, err
 		}
 		episodeUUID = *req.EpisodeUUID

@@ -15,13 +15,11 @@ import (
 	"sync/atomic"
 
 	"github.com/hornwind/tg-harness/internal/graphmemory/crossencoder"
-	"github.com/hornwind/tg-harness/internal/graphmemory/driver"
 	"github.com/hornwind/tg-harness/internal/graphmemory/embedder"
 	"github.com/hornwind/tg-harness/internal/graphmemory/fanout"
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
 	"github.com/hornwind/tg-harness/internal/graphmemory/llm"
 	"github.com/hornwind/tg-harness/internal/graphmemory/models"
-	"github.com/hornwind/tg-harness/internal/graphmemory/search"
 	"github.com/hornwind/tg-harness/pkg/logging"
 )
 
@@ -76,13 +74,12 @@ type SagaInput struct {
 type communityUpdater func(ctx context.Context, bound boundStorage, episode *models.EpisodicNode, nodes []models.EntityNode) ([]models.CommunityNode, []models.CommunityMembershipEdge, error)
 
 // GraphMemory is the synchronous orchestration entry point composing the
-// LLM client, embedder, cross-encoder and root graph driver into the
-// add-episode pipeline.
+// LLM client, embedder, cross-encoder and selected storage backend into
+// the add-episode pipeline.
 type GraphMemory struct {
-	root *driver.Root
-	gen  llm.LLMClient
-	emb  embedder.Embedder
-	ce   crossencoder.CrossEncoder // borrowed; the reranking recipes consume it
+	gen llm.LLMClient
+	emb embedder.Embedder
+	ce  crossencoder.CrossEncoder // borrowed; the reranking recipes consume it
 
 	groupID                string
 	maxCoroutines          int
@@ -105,8 +102,8 @@ type GraphMemory struct {
 	// orchestrator owns. Generation, embedding and reranking clients run
 	// inside public operations with contexts derived from both the caller
 	// and the owned context, so Close interrupts their provider waits
-	// while caller cancellation keeps working; the root driver is the only
-	// owned dependency Close itself closes.
+	// while caller cancellation keeps working; the storage backend is the
+	// only owned dependency Close itself closes.
 	closed         atomic.Bool
 	mu             sync.Mutex // guards the admission decision together with wg
 	wg             sync.WaitGroup
@@ -119,40 +116,30 @@ type GraphMemory struct {
 	// storage is the selected backend's operation boundary; bindScope binds
 	// its per-group operation set. Production binds the backend adapter's
 	// Scope method, scripted tests substitute their own assemblies.
-	storage   storage
+	storage   Storage
 	bindScope func(groupID *string) scopedStorage
-
-	// similarity is the ingestion similarity candidate lookup: it still
-	// runs in this package and is the last query the search seam owns.
-	similarity similarityQueries
 
 	// updateCommunities is the community update seam; New assigns this
 	// task's bound method value, so a per-call flag set always runs the
 	// real episode-driven update.
 	updateCommunities communityUpdater
-
-	// newSearcher binds the production FalkorSearcher over the injected
-	// root driver's dispatch adapter.
-	newSearcher func(view *driver.GraphView, groupID string) (search.Searcher, error)
 }
 
 // boundStorage is the storage of one resolved group: the operation set
-// bound to it, its in-graph group identifier, and the graph view the
-// still view-bound search seam reads. The view leaves once search is
-// extracted.
+// bound to it and its in-graph group identifier.
 type boundStorage struct {
 	group string
 	ops   scopedStorage
-	view  *driver.GraphView
 }
 
-// New validates the configuration and returns the orchestrator. It performs
-// no network request: the root driver's client is lazy and the searcher is
-// constructed per call against the resolved group view. The cross-encoder
-// may be nil until the reranking recipes that consume it are wired.
-func New(root *driver.Root, gen llm.LLMClient, emb embedder.Embedder, ce crossencoder.CrossEncoder, cfg Config) (*GraphMemory, error) {
-	if root == nil {
-		return nil, grapherr.NewValidationError(opNewGraphMemory, "the root graph driver is required: pass the driver.Root owning the FalkorDB connection")
+// New validates the configuration and returns the orchestrator over the
+// selected storage backend. It performs no network request: construction
+// is lazy in every backend and readiness is established on first use
+// within the caller's deadlines. The cross-encoder may be nil until the
+// reranking recipes that consume it are wired.
+func New(backend Storage, gen llm.LLMClient, emb embedder.Embedder, ce crossencoder.CrossEncoder, cfg Config) (*GraphMemory, error) {
+	if backend == nil {
+		return nil, grapherr.NewValidationError(opNewGraphMemory, "the storage backend is required: pass the backend-neutral storage value the composition root constructed for the selected provider")
 	}
 	if gen == nil {
 		return nil, grapherr.NewValidationError(opNewGraphMemory, "the LLM client is required: pass the generation client serving extraction, dedupe and attribute calls")
@@ -161,15 +148,15 @@ func New(root *driver.Root, gen llm.LLMClient, emb embedder.Embedder, ce crossen
 		return nil, grapherr.NewValidationError(opNewGraphMemory, "the embedder is required: pass the embedding client serving entity-name, fact and query vectors")
 	}
 	// One explicit vector dimension is composed through both the embedder
-	// and the driver; when the embedder exposes its configured width it
-	// must agree with the driver's, or every stored batch and query vector
-	// would fail the width check later at runtime. Embedders that do not
-	// expose a width pass through unchecked.
+	// and the storage backend; when the embedder exposes its configured
+	// width it must agree with the backend's, or every stored batch and
+	// query vector would fail the width check later at runtime. Embedders
+	// that do not expose a width pass through unchecked.
 	if sized, ok := emb.(interface{ Dimension() int }); ok {
-		if width := sized.Dimension(); width != root.VectorDimension() {
+		if width := sized.Dimension(); width != backend.VectorDimension() {
 			return nil, grapherr.NewValidationError(opNewGraphMemory, fmt.Sprintf(
-				"the embedder produces %d-float vectors but the root driver is configured for %d: pass the same explicit vector dimension to both (the shared default is %d)",
-				width, root.VectorDimension(), embedder.DefaultDimension))
+				"the embedder produces %d-float vectors but the storage backend is configured for %d: pass the same explicit vector dimension to both (the shared default is %d)",
+				width, backend.VectorDimension(), embedder.DefaultDimension))
 		}
 	}
 	entityTypes := make(map[string]models.FieldSet, len(cfg.CustomEntityTypes))
@@ -259,7 +246,7 @@ func New(root *driver.Root, gen llm.LLMClient, emb embedder.Embedder, ce crossen
 	}
 	shutdownCtx, shutdownCancel := context.WithCancel(context.Background())
 	g := &GraphMemory{
-		root:                   root,
+		storage:                backend,
 		gen:                    gen,
 		emb:                    emb,
 		ce:                     ce,
@@ -280,10 +267,7 @@ func New(root *driver.Root, gen llm.LLMClient, emb embedder.Embedder, ce crossen
 		uuids:                  uuids,
 		shutdownCtx:            shutdownCtx,
 		shutdownCancel:         shutdownCancel,
-		similarity:             similarityQueries{root: root},
-		newSearcher:            productionSearcher(root),
 	}
-	g.storage = newFalkorStorage(root, g.similarity)
 	g.bindScope = g.storage.Scope
 	g.updateCommunities = g.updateCommunitiesForEpisode
 	return g, nil
@@ -341,9 +325,10 @@ func (g *GraphMemory) shutdownError(op string) error {
 // fast with the Canceled kind carrying the shutdown sentinel before any
 // dependency is invoked), cancels the contexts the orchestrator owns so
 // blocked provider waits inside active operations return, drains every
-// admitted whole operation, and then closes the owned root driver, which
-// drains its own dispatch and initialization work. Generation, embedding
-// and reranking clients and their transports are borrowed and NOT closed.
+// admitted whole operation, and then closes the owned storage backend,
+// which drains its own dispatch and initialization work. Generation,
+// embedding and reranking clients and their transports are borrowed and
+// NOT closed.
 // Caller cancellation may stop a caller's own wait but never untracks
 // draining work: the drain waits for actual completion. Server commands
 // already dispatched when Close began cannot be revoked (the root's
@@ -367,7 +352,7 @@ func (g *GraphMemory) Close() error {
 
 	g.wg.Wait()
 
-	err := g.root.Close()
+	err := g.storage.Close()
 	g.closeErr = err
 	return err
 }
@@ -390,41 +375,5 @@ func (g *GraphMemory) bound(ctx context.Context, groupID *string) (boundStorage,
 	return boundStorage{
 		group: resolveGroupScopeValue(group).GroupID,
 		ops:   ops,
-		view:  g.root.View(group),
 	}, nil
-}
-
-// searchExecutor adapts the injected root driver's raw statement dispatch
-// to the FalkorDB adapter's Executor seam; the searcher gates readiness
-// through the view, so this adapter only dispatches.
-type searchExecutor struct{ root *driver.Root }
-
-func (e searchExecutor) Execute(ctx context.Context, key, query string, params map[string]any) ([]map[string]any, error) {
-	return e.root.Execute(ctx, key, query, params)
-}
-
-// productionSearcher binds the FalkorDB-backed searcher over the injected
-// root driver's dispatch adapter, scoped to the call's group.
-func productionSearcher(root *driver.Root) func(*driver.GraphView, string) (search.Searcher, error) {
-	return func(view *driver.GraphView, groupID string) (search.Searcher, error) {
-		return driver.NewFalkorSearcher(searchExecutor{root: root}, view, []string{groupID}, root.RelationshipVectorSupported)
-	}
-}
-
-// similarityQueries is the ingestion similarity candidate lookup: the one
-// query the pipeline still runs from this package. The statement pair, the
-// exact/approximate dispatch and the row decoding belong to the FalkorDB
-// adapter; this seam keeps the query's width validation, which the root
-// owns and which must run before any dispatch.
-type similarityQueries struct{ root *driver.Root }
-
-func (q similarityQueries) nodeSimilarity(ctx context.Context, view *driver.GraphView, vector []float32, groupID string, limit int, minScore float64) ([]models.EntityNode, error) {
-	const op = "node-similarity"
-	// The root's configured width is the authority: the index DDL builds
-	// it and stored batches are prevalidated against it, so a deployment
-	// on a non-default width must not have its queries rejected here.
-	if err := embedder.CheckQuery(vector, q.root.VectorDimension()); err != nil {
-		return nil, grapherr.NewValidationError(op, err.Error())
-	}
-	return q.root.IngestionNodeSimilarity(ctx, view, vector, groupID, limit, minScore)
 }

@@ -24,11 +24,15 @@ type admitCall struct {
 
 // fakeJournalStore implements JournalStore for service-mapping tests: the
 // CRUD and scan methods are inert; AdmitJournalRow records its arguments
-// and returns the configured pair.
+// and returns the configured pair. The storage target binding is held in
+// memory so a test can script absent, bound, and failed reads.
 type fakeJournalStore struct {
 	admitCalls []admitCall
 	admitSeq   uint64
 	admitErr   error
+	target     *bboltstor.JournalTargetRecord
+	targetErr  error
+	targetPuts []bboltstor.JournalTargetRecord
 }
 
 func (f *fakeJournalStore) InitJournalBucket(int64) error { return nil }
@@ -56,6 +60,22 @@ func (f *fakeJournalStore) ForEachChatJournalRow(int64, func(string, []byte) err
 func (f *fakeJournalStore) AdmitJournalRow(chatID int64, adm bboltstor.JournalAdmission, limits bboltstor.JournalAdmissionLimits, now time.Time) (uint64, error) {
 	f.admitCalls = append(f.admitCalls, admitCall{chatID: chatID, adm: adm, limits: limits, now: now})
 	return f.admitSeq, f.admitErr
+}
+
+func (f *fakeJournalStore) GetJournalTarget() (bboltstor.JournalTargetRecord, error) {
+	if f.targetErr != nil {
+		return bboltstor.JournalTargetRecord{}, f.targetErr
+	}
+	if f.target == nil {
+		return bboltstor.JournalTargetRecord{}, bboltstor.ErrJournalTargetNotBound
+	}
+	return *f.target, nil
+}
+
+func (f *fakeJournalStore) PutJournalTarget(rec bboltstor.JournalTargetRecord) error {
+	f.targetPuts = append(f.targetPuts, rec)
+	f.target = &rec
+	return nil
 }
 
 type recordedAdmission struct {

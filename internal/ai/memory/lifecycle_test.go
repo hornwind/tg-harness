@@ -260,7 +260,7 @@ func TestLifecycleBboltWritableAfterClose(t *testing.T) {
 	require.NoError(t, err)
 	chatOf := make(map[string]int64)
 	eng := newFakeEngine(repo, chatOf)
-	svc, err := NewService(eng, repo, testLimits(), fastCfg(2), ServiceOptions{Repo: repo})
+	svc, err := NewService(eng, repo, testLimits(), fastCfg(2), ServiceOptions{Repo: repo, Target: testTargetIdentity()})
 	require.NoError(t, err)
 	require.NoError(t, svc.Start(context.Background()))
 	require.NoError(t, svc.Close())
@@ -299,10 +299,10 @@ func TestNewServiceReleasesOwnershipOnSubmitterFailure(t *testing.T) {
 	t.Cleanup(repo.Close)
 	eng := newFakeEngine(repo, make(map[string]int64))
 
-	_, err = NewService(eng, repo, bboltstor.JournalAdmissionLimits{}, fastCfg(1), ServiceOptions{Repo: repo})
+	_, err = NewService(eng, repo, bboltstor.JournalAdmissionLimits{}, fastCfg(1), ServiceOptions{Repo: repo, Target: testTargetIdentity()})
 	require.Error(t, err, "zero submitter limits must fail construction")
 
-	svc, err := NewService(eng, repo, testLimits(), fastCfg(1), ServiceOptions{Repo: repo})
+	svc, err := NewService(eng, repo, testLimits(), fastCfg(1), ServiceOptions{Repo: repo, Target: testTargetIdentity()})
 	require.NoError(t, err, "the failed construction must have released the ownership claim")
 	require.NoError(t, svc.Close())
 }
@@ -344,7 +344,7 @@ func TestCloseGraceNotGatedOnDispatcherSlotWait(t *testing.T) {
 	eng := newFakeEngine(repo, chatOf)
 	cfg := fastCfg(1) // WorkerConcurrency 1, JobTimeout 2s
 	const grace = 120 * time.Millisecond
-	svc, err := NewService(eng, repo, testLimits(), cfg, ServiceOptions{Repo: repo, DrainGrace: grace})
+	svc, err := NewService(eng, repo, testLimits(), cfg, ServiceOptions{Repo: repo, DrainGrace: grace, Target: testTargetIdentity()})
 	require.NoError(t, err)
 
 	chatA, chatB := int64(118), int64(119)

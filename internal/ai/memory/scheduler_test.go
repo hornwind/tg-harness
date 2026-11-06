@@ -49,13 +49,14 @@ func newSchedEnv(t *testing.T, cfg SchedulerConfig, wrap func(JournalStore) Jour
 	t.Helper()
 	repo, err := bboltstor.OpenOrCreateRepository(filepath.Join(t.TempDir(), "sched.db"), "")
 	require.NoError(t, err)
+	bindTestTarget(t, repo)
 	store := JournalStore(repo)
 	if wrap != nil {
 		store = wrap(store)
 	}
 	chatOf := make(map[string]int64)
 	eng := newFakeEngine(store, chatOf)
-	svc, err := NewService(eng, store, testLimits(), cfg, ServiceOptions{Repo: repo})
+	svc, err := NewService(eng, store, testLimits(), cfg, ServiceOptions{Repo: repo, Target: testTargetIdentity()})
 	require.NoError(t, err)
 	env := &schedEnv{t: t, repo: repo, store: store, eng: eng, svc: svc, sched: svc.sched, chatOf: chatOf}
 	t.Cleanup(func() {

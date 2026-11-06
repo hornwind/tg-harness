@@ -7,8 +7,6 @@ package graphmemory
 import (
 	"context"
 
-	"github.com/hornwind/tg-harness/internal/graphmemory/driver"
-	"github.com/hornwind/tg-harness/internal/graphmemory/models"
 	"github.com/hornwind/tg-harness/internal/graphmemory/search"
 )
 
@@ -35,84 +33,35 @@ func (g *GraphMemory) Search(ctx context.Context, in search.SearchInput) (search
 }
 
 // searchGroupDeps resolves the dependency set of one search scope over
-// the graph that scope routes to, with every retrieval and support seam
-// bound to that one graph's view.
+// the storage scope that group routes to, with every retrieval and
+// support seam bound to that one scope.
 func (g *GraphMemory) searchGroupDeps(groupID *string) (search.Deps, error) {
-	view, err := g.searchView(groupID)
+	group, err := g.resolveGroup(groupID)
 	if err != nil {
 		return search.Deps{}, err
 	}
-	return g.searchDeps(view)
-}
-
-// searchView resolves the graph view one search scope runs on: nil is the
-// no-filter scope on the CONFIGURED group's graph, while "_" and every
-// other supplied group route to their own graph key ("_" names the
-// default graph's group, distinct from the configured group).
-func (g *GraphMemory) searchView(groupID *string) (*driver.GraphView, error) {
-	return g.resolveGroupScope(groupID)
+	return g.searchDeps(group), nil
 }
 
 // searchDeps assembles the production dependency set of one public search
-// over the borrowed view: the shared searcher factory plus the reranker
-// support queries, all dispatching through the root driver with readiness
-// gated by the view.
-func (g *GraphMemory) searchDeps(view *driver.GraphView) (search.Deps, error) {
-	exec := searchExecutor{root: g.root}
-	searchers, err := driver.NewProductionScopeSearchers(exec, view, g.root.RelationshipVectorSupported)
-	if err != nil {
-		return search.Deps{}, err
-	}
-	embeddings, err := driver.NewProductionEmbeddings(exec, view)
-	if err != nil {
-		return search.Deps{}, err
-	}
-	distances, err := driver.NewProductionDistances(exec, view)
-	if err != nil {
-		return search.Deps{}, err
-	}
-	mentions, err := driver.NewProductionMentions(exec, view)
-	if err != nil {
-		return search.Deps{}, err
-	}
+// from the selected backend's per-scope bundle: the searcher factory, the
+// hydration reader, and the reranker support queries of that scope.
+func (g *GraphMemory) searchDeps(group *string) search.Deps {
+	scope := g.storage.Scope(group)
 	return search.Deps{
-		Searchers:  searchers,
-		Reader:     viewReader{view: view},
-		Embeddings: embeddings,
-		Distances:  distances,
-		Mentions:   mentions,
+		Searchers:  scope.searchers,
+		Reader:     scope.reader,
+		Embeddings: scope.embeddings,
+		Distances:  scope.distances,
+		Mentions:   scope.mentions,
 		Embedder:   g.emb,
-		// The root's explicit vector dimension is the width every stored
-		// and query vector must carry; threading it here lets the search
-		// entry validate the generated query vector locally before any
-		// dispatch. The composition-time Dimension() agreement cannot see
-		// an embedder that answers wrong-width vectors.
-		EmbeddingDimension: g.root.VectorDimension(),
+		// The backend's resolved vector dimension is the width every
+		// stored and query vector must carry; threading it here lets the
+		// search entry validate the generated query vector locally before
+		// any dispatch. The composition-time Dimension() agreement cannot
+		// see an embedder that answers wrong-width vectors.
+		EmbeddingDimension: g.storage.VectorDimension(),
 		Reranker:           g.ce,
 		MaxCoroutines:      g.maxCoroutines,
-	}, nil
-}
-
-// viewReader hydrates candidate UUIDs through the driver's typed
-// repositories over the search's view. The repositories' read projections
-// omit the stored vectors; the MMR paths load those through the embedding
-// reader instead.
-type viewReader struct {
-	view *driver.GraphView
-}
-
-func (r viewReader) EdgesByUUIDs(ctx context.Context, uuids []string) ([]models.EntityEdge, error) {
-	return r.view.Edges().GetEntityEdgeByUUIDs(ctx, uuids)
-}
-
-func (r viewReader) NodesByUUIDs(ctx context.Context, uuids []string) ([]models.EntityNode, error) {
-	return r.view.EntityNodes().GetByUUIDs(ctx, uuids)
-}
-
-func (r viewReader) CommunitiesByUUIDs(ctx context.Context, uuids []string) ([]models.CommunityNode, error) {
-	return r.view.Communities().GetByUUIDs(ctx, uuids)
-}
-
-func (r viewReader) EpisodesByUUIDs(ctx context.Context, uuids []string) ([]models.EpisodicNode, error) {
-	return r.view.Episodes().GetByUUIDs(ctx, uuids)
+	}
 }

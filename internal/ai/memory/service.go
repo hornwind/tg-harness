@@ -26,18 +26,23 @@ type Service struct {
 	sched     *scheduler
 	gate      *mutationGate
 	life      *serviceLifecycle
-	started   atomic.Bool
+	// boundTarget is the binding record verified at construction; Start
+	// re-reads the durable record and compares it against this value.
+	boundTarget bboltstor.JournalTargetRecord
+	started     atomic.Bool
 }
 
 // ServiceOptions carries what the safety wrappers add at construction:
 // the borrowed repository whose database handle keys the
 // duplicate-live-owner registry, the owned engine closer (the
 // GraphMemory/driver handle whose Close shuts the owned engine — never
-// the bbolt repository), and the parsed shutdown drain grace.
+// the bbolt repository), the parsed shutdown drain grace, and the
+// storage target identity this journal namespace is durably bound to.
 type ServiceOptions struct {
 	Repo         *bboltstor.Repository
 	EngineCloser io.Closer
 	DrainGrace   time.Duration
+	Target       TargetIdentity
 }
 
 // The scheduler is the admission notifier: every confirmed admission
@@ -63,6 +68,22 @@ func NewService(engine EnginePort, store JournalStore, limits bboltstor.JournalA
 	if err != nil {
 		return nil, err
 	}
+	if opts.Target.Provider == "" {
+		release()
+		return nil, fmt.Errorf("memory service construction failed: the storage target identity is required; the composition root must supply the provider, endpoint, database and routing scheme of the selected backend")
+	}
+	// Every construction failure after the binding write would strand a
+	// durable binding on a service that never ran, so the remaining
+	// validations that need no durable effect run before it.
+	if err := validateSubmitterLimits(limits); err != nil {
+		release()
+		return nil, fmt.Errorf("memory service construction failed: %w", err)
+	}
+	boundTarget, err := bindOrVerifyTarget(store, opts.Target, time.Now().UTC())
+	if err != nil {
+		release()
+		return nil, fmt.Errorf("memory service construction failed: %w", err)
+	}
 	sched := newScheduler(engine, store, cfg)
 	submitter, err := NewSubmitter(store, limits, sched)
 	if err != nil {
@@ -79,7 +100,14 @@ func NewService(engine EnginePort, store JournalStore, limits bboltstor.JournalA
 		drainGrace = defaultDrainGrace
 	}
 	life := newServiceLifecycle(drainGrace, gate, sched, sched.shutdownCancel, opts.EngineCloser, release)
-	return &Service{store: store, submitter: submitter, sched: sched, gate: gate, life: life}, nil
+	return &Service{
+		store:       store,
+		submitter:   submitter,
+		sched:       sched,
+		gate:        gate,
+		life:        life,
+		boundTarget: boundTarget,
+	}, nil
 }
 
 // EpisodeSubmitter is the narrow submission surface the graph tools
@@ -132,16 +160,21 @@ func (svc *Service) Submit(ctx context.Context, req SubmitRequest) SubmitResult 
 	return result
 }
 
-// Start runs the one authoritative startup scan: classify every journal
-// row, persist its disposition, then apply the live effects (block chats
-// holding unreconcilable rows, enqueue pending rows by their durable
-// schedule of sequence and next_attempt_at) and launch the scheduler only
-// after every discovered row has a persisted disposition. Calling Start
-// twice is an error; a failed scan resets the once-guard so the service
-// can be started again once the storage issue is resolved.
+// Start runs the one authoritative startup scan: re-verify the storage
+// target binding, classify every journal row, persist its disposition,
+// then apply the live effects (block chats holding unreconcilable rows,
+// enqueue pending rows by their durable schedule of sequence and
+// next_attempt_at) and launch the scheduler only after every discovered
+// row has a persisted disposition. Calling Start twice is an error; a
+// failed binding re-verify or a failed scan resets the once-guard so the
+// service can be started again once the storage issue is resolved.
 func (svc *Service) Start(ctx context.Context) error {
 	if !svc.started.CompareAndSwap(false, true) {
 		return fmt.Errorf("memory service Start was called twice; the startup scan and the scheduler launch happen exactly once per service lifetime")
+	}
+	if err := svc.verifyBoundTarget(); err != nil {
+		svc.started.Store(false)
+		return err
 	}
 	result, err := RunStartupScan(ctx, svc.store)
 	if err != nil {

@@ -34,6 +34,15 @@ type JournalStore interface {
 	// AdmitJournalRow durably admits one pending row in a single Update
 	// transaction; returns the allocated per-chat sequence.
 	AdmitJournalRow(chatID int64, adm bboltstor.JournalAdmission, limits bboltstor.JournalAdmissionLimits, now time.Time) (uint64, error)
+	// GetJournalTarget reads the durable storage target binding of this
+	// journal namespace. An absent binding is
+	// bboltstor.ErrJournalTargetNotBound (matched with errors.Is); an
+	// unreadable one surfaces its typed decode error and is never treated
+	// as absent.
+	GetJournalTarget() (bboltstor.JournalTargetRecord, error)
+	// PutJournalTarget writes the binding. Overwrite policy belongs to the
+	// journal service: the store itself is policy-blind.
+	PutJournalTarget(rec bboltstor.JournalTargetRecord) error
 }
 
 var _ JournalStore = (*bboltstor.Repository)(nil)

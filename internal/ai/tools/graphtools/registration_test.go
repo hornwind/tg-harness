@@ -130,6 +130,14 @@ func (panicJournalStore) AdmitJournalRow(int64, bboltstor.JournalAdmission, bbol
 	panic("journal store must not be touched during registration")
 }
 
+func (panicJournalStore) GetJournalTarget() (bboltstor.JournalTargetRecord, error) {
+	panic("journal store must not be touched during registration")
+}
+
+func (panicJournalStore) PutJournalTarget(bboltstor.JournalTargetRecord) error {
+	panic("journal store must not be touched during registration")
+}
+
 // newRealSubmitter builds the concrete submitter Deps requires, over a
 // store that fails the test if anything reaches it.
 func newRealSubmitter(t *testing.T) *memory.Submitter {
