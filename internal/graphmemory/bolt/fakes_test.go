@@ -123,6 +123,13 @@ func (d *fakeDialect) name() string                       { return "fake" }
 func (d *fakeDialect) defaultDatabase() string            { return d.database }
 func (d *fakeDialect) plan(VectorSettings) []ddlStatement { return d.statements }
 
+// factProjection reports the baseline policy: the shared engine is exercised
+// without any provider's derived records unless a test asks for them.
+func (d *fakeDialect) factProjection() factProjection { return factProjection{} }
+
+// validateConsistency has nothing to check for the scripted dialect.
+func (d *fakeDialect) validateConsistency(context.Context, sessionHandle) error { return nil }
+
 // postInstall is a no-op: the shared engine's barrier stage is provider-owned,
 // and this dialect has no server to wait for.
 func (d *fakeDialect) postInstall(context.Context, sessionHandle) error { return nil }

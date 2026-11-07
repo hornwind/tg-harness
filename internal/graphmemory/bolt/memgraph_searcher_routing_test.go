@@ -56,6 +56,7 @@ func TestMemgraphScopeSearchersBindsOneGroup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Searchers: %v", err)
 	}
+	recorder.scriptRows(map[string]any{"raw_count": int64(0), "candidates": []any{}})
 	if _, err := set.Edge.EdgeCandidates(t.Context(), search.MethodBM25, search.Query{Text: "alpha"}, 10, 0, nil); err != nil {
 		t.Fatalf("EdgeCandidates: %v", err)
 	}

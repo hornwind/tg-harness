@@ -45,7 +45,7 @@ func (s *Store) MergeNodeAttributes(ctx context.Context, group *string, node mod
 			node.UUID, node.GroupID, partition)
 	}
 	node.GroupID = partition
-	incoming, err := prevalidateEntityNodes([]models.EntityNode{node}, s.root.VectorDimension())
+	incoming, err := s.prevalidateEntityNodes([]models.EntityNode{node}, s.root.VectorDimension())
 	if err != nil {
 		return restateUpdateRejection(opMergeNodeAttributes, err)
 	}
@@ -54,7 +54,7 @@ func (s *Store) MergeNodeAttributes(ctx context.Context, group *string, node mod
 	s.guard.Lock(key)
 	defer s.guard.Unlock(key)
 
-	stored, err := s.findEntityNode(ctx, nodeKey{kind: kindEntityNode, groupID: partition, uuid: node.UUID})
+	stored, err := s.findEntityNode(ctx, opMergeNodeAttributes, nodeKey{kind: kindEntityNode, groupID: partition, uuid: node.UUID})
 	if err != nil {
 		return err
 	}

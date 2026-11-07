@@ -30,6 +30,17 @@ type memgraphDialect struct{}
 func (memgraphDialect) name() string            { return "memgraph" }
 func (memgraphDialect) defaultDatabase() string { return "memgraph" }
 
+// factProjection reports the node-side fact projection: this provider cannot
+// index relationship text, so every canonical fact edge carries a derived node
+// record that its text index covers.
+func (memgraphDialect) factProjection() factProjection { return factProjection{enabled: true} }
+
+// validateConsistency proves the stored projections mirror the canonical fact
+// edges before readiness is published.
+func (memgraphDialect) validateConsistency(ctx context.Context, s sessionHandle) error {
+	return memgraphValidateFactConsistency(ctx, s)
+}
+
 // Catalog columns the pinned server reports, spelled as it spells them (the
 // index-type column name contains a space).
 const (
@@ -74,8 +85,10 @@ const memgraphIndexAwaitCypher = "CALL mgps.await_indexes(30000)"
 // accepts them.
 //
 // It carries no relationship text index either: every relationship DDL form on
-// the pinned server fails or silently registers a node index, so relationship
-// lexical coverage is absent here by evidence, not by omission.
+// the pinned server fails or silently registers a node index. Fact text reaches
+// the lexical engine through a derived node projection instead, and fact_ft is
+// that projection's text index; the projection label is private to this
+// package and never joins the exported reserved namespace.
 func memgraphPlan() []ddlStatement {
 	return []ddlStatement{
 		{
@@ -101,6 +114,14 @@ func memgraphPlan() []ddlStatement {
 			Label:      "Community",
 			EntityType: entityTypeNode,
 			Attrs:      []string{"name", "group_id"},
+		},
+		{
+			Name:       "fact_ft",
+			Cypher:     "CREATE TEXT INDEX fact_ft ON :GraphMemoryFact (name, fact, group_id)",
+			Kind:       kindFulltext,
+			Label:      factProjectionLabel,
+			EntityType: entityTypeNode,
+			Attrs:      []string{"name", "fact", "group_id"},
 		},
 	}
 }

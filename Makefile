@@ -1,7 +1,15 @@
 # OpenAI Telegram Bot Makefile
 # Includes comprehensive test targets for core business logic
 
-.PHONY: help build test test-unit test-integration test-concurrent test-all test-race test-benchmark fuzz coverage clean lint run
+.PHONY: help build test test-unit test-integration test-concurrent test-all test-race test-benchmark fuzz coverage clean lint run graphmemory-acceptance
+
+# Pinned server image digests, copied verbatim from
+# features/graphmemory-db-backends/evidence/pins.md. A server cannot report
+# its image digest over the protocol, so the environment pair is the identity
+# check; override only after that manifest changes.
+GRAPHMEMORY_FALKORDB_DIGEST ?= sha256:725b74d400124862c9e0f318c56bfb3c55b97cd7f301d9dfe8685980fb3c8195
+GRAPHMEMORY_MEMGRAPH_DIGEST ?= sha256:a732421217951066e42f5749111bc3d0c7b51b12c756be04850d4dafa84cc05e
+GRAPHMEMORY_NEO4J_DIGEST ?= sha256:7dbd307cc8f35d6a061cf71659d3d8f783c3db9e8c2f5bb9d54f77921931952a
 
 # Default target
 help: ## Show this help message
@@ -87,13 +95,35 @@ test-benchmark-memory: ## Run benchmarks with memory profiling
 # The trailing 2>&1 also forces make to route the line through the shell:
 # make's optimized direct exec of the go binary fails with permission
 # denied under WSL2, while shell-mediated exec works.
-fuzz: ## Run the graphmemory boundary fuzz targets briefly (seed corpora also run in normal test mode)
+fuzz: ## Run the graphmemory boundary fuzz targets briefly (driver/models seed corpora also run in normal test mode; the conformance targets need the matrix env)
 	@echo "Running fuzz targets briefly..."
 	go test -run '^FuzzToParam$$' -fuzz='^FuzzToParam$$' -fuzztime=5s ./internal/graphmemory/driver/ 2>&1
 	go test -run '^FuzzToParamComposite$$' -fuzz='^FuzzToParamComposite$$' -fuzztime=5s ./internal/graphmemory/driver/ 2>&1
 	go test -run '^FuzzAssertLabel$$' -fuzz='^FuzzAssertLabel$$' -fuzztime=5s ./internal/graphmemory/driver/ 2>&1
 	go test -run '^FuzzValidateLabel$$' -fuzz='^FuzzValidateLabel$$' -fuzztime=5s ./internal/graphmemory/models/ 2>&1
 	go test -run '^FuzzValidateGroupID$$' -fuzz='^FuzzValidateGroupID$$' -fuzztime=5s ./internal/graphmemory/models/ 2>&1
+	# The conformance property targets need the pinned servers AND the matrix
+	# environment exported into the make process (GRAPHMEMORY_ACCEPTANCE=1
+	# plus every provider endpoint/digest pair). Without that environment
+	# these three lines skip and execute nothing; this target does not set it
+	# for you, so run `make graphmemory-acceptance` with compose up first and
+	# export the same variables before exploring the value domain here.
+	go test -run '^FuzzValueRoundTrip$$' -fuzz='^FuzzValueRoundTrip$$' -fuzztime=5s ./internal/ai/graphwire/conformance/ 2>&1
+	go test -run '^FuzzIntegerBoundaryRoundTrip$$' -fuzz='^FuzzIntegerBoundaryRoundTrip$$' -fuzztime=5s ./internal/ai/graphwire/conformance/ 2>&1
+	go test -run '^FuzzArrayRoundTrip$$' -fuzz='^FuzzArrayRoundTrip$$' -fuzztime=5s ./internal/ai/graphwire/conformance/ 2>&1
+
+# Live tri-provider acceptance matrix
+graphmemory-acceptance: ## Run the live tri-provider graphmemory acceptance matrix (fails if any provider gate has not run)
+	@echo "Running live tri-provider acceptance matrix..."
+	GRAPHMEMORY_ACCEPTANCE=1 \
+	GRAPHMEMORY_TEST_ADDR=127.0.0.1:6390 \
+	GRAPHMEMORY_TEST_DIGEST=$(GRAPHMEMORY_FALKORDB_DIGEST) \
+	GRAPHMEMORY_MEMGRAPH_URI=bolt://127.0.0.1:7687 \
+	GRAPHMEMORY_MEMGRAPH_DIGEST=$(GRAPHMEMORY_MEMGRAPH_DIGEST) \
+	GRAPHMEMORY_NEO4J_URI=bolt://127.0.0.1:7688 \
+	GRAPHMEMORY_NEO4J_DIGEST=$(GRAPHMEMORY_NEO4J_DIGEST) \
+	GRAPHMEMORY_EVIDENCE_DIR=features/graphmemory-db-backends/evidence/live-matrix \
+	go test -count=1 -timeout 60m ./internal/ai/graphwire/conformance/
 
 # Coverage targets
 coverage: ## Generate comprehensive coverage report

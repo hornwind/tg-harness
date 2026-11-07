@@ -65,7 +65,7 @@ var Neo4jLexicalDeviations = []Deviation{
 		Scope:        "fact",
 		Kind:         "match-set",
 		Example:      "the relationship fulltext index covers the relationship's name, fact and group_id, so a fact matches on its own text",
-		Downstream:   "this provider keeps its proven true-edge-index path while the other cannot index relationships at all; the asymmetry on fact coverage is deliberate and recorded, and the live acceptance matrix verifies the index shape on the pinned server",
+		Downstream:   "this provider keeps its proven true-edge-index path: the fact scope matches relationship text directly and needs no completion loop, because the index yields the relationship itself. The live acceptance matrix verifies the index shape on the pinned server",
 		Verification: VerifLive,
 		LiveCheckID:  "L1-neo4j-true-edge-index-fact-scope",
 	},

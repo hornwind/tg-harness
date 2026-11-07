@@ -38,6 +38,15 @@ type neo4jDialect struct{}
 func (neo4jDialect) name() string            { return "neo4j" }
 func (neo4jDialect) defaultDatabase() string { return "neo4j" }
 
+// factProjection reports the baseline policy: this provider indexes relationship
+// text natively, so it persists no derived record and its namespace stays
+// exactly the exported reserved one.
+func (neo4jDialect) factProjection() factProjection { return factProjection{} }
+
+// validateConsistency has nothing to check: this provider derives no record, so
+// there is no bijection to prove.
+func (neo4jDialect) validateConsistency(context.Context, sessionHandle) error { return nil }
+
 // neo4jIndexCatalogCypher reads the whole index inventory, including the
 // definition columns the engine validates.
 const neo4jIndexCatalogCypher = "SHOW INDEXES YIELD name, state, type, entityType, labelsOrTypes, properties RETURN name, state, type, entityType, labelsOrTypes, properties"

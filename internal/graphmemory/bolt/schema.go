@@ -116,6 +116,14 @@ type schemaDialect interface {
 	// checkCapabilities verifies the server capabilities the inventory
 	// requires.
 	checkCapabilities(ctx context.Context, s sessionHandle) error
+	// factProjection reports the dialect's private derived-record policy. A
+	// provider that persists no derived record returns the zero policy, and
+	// this package then behaves exactly as it did without one.
+	factProjection() factProjection
+	// validateConsistency is the read-only check of derived records that runs
+	// before readiness is published. It never mutates, never backfills and
+	// never adopts; a dialect without derived records returns nil.
+	validateConsistency(ctx context.Context, s sessionHandle) error
 }
 
 // installSchema brings the database to its full index inventory:
@@ -211,6 +219,15 @@ func (r *Root) installSchema(ctx context.Context) (map[string]indexState, error)
 		return states, grapherr.NewReadinessError(opInstall, fmt.Sprintf(
 			"the required %s index %s is missing on %s after installation reported no failure: the server accepted the statement but does not report the index. Retry initialization, and if it keeps failing check the server's index support",
 			st.Kind, st.Name, r.sanitized), nil)
+	}
+	// The hook reads whole-database aggregates, so it runs on the bounded
+	// handle: an unbounded scan would outlive the per-statement ceiling and the
+	// caller's deadline. The session is still the ungated one, so validation
+	// never recurses into the readiness gate it is part of.
+	if err := r.dialect.validateConsistency(ctx, r.boundedSession(sess)); err != nil {
+		return states, grapherr.NewReadinessError(opInstall, fmt.Sprintf(
+			"initialization refuses to publish ready for %s because its derived records are not consistent with the data they mirror; the failure stays recorded until an explicit retry validates a repaired database",
+			r.sanitized), err)
 	}
 	return states, nil
 }

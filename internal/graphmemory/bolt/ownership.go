@@ -253,6 +253,13 @@ type NamespaceInventory struct {
 // refuse, and a node carrying two reserved labels will be rejected by every
 // typed read, so resolving the report is what makes the partition deletable and
 // its data readable. The statement set is read-only by construction.
+//
+// The whole inventory runs on ungated control sessions: an operator has to be
+// able to inspect a database whose readiness already failed, and the ordinary
+// session path would recurse into the readiness gate. A dialect that persists a
+// derived record adds its count to NodesByKind and reports its consistency
+// defects as a classified error; the inventory it returns still carries the
+// counts it read, so the operator sees the population and the defect together.
 func (s *Store) InventoryReservedNamespace(ctx context.Context, group *string) (NamespaceInventory, error) {
 	if err := ctx.Err(); err != nil {
 		return NamespaceInventory{}, grapherr.NewCancelledError(opInventoryNamespace, err)
@@ -261,39 +268,99 @@ func (s *Store) InventoryReservedNamespace(ctx context.Context, group *string) (
 	if err := ValidateGroupScope(partition); err != nil {
 		return NamespaceInventory{}, err
 	}
-	counts, err := s.countPartitionRecords(ctx, opInventoryNamespace, partition)
+	counts, err := s.countPartitionRecords(ctx, s.controlQuery, opInventoryNamespace, partition)
 	if err != nil {
 		return NamespaceInventory{}, err
 	}
 	inventory := NamespaceInventory{
-		NodesByKind:         make(map[string]int, len(nodeKinds)),
+		NodesByKind:         make(map[string]int, len(nodeKinds)+1),
 		RelationshipsByType: make(map[string]int, len(relKinds)),
 	}
 	for _, kind := range nodeKinds {
 		inventory.NodesByKind[string(kind)] = counts.nodes[kind]
 	}
+	if s.facts.active() {
+		inventory.NodesByKind[factProjectionLabel] = counts.facts
+	}
 	for _, kind := range relKinds {
 		inventory.RelationshipsByType[string(kind)] = counts.rels[kind]
 	}
-	ambiguous, err := s.ambiguousNodes(ctx, partition)
+	ambiguous, err := s.ambiguousNodes(ctx, s.controlQuery, partition)
 	if err != nil {
 		return NamespaceInventory{}, err
 	}
 	inventory.AmbiguousNodes = ambiguous
-	incidents, err := s.ownershipIncidents(ctx, partition)
+	incidents, err := s.ownershipIncidents(ctx, s.controlQuery, partition)
 	if err != nil {
 		return NamespaceInventory{}, err
 	}
 	inventory.UnownedGroupEdges = incidents.unowned
 	inventory.ForeignIncident = incidents.foreign
+	if err := s.inventoryProjectionAnomalies(ctx); err != nil {
+		return inventory, err
+	}
 	return inventory, nil
 }
 
+// controlQueryFunc is one read dispatch of the operator inventory. It exists so
+// the same statements run on the ordinary session path and on the ungated
+// control path without either caller re-implementing them.
+type controlQueryFunc func(ctx context.Context, op, cypher string, params map[string]any) ([]map[string]any, error)
+
+// controlQuery runs one statement on an ungated control session, under
+// admission and the per-statement bound.
+func (s *Store) controlQuery(ctx context.Context, op, cypher string, params map[string]any) ([]map[string]any, error) {
+	var rows []map[string]any
+	err := s.root.controlSession(ctx, op, func(ctx context.Context, sess sessionHandle) error {
+		var err error
+		rows, err = sess.runStatement(ctx, cypher, params)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+// inventoryProjectionAnomalies reports the derived-record defects of the whole
+// database as one classified error. The check is global rather than
+// partition-scoped because a projection can only be judged against every
+// canonical edge, and the explicit empty partition is one of the partitions it
+// covers.
+func (s *Store) inventoryProjectionAnomalies(ctx context.Context) error {
+	if !s.facts.active() {
+		return nil
+	}
+	anomalies, err := s.controlConsistencyCounts(ctx)
+	if err != nil {
+		return err
+	}
+	if anomalies.total() == 0 {
+		return nil
+	}
+	return grapherr.NewValidationError(opInventoryNamespace, fmt.Sprintf(
+		"the reserved namespace inventory found %d derived-record defects (%s): every canonical fact edge must have exactly one %s record copying its endpoints, name and fact text and carrying no incident relationship. The counts above cover the inspected partition only; these defects are database-wide. Quiesce the writers, run the recorded backfill runbook, reconcile duplicated and isolated records by hand, then retry",
+		anomalies.total(), anomalies.detail(), factProjectionLabel))
+}
+
+// controlConsistencyCounts reads the derived-record consistency counts on an
+// ungated control session, so the inventory answers while readiness is failed.
+func (s *Store) controlConsistencyCounts(ctx context.Context) (factConsistencyAnomalies, error) {
+	var anomalies factConsistencyAnomalies
+	err := s.root.controlSession(ctx, opInventoryNamespace, func(ctx context.Context, sess sessionHandle) error {
+		var err error
+		anomalies, err = factConsistencyCounts(ctx, sess)
+		return err
+	})
+	return anomalies, err
+}
+
 // partitionCounts is the number of owned records per reserved kind and type in
-// one partition.
+// one partition, plus the derived-record count when the profile persists one.
 type partitionCounts struct {
 	nodes map[nodeKind]int
 	rels  map[relKind]int
+	facts int
 }
 
 // reservedNodeMatchByKind is the partition match of one reserved node kind. The
@@ -352,9 +419,10 @@ func ownedRelDeleteStatement(kind relKind) (string, bool) {
 }
 
 // countPartitionRecords counts the owned records of one partition: one count per
-// reserved node kind and one per reserved relationship type. Every count is a
-// read, so a caller that finds nothing writes nothing.
-func (s *Store) countPartitionRecords(ctx context.Context, op, partition string) (partitionCounts, error) {
+// reserved node kind, one per reserved relationship type and, when the profile
+// persists a derived record, one for it. Every count is a read, so a caller that
+// finds nothing writes nothing.
+func (s *Store) countPartitionRecords(ctx context.Context, q controlQueryFunc, op, partition string) (partitionCounts, error) {
 	counts := partitionCounts{
 		nodes: make(map[nodeKind]int, len(nodeKinds)),
 		rels:  make(map[relKind]int, len(relKinds)),
@@ -365,7 +433,7 @@ func (s *Store) countPartitionRecords(ctx context.Context, op, partition string)
 		if !ok {
 			return counts, unknownKindError(op, string(kind))
 		}
-		total, err := s.countStatement(ctx, op, recordEntityNode, statement, params)
+		total, err := countStatement(ctx, q, op, recordEntityNode, statement, params)
 		if err != nil {
 			return counts, err
 		}
@@ -376,19 +444,26 @@ func (s *Store) countPartitionRecords(ctx context.Context, op, partition string)
 		if !ok {
 			return counts, unknownKindError(op, string(kind))
 		}
-		total, err := s.countStatement(ctx, op, recordEntityEdge, statement, params)
+		total, err := countStatement(ctx, q, op, recordEntityEdge, statement, params)
 		if err != nil {
 			return counts, err
 		}
 		counts.rels[kind] = total
+	}
+	if s.facts.active() {
+		total, err := countStatement(ctx, q, op, recordProjection, qFactCount, params)
+		if err != nil {
+			return counts, err
+		}
+		counts.facts = total
 	}
 	return counts, nil
 }
 
 // countStatement runs one count statement and decodes its single row. An empty
 // result is a decode failure: a count always answers exactly one row.
-func (s *Store) countStatement(ctx context.Context, op, record, statement string, params map[string]any) (int, error) {
-	rows, err := s.query(ctx, op, statement, params)
+func countStatement(ctx context.Context, q controlQueryFunc, op, record, statement string, params map[string]any) (int, error) {
+	rows, err := q(ctx, op, statement, params)
 	if err != nil {
 		return 0, err
 	}
@@ -399,21 +474,29 @@ func (s *Store) countStatement(ctx context.Context, op, record, statement string
 }
 
 // qAmbiguousNodeScan matches the partition nodes carrying more than one reserved
-// kind label. It reads the stored label set and lets ClassifyNodeKinds decide,
-// so the statement states the population and the Go-side classification states
-// the rule.
+// label. It reads the stored label set and lets the profile classification
+// decide, so the statement states the population and the Go-side rule states
+// the verdict. A dialect that reserves a derived-record label passes it in; a
+// node carrying that label next to any other label is ambiguous even when the
+// other label belongs to a foreign namespace.
 const qAmbiguousNodeScan = `
 MATCH (n {group_id: $group_id})
 WHERE size([label IN labels(n) WHERE label IN $owned_labels]) > 1
+   OR (any(label IN labels(n) WHERE label = $derived_label) AND size(labels(n)) > 1)
 RETURN n.uuid AS uuid, labels(n) AS labels`
 
 // ambiguousNodes lists the partition nodes whose kind is ambiguous. The label
 // filter runs server-side and the classification runs again here, so a dialect
 // that answers a wider set still reports only genuinely ambiguous nodes.
-func (s *Store) ambiguousNodes(ctx context.Context, partition string) ([]string, error) {
-	rows, err := s.query(ctx, opInventoryNamespace, qAmbiguousNodeScan, map[string]any{
-		"group_id":     partition,
-		"owned_labels": ownedLabelsParam(),
+func (s *Store) ambiguousNodes(ctx context.Context, q controlQueryFunc, partition string) ([]string, error) {
+	derived := ""
+	if s.facts.active() {
+		derived = factProjectionLabel
+	}
+	rows, err := q(ctx, opInventoryNamespace, qAmbiguousNodeScan, map[string]any{
+		"group_id":      partition,
+		"owned_labels":  s.facts.reservedLabels(),
+		"derived_label": derived,
 	})
 	if err != nil {
 		return nil, err
@@ -426,12 +509,30 @@ func (s *Store) ambiguousNodes(ctx context.Context, partition string) ([]string,
 		}
 		// The classification decides, so a dialect that answers a wider set
 		// still reports only genuinely ambiguous nodes.
-		if _, _, classifyErr := ClassifyNodeKinds(labels); classifyErr != nil {
+		if _, _, classifyErr := s.classifyNodeKinds(labels); classifyErr != nil {
 			out = append(out, rowString(row, "uuid"))
 		}
 	}
 	slices.Sort(out)
 	return out, nil
+}
+
+// classifyNodeKinds is the profile-aware form of ClassifyNodeKinds. A node
+// carrying the derived-record label is never a domain node: alone it is a
+// projection and therefore outside the domain namespace, and beside any other
+// label its kind is undefined and it is rejected. Everything else keeps the
+// baseline rule, so a provider without derived records cannot change behavior
+// through this path.
+func (s *Store) classifyNodeKinds(labels []string) (kind string, owned bool, err error) {
+	if s.facts.active() && slices.Contains(labels, factProjectionLabel) {
+		if len(labels) > 1 {
+			return "", false, validationErrorf(opClassifyNodeKinds,
+				"the node carries the %s projection label together with %v: a projection record has exactly that one label, and a second label makes its kind ambiguous. Remove every other label, or delete the record, then retry; it was rejected instead of being assigned a guessed kind",
+				factProjectionLabel, labels)
+		}
+		return "", false, nil
+	}
+	return ClassifyNodeKinds(labels)
 }
 
 // qOwnershipIncidentScan reads the ownership evidence of every relationship
@@ -462,8 +563,8 @@ type ownershipFindings struct {
 // set is reported as foreign. Both categories are exactly what makes a guarded
 // node deletion of the partition refuse, so clearing them is what the operator
 // does before adopting a database or deleting a group.
-func (s *Store) ownershipIncidents(ctx context.Context, partition string) (ownershipFindings, error) {
-	rows, err := s.query(ctx, opInventoryNamespace, qOwnershipIncidentScan, map[string]any{"group_id": partition})
+func (s *Store) ownershipIncidents(ctx context.Context, q controlQueryFunc, partition string) (ownershipFindings, error) {
+	rows, err := q(ctx, opInventoryNamespace, qOwnershipIncidentScan, map[string]any{"group_id": partition})
 	if err != nil {
 		return ownershipFindings{}, err
 	}

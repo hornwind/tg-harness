@@ -10,6 +10,11 @@ import (
 	"github.com/hornwind/tg-harness/internal/graphmemory/search"
 )
 
+// memgraphFactSliceMarker is the final top-K slice of the fact statement.
+// Every isolation predicate and every filter clause must precede it, because
+// the slice is what makes the statement's answer a top-K observation.
+const memgraphFactSliceMarker = "[0..$limit]"
+
 // TestMemgraphEntityFilterRendersLabelAlternation pins the node filter inside
 // the entity statement: the alternation rides the yield's predicate, before
 // the limit.
@@ -60,7 +65,10 @@ func TestMemgraphFactFilterRendersTheCompleteSurface(t *testing.T) {
 		"((e.valid_at >= $valid_at_0_0))",
 		"((e.invalid_at IS NULL))",
 	}
-	limitAt := strings.Index(statement, "LIMIT $limit")
+	limitAt := strings.Index(statement, memgraphFactSliceMarker)
+	if limitAt < 0 {
+		t.Fatalf("the fact statement carries no final slice:\n%s", statement)
+	}
 	for _, clause := range wantClauses {
 		at := strings.Index(statement, clause)
 		if at < 0 {
@@ -196,7 +204,10 @@ func TestMemgraphDateSurfaceCoversEveryFieldOperator(t *testing.T) {
 			if !strings.Contains(statement, wantClause) {
 				t.Fatalf("%s %v did not render %q:\n%s", field, operator.op, wantClause, statement)
 			}
-			limitAt := strings.Index(statement, "LIMIT $limit")
+			limitAt := strings.Index(statement, memgraphFactSliceMarker)
+			if limitAt < 0 {
+				t.Fatalf("the fact statement carries no final slice:\n%s", statement)
+			}
 			if at := strings.Index(statement, wantClause); at < 0 || at > limitAt {
 				t.Fatalf("%s %v is not placed before the limit", field, operator.op)
 			}

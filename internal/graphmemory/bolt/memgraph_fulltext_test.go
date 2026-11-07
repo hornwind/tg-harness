@@ -2,6 +2,7 @@ package bolt
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -46,8 +47,14 @@ func TestMemgraphScopeCoverage(t *testing.T) {
 		if !strings.Contains(statement, "CALL text_search.search($index, $query, {limit: $search_limit})") {
 			t.Fatalf("the %s statement does not call the recorded procedure form", entry.scope)
 		}
-		if params["search_limit"] != memgraphSearchLimit {
-			t.Fatalf("the %s statement passes the candidate limit %v", entry.scope, params["search_limit"])
+		wantWindow := memgraphSearchLimit
+		if entry.scope == "fact" {
+			// The fact scope's limit is its initial completion window, not a
+			// fixed candidate bound.
+			wantWindow = memgraphFactSearchWindow
+		}
+		if params["search_limit"] != wantWindow {
+			t.Fatalf("the %s statement passes the candidate limit %v, want %d", entry.scope, params["search_limit"], wantWindow)
 		}
 	}
 }
@@ -152,10 +159,11 @@ LIMIT $limit`
 	}
 }
 
-// TestMemgraphFactFulltextStatement pins the fact-scope statement: the
-// node-side representation searches entity text, then expands to the
-// relationships the matched entity sources, with the partition on every
-// element and no relationship text index involved.
+// TestMemgraphFactFulltextStatement pins the fact-scope statement: the native
+// fact index is searched, its raw pre-join document count is reported, the
+// matched projection joins back to the canonical relationship by partition,
+// UUID and both exact endpoints, and the scored tail keeps only the
+// unsaturated attempt's candidates.
 func TestMemgraphFactFulltextStatement(t *testing.T) {
 	t.Parallel()
 	statement, params, err := MemgraphFactFulltextStatement("all:(alpha OR delta)", 10, nil, memgraphFixturePartition)
@@ -164,22 +172,80 @@ func TestMemgraphFactFulltextStatement(t *testing.T) {
 	}
 	want := `
 CALL text_search.search($index, $query, {limit: $search_limit})
-YIELD node AS n, score
-WITH n, score
-WHERE n.group_id = $group_id
-MATCH (n:Entity)-[e:RELATES_TO {group_id: $group_id}]->(m:Entity {group_id: $group_id})
-WITH e.uuid AS uuid, max(score) AS score
-RETURN uuid, score
+YIELD node AS f, score
+WITH collect({node: f, score: score}) AS hits
+WITH hits, size(hits) AS raw_count
+UNWIND CASE
+  WHEN raw_count >= $search_limit THEN [{node: null, score: null}]
+  ELSE hits + [{node: null, score: null}]
+END AS hit
+WITH raw_count, hit.node AS f, hit.score AS score
+OPTIONAL MATCH (n:Entity {uuid: f.source_node_uuid, group_id: $group_id})-[e:RELATES_TO {uuid: f.uuid, group_id: $group_id}]->(m:Entity {uuid: f.target_node_uuid, group_id: $group_id})
+WHERE f IS NOT NULL
+  AND f:GraphMemoryFact
+  AND f.group_id = $group_id
+  AND size(labels(f)) = 1
+  AND size([label IN labels(n) WHERE label IN $reserved_labels]) = 1
+  AND size([label IN labels(m) WHERE label IN $reserved_labels]) = 1
+WITH raw_count, e.uuid AS uuid, max(score) AS score
 ORDER BY score DESC
-LIMIT $limit`
+WITH raw_count, collect({uuid: uuid, score: score}) AS matched
+RETURN raw_count,
+       [c IN matched WHERE c.uuid IS NOT NULL][0..$limit] AS candidates`
 	if statement != want {
 		t.Fatalf("statement =\n%s\nwant\n%s", statement, want)
 	}
-	if params["index"] != "ent_ft" {
-		t.Fatalf("the fact statement searched the index %v", params["index"])
+	wantParams := map[string]any{
+		"index":        "fact_ft",
+		"query":        "all:(alpha OR delta)",
+		"search_limit": memgraphFactSearchWindow,
+		"limit":        10,
+		"group_id":     "g1",
 	}
-	if params["group_id"] != "g1" {
-		t.Fatalf("the fact statement bound the partition %v", params["group_id"])
+	for key, value := range wantParams {
+		if params[key] != value {
+			t.Fatalf("param %q = %v, want %v", key, params[key], value)
+		}
+	}
+}
+
+// TestMemgraphFactStatementIsolatesEveryElement pins the identity isolation of
+// the canonical join: the projection carries exactly one label, each endpoint
+// carries exactly one reserved label, both endpoints are typed Entity nodes,
+// and the reserved list includes the projection label so an endpoint wearing it
+// beside its domain label is refused.
+func TestMemgraphFactStatementIsolatesEveryElement(t *testing.T) {
+	t.Parallel()
+	statement, params, err := MemgraphFactFulltextStatement("all:(alpha)", 10, nil, memgraphFixturePartition)
+	if err != nil {
+		t.Fatalf("MemgraphFactFulltextStatement: %v", err)
+	}
+	for _, want := range []struct {
+		fragment string
+		count    int
+	}{
+		{fragment: "size(labels(f)) = 1", count: 1},
+		{fragment: "size([label IN labels(n) WHERE label IN $reserved_labels]) = 1", count: 1},
+		{fragment: "size([label IN labels(m) WHERE label IN $reserved_labels]) = 1", count: 1},
+		{fragment: "(n:Entity {uuid: f.source_node_uuid, group_id: $group_id})", count: 1},
+		{fragment: "(m:Entity {uuid: f.target_node_uuid, group_id: $group_id})", count: 1},
+		{fragment: "f:GraphMemoryFact", count: 1},
+	} {
+		if got := strings.Count(statement, want.fragment); got != want.count {
+			t.Fatalf("the statement carries %d copies of %q, want %d:\n%s", got, want.fragment, want.count, statement)
+		}
+	}
+	labels, ok := params["reserved_labels"].([]string)
+	if !ok {
+		t.Fatalf("reserved_labels = %#v", params["reserved_labels"])
+	}
+	if !slices.Contains(labels, factProjectionLabel) {
+		t.Fatalf("the endpoint label set %v omits the projection label", labels)
+	}
+	for _, kind := range nodeKinds {
+		if !slices.Contains(labels, string(kind)) {
+			t.Fatalf("the endpoint label set %v omits the domain kind %q", labels, kind)
+		}
 	}
 }
 

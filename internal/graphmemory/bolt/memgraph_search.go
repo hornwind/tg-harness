@@ -22,31 +22,28 @@ import (
 //	--------------------+-------------------------------------------+--------------------------------------------------------------
 //	memgraph-all-field  | name:alpha                                | FAILS: Field does not exist. Every body renders as all:(...), so no property-qualified body is ever built.
 //	memgraph-or-body    | (a | b)                                   | Not Tantivy syntax. The sanitized OR meaning is re-rendered as all:(a OR b) from the token list.
-//	memgraph-default-limit | (no explicit limit)                     | The procedure default of 1000 truncates BEFORE predicates. Every statement passes an explicit limit above the candidate volume.
+//	memgraph-default-limit | (no explicit limit)                     | The procedure default of 1000 truncates BEFORE predicates. Every statement passes an explicit limit, and the fact scope treats its window as an observation to complete, never as a bound.
 //	memgraph-property-documents | one node matching two properties   | The node yields once per matching document. Each statement aggregates by identity keeping the maximum score, so a candidate occupies one position.
 //	shared-tokenization | C++ / O'Brien / foo(bar)                  | Engines tokenize on non-alphanumerics, which the sanitizer already strips; the sanitized form needs no further escaping.
 //	shared-token-budget | 63 words with three groups                | The budget is client-side and includes the group count; a composition reaching it is never dispatched.
 //
-// Two further facts about this provider are structural rather than lexical
-// deviations and are recorded here because they decide the shape of the
-// fact scope:
+// One structural fact decides the shape of the fact scope: this provider
+// cannot create a relationship text index, so no relationship is lexically
+// indexed. Every canonical RELATES_TO edge therefore carries a derived
+// GraphMemoryFact node whose name, fact and group_id the fact_ft text index
+// covers; the fact statement matches that projection natively and joins it
+// back to the canonical edge by partition, relationship UUID, both exact
+// endpoints and the reserved-label isolation predicate, and the edge filter
+// surface runs inside that join. The fact text is what matches, so a fact
+// whose source endpoint does not match is still reachable, and the live
+// acceptance matrix verifies that coverage as a pass.
 //
-//   - The pinned server cannot create a relationship text index, so no
-//     relationship is lexically indexed. Fact-scope lexical search therefore
-//     runs through the node-side representation: the entity text index finds
-//     the source endpoint, the statement expands to the relationships that
-//     endpoint sources, and the edge filter surface plus the partition apply
-//     to that expansion before the limit. The fact text itself is not what
-//     matched, and a fact whose source endpoint does not match is not
-//     reachable through this path. The project owner accepted this limitation
-//     on 2026-11-06 as the derivation of the relationship-fulltext
-//     adjudication. The live acceptance matrix must show the fact scope under
-//     it as a documented limitation with this name: never as a pass, and
-//     never by skipping the row.
-//   - The other provider keeps its true relationship index, which its
-//     capability gate proved end to end. The two dialects therefore diverge
-//     on the fact scope by design, not by accident, and each register carries
-//     one row describing its side of that asymmetry.
+// The join cannot assume the native match set fits one procedure window, so
+// the fact scope completes it: each attempt reports its raw pre-join document
+// count, a count equal to the window discards the attempt and doubles the
+// window, and only the unsaturated attempt supplies candidates. The other
+// provider keeps its true relationship index and needs no such loop; the two
+// dialects differ in physical index layout, not in fact-text coverage.
 
 // Operations named by the Memgraph search failures.
 const (
@@ -85,9 +82,9 @@ var (
 )
 
 // EdgeCandidates implements the edge-scope contract: lexical search through
-// the node-side fact representation, breadth-first expansion through the
-// traversal statement, and similarity through the vector seam when it is
-// bound.
+// the native fact index and its completion loop, breadth-first expansion
+// through the traversal statement, and similarity through the vector seam when
+// it is bound.
 func (s *MemgraphSearcher) EdgeCandidates(ctx context.Context, method search.Method, q search.Query, limit int, minScore float64, filter *search.EdgeSearchFilter) ([]search.Candidate, error) {
 	if err := filter.Validate(); err != nil {
 		return nil, err
@@ -158,21 +155,11 @@ func (s *MemgraphSearcher) EpisodeCandidates(ctx context.Context, q search.Query
 	return candidatesFromRows(rows, opMemgraphSearch)
 }
 
-// edgeLexical runs the fact-scope lexical path: an empty sanitized query
-// returns no candidates without dispatching anything.
+// edgeLexical runs the fact-scope lexical path. The completion helper owns the
+// window, the envelope decoding and the empty-query and limit decisions, so
+// this adapter keeps no second copy of them.
 func (s *MemgraphSearcher) edgeLexical(ctx context.Context, q search.Query, limit int, filter *search.EdgeSearchFilter) ([]search.Candidate, error) {
-	if s.queryIsEmpty(q) {
-		return nil, nil
-	}
-	statement, params, err := MemgraphFactFulltextStatement(RenderTantivyBody(SurvivingTokens(q.Text)), limit, filter, s.partition)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := s.query(ctx, opMemgraphSearch, statement, params)
-	if err != nil {
-		return nil, err
-	}
-	return candidatesFromRows(rows, opMemgraphSearch)
+	return s.factLexicalCompletion(ctx, q, limit, filter)
 }
 
 // nodeLexical runs the node-scope lexical path.

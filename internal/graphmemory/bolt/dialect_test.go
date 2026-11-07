@@ -48,6 +48,10 @@ func memgraphCatalogServerWith(seed []map[string]any) statementScript {
 			return memgraphProcedureRows(), nil
 		case memgraphIndexAwaitCypher:
 			return nil, nil
+		case qFactEdgeConsistency:
+			return []map[string]any{cleanEdgeConsistency()}, nil
+		case qFactProjectionConsistency:
+			return []map[string]any{cleanProjectionConsistency()}, nil
 		}
 		for _, statement := range memgraphPlan() {
 			if statement.Cypher != cypher {
@@ -60,6 +64,18 @@ func memgraphCatalogServerWith(seed []map[string]any) statementScript {
 		}
 		return nil, fmt.Errorf("the fake Memgraph server received an unexpected statement: %s", cypher)
 	}
+}
+
+// cleanEdgeConsistency is the edge-side consistency answer of a database whose
+// projections are all present, correctly copied and isolated.
+func cleanEdgeConsistency() map[string]any {
+	return map[string]any{"missing": int64(0), "ambiguous": int64(0), "nonisolated": int64(0), "stale": int64(0)}
+}
+
+// cleanProjectionConsistency is the projection-side consistency answer of the
+// same clean database.
+func cleanProjectionConsistency() map[string]any {
+	return map[string]any{"orphaned": int64(0), "duplicated": int64(0), "ambiguous": int64(0), "nonisolated": int64(0)}
 }
 
 // memgraphRowName reads the index name out of the catalog type value, which
@@ -279,6 +295,7 @@ func TestBoltDialectPlans(t *testing.T) {
 				"CREATE TEXT INDEX ent_ft ON :Entity (name, summary, group_id)",
 				"CREATE TEXT INDEX epi_ft ON :Episodic (content, source, source_description, group_id)",
 				"CREATE TEXT INDEX com_ft ON :Community (name, group_id)",
+				"CREATE TEXT INDEX fact_ft ON :GraphMemoryFact (name, fact, group_id)",
 			},
 		},
 		{

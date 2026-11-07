@@ -234,6 +234,14 @@ func (s *Store) SaveEntityEdgeBatch(ctx context.Context, edges []models.EntityEd
 	if err := s.validateEdgeEndpoints(ctx, opSaveEntityEdges, relRelatesTo, recordEntityEdge, rows); err != nil {
 		return err
 	}
+	if s.facts.active() {
+		// The projection half of the unit is inspected under the same guards as
+		// the edge half: a stored projection that is duplicated, ambiguously
+		// labeled or connected to anything refuses the batch before the write.
+		if err := s.validateProjections(ctx, opSaveEntityEdges, factEdgeIdentities(rows)); err != nil {
+			return err
+		}
+	}
 
 	staged := make(map[relKey]models.Attributes, len(edges))
 	prepared := make([]any, 0, len(edges))
@@ -254,7 +262,16 @@ func (s *Store) SaveEntityEdgeBatch(ctx context.Context, edges []models.EntityEd
 		staged[key] = merged
 		prepared = append(prepared, row)
 	}
-	return s.exec(ctx, opSaveEntityEdges, qEntityEdgeSave, map[string]any{"entity_edges": prepared})
+	statement := qEntityEdgeSave
+	if s.facts.active() {
+		// A repeated identity must reach the server once, carrying the final
+		// merged row: the projection is derived from that row too, and letting
+		// UNWIND order decide which duplicate wins would make the stored
+		// projection depend on submission order.
+		prepared = collapsePreparedEdges(edges, prepared)
+		statement = qFactEntityEdgeSave
+	}
+	return s.exec(ctx, opSaveEntityEdges, statement, map[string]any{"entity_edges": prepared})
 }
 
 // SaveMentionsBatch persists MENTIONS edges (source Episodic, target Entity)

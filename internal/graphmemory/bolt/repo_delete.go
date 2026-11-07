@@ -141,15 +141,35 @@ func (s *Store) DeleteEntityEdges(ctx context.Context, group *string, uuids []st
 	}
 	keys := make([]string, len(uuids))
 	for i, uuid := range uuids {
-		keys[i] = guardKey(string(relRelatesTo), partition, uuid)
+		keys[i] = factProjectionGuardKey(projectionIdentity(partition, uuid))
 	}
 	s.guard.Lock(keys...)
 	defer s.guard.Unlock(keys...)
 
-	return s.exec(ctx, opDeleteEntityEdges, qDeleteEntityEdges, map[string]any{
+	if !s.facts.active() {
+		return s.exec(ctx, opDeleteEntityEdges, qDeleteEntityEdges, map[string]any{
+			"group_id": partition,
+			"uuids":    uuids,
+		})
+	}
+	// The projection half is inspected inside the mutation statement, under the
+	// same identity locks: one unsafe projection preserves the whole unit, so a
+	// refused call removes neither the canonical edges nor any projection.
+	rows, err := s.query(ctx, opDeleteEntityEdges, qFactEdgeDelete, map[string]any{
 		"group_id": partition,
 		"uuids":    uuids,
 	})
+	if err != nil {
+		return err
+	}
+	allowed, err := deleteVerdict(rows, opDeleteEntityEdges)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return coupledDeleteRefusal(opDeleteEntityEdges, partition, uuids)
+	}
+	return nil
 }
 
 // DeleteEntityNodes deletes entity nodes and their incident relationships only
@@ -274,11 +294,11 @@ func (s *Store) DeleteGroup(ctx context.Context, group *string) error {
 	s.guard.Lock(key)
 	defer s.guard.Unlock(key)
 
-	counts, err := s.countPartitionRecords(ctx, opDeleteGroup, partition)
+	counts, err := s.countPartitionRecords(ctx, s.query, opDeleteGroup, partition)
 	if err != nil {
 		return err
 	}
-	units := sweepUnits()
+	units := sweepUnits(s.facts.active())
 	index := 0
 	for _, kind := range relKinds {
 		if counts.rels[kind] == 0 {
@@ -287,6 +307,16 @@ func (s *Store) DeleteGroup(ctx context.Context, group *string) error {
 		}
 		if err := ctx.Err(); err != nil {
 			return sweepStopped(partition, units, index, grapherr.NewCancelledError(opDeleteGroup, err))
+		}
+		if kind == relRelatesTo && s.facts.active() {
+			// The fact sweep is paged so every page holds the complete key set
+			// of the identities it deletes and removes each edge together with
+			// its projection. A bulk delete would leave the projections behind.
+			if err := s.sweepFactEdges(ctx, opDeleteGroup, partition); err != nil {
+				return sweepStopped(partition, units, index, err)
+			}
+			index++
+			continue
 		}
 		statement, ok := ownedRelDeleteStatement(kind)
 		if !ok {
@@ -306,6 +336,18 @@ func (s *Store) DeleteGroup(ctx context.Context, group *string) error {
 			return sweepStopped(partition, units, index, grapherr.NewCancelledError(opDeleteGroup, err))
 		}
 		if err := s.deletePartitionKind(ctx, opDeleteGroup, kind, partition); err != nil {
+			return sweepStopped(partition, units, index, err)
+		}
+		index++
+	}
+	if s.facts.active() {
+		if err := ctx.Err(); err != nil {
+			return sweepStopped(partition, units, index, grapherr.NewCancelledError(opDeleteGroup, err))
+		}
+		// The node sweep detached every remaining owned relationship, so an
+		// unpaired projection left in the partition is an orphan. It is removed
+		// only after the mutation proves the canonical edge is absent.
+		if err := s.cleanupFactOrphans(ctx, opDeleteGroup, partition); err != nil {
 			return sweepStopped(partition, units, index, err)
 		}
 		index++
@@ -332,14 +374,37 @@ func (s *Store) guardedNodeDelete(ctx context.Context, op string, kind nodeKind,
 	if !ok {
 		return nil, nil, nil, unknownKindError(op, string(kind))
 	}
-	rows, err := s.query(ctx, op, statement, map[string]any{
+	params := map[string]any{
 		"group_id":     partition,
 		"uuids":        uuids,
 		"owned_types":  ownedTypesParam(),
 		"owned_labels": ownedLabelsParam(),
-	})
+	}
+	if s.facts.active() {
+		// The projection-aware form keeps the domain gate and adds the
+		// projections of the fact relationships this deletion removes, so one
+		// verdict covers both halves of the unit.
+		statement, ok = factGuardedNodeDeleteStatement(kind)
+		if !ok {
+			return nil, nil, nil, unknownKindError(op, string(kind))
+		}
+		params["fact_relation"] = factRelationParam
+	}
+	rows, err := s.query(ctx, op, statement, params)
 	if err != nil {
 		return nil, nil, nil, err
+	}
+	if len(rows) > 0 {
+		// A projection-aware statement folds the derived-record gate into the
+		// same statement and reports it separately, because the per-node
+		// verdict describes only the domain half. When that gate refuses, the
+		// statement deleted nothing, and the refusal names the projection
+		// defect instead of blaming the domain relationships this call owns.
+		if allowed, present := rows[0]["allowed"].(bool); present && !allowed {
+			return nil, nil, nil, grapherr.NewValidationError(op, fmt.Sprintf(
+				"the guarded unit was refused before any mutation: at least one %s projection of the fact relationships this deletion removes is duplicated, ambiguously labeled or has an incident relationship. The nodes, their relationships and every projection are intact. Run the reserved namespace inventory for group partition %q, reconcile the listed records by hand, then retry",
+				factProjectionLabel, partition))
+		}
 	}
 	for _, row := range rows {
 		safe, ok := row["safe"].(bool)
@@ -428,14 +493,18 @@ func (s *Store) refusalError(op, partition string, refused []string) error {
 
 // sweepUnits names every unit of a group deletion in execution order:
 // relationships first so the node sweep sees only relationships it must refuse
-// on, then nodes.
-func sweepUnits() []string {
-	units := make([]string, 0, len(relKinds)+len(nodeKinds))
+// on, then nodes, then the derived-record cleanup when the profile persists
+// derived records.
+func sweepUnits(derived bool) []string {
+	units := make([]string, 0, len(relKinds)+len(nodeKinds)+1)
 	for _, kind := range relKinds {
 		units = append(units, fmt.Sprintf("%s relationships", kind))
 	}
 	for _, kind := range nodeKinds {
 		units = append(units, fmt.Sprintf("%s nodes", kind))
+	}
+	if derived {
+		units = append(units, fmt.Sprintf("%s projections", factProjectionLabel))
 	}
 	return units
 }
