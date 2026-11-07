@@ -170,7 +170,7 @@ func (s *Store) MentionedNodes(ctx context.Context, groupID string, episodeUUIDs
 	if err != nil {
 		return nil, err
 	}
-	return entityNodesFromRows(rows)
+	return s.entityNodesFromRows(opMentionedNodes, rows)
 }
 
 // EpisodesByNode returns the episodes of one partition whose MENTIONS edges

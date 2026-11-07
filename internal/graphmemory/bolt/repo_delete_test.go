@@ -123,6 +123,8 @@ func (f *graphFake) handle(query string, params map[string]any) ([]map[string]an
 	f.dispatched++
 	f.recorded = append(f.recorded, recordedStatement{query: query, params: params})
 	switch {
+	case strings.Contains(query, "GraphMemoryFact"):
+		return f.factStatement(query, params)
 	case strings.Contains(query, "DETACH DELETE"):
 		return f.guardedDetach(query, params)
 	case strings.Contains(query, "\nDELETE e"):
@@ -147,6 +149,8 @@ func (f *graphFake) handle(query string, params map[string]any) ([]map[string]an
 		return f.readRel(params)
 	case strings.Contains(query, "RETURN startNode(e).uuid AS source_node_uuid"):
 		return f.readRelPair(params)
+	case strings.Contains(query, "a.uuid AS source_node_uuid"):
+		return f.factEdgePage(query, params)
 	case strings.Contains(query, "RETURN n.uuid AS uuid"):
 		return f.nodeExists(query, params)
 	default:
@@ -565,6 +569,7 @@ func (f *graphFake) pageUUIDs(query string, params map[string]any) ([]map[string
 func (f *graphFake) ambiguousScan(params map[string]any) ([]map[string]any, error) {
 	group, _ := params["group_id"].(string)
 	ownedLabels, _ := params["owned_labels"].([]string)
+	derived, _ := params["derived_label"].(string)
 	var rows []map[string]any
 	for _, node := range f.nodes {
 		if node.group != group {
@@ -576,7 +581,10 @@ func (f *graphFake) ambiguousScan(params map[string]any) ([]map[string]any, erro
 				count++
 			}
 		}
-		if count > 1 {
+		// A derived-record node is ambiguous as soon as it carries any second
+		// label, whatever namespace that label belongs to.
+		carriesDerived := derived != "" && slices.Contains(node.labels, derived) && len(node.labels) > 1
+		if count > 1 || carriesDerived {
 			rows = append(rows, map[string]any{"uuid": node.uuid, "labels": anyStrings(node.labels)})
 		}
 	}
@@ -614,10 +622,23 @@ func (f *graphFake) incidentScan(params map[string]any) ([]map[string]any, error
 	return rows, nil
 }
 
-// readNode applies one typed entity node read.
+// readNode applies one typed entity node read, by UUID or by name set.
 func (f *graphFake) readNode(params map[string]any) ([]map[string]any, error) {
-	uuid, _ := params["uuid"].(string)
 	group, _ := params["group_id"].(string)
+	if names, present := params["names"]; present {
+		wanted := stringSet(names)
+		var rows []map[string]any
+		for _, node := range f.nodes {
+			if node.group != group || !slices.Contains(node.labels, string(kindEntityNode)) {
+				continue
+			}
+			if wanted[textProp(node.props, "name")] {
+				rows = append(rows, graphNodeReadRow(node))
+			}
+		}
+		return rows, nil
+	}
+	uuid, _ := params["uuid"].(string)
 	node := f.findNode(uuid, group, string(kindEntityNode))
 	if node == nil {
 		return nil, nil
@@ -1223,8 +1244,14 @@ func TestEveryDetachDeleteIsGuarded(t *testing.T) {
 		t.Fatalf("listing the package: %v", err)
 	}
 	fset := token.NewFileSet()
-	markers := []string{"all(", "$owned_types", "$owned_labels", "startNode(", "endNode(", "group_id = $group_id",
+	// A domain-node deletion must prove the ownership predicate; a derived-record
+	// deletion must prove, inside the same statement, that the record is the
+	// single isolated projection of the identity it names. Both forms carry the
+	// partition, so a statement that carries neither gate fails.
+	domainMarkers := []string{"all(", "$owned_types", "$owned_labels", "startNode(", "endNode(", "group_id = $group_id",
 		"all(target IN targets WHERE target.safe)"}
+	projectionMarkers := []string{"all(p IN raw WHERE", "p.copies = 1", "p.incidents = 0", "$group_id",
+		"GraphMemoryFact", "CASE WHEN projection_safe"}
 	var found []string
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") {
@@ -1256,10 +1283,14 @@ func TestEveryDetachDeleteIsGuarded(t *testing.T) {
 						}
 						name := fmt.Sprintf("%s[%d]", valueSpec.Names[min(i, len(valueSpec.Names)-1)].Name, i)
 						found = append(found, name)
-						for _, marker := range markers {
-							if !strings.Contains(text, marker) {
-								t.Fatalf("%s detaches without the ownership marker %q", name, marker)
-							}
+						domain := missingMarkers(text, domainMarkers)
+						projection := missingMarkers(text, projectionMarkers)
+						switch {
+						case len(domain) == 0, len(projection) == 0:
+						case len(domain) < len(projection):
+							t.Fatalf("%s detaches without the ownership marker %q", name, domain[0])
+						default:
+							t.Fatalf("%s detaches without the derived-record gate marker %q", name, projection[0])
 						}
 					}
 				}
@@ -1273,6 +1304,29 @@ func TestEveryDetachDeleteIsGuarded(t *testing.T) {
 	if !slices.ContainsFunc(found, func(name string) bool { return strings.HasPrefix(name, "qGuardedNodeDeleteFmt") }) {
 		t.Fatalf("the gate did not inspect the guarded statement, saw %v", found)
 	}
+	if !slices.ContainsFunc(found, func(name string) bool { return strings.HasPrefix(name, "qFactGuardedNodeDeleteFmt") }) {
+		t.Fatalf("the gate did not inspect the projection-aware guarded statement, saw %v", found)
+	}
+	if !slices.ContainsFunc(found, func(name string) bool { return strings.HasPrefix(name, "qFactEdgeDelete") }) {
+		t.Fatalf("the gate did not inspect a projection-gated deletion, saw %v", found)
+	}
+	// The coupled fact delete removes a canonical edge and its projection in one
+	// unit, so both arms must sit inside the verdict: an edge FOREACH outside it
+	// would destroy the whole selected set on one unsafe sibling.
+	if !strings.Contains(qFactEdgeDelete, "CASE WHEN projection_safe THEN edges") {
+		t.Fatal("qFactEdgeDelete removes its canonical edges outside the projection verdict arm")
+	}
+}
+
+// missingMarkers returns the markers the statement text does not carry.
+func missingMarkers(text string, markers []string) []string {
+	var missing []string
+	for _, marker := range markers {
+		if !strings.Contains(text, marker) {
+			missing = append(missing, marker)
+		}
+	}
+	return missing
 }
 
 // seedNodeInGroup stores one node whose label set has no reserved kind label.

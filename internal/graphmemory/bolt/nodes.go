@@ -186,7 +186,7 @@ func (s *Store) SaveEntityNodeBatch(ctx context.Context, nodes []models.EntityNo
 	if len(nodes) == 0 {
 		return nil
 	}
-	incoming, err := prevalidateEntityNodes(nodes, s.root.VectorDimension())
+	incoming, err := s.prevalidateEntityNodes(nodes, s.root.VectorDimension())
 	if err != nil {
 		return err
 	}
@@ -203,7 +203,7 @@ func (s *Store) SaveEntityNodeBatch(ctx context.Context, nodes []models.EntityNo
 		key := nodeKey{kind: kindEntityNode, groupID: node.GroupID, uuid: node.UUID}
 		prior, seen := staged[key]
 		if !seen {
-			existing, err := s.findEntityNode(ctx, key)
+			existing, err := s.findEntityNode(ctx, opSaveEntityNodes, key)
 			if err != nil {
 				return err
 			}
@@ -351,7 +351,7 @@ func (s *Store) GetEntityNodeByUUID(ctx context.Context, groupID, uuid string) (
 	if err != nil {
 		return models.EntityNode{}, err
 	}
-	nodes, err := entityNodesFromRows(rows)
+	nodes, err := s.entityNodesFromRows(opGetEntityNode, rows)
 	if err != nil {
 		return models.EntityNode{}, err
 	}
@@ -382,7 +382,7 @@ func (s *Store) GetEntityNodeByUUIDs(ctx context.Context, groupID string, uuids 
 	if err != nil {
 		return nil, err
 	}
-	return entityNodesFromRows(rows)
+	return s.entityNodesFromRows(opGetEntityNode, rows)
 }
 
 // GetEntityNodesByGroups reads entity nodes across the supplied group
@@ -404,7 +404,7 @@ func (s *Store) GetEntityNodesByGroups(ctx context.Context, groupIDs []string, l
 		if err != nil {
 			return nil, err
 		}
-		nodes, err := entityNodesFromRows(rows)
+		nodes, err := s.entityNodesFromRows(opScanEntityNodes, rows)
 		if err != nil {
 			return nil, err
 		}
@@ -434,7 +434,7 @@ func (s *Store) GetEntityNodesByNames(ctx context.Context, groupID string, names
 	if err != nil {
 		return nil, err
 	}
-	return entityNodesFromRows(rows)
+	return s.entityNodesFromRows(opGetEntityNodesByNames, rows)
 }
 
 // GetSagaByName returns the saga node of one partition located by name. An
@@ -697,13 +697,13 @@ func (s *Store) GetSagasByGroups(ctx context.Context, groupIDs []string, limit i
 
 // findEntityNode is the tolerant typed-identity lookup backing the additive
 // merge: an absent identity yields the zero node, not an error.
-func (s *Store) findEntityNode(ctx context.Context, key nodeKey) (models.EntityNode, error) {
+func (s *Store) findEntityNode(ctx context.Context, op string, key nodeKey) (models.EntityNode, error) {
 	rows, err := s.query(ctx, opGetEntityNode, fmt.Sprintf("%s\nRETURN%s", qEntityNodeByUUID, qEntityNodeReturn),
 		map[string]any{"uuid": key.uuid, "group_id": key.groupID})
 	if err != nil {
 		return models.EntityNode{}, err
 	}
-	nodes, err := entityNodesFromRows(rows)
+	nodes, err := s.entityNodesFromRows(op, rows)
 	if err != nil {
 		return models.EntityNode{}, err
 	}
@@ -748,7 +748,7 @@ func prepareEntityNode(node models.EntityNode, incoming, prior models.Attributes
 // value domain, so the prepare loop only merges. A conversion failure is
 // therefore front-loaded too: a row rejected here costs no dispatch at all,
 // not even the tolerant identity read.
-func prevalidateEntityNodes(nodes []models.EntityNode, dim int) ([]models.Attributes, error) {
+func (s *Store) prevalidateEntityNodes(nodes []models.EntityNode, dim int) ([]models.Attributes, error) {
 	normalized := make([]models.Attributes, len(nodes))
 	for i, node := range nodes {
 		if node.UUID == "" {
@@ -757,7 +757,7 @@ func prevalidateEntityNodes(nodes []models.EntityNode, dim int) ([]models.Attrib
 		if err := validateBatchPartition(opSaveEntityNodes, i, recordEntityNode, node.GroupID); err != nil {
 			return nil, err
 		}
-		if err := validateEntityLabels(i, node.Labels); err != nil {
+		if err := s.validateEntityLabels(i, node.Labels); err != nil {
 			return nil, err
 		}
 		attributes, err := codec.NormalizeAttributes(node.Attributes)
@@ -835,8 +835,10 @@ func prevalidateSagas(nodes []models.SagaNode) error {
 // label, so an entity node labeled as an episode would answer both kinds'
 // lookups and corrupt every typed-identity read. The reserved namespace rule
 // itself lives with the ownership enumeration, so the write side and the read
-// side cannot disagree about it.
-func validateEntityLabels(index int, labels []string) error {
+// side cannot disagree about it. A dialect that reserves a derived-record label
+// additionally refuses it here: that label marks a projection, and granting it
+// to a domain node would make the record answer two unrelated lookups.
+func (s *Store) validateEntityLabels(index int, labels []string) error {
 	for _, label := range labels {
 		if err := models.ValidateLabel(label); err != nil {
 			return batchValidationErrorWithCause(opSaveEntityNodes, index, recordEntityNode, fmt.Sprintf("label %q rejected", label), err)
@@ -845,7 +847,25 @@ func validateEntityLabels(index int, labels []string) error {
 	if err := ValidateCustomLabels(labels); err != nil {
 		return batchValidationError(opSaveEntityNodes, index, recordEntityNode, rejectionDetail(err))
 	}
+	if s.facts.active() && slices.Contains(labels, factProjectionLabel) {
+		return batchValidationError(opSaveEntityNodes, index, recordEntityNode, fmt.Sprintf(
+			"custom label %q names the derived fact-projection namespace, which no domain node may carry; an entity node carrying it would answer both the entity and the projection lookups. Remove the label and retry; nothing was written", factProjectionLabel))
+	}
 	return nil
+}
+
+// validateStoredEntityLabels rejects a stored entity record that also carries
+// the derived-record label. The typed read matched it as an entity, but its
+// kind is undefined, so it is refused instead of being handed back as a domain
+// node that another operation would then treat as data. The caller's operation
+// travels in, so the refusal names the read the operator actually invoked.
+func (s *Store) validateStoredEntityLabels(op, uuid string, labels []string) error {
+	if !s.facts.active() || !slices.Contains(labels, factProjectionLabel) {
+		return nil
+	}
+	return grapherr.NewValidationError(op, fmt.Sprintf(
+		"the stored entity node %q also carries the %s projection label, so its kind is ambiguous and the read refused it instead of guessing. Remove the label after reconciling the projection record, then retry; the graph was not changed",
+		uuid, factProjectionLabel))
 }
 
 // validateBatchPartition rejects a partition the group-ID grammar refuses,
@@ -976,10 +996,19 @@ func entityLabelExpr(labels []string) string {
 	return strings.Join(slices.Compact(chain), ":")
 }
 
-// entityNodesFromRows converts read rows into entity nodes.
-func entityNodesFromRows(rows []map[string]any) ([]models.EntityNode, error) {
+// entityNodesFromRows converts read rows into entity nodes, refusing a stored
+// record whose label set also carries the derived-record label. The operation
+// of the calling read is threaded through so a refusal names it.
+func (s *Store) entityNodesFromRows(op string, rows []map[string]any) ([]models.EntityNode, error) {
 	nodes := make([]models.EntityNode, 0, len(rows))
 	for _, row := range rows {
+		labels, err := rowStringSlice(row, "labels", recordEntityNode)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.validateStoredEntityLabels(op, rowString(row, "uuid"), labels); err != nil {
+			return nil, err
+		}
 		node, err := entityNodeFromRow(row)
 		if err != nil {
 			return nil, err

@@ -26,10 +26,10 @@ import (
 //	shared-token-budget       | 63 words with three groups         | The budget is client-side and counts group identifiers; a composition reaching it is never dispatched.
 //
 // Relationship fulltext is a first-class path on this provider, so the fact
-// scope searches fact text directly through the relationship index. The
-// other provider cannot index relationships and reaches facts through a
-// node-side representation instead; that divergence is deliberate and is
-// recorded with the other provider's contract.
+// scope searches fact text directly through the relationship index. The other
+// provider cannot index relationships and reaches fact text through a derived
+// node projection instead; both match fact text, and they differ in the
+// physical index layout and in the completion step that layout requires.
 
 // Operations named by the Neo4j search failures.
 const (

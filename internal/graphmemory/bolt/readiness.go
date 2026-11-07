@@ -255,7 +255,7 @@ func (r *Root) finishAttempt(rec *readinessRecord, indexes map[string]indexState
 // transport-kind dial failure is recorded sticky like any other: an
 // unreachable server is not special-cased into a fresh attempt.
 func readinessFailureDetail(indexes map[string]indexState) string {
-	detail := "schema installation failed"
+	detail := "schema installation or derived-record validation failed"
 	if states := indexStatesDetail(indexes); states != "" {
 		detail = fmt.Sprintf("%s; index states: %s", detail, states)
 	}

@@ -20,12 +20,16 @@ import (
 type Store struct {
 	root  *Root
 	guard *keyedGuard
+	// facts is the dialect-selected derived-record policy. It is bound once at
+	// construction, so every operation of this store sees the same profile and
+	// no call site has to know which provider it runs on.
+	facts factProjection
 }
 
 // NewStore builds a Store over the given transport root, which must not be
 // nil: it is the only way this adapter reaches a database.
 func NewStore(root *Root) *Store {
-	return &Store{root: root, guard: newKeyedGuard()}
+	return &Store{root: root, guard: newKeyedGuard(), facts: root.dialect.factProjection()}
 }
 
 // query runs one statement on a fresh session and returns its rows. It is

@@ -1,0 +1,648 @@
+package conformance
+
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"reflect"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/hornwind/tg-harness/internal/graphmemory"
+	"github.com/hornwind/tg-harness/internal/graphmemory/models"
+	"github.com/hornwind/tg-harness/internal/graphmemory/search"
+)
+
+// Round-trip and isolation gates. Every expectation here is authored from
+// the canonical value domain and the model types; the adapters are only
+// asked to persist and return what was authored.
+
+// writeTriplet stores one plain fact between two named entities and
+// returns the engine's outcome.
+func writeTriplet(t *testing.T, env *matrixEnv, group, sourceName, targetName, relation string) graphmemory.AddTripletResult {
+	t.Helper()
+	result, err := env.gm.AddTriplet(t.Context(),
+		models.EntityNode{Name: sourceName, GroupID: group},
+		models.EntityNode{Name: targetName, GroupID: group},
+		models.EntityEdge{
+			GroupID: group,
+			Name:    relation,
+			Fact:    fmt.Sprintf("%s %s %s", sourceName, relation, targetName),
+			ValidAt: new(corpusHarborReferenceTime),
+		},
+		nil)
+	if err != nil {
+		t.Fatalf("writing the %q -%s-> %q fact on %s failed: %v", sourceName, relation, targetName, env.target.provider, err)
+	}
+	if len(result.Nodes) != 2 || len(result.Edges) != 1 {
+		t.Fatalf("the %s engine returned %d nodes and %d edges for one triplet", env.target.provider, len(result.Nodes), len(result.Edges))
+	}
+	return result
+}
+
+// findEdge searches one fact back through the production edge recipe and
+// returns the hydrated edge with the requested UUID.
+func searchEdgeByUUID(t *testing.T, env *matrixEnv, group, fact, uuid string) (models.EntityEdge, bool) {
+	t.Helper()
+	results, err := env.gm.Search(t.Context(), search.SearchInput{
+		Query:    fact,
+		GroupIDs: []string{group},
+		Recipe:   &search.EdgeHybridRRF,
+	})
+	if err != nil {
+		t.Fatalf("searching the %s edge scope failed: %v", env.target.provider, err)
+	}
+	for _, edge := range results.Edges {
+		if edge.UUID == uuid {
+			return edge, true
+		}
+	}
+	return models.EntityEdge{}, false
+}
+
+// findNode picks one node by name out of an engine result.
+func findNode(t *testing.T, nodes []models.EntityNode, name string) models.EntityNode {
+	t.Helper()
+	for _, node := range nodes {
+		if node.Name == name {
+			return node
+		}
+	}
+	t.Fatalf("the engine result does not contain the entity %q: %v", name, nodeNames(nodes))
+	return models.EntityNode{}
+}
+
+// nodeNames lists node names for failure messages.
+func nodeNames(nodes []models.EntityNode) []string {
+	names := make([]string, 0, len(nodes))
+	for _, node := range nodes {
+		names = append(names, node.Name)
+	}
+	return names
+}
+
+// TestAC03_ModelRoundTripAllKinds proves every model kind, Unicode text,
+// labels, attribute kinds and validity instants survive a write and a read
+// through the production seams.
+func TestAC03_ModelRoundTripAllKinds(t *testing.T) {
+	runEnvGate(t, gateAC03, func(t *testing.T, env *matrixEnv) {
+		group := testGroup(t, "kinds")
+		env.observer.purgeGroupOnCleanup(t, group)
+
+		attributes := models.Attributes{
+			"note_text": "grüß dich — tide ✓",
+			"recorded":  true,
+			"count":     int64(42),
+			"ratio":     0.5,
+			"ports":     []string{"north", "south"},
+			"levels":    []int64{1, 2, 3},
+			"flags":     []bool{true, false},
+			"empty":     []string{},
+		}
+		edgeAttributes := models.Attributes{
+			"strength": 0.75,
+			"tags":     []string{"night"},
+		}
+
+		source := models.EntityNode{
+			Name:       "Órla Þorsteinsdóttir",
+			GroupID:    group,
+			Summary:    "the harbour master who signed the night log",
+			Labels:     []string{"Entity", "Vessel"},
+			Attributes: attributes,
+		}
+		target := models.EntityNode{
+			Name:    "Beacon Rock 灯台",
+			GroupID: group,
+			Summary: "the outcrop beside the launch",
+		}
+		validAt := corpusHarborReferenceTime
+		invalidAt := validAt.Add(6 * time.Hour)
+		edge := models.EntityEdge{
+			GroupID:    group,
+			Name:       "KEPT_WATCH",
+			Fact:       "the harbour master kept watch from Beacon Rock 灯台",
+			ValidAt:    &validAt,
+			InvalidAt:  &invalidAt,
+			Attributes: edgeAttributes,
+		}
+
+		result, err := env.gm.AddTriplet(t.Context(), source, target, edge, nil)
+		if err != nil {
+			t.Fatalf("round-trip triplet on %s failed: %v", env.target.provider, err)
+		}
+
+		uuid := result.Nodes[0].UUID
+		stored, err := env.gm.GetNodesByUUIDs(t.Context(), group, []string{uuid})
+		if err != nil {
+			t.Fatalf("reading the round-trip node from %s failed: %v", env.target.provider, err)
+		}
+		if len(stored) != 1 {
+			t.Fatalf("reading the round-trip node from %s returned %d records, want 1", env.target.provider, len(stored))
+		}
+		node := stored[0]
+		if node.Name != source.Name {
+			t.Errorf("the %s round-trip renamed %q to %q", env.target.provider, source.Name, node.Name)
+		}
+		if node.Summary != source.Summary {
+			t.Errorf("the %s round-trip returned summary %q, want %q", env.target.provider, node.Summary, source.Summary)
+		}
+		if !slices.Contains(node.Labels, "Vessel") {
+			t.Errorf("the %s round-trip dropped the Vessel label: %v", env.target.provider, node.Labels)
+		}
+		for key, want := range attributes {
+			assertAttribute(t, env.target.provider, key, node.Attributes[key], want)
+		}
+
+		edgeUUID := result.Edges[0].UUID
+		edraft, ok := searchEdgeByUUID(t, env, group, edge.Fact, edgeUUID)
+		if !ok {
+			t.Fatalf("the %s search seam did not return the round-trip edge %q", env.target.provider, edgeUUID)
+		}
+		if edraft.Fact != edge.Fact {
+			t.Errorf("the %s round-trip returned fact %q, want %q", env.target.provider, edraft.Fact, edge.Fact)
+		}
+		if edraft.ValidAt == nil || !edraft.ValidAt.Equal(validAt) {
+			t.Errorf("the %s round-trip returned valid_at %v, want %v", env.target.provider, edraft.ValidAt, validAt)
+		}
+		if edraft.InvalidAt == nil || !edraft.InvalidAt.Equal(invalidAt) {
+			t.Errorf("the %s round-trip returned invalid_at %v, want %v", env.target.provider, edraft.InvalidAt, invalidAt)
+		}
+		for key, want := range edgeAttributes {
+			assertAttribute(t, env.target.provider, key, edraft.Attributes[key], want)
+		}
+	})
+}
+
+// assertAttribute compares one attribute value on exact identity of the
+// canonical representation.
+func assertAttribute(t *testing.T, provider, key string, got, want any) {
+	t.Helper()
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("the %s round-trip returned attribute %q as %#v (%T), want %#v (%T)",
+			provider, key, got, got, want, want)
+	}
+}
+
+// TestAC03_NumericBoundaries proves the signed, representability and float
+// boundaries survive a round trip unchanged.
+func TestAC03_NumericBoundaries(t *testing.T) {
+	runEnvGate(t, gateAC03, func(t *testing.T, env *matrixEnv) {
+		group := testGroup(t, "numbers")
+		env.observer.purgeGroupOnCleanup(t, group)
+
+		attributes := models.Attributes{
+			"max_int":       int64(math.MaxInt64),
+			"min_int":       int64(math.MinInt64),
+			"below_2_53":    int64(1<<53 - 1),
+			"at_2_53":       int64(1 << 53),
+			"above_2_53":    int64(1<<53 + 1),
+			"exact_half":    0.5,
+			"wide_third":    1.0 / 3.0,
+			"whole_power":   float64(1 << 62),
+			"smallest_pos":  math.SmallestNonzeroFloat64,
+			"largest_float": math.MaxFloat64,
+		}
+		result, err := env.gm.AddTriplet(t.Context(),
+			models.EntityNode{Name: "number keeper", GroupID: group, Attributes: attributes},
+			models.EntityNode{Name: "number partner", GroupID: group},
+			models.EntityEdge{GroupID: group, Name: "NUMERIC", Fact: "the number keeper bounds every value",
+				ValidAt: new(corpusHarborReferenceTime)},
+			nil)
+		if err != nil {
+			t.Fatalf("the numeric boundary triplet on %s failed: %v", env.target.provider, err)
+		}
+
+		stored, err := env.gm.GetNodesByUUIDs(t.Context(), group, []string{result.Nodes[0].UUID})
+		if err != nil || len(stored) != 1 {
+			t.Fatalf("reading the numeric node from %s returned %d records (err %v), want 1", env.target.provider, len(stored), err)
+		}
+		for key, want := range attributes {
+			assertAttribute(t, env.target.provider, key, stored[0].Attributes[key], want)
+		}
+	})
+}
+
+// TestAC03_RejectionsZeroMutations proves every shape the canonical value
+// domain rejects fails before any semantic write reaches the server.
+func TestAC03_RejectionsZeroMutations(t *testing.T) {
+	runEnvGate(t, gateAC03, func(t *testing.T, env *matrixEnv) {
+		group := testGroup(t, "reject")
+		env.observer.purgeGroupOnCleanup(t, group)
+
+		rejected := []struct {
+			name  string
+			value any
+		}{
+			{name: "nested object", value: map[string]any{"inner": "value"}},
+			{name: "heterogeneous array", value: []any{"text", int64(1)}},
+			{name: "null array element", value: []any{"text", nil}},
+			{name: "not a number", value: math.NaN()},
+			{name: "infinite", value: math.Inf(1)},
+			{name: "timestamp value", value: corpusHarborReferenceTime},
+			{name: "unsigned overflow", value: uint64(math.MaxInt64) + 1},
+			{name: "nil slice", value: []string(nil)},
+		}
+		for _, tc := range rejected {
+			before := env.observer.countNodesInGroup(t, group)
+			_, err := env.gm.AddTriplet(t.Context(),
+				models.EntityNode{Name: "rejected keeper", GroupID: group,
+					Attributes: models.Attributes{"bad_value": tc.value}},
+				models.EntityNode{Name: "rejected partner", GroupID: group},
+				models.EntityEdge{GroupID: group, Name: "REJECTED", Fact: "a value the domain refuses",
+					ValidAt: new(corpusHarborReferenceTime)},
+				nil)
+			if err == nil {
+				t.Fatalf("the %s adapter accepted the %s attribute value", env.target.provider, tc.name)
+			}
+			after := env.observer.countNodesInGroup(t, group)
+			if after != before {
+				t.Fatalf("the rejected %s value changed the %s partition from %d to %d nodes; rejection must happen before any write",
+					tc.name, env.target.provider, before, after)
+			}
+		}
+	})
+}
+
+// TestAC03_LegacyAndUnionFixtures proves legacy numeric widths normalize to
+// the canonical domain and that a JSON-decoded number and a directly
+// supplied integer keep their distinct kinds instead of being coerced.
+func TestAC03_LegacyAndUnionFixtures(t *testing.T) {
+	runEnvGate(t, gateAC03, func(t *testing.T, env *matrixEnv) {
+		group := testGroup(t, "union")
+		env.observer.purgeGroupOnCleanup(t, group)
+
+		decoded := any(nil)
+		if err := json.Unmarshal([]byte(`42`), &decoded); err != nil {
+			t.Fatalf("decoding the union fixture failed: %v", err)
+		}
+
+		attributes := models.Attributes{
+			"narrow_int":   int32(7),
+			"narrow_float": float32(0.5),
+			"narrow_uint":  uint8(9),
+			"direct_int":   int64(42),
+			"json_number":  decoded,
+		}
+		result, err := env.gm.AddTriplet(t.Context(),
+			models.EntityNode{Name: "union keeper", GroupID: group, Attributes: attributes},
+			models.EntityNode{Name: "union partner", GroupID: group},
+			models.EntityEdge{GroupID: group, Name: "UNION", Fact: "the union keeper carries mixed widths",
+				ValidAt: new(corpusHarborReferenceTime)},
+			nil)
+		if err != nil {
+			t.Fatalf("the union fixture triplet on %s failed: %v", env.target.provider, err)
+		}
+
+		stored, err := env.gm.GetNodesByUUIDs(t.Context(), group, []string{result.Nodes[0].UUID})
+		if err != nil || len(stored) != 1 {
+			t.Fatalf("reading the union node from %s returned %d records (err %v), want 1", env.target.provider, len(stored), err)
+		}
+		read := stored[0].Attributes
+		assertAttribute(t, env.target.provider, "narrow_int", read["narrow_int"], int64(7))
+		assertAttribute(t, env.target.provider, "narrow_float", read["narrow_float"], float64(0.5))
+		assertAttribute(t, env.target.provider, "narrow_uint", read["narrow_uint"], int64(9))
+		assertAttribute(t, env.target.provider, "direct_int", read["direct_int"], int64(42))
+		assertAttribute(t, env.target.provider, "json_number", read["json_number"], float64(42))
+	})
+}
+
+// TestAC04_UUIDReuseAcrossGroupsAndKinds proves one identity value used in
+// two partitions and in two record kinds stays four distinct records.
+func TestAC04_UUIDReuseAcrossGroupsAndKinds(t *testing.T) {
+	runEnvGate(t, gateAC04, func(t *testing.T, env *matrixEnv) {
+		alpha := testGroup(t, "ua")
+		beta := testGroup(t, "ub")
+		env.observer.purgeGroupOnCleanup(t, alpha, beta)
+
+		const reused = "d44c0000-0000-4000-8000-000000000004"
+		writeResult := func(group, name string) graphmemory.AddTripletResult {
+			t.Helper()
+			result, err := env.gm.AddTriplet(t.Context(),
+				models.EntityNode{UUID: reused, Name: name, GroupID: group},
+				models.EntityNode{Name: fmt.Sprintf("%s partner", name), GroupID: group},
+				models.EntityEdge{GroupID: group, Name: "REUSED", Fact: fmt.Sprintf("%s keeps the shared identity", name),
+					ValidAt: new(corpusHarborReferenceTime)},
+				nil)
+			if err != nil {
+				t.Fatalf("writing the %q identity in %q on %s failed: %v", name, group, env.target.provider, err)
+			}
+			return result
+		}
+
+		alphaResult := writeResult(alpha, "alpha keeper")
+		betaResult := writeResult(beta, "beta keeper")
+
+		if alphaResult.Nodes[0].UUID != reused || betaResult.Nodes[0].UUID != reused {
+			t.Fatalf("the engine assigned a different identity for the caller-supplied UUID: %q and %q",
+				alphaResult.Nodes[0].UUID, betaResult.Nodes[0].UUID)
+		}
+
+		for group, want := range map[string]string{alpha: "alpha keeper", beta: "beta keeper"} {
+			read, err := env.gm.GetNodesByUUIDs(t.Context(), group, []string{reused})
+			if err != nil {
+				t.Fatalf("reading the reused identity from %q on %s failed: %v", group, env.target.provider, err)
+			}
+			if len(read) != 1 || read[0].Name != want {
+				t.Fatalf("the reused identity in %q on %s resolved to %v, want exactly %q", group, env.target.provider, nodeNames(read), want)
+			}
+		}
+
+		// The same value used as an episode identity must stay a separate
+		// record: kinds do not alias each other.
+		episodeResult, err := env.gm.AddEpisode(t.Context(), graphmemory.AddEpisodeRequest{
+			Name:                 "identity reuse episode",
+			Content:              corpusHarborEpisode.Content,
+			Source:               models.SourceMessage,
+			SourceDescription:    "identity reuse fixture",
+			ReferenceTime:        new(corpusHarborReferenceTime),
+			PreviousEpisodeUUIDs: []string{},
+			EpisodeUUID:          new(reused),
+			GroupID:              &alpha,
+		})
+		if err != nil {
+			t.Fatalf("writing the reused identity as an episode on %s failed: %v", env.target.provider, err)
+		}
+		if episodeResult.Episode.UUID != reused {
+			t.Fatalf("the engine rewrote the caller-supplied episode identity to %q", episodeResult.Episode.UUID)
+		}
+		if read, readErr := env.gm.GetNodesByUUIDs(t.Context(), alpha, []string{reused}); readErr != nil || len(read) != 1 {
+			t.Fatalf("the entity identity in %q was replaced by the episode identity on %s (records %d, err %v)",
+				alpha, env.target.provider, len(read), readErr)
+		}
+	})
+}
+
+// TestAC04_ConcurrentSameKeyAtomic proves concurrent writes of one entity
+// identity converge on exactly one stored record per name.
+func TestAC04_ConcurrentSameKeyAtomic(t *testing.T) {
+	runEnvGate(t, gateAC04, func(t *testing.T, env *matrixEnv) {
+		const writers = 6
+		group := testGroup(t, "samekey")
+		env.observer.purgeGroupOnCleanup(t, group)
+
+		var wg sync.WaitGroup
+		errs := make([]error, writers)
+		start := make(chan struct{})
+		for i := range writers {
+			wg.Go(func() {
+				<-start
+				_, errs[i] = env.gm.AddTripletScoped(t.Context(), graphmemory.ScopedTripletInput{
+					GroupID:    group,
+					SourceName: "same key source",
+					TargetName: "same key target",
+					EdgeName:   "SAME_KEY",
+					Fact:       "the same key source holds the same key target",
+				})
+			})
+		}
+		close(start)
+		wg.Wait()
+
+		for i, err := range errs {
+			if err != nil {
+				t.Errorf("concurrent same-key writer %d on %s failed: %v", i, env.target.provider, err)
+			}
+		}
+
+		if nodes := env.observer.countNodesNamed(t, group, "same key source"); nodes != 1 {
+			t.Fatalf("concurrent same-key writes left %d copies of the source entity on %s, want exactly 1", nodes, env.target.provider)
+		}
+		if nodes := env.observer.countNodesNamed(t, group, "same key target"); nodes != 1 {
+			t.Fatalf("concurrent same-key writes left %d copies of the target entity on %s, want exactly 1", nodes, env.target.provider)
+		}
+	})
+}
+
+// TestAC04_EndpointConflictRejection proves a stored relationship is never
+// silently re-pointed when a write reuses its identity with different
+// endpoints: the original stays intact and a new fact is created beside it.
+func TestAC04_EndpointConflictRejection(t *testing.T) {
+	runEnvGate(t, gateAC04, func(t *testing.T, env *matrixEnv) {
+		group := testGroup(t, "endpoint")
+		env.observer.purgeGroupOnCleanup(t, group)
+
+		original := writeTriplet(t, env, group, "endpoint source", "endpoint original", "ORIGINAL_FACT")
+		originalUUID := original.Edges[0].UUID
+		originalFact := "endpoint source ORIGINAL_FACT endpoint original"
+
+		conflict, err := env.gm.AddTriplet(t.Context(),
+			models.EntityNode{Name: "endpoint source", GroupID: group},
+			models.EntityNode{Name: "endpoint replacement", GroupID: group},
+			models.EntityEdge{UUID: originalUUID, GroupID: group, Name: "REPLACED_FACT",
+				Fact:    "endpoint source REPLACED_FACT endpoint replacement",
+				ValidAt: new(corpusHarborReferenceTime)},
+			nil)
+		if err != nil {
+			t.Fatalf("writing the conflicting endpoint pair on %s failed: %v", env.target.provider, err)
+		}
+		if len(conflict.Edges) == 0 || conflict.Edges[0].UUID == originalUUID {
+			t.Fatalf("the %s adapter reused an edge identity for a different endpoint pair instead of forking a new fact", env.target.provider)
+		}
+
+		kept, ok := searchEdgeByUUID(t, env, group, originalFact, originalUUID)
+		if !ok {
+			t.Fatalf("the original relationship %q disappeared from the %s server after a conflicting write", originalUUID, env.target.provider)
+		}
+		if kept.Fact != originalFact {
+			t.Fatalf("the stored relationship %q now carries fact %q, want %q", originalUUID, kept.Fact, originalFact)
+		}
+	})
+}
+
+// TestAC04_ForeignIncidentEdgeFailBeforeMutation proves a delete issued in
+// one partition never mutates a relationship owned by another partition.
+func TestAC04_ForeignIncidentEdgeFailBeforeMutation(t *testing.T) {
+	runEnvGate(t, gateAC04, func(t *testing.T, env *matrixEnv) {
+		owner := testGroup(t, "own")
+		foreign := testGroup(t, "foreign")
+		env.observer.purgeGroupOnCleanup(t, owner, foreign)
+
+		result := writeTriplet(t, env, owner, "incident source", "incident target", "INCIDENT_FACT")
+		edgeUUID := result.Edges[0].UUID
+
+		deleted, err := env.gm.DeleteEntityEdge(t.Context(), &foreign, edgeUUID)
+		if err != nil {
+			t.Fatalf("the foreign-partition delete on %s returned an error instead of a scoped miss: %v", env.target.provider, err)
+		}
+		if deleted.Deleted != 0 {
+			t.Fatalf("the %s adapter deleted a relationship owned by another partition", env.target.provider)
+		}
+		if edges := env.observer.countEdgesInGroup(t, owner); edges != 1 {
+			t.Fatalf("the owning partition on %s holds %d relationships after the foreign delete, want 1", env.target.provider, edges)
+		}
+
+		deleted, err = env.gm.DeleteEntityEdge(t.Context(), &owner, edgeUUID)
+		if err != nil {
+			t.Fatalf("the owning-partition delete on %s failed: %v", env.target.provider, err)
+		}
+		if deleted.Deleted != 1 {
+			t.Fatalf("the owning-partition delete on %s reported %d deletions, want 1", env.target.provider, deleted.Deleted)
+		}
+	})
+}
+
+// TestAC04_ScopedDeletionIdempotent proves deleting one relationship is
+// idempotent and leaves every other partition's data untouched.
+func TestAC04_ScopedDeletionIdempotent(t *testing.T) {
+	runEnvGate(t, gateAC04, func(t *testing.T, env *matrixEnv) {
+		group := testGroup(t, "idem")
+		other := testGroup(t, "idemother")
+		env.observer.purgeGroupOnCleanup(t, group, other)
+
+		result := writeTriplet(t, env, group, "deletion source", "deletion target", "DELETE_ME")
+		edgeUUID := result.Edges[0].UUID
+		otherResult := writeTriplet(t, env, other, "survivor source", "survivor target", "SURVIVE")
+
+		for attempt := 1; attempt <= 2; attempt++ {
+			deleted, err := env.gm.DeleteEntityEdge(t.Context(), &group, edgeUUID)
+			if err != nil {
+				t.Fatalf("deletion attempt %d on %s failed: %v", attempt, env.target.provider, err)
+			}
+			want := 0
+			if attempt == 1 {
+				want = 1
+			}
+			if deleted.Deleted != want {
+				t.Fatalf("deletion attempt %d on %s reported %d, want %d", attempt, env.target.provider, deleted.Deleted, want)
+			}
+		}
+
+		if edges := env.observer.countEdgesInGroup(t, other); edges != 1 {
+			t.Fatalf("the unrelated partition on %s holds %d relationships after a scoped deletion, want 1", env.target.provider, edges)
+		}
+		if _, ok := searchEdgeByUUID(t, env, other, otherResult.Edges[0].Fact, otherResult.Edges[0].UUID); !ok {
+			t.Fatalf("the unrelated fact on %s is no longer searchable after a scoped deletion", env.target.provider)
+		}
+	})
+}
+
+// TestAC04_FalkorLegacyAliasFixtures proves the legacy graph-key aliases:
+// the unset and reserved groups share the default key, an explicit empty
+// group is its own key, and a group literally named like the default key
+// stays distinguishable by its stored group property. Bolt providers run
+// the partition mirror of the same rule.
+func TestAC04_FalkorLegacyAliasFixtures(t *testing.T) {
+	runEnvGate(t, gateAC04, func(t *testing.T, env *matrixEnv) {
+		if env.target.provider != providerFalkorDB {
+			assertBoltPartitionMirror(t, env)
+			return
+		}
+		assertFalkorAliases(t, env)
+	})
+}
+
+// assertFalkorAliases exercises the FalkorDB graph-key alias table.
+func assertFalkorAliases(t *testing.T, env *matrixEnv) {
+	t.Helper()
+	groups := []string{corpusReservedPartition, "", "default_db"}
+	t.Cleanup(func() {
+		for _, group := range groups {
+			_ = env.observer.graphs.SelectGraph(falkorGroupKeyForExplicit(group)).Delete()
+		}
+	})
+
+	episodeFor := func(groupID *string, uuid string) graphmemory.AddEpisodeRequest {
+		return graphmemory.AddEpisodeRequest{
+			Name:                 "alias fixture",
+			Content:              corpusHarborEpisode.Content,
+			Source:               models.SourceMessage,
+			SourceDescription:    "alias fixture",
+			ReferenceTime:        new(corpusHarborReferenceTime),
+			PreviousEpisodeUUIDs: []string{},
+			EpisodeUUID:          &uuid,
+			GroupID:              groupID,
+		}
+	}
+
+	if _, err := env.gm.AddEpisode(t.Context(), episodeFor(nil, corpusEpisodeAlphaUUID)); err != nil {
+		t.Fatalf("the unset-group episode on FalkorDB failed: %v", err)
+	}
+	reserved := corpusReservedPartition
+	if _, err := env.gm.AddEpisode(t.Context(), episodeFor(&reserved, "e55c0000-0000-4000-8000-000000000005")); err != nil {
+		t.Fatalf("the reserved-group episode on FalkorDB failed: %v", err)
+	}
+	empty := ""
+	if _, err := env.gm.AddEpisode(t.Context(), episodeFor(&empty, "e66c0000-0000-4000-8000-000000000006")); err != nil {
+		t.Fatalf("the explicit-empty-group episode on FalkorDB failed: %v", err)
+	}
+	literal := "default_db"
+	if _, err := env.gm.AddEpisode(t.Context(), episodeFor(&literal, "e77c0000-0000-4000-8000-000000000007")); err != nil {
+		t.Fatalf("the literal-default-key episode on FalkorDB failed: %v", err)
+	}
+
+	unsetNodes := env.observer.countFalkorGroupID(t, falkorDefaultGraphKey, corpusReservedPartition)
+	literalNodes := env.observer.countFalkorGroupID(t, falkorDefaultGraphKey, literal)
+	if unsetNodes == 0 {
+		t.Fatalf("the unset and reserved groups left no nodes on the default graph key")
+	}
+	if literalNodes == 0 {
+		t.Fatalf("an explicit group named %q is indistinguishable from the unset group on the default graph key", literal)
+	}
+	emptyNodes := env.observer.countFalkorGroupID(t, "", "")
+	if emptyNodes == 0 {
+		t.Fatalf("the explicit empty group did not create its own graph key")
+	}
+}
+
+// assertBoltPartitionMirror exercises the Bolt partition rule the alias
+// fixtures mirror: the reserved partition is a real value and a group
+// named like the FalkorDB default key is an ordinary partition.
+func assertBoltPartitionMirror(t *testing.T, env *matrixEnv) {
+	t.Helper()
+	reserved := corpusReservedPartition
+	literal := "default_db"
+	env.observer.purgeGroupOnCleanup(t, reserved, literal)
+
+	if _, err := env.gm.AddTripletScoped(t.Context(), graphmemory.ScopedTripletInput{
+		GroupID: reserved, SourceName: "partition source", TargetName: "partition target",
+		EdgeName: "PARTITION", Fact: "the partition source meets the partition target",
+	}); err != nil {
+		t.Fatalf("writing into the reserved partition on %s failed: %v", env.target.provider, err)
+	}
+	if _, err := env.gm.AddTripletScoped(t.Context(), graphmemory.ScopedTripletInput{
+		GroupID: literal, SourceName: "literal source", TargetName: "literal target",
+		EdgeName: "LITERAL", Fact: "the literal source meets the literal target",
+	}); err != nil {
+		t.Fatalf("writing into the literal default-key partition on %s failed: %v", env.target.provider, err)
+	}
+
+	if nodes := env.observer.countNodesInGroup(t, reserved); nodes != 2 {
+		t.Fatalf("the reserved partition on %s holds %d nodes, want 2", env.target.provider, nodes)
+	}
+	if nodes := env.observer.countNodesInGroup(t, literal); nodes != 2 {
+		t.Fatalf("a partition named %q on %s holds %d nodes, want the same value to be an ordinary partition there", literal, env.target.provider, nodes)
+	}
+}
+
+// falkorGroupKeyForExplicit maps only the reserved sentinel to the default
+// key; an explicit empty group stays the empty key.
+func falkorGroupKeyForExplicit(group string) string {
+	if group == corpusReservedPartition {
+		return falkorDefaultGraphKey
+	}
+	return group
+}
+
+// countFalkorGroupID counts nodes in one graph key carrying one stored
+// group property.
+func (o *observationClient) countFalkorGroupID(t *testing.T, key, groupID string) int64 {
+	t.Helper()
+	result, err := o.graphs.SelectGraph(key).Query(
+		"MATCH (n) WHERE n.group_id = $group RETURN count(n)",
+		map[string]any{"group": groupID}, nil)
+	if err != nil {
+		t.Fatalf("counting graph key %q on FalkorDB failed: %v", key, err)
+	}
+	if !result.Next() {
+		t.Fatalf("counting graph key %q on FalkorDB returned no row", key)
+	}
+	value := result.Record().Values()[0]
+	count, ok := value.(int64)
+	if !ok {
+		t.Fatalf("counting graph key %q on FalkorDB returned %T, want an integer", key, value)
+	}
+	return count
+}

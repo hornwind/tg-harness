@@ -57,6 +57,16 @@ func (r *Root) withSession(ctx context.Context, op string, fn func(ctx context.C
 	if err := r.EnsureReady(ctx); err != nil {
 		return err
 	}
+	return r.controlSession(ctx, op, fn)
+}
+
+// controlSession is the ungated form of withSession: admitted to the shutdown
+// drain, bounded per statement and closed on every exit, but never consulting
+// the readiness gate. The initialization-time validation and the operator
+// inventory run through it, because both must work while readiness is
+// uninitialized, failed or being built; routing them through the ordinary
+// session path would recurse into the gate they exist to inform.
+func (r *Root) controlSession(ctx context.Context, op string, fn func(ctx context.Context, s sessionHandle) error) error {
 	release, err := r.beginAdmission(op)
 	if err != nil {
 		return err
