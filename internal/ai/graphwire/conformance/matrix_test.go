@@ -170,7 +170,7 @@ func runCorpusGate(t *testing.T, env *matrixEnv) {
 			env.target.provider, result.Episode.GroupID, corpusHarborEpisode.Group)
 	}
 
-	compareGraphToOracle(t, env.target.provider, result)
+	compareGraphToOracle(t, env.target.provider, corpusHarborEpisode.Group, result)
 
 	// The scripted model is the only model, and it must have been asked for
 	// every stage this corpus scripts; a stage silently skipped upstream
@@ -207,7 +207,7 @@ func corpusAddEpisodeRequest(t *testing.T) graphmemory.AddEpisodeRequest {
 // expectation. The comparison is by content — names, labels, summaries, facts,
 // validity — never by engine-assigned UUIDs, which are an implementation
 // detail and cannot be an oracle value.
-func compareGraphToOracle(t *testing.T, provider string, result *graphmemory.AddEpisodeResult) {
+func compareGraphToOracle(t *testing.T, provider, group string, result *graphmemory.AddEpisodeResult) {
 	t.Helper()
 	oracle := expectedGraphAfterFixtureEpisode()
 
@@ -239,8 +239,8 @@ func compareGraphToOracle(t *testing.T, provider string, result *graphmemory.Add
 		if got.Summary != want.Summary {
 			t.Errorf("%s stored summary %q on %q, want %q", provider, got.Summary, want.Name, want.Summary)
 		}
-		if got.GroupID != corpusHarborEpisode.Group {
-			t.Errorf("%s stored %q in group %q, want %q", provider, want.Name, got.GroupID, corpusHarborEpisode.Group)
+		if got.GroupID != group {
+			t.Errorf("%s stored %q in group %q, want %q", provider, want.Name, got.GroupID, group)
 		}
 	}
 
@@ -303,13 +303,17 @@ func TestCorpusResponseCoversOracle(t *testing.T) {
 
 	entities := responses["ExtractedEntities"]
 	edges := responses["ExtractedEdges"]
-	summaries := responses["SummarizedEntities"]
 	for _, node := range oracle.Nodes {
 		if !strings.Contains(entities, node.Name) {
 			t.Fatalf("the scripted extraction never names the oracle entity %q", node.Name)
 		}
-		if !strings.Contains(summaries, node.Summary) {
-			t.Fatalf("the scripted summaries do not carry the oracle summary of %q", node.Name)
+		// Every corpus node carries new facts, so the append rule decides
+		// its summary and the summarizer is never asked: each expected
+		// summary line must be one of the scripted facts.
+		for _, line := range strings.Split(node.Summary, "\n") {
+			if !strings.Contains(edges, line) {
+				t.Fatalf("the scripted edges do not carry the summary line %q of %q; add the fact to the fixture", line, node.Name)
+			}
 		}
 	}
 	for _, edge := range oracle.Edges {

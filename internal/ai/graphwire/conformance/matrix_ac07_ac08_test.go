@@ -239,8 +239,8 @@ func TestAC07_AckLossProxyFaults(t *testing.T) {
 		// One payload builder serves both legs, so the sever boundary is
 		// measured on exactly the operation shape it is later applied to.
 		payload := func(group string) (models.EntityNode, models.EntityNode, models.EntityEdge) {
-			return models.EntityNode{Name: sourceName, GroupID: group},
-				models.EntityNode{Name: targetName, GroupID: group},
+			return models.EntityNode{UUID: nodeUUID(sourceName), Name: sourceName, GroupID: group},
+				models.EntityNode{UUID: nodeUUID(targetName), Name: targetName, GroupID: group},
 				models.EntityEdge{GroupID: group, Name: relation,
 					Fact:    "the acknowledgement-loss source meets the acknowledgement-loss target",
 					ValidAt: new(corpusHarborReferenceTime)}

@@ -46,7 +46,7 @@ func TestAC06_AddEpisodeGraphFixture(t *testing.T) {
 		env.observer.purgeGroupOnCleanup(t, group)
 
 		result := ingestCorpus(t, env, group, corpusHarborEpisode.UUID)
-		compareGraphToOracle(t, env.target.provider, result)
+		compareGraphToOracle(t, env.target.provider, group, result)
 
 		contents, err := env.gm.GetNodesAndEdgesByEpisodeUUIDs(t.Context(), group, []string{corpusHarborEpisode.UUID})
 		if err != nil {
@@ -347,10 +347,10 @@ func assertRRFOrder(t *testing.T, provider, scope string, scores []float64) {
 	}
 }
 
-// TestAC06_InferenceCallCounts proves the pipeline makes one extraction and
-// one summarization call per episode and repeats exactly the same owner
-// calls on a second, independent episode: scheduling order is not asserted,
-// only ownership and counts.
+// TestAC06_InferenceCallCounts proves the pipeline makes one extraction call
+// per stage and repeats exactly the same owner calls on a second,
+// independent episode: scheduling order is not asserted, only ownership and
+// counts.
 func TestAC06_InferenceCallCounts(t *testing.T) {
 	runEnvGate(t, gateAC06, func(t *testing.T, env *matrixEnv) {
 		group := testGroup(t, "calls")
@@ -369,14 +369,20 @@ func TestAC06_InferenceCallCounts(t *testing.T) {
 		if first["ExtractedEdges"] != 1 {
 			t.Errorf("the %s pipeline ran the edge extraction %d times for one episode, want 1", env.target.provider, first["ExtractedEdges"])
 		}
-		if first["SummarizedEntities"] != 1 {
-			t.Errorf("the %s pipeline ran the summarization stage %d times for one episode, want 1", env.target.provider, first["SummarizedEntities"])
+		// Every corpus node carries at least one new fact, so the append rule
+		// supplies its summary and the summarizer is never asked for this
+		// episode. A nonzero count means the append rule stopped deciding the
+		// summary, which changes the expected graph.
+		if first["SummarizedEntities"] != 0 {
+			t.Errorf("the %s pipeline ran the summarization stage %d times for an episode whose nodes all carry facts, want 0",
+				env.target.provider, first["SummarizedEntities"])
 		}
-		for _, schema := range tracked {
+		for _, schema := range []string{"NodeResolutions", "EdgeDuplicate"} {
 			if first[schema] == 0 {
 				t.Errorf("the %s pipeline never ran the %s stage", env.target.provider, schema)
 			}
 		}
+		t.Logf("%s inference call counts before repeating the episode: %v", env.target.provider, first)
 
 		ingestCorpus(t, env, group, corpusEpisodeBetaUUID)
 		second := callDelta(afterFirst, snapshotCalls(env.model, tracked))
