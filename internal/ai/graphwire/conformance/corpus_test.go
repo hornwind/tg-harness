@@ -576,13 +576,18 @@ func newObservationClient(t *testing.T, tgt target) *observationClient {
 	return client
 }
 
-// Close releases the observation connection.
+// Close releases the observation connection. It runs from test cleanup, so
+// it uses a fresh bounded context: the test's own context is already
+// canceled by the time cleanup executes.
 func (o *observationClient) Close(t *testing.T) {
 	t.Helper()
-	if o.driver != nil {
-		if err := o.driver.Close(t.Context()); err != nil {
-			t.Logf("closing the Bolt observation driver reported: %v", err)
-		}
+	if o.driver == nil {
+		return
+	}
+	ctx, cancel := observationContext()
+	defer cancel()
+	if err := o.driver.Close(ctx); err != nil {
+		t.Logf("closing the Bolt observation driver reported: %v", err)
 	}
 }
 
@@ -631,7 +636,9 @@ const falkorDefaultGraphKey = "default_db"
 // remains. Relationships follow their endpoints.
 func (o *observationClient) resetBolt(t *testing.T) {
 	t.Helper()
-	ctx := t.Context()
+	// Cleanup-safe: the test context is canceled before cleanups run.
+	ctx, cancel := observationContext()
+	defer cancel()
 	groups := slices.Clone(corpusGroups)
 	if _, err := neo4j.ExecuteQuery[*neo4j.EagerResult](ctx, o.driver,
 		"MATCH (n) WHERE coalesce(n.group_id, '') IN $groups DETACH DELETE n",
@@ -732,7 +739,7 @@ func TestFactScopeExpectationsCoverRoster(t *testing.T) {
 			}
 		}
 	}
-	for _, provider := range matrixProviders() {
+	for _, provider := range providerRoster() {
 		if _, ok := seen[provider]; !ok {
 			t.Fatalf("provider %q has no fact-scope expectation", provider)
 		}
@@ -743,7 +750,7 @@ func TestFactScopeExpectationsCoverRoster(t *testing.T) {
 // provider selection: the FalkorDB leg gets an address, the Bolt legs get a URI
 // and never both, and the dimension matches the fixture embedder.
 func TestFixtureConfigSelectsProvider(t *testing.T) {
-	for _, provider := range matrixProviders() {
+	for _, provider := range providerRoster() {
 		tgt := target{provider: provider, endpoint: fmt.Sprintf("%s-endpoint", provider)}
 		section := fixtureConfig(tgt, "backend", "embedder").GraphMemory
 		if !section.Enabled {

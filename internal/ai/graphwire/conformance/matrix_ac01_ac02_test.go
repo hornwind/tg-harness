@@ -2,6 +2,7 @@ package conformance
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net"
@@ -199,10 +200,32 @@ func (o *observationClient) queryValues(t *testing.T, group, query string, param
 	return values
 }
 
+// nodeUUID derives a stable UUID from an endpoint name. AddTriplet resolves
+// an endpoint by looking its UUID up first, and the adapters reject an empty
+// UUID element before any write, so every caller must supply a real identity.
+// Deriving it from the name keeps one name on one identity across calls,
+// groups and tests without a shared counter.
+func nodeUUID(name string) string {
+	sum := sha256.Sum256([]byte(name))
+	sum[6] = (sum[6] & 0x0f) | 0x40
+	sum[8] = (sum[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", sum[0:4], sum[4:6], sum[6:8], sum[8:10], sum[10:16])
+}
+
+// observationContext is the context every observation statement uses. It
+// must never be the test's own context: cleanup functions run after that
+// context is canceled, so a reset or purge that reused it would fail with
+// "context canceled" and fail an otherwise green test.
+func observationContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), 30*time.Second)
+}
+
 // runCypher executes one statement on the Bolt observation connection.
 func (o *observationClient) runCypher(t *testing.T, query string, params map[string]any) (*neo4j.EagerResult, error) {
 	t.Helper()
-	return neo4j.ExecuteQuery[*neo4j.EagerResult](t.Context(), o.driver, query, params,
+	ctx, cancel := observationContext()
+	defer cancel()
+	return neo4j.ExecuteQuery[*neo4j.EagerResult](ctx, o.driver, query, params,
 		neo4j.EagerResultTransformer, neo4j.ExecuteQueryWithDatabase(o.database))
 }
 
@@ -669,8 +692,8 @@ func TestAC02_WrongDimensionSchemaLive(t *testing.T) {
 		// it is stored; the anchor written above must survive the attempt.
 		short := []float32{1, 0, 0}
 		_, err := env.gm.AddTriplet(t.Context(),
-			models.EntityNode{Name: "wide source", GroupID: group, NameEmbedding: short},
-			models.EntityNode{Name: "wide target", GroupID: group},
+			models.EntityNode{UUID: nodeUUID("wide source"), Name: "wide source", GroupID: group, NameEmbedding: short},
+			models.EntityNode{UUID: nodeUUID("wide target"), Name: "wide target", GroupID: group},
 			models.EntityEdge{GroupID: group, Name: "WIDE", Fact: "a vector of the wrong width",
 				ValidAt: new(corpusHarborReferenceTime), FactEmbedding: short},
 			nil)

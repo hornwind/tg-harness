@@ -24,8 +24,8 @@ import (
 func writeTriplet(t *testing.T, env *matrixEnv, group, sourceName, targetName, relation string) graphmemory.AddTripletResult {
 	t.Helper()
 	result, err := env.gm.AddTriplet(t.Context(),
-		models.EntityNode{Name: sourceName, GroupID: group},
-		models.EntityNode{Name: targetName, GroupID: group},
+		models.EntityNode{UUID: nodeUUID(sourceName), Name: sourceName, GroupID: group},
+		models.EntityNode{UUID: nodeUUID(targetName), Name: targetName, GroupID: group},
 		models.EntityEdge{
 			GroupID: group,
 			Name:    relation,
@@ -107,6 +107,7 @@ func TestAC03_ModelRoundTripAllKinds(t *testing.T) {
 		}
 
 		source := models.EntityNode{
+			UUID:       nodeUUID("Órla Þorsteinsdóttir"),
 			Name:       "Órla Þorsteinsdóttir",
 			GroupID:    group,
 			Summary:    "the harbour master who signed the night log",
@@ -114,6 +115,7 @@ func TestAC03_ModelRoundTripAllKinds(t *testing.T) {
 			Attributes: attributes,
 		}
 		target := models.EntityNode{
+			UUID:    nodeUUID("Beacon Rock 灯台"),
 			Name:    "Beacon Rock 灯台",
 			GroupID: group,
 			Summary: "the outcrop beside the launch",
@@ -206,8 +208,8 @@ func TestAC03_NumericBoundaries(t *testing.T) {
 			"largest_float": math.MaxFloat64,
 		}
 		result, err := env.gm.AddTriplet(t.Context(),
-			models.EntityNode{Name: "number keeper", GroupID: group, Attributes: attributes},
-			models.EntityNode{Name: "number partner", GroupID: group},
+			models.EntityNode{UUID: nodeUUID("number keeper"), Name: "number keeper", GroupID: group, Attributes: attributes},
+			models.EntityNode{UUID: nodeUUID("number partner"), Name: "number partner", GroupID: group},
 			models.EntityEdge{GroupID: group, Name: "NUMERIC", Fact: "the number keeper bounds every value",
 				ValidAt: new(corpusHarborReferenceTime)},
 			nil)
@@ -248,9 +250,9 @@ func TestAC03_RejectionsZeroMutations(t *testing.T) {
 		for _, tc := range rejected {
 			before := env.observer.countNodesInGroup(t, group)
 			_, err := env.gm.AddTriplet(t.Context(),
-				models.EntityNode{Name: "rejected keeper", GroupID: group,
+				models.EntityNode{UUID: nodeUUID("rejected keeper"), Name: "rejected keeper", GroupID: group,
 					Attributes: models.Attributes{"bad_value": tc.value}},
-				models.EntityNode{Name: "rejected partner", GroupID: group},
+				models.EntityNode{UUID: nodeUUID("rejected partner"), Name: "rejected partner", GroupID: group},
 				models.EntityEdge{GroupID: group, Name: "REJECTED", Fact: "a value the domain refuses",
 					ValidAt: new(corpusHarborReferenceTime)},
 				nil)
@@ -287,8 +289,8 @@ func TestAC03_LegacyAndUnionFixtures(t *testing.T) {
 			"json_number":  decoded,
 		}
 		result, err := env.gm.AddTriplet(t.Context(),
-			models.EntityNode{Name: "union keeper", GroupID: group, Attributes: attributes},
-			models.EntityNode{Name: "union partner", GroupID: group},
+			models.EntityNode{UUID: nodeUUID("union keeper"), Name: "union keeper", GroupID: group, Attributes: attributes},
+			models.EntityNode{UUID: nodeUUID("union partner"), Name: "union partner", GroupID: group},
 			models.EntityEdge{GroupID: group, Name: "UNION", Fact: "the union keeper carries mixed widths",
 				ValidAt: new(corpusHarborReferenceTime)},
 			nil)
@@ -320,9 +322,10 @@ func TestAC04_UUIDReuseAcrossGroupsAndKinds(t *testing.T) {
 		const reused = "d44c0000-0000-4000-8000-000000000004"
 		writeResult := func(group, name string) graphmemory.AddTripletResult {
 			t.Helper()
+			partner := fmt.Sprintf("%s partner", name)
 			result, err := env.gm.AddTriplet(t.Context(),
 				models.EntityNode{UUID: reused, Name: name, GroupID: group},
-				models.EntityNode{Name: fmt.Sprintf("%s partner", name), GroupID: group},
+				models.EntityNode{UUID: nodeUUID(partner), Name: partner, GroupID: group},
 				models.EntityEdge{GroupID: group, Name: "REUSED", Fact: fmt.Sprintf("%s keeps the shared identity", name),
 					ValidAt: new(corpusHarborReferenceTime)},
 				nil)
@@ -429,8 +432,8 @@ func TestAC04_EndpointConflictRejection(t *testing.T) {
 		originalFact := "endpoint source ORIGINAL_FACT endpoint original"
 
 		conflict, err := env.gm.AddTriplet(t.Context(),
-			models.EntityNode{Name: "endpoint source", GroupID: group},
-			models.EntityNode{Name: "endpoint replacement", GroupID: group},
+			models.EntityNode{UUID: nodeUUID("endpoint source"), Name: "endpoint source", GroupID: group},
+			models.EntityNode{UUID: nodeUUID("endpoint replacement"), Name: "endpoint replacement", GroupID: group},
 			models.EntityEdge{UUID: originalUUID, GroupID: group, Name: "REPLACED_FACT",
 				Fact:    "endpoint source REPLACED_FACT endpoint replacement",
 				ValidAt: new(corpusHarborReferenceTime)},

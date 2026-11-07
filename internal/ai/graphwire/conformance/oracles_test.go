@@ -98,19 +98,26 @@ func expectedGraphAfterFixtureEpisode() graphOracle {
 	return graphOracle{
 		Nodes: []oracleNode{
 			{
+				// Derivation: the entity carries one new fact, so the summary
+				// is that fact joined in extraction order ("<fact>"), which
+				// stays well inside the append budget and therefore never
+				// reaches the summarizer.
 				Name:    "Ada Liggett",
 				Labels:  []string{"Entity"},
-				Summary: "Ada Liggett rowed the copper launch to Beacon Rock and logged the night tide.",
+				Summary: "Ada Liggett rowed the copper launch out to Beacon Rock",
 			},
 			{
+				// Derivation: two incident facts, joined in extraction order
+				// and separated by a newline (ROWED first, MOORED_AT second).
 				Name:    "Copper Launch",
 				Labels:  []string{"Entity", "Vessel"},
-				Summary: "The copper launch was rowed to Beacon Rock and moored there overnight.",
+				Summary: "Ada Liggett rowed the copper launch out to Beacon Rock\nThe copper launch moored at Beacon Rock for the night",
 			},
 			{
+				// Derivation: one incident fact, the MOORED_AT fact.
 				Name:    "Beacon Rock",
 				Labels:  []string{"Entity"},
-				Summary: "Beacon Rock is the outcrop the copper launch moored beside.",
+				Summary: "The copper launch moored at Beacon Rock for the night",
 			},
 		},
 		Edges: []oracleEdge{

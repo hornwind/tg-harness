@@ -1,7 +1,7 @@
 # OpenAI Telegram Bot Makefile
 # Includes comprehensive test targets for core business logic
 
-.PHONY: help build test test-unit test-integration test-concurrent test-all test-race test-benchmark fuzz coverage clean lint run graphmemory-acceptance
+.PHONY: help build test test-unit test-integration test-concurrent test-all test-race test-benchmark fuzz coverage clean lint run graphmemory-acceptance graphmemory-acceptance-falkordb graphmemory-acceptance-memgraph graphmemory-acceptance-neo4j
 
 # Pinned server image digests, copied verbatim from
 # features/graphmemory-db-backends/evidence/pins.md. A server cannot report
@@ -113,16 +113,49 @@ fuzz: ## Run the graphmemory boundary fuzz targets briefly (driver/models seed c
 	go test -run '^FuzzArrayRoundTrip$$' -fuzz='^FuzzArrayRoundTrip$$' -fuzztime=5s ./internal/ai/graphwire/conformance/ 2>&1
 
 # Live tri-provider acceptance matrix
-graphmemory-acceptance: ## Run the live tri-provider graphmemory acceptance matrix (fails if any provider gate has not run)
+#
+# Every target here runs in the acceptance posture: each provider it selects
+# must be configured and reachable or the run fails. The all-in-one target
+# needs all three servers up at once; run one of the per-provider targets
+# instead when the host is short on memory.
+graphmemory-acceptance: ## Run the live tri-provider acceptance matrix (requires all three servers up; fails if any provider gate has not run)
 	@echo "Running live tri-provider acceptance matrix..."
 	GRAPHMEMORY_ACCEPTANCE=1 \
+	GRAPHMEMORY_PROVIDERS=falkordb,memgraph,neo4j \
 	GRAPHMEMORY_TEST_ADDR=127.0.0.1:6390 \
 	GRAPHMEMORY_TEST_DIGEST=$(GRAPHMEMORY_FALKORDB_DIGEST) \
 	GRAPHMEMORY_MEMGRAPH_URI=bolt://127.0.0.1:7687 \
 	GRAPHMEMORY_MEMGRAPH_DIGEST=$(GRAPHMEMORY_MEMGRAPH_DIGEST) \
 	GRAPHMEMORY_NEO4J_URI=bolt://127.0.0.1:7688 \
 	GRAPHMEMORY_NEO4J_DIGEST=$(GRAPHMEMORY_NEO4J_DIGEST) \
-	GRAPHMEMORY_EVIDENCE_DIR=features/graphmemory-db-backends/evidence/live-matrix \
+	GRAPHMEMORY_EVIDENCE_DIR=$(CURDIR)/features/graphmemory-db-backends/evidence/live-matrix \
+	go test -count=1 -timeout 60m ./internal/ai/graphwire/conformance/
+
+graphmemory-acceptance-falkordb: ## Run the live acceptance matrix against FalkorDB only
+	@echo "Running live FalkorDB acceptance matrix..."
+	GRAPHMEMORY_ACCEPTANCE=1 \
+	GRAPHMEMORY_PROVIDERS=falkordb \
+	GRAPHMEMORY_TEST_ADDR=127.0.0.1:6390 \
+	GRAPHMEMORY_TEST_DIGEST=$(GRAPHMEMORY_FALKORDB_DIGEST) \
+	GRAPHMEMORY_EVIDENCE_DIR=$(CURDIR)/features/graphmemory-db-backends/evidence/live-matrix \
+	go test -count=1 -timeout 60m ./internal/ai/graphwire/conformance/
+
+graphmemory-acceptance-memgraph: ## Run the live acceptance matrix against Memgraph only
+	@echo "Running live Memgraph acceptance matrix..."
+	GRAPHMEMORY_ACCEPTANCE=1 \
+	GRAPHMEMORY_PROVIDERS=memgraph \
+	GRAPHMEMORY_MEMGRAPH_URI=bolt://127.0.0.1:7687 \
+	GRAPHMEMORY_MEMGRAPH_DIGEST=$(GRAPHMEMORY_MEMGRAPH_DIGEST) \
+	GRAPHMEMORY_EVIDENCE_DIR=$(CURDIR)/features/graphmemory-db-backends/evidence/live-matrix \
+	go test -count=1 -timeout 60m ./internal/ai/graphwire/conformance/
+
+graphmemory-acceptance-neo4j: ## Run the live acceptance matrix against Neo4j only
+	@echo "Running live Neo4j acceptance matrix..."
+	GRAPHMEMORY_ACCEPTANCE=1 \
+	GRAPHMEMORY_PROVIDERS=neo4j \
+	GRAPHMEMORY_NEO4J_URI=bolt://127.0.0.1:7688 \
+	GRAPHMEMORY_NEO4J_DIGEST=$(GRAPHMEMORY_NEO4J_DIGEST) \
+	GRAPHMEMORY_EVIDENCE_DIR=$(CURDIR)/features/graphmemory-db-backends/evidence/live-matrix \
 	go test -count=1 -timeout 60m ./internal/ai/graphwire/conformance/
 
 # Coverage targets

@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 const (
 	envAcceptance  = "GRAPHMEMORY_ACCEPTANCE"
 	envEvidenceDir = "GRAPHMEMORY_EVIDENCE_DIR"
+	envProviders   = "GRAPHMEMORY_PROVIDERS"
 
 	providerFalkorDB = "falkordb"
 	providerMemgraph = "memgraph"
@@ -86,15 +88,59 @@ var providerGuards = []providerGuard{
 // posture every provider is required and no gap may degrade to a skip.
 func acceptanceMode() bool { return os.Getenv(envAcceptance) == "1" }
 
-// matrixProviders lists the provider roster in a stable order. The roster is
-// never shortened: a provider the environment does not supply is a recorded
-// gap, not a dropped column.
-func matrixProviders() []string {
+// providerRoster lists every provider the matrix knows, in a stable order.
+func providerRoster() []string {
 	out := make([]string, 0, len(providerGuards))
 	for _, guard := range providerGuards {
 		out = append(out, guard.provider)
 	}
 	return out
+}
+
+// matrixProviders returns the providers this run may touch. An empty selection
+// variable means the whole roster; otherwise the selection is kept in roster
+// order so accounting and summaries stay stable. A name outside the roster is
+// a configuration error rather than a silent drop, because a run that quietly
+// covers fewer providers than asked reads exactly like a pass.
+func matrixProviders() ([]string, error) {
+	raw := strings.TrimSpace(os.Getenv(envProviders))
+	if raw == "" {
+		return providerRoster(), nil
+	}
+	selected := make(map[string]struct{}, len(providerGuards))
+	for _, name := range strings.Split(raw, ",") {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			continue
+		}
+		if !slices.Contains(providerRoster(), name) {
+			return nil, fmt.Errorf(
+				"%s names %q, which is not a conformance provider; accepted values are %s",
+				envProviders, name, strings.Join(providerRoster(), ", "))
+		}
+		selected[name] = struct{}{}
+	}
+	if len(selected) == 0 {
+		return providerRoster(), nil
+	}
+	out := make([]string, 0, len(selected))
+	for _, provider := range providerRoster() {
+		if _, ok := selected[provider]; ok {
+			out = append(out, provider)
+		}
+	}
+	return out, nil
+}
+
+// selectedProviders returns the run's provider selection or fails the test: a
+// bad selection is a configuration error the whole run inherits.
+func selectedProviders(t *testing.T) []string {
+	t.Helper()
+	providers, err := matrixProviders()
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	return providers
 }
 
 // guardFor resolves the environment contract of one provider.
@@ -105,7 +151,7 @@ func guardFor(t *testing.T, provider string) providerGuard {
 			return guard
 		}
 	}
-	t.Fatalf("provider %q is not part of the conformance roster %v: every provider column must be named in the roster table", provider, matrixProviders())
+	t.Fatalf("provider %q is not part of the conformance roster %v: every provider column must be named in the roster table", provider, providerRoster())
 	return providerGuard{}
 }
 
@@ -148,14 +194,16 @@ func resolveTarget(t *testing.T, provider string) target {
 	return tgt
 }
 
-// matrixTargets returns every provider target the environment supplies. In
-// the baseline posture an unconfigured provider is left out and reported; in
-// the acceptance posture a missing provider fails inside resolveTarget. An
-// empty baseline result skips the caller with every variable named.
+// matrixTargets returns every selected provider target the environment
+// supplies. In the baseline posture an unconfigured provider is left out and
+// reported; in the acceptance posture a missing provider fails inside
+// resolveTarget. A provider outside the selection is never resolved, so it is
+// never required and never reaches gate accounting.
 func matrixTargets(t *testing.T) []target {
 	t.Helper()
-	targets := make([]target, 0, len(providerGuards))
-	for _, provider := range matrixProviders() {
+	providers := selectedProviders(t)
+	targets := make([]target, 0, len(providers))
+	for _, provider := range providers {
 		guard := guardFor(t, provider)
 		endpointSet := os.Getenv(guard.endpointVar) != ""
 		digestSet := os.Getenv(guard.digestVar) != ""
@@ -167,11 +215,12 @@ func matrixTargets(t *testing.T) []target {
 		targets = append(targets, resolveTarget(t, provider))
 	}
 	if len(targets) == 0 {
-		required := make([]string, 0, 2*len(providerGuards))
-		for _, guard := range providerGuards {
+		required := make([]string, 0, 2*len(providers))
+		for _, provider := range providers {
+			guard := guardFor(t, provider)
 			required = append(required, guard.endpointVar, guard.digestVar)
 		}
-		t.Skipf("skipping the live conformance matrix: no provider endpoint is configured; set %s (with the matching pinned digests) or run with %s=1 to require them",
+		t.Skipf("skipping the live conformance matrix: none of the selected providers is configured; set %s (with the matching pinned digests) or run with %s=1 to require them",
 			strings.Join(required, ", "), envAcceptance)
 	}
 	return targets
@@ -216,4 +265,44 @@ func (tgt target) dialAddress() (string, error) {
 		port = "7687"
 	}
 	return net.JoinHostPort(host, port), nil
+}
+
+// TestProviderSelection pins the selection contract the per-provider targets
+// rely on: an unset selection is the whole roster, a subset is kept in roster
+// order, and an unknown name fails the configuration instead of silently
+// shrinking the run.
+func TestProviderSelection(t *testing.T) {
+	cases := []struct {
+		name        string
+		value       string
+		want        []string
+		wantErrName string
+	}{
+		{name: "unset means the whole roster", value: "", want: providerRoster()},
+		{name: "single provider", value: "memgraph", want: []string{providerMemgraph}},
+		{name: "subset follows roster order", value: " neo4j , falkordb ", want: []string{providerFalkorDB, providerNeo4j}},
+		{name: "duplicates collapse", value: "neo4j,neo4j", want: []string{providerNeo4j}},
+		{name: "unknown name", value: "falkordb,dgraph", wantErrName: "dgraph"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(envProviders, tc.value)
+			got, err := matrixProviders()
+			if tc.wantErrName != "" {
+				if err == nil {
+					t.Fatalf("%s=%q was accepted and selected %v", envProviders, tc.value, got)
+				}
+				if !strings.Contains(err.Error(), tc.wantErrName) || !strings.Contains(err.Error(), providerFalkorDB) {
+					t.Fatalf("the selection error names neither the offending value nor the accepted values: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("%s=%q failed: %v", envProviders, tc.value, err)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("%s=%q selected %v, want %v", envProviders, tc.value, got, tc.want)
+			}
+		})
+	}
 }

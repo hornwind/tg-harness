@@ -34,6 +34,20 @@ const (
 	// inside its own statement bound.
 	ac05SeedBatch = 250
 
+	// ac05DistractorFact is the filler fact of every beyond-cap fixture. It
+	// carries the query term twice in three tokens, so every filler outranks a
+	// longer single-occurrence target under any term-frequency or length
+	// normalization, and the target's rank is fixed by the fixture rather than
+	// by an engine's scoring formula.
+	ac05DistractorFact = "quasar quasar ledger"
+
+	// ac05IndexDeadline bounds the wait for the store to index the fixture rows
+	// written through the observation connection.
+	ac05IndexDeadline = 30 * time.Second
+
+	// ac05IndexPoll is the interval between index-observation reads.
+	ac05IndexPoll = 50 * time.Millisecond
+
 	// ac05BeyondCapCount is the number of authored distractor rows the
 	// graph-key provider receives: above the recorded internal candidate cap.
 	ac05BeyondCapCount = corpusDistractorCount
@@ -359,6 +373,31 @@ func ac05FactRow(uuid, group, source, target, name, fact string) map[string]any 
 	}
 }
 
+// ac05CapQuery is the term every beyond-cap fixture repeats.
+const ac05CapQuery = "quasar"
+
+// awaitFactIndex waits until a query observes the whole authored match set.
+// Rows written through the observation connection are visible to the store
+// before the engine finishes indexing them, so a read landing in that window
+// sees a short match set and a filter over an incomplete window would fail a
+// correct provider. Two consecutive reads of the full size count as settled.
+func awaitFactIndex(t *testing.T, env *matrixEnv, group string, want int) {
+	t.Helper()
+	probe := ac05WithLimit(ac05LexicalProbe(search.EdgeHybridRRF), want)
+	deadline := time.Now().Add(ac05IndexDeadline)
+	previous := -1
+	results := ac05Search(t, env, ac05CapQuery, group, probe, nil, nil)
+	for len(results.Edges) != want || len(results.Edges) != previous {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s did not index the %d authored rows of partition %q within %s: the last read observed %d matching documents",
+				env.target.provider, want, group, ac05IndexDeadline, len(results.Edges))
+		}
+		previous = len(results.Edges)
+		time.Sleep(ac05IndexPoll)
+		results = ac05Search(t, env, ac05CapQuery, group, probe, nil, nil)
+	}
+}
+
 // ac05SeedVectorTriple writes the three entity fixtures whose vectors against
 // the "ada liggett" query are the canonical aligned, orthogonal and opposed
 // triple. The names are the fixture embedder's keys, so the pipeline derives
@@ -582,29 +621,91 @@ func TestAC05_FiltersBeforeLimitsBeyondCap(t *testing.T) {
 				// the property asserted here.
 				rows = append(rows, ac05FactRow(
 					ac05UUID(0x0ca9, 100+i), group, source, target,
-					distractor.Name, "quasar ledger"))
+					distractor.Name, ac05DistractorFact))
 			}
+			// The fillers carry the query term twice while the target carries it
+			// once in a fact many times longer, so every filler outranks the
+			// target under any term-frequency or length normalization. The target
+			// therefore holds the last rank of the authored match set and is
+			// reachable only by an attempt that observes the whole set.
 			targetFact := "quasar ledger entry recorded by the harbor office beneath the night watch with far more words than any distractor carries"
 			rows = append(rows, ac05FactRow(ac05UUID(0x0ca9, 3), group, source, target, "SIGNAL", targetFact))
 			seedFactRows(t, env, group, rows)
 
-			// Control: without the filter the eligible target is far outside
-			// the returned window, so recovering it below really is the filter
-			// working ahead of the bound.
-			unfiltered := ac05Search(t, env, "quasar", group, ac05LexicalProbe(search.EdgeHybridRRF), nil, nil)
-			if len(unfiltered.Edges) == 0 {
-				t.Fatalf("%s returned no fact at all for a partition holding %d matching rows", env.target.provider, count+1)
-			}
-			if slices.Contains(ac05FactTexts(unfiltered.Edges), targetFact) {
-				t.Fatalf("%s returned the long low-ranked target without any filter among %d distractors; the fixture does not place it beyond the returned window", env.target.provider, count)
+			// Wait for the store to observe the whole authored set before asking
+			// a windowed question: rows written through the observation
+			// connection can be stored before the engine has indexed them.
+			awaitFactIndex(t, env, group, count+1)
+
+			// Control: without the filter the eligible target is outside the top
+			// count answer, so recovering it below really is the filter working
+			// ahead of the bound rather than the target's rank.
+			control := ac05Search(t, env, ac05CapQuery, group, ac05WithLimit(ac05LexicalProbe(search.EdgeHybridRRF), count), nil, nil)
+			if slices.Contains(ac05FactTexts(control.Edges), targetFact) {
+				t.Fatalf("%s returned the single-occurrence target among the top %d of %d matching documents; the fixture does not place it beyond that window",
+					env.target.provider, count, count+1)
 			}
 
-			filtered := ac05Search(t, env, "quasar", group, ac05LexicalProbe(search.EdgeHybridRRF),
+			filtered := ac05Search(t, env, ac05CapQuery, group, ac05LexicalProbe(search.EdgeHybridRRF),
 				&search.EdgeSearchFilter{EdgeTypes: []string{"SIGNAL"}}, nil)
 			facts := ac05FactTexts(filtered.Edges)
 			if len(facts) != 1 || facts[0] != targetFact {
 				t.Fatalf("%s returned %v for a type-filtered query over %d matching rows, want exactly the low-ranked eligible target: eligibility must be decided before the native candidate bound",
 					env.target.provider, facts, count+1)
+			}
+		})
+
+		t.Run("cross-partition-count", func(t *testing.T) {
+			queryGroup := testGroup(t, "capq")
+			foreignGroup := testGroup(t, "capf")
+			env.observer.purgeGroupOnCleanup(t, queryGroup, foreignGroup)
+			firstRead(t, env.gm, queryGroup)
+			firstRead(t, env.gm, foreignGroup)
+
+			// The foreign partition carries more high-scoring matches than the
+			// initial native window; the queried partition carries fewer
+			// matches than that window and every one of them ranks below the
+			// foreign rows. The complete native match set therefore saturates
+			// the window, while the queried partition on its own does not.
+			const foreignCount = ac05BeyondWindowCount
+			const queriedCount = 400
+			lowFact := "quasar ledger entry recorded by the harbor office beneath the night watch with far more words than any foreign distractor carries"
+			targetFact := "quasar ledger entry recorded by the harbor office beneath the night watch with the fewest matching terms of any fact in this partition"
+			t.Logf("the fixture discriminates the count arm: the raw native match set holds %d documents while the queried partition holds %d, so a count taken before the partition predicate saturates the window and a count taken after it does not",
+				int(foreignCount)+queriedCount+1, queriedCount+1)
+
+			foreignSource, foreignTarget := seedEndpointPair(t, env, foreignGroup, 0x0caf)
+			foreignRows := make([]map[string]any, 0, foreignCount)
+			for i := range foreignCount {
+				foreignRows = append(foreignRows, ac05FactRow(
+					ac05UUID(0x0caf, 100+i), foreignGroup, foreignSource, foreignTarget,
+					"NOISE", ac05DistractorFact))
+			}
+			seedFactRows(t, env, foreignGroup, foreignRows)
+			awaitFactIndex(t, env, foreignGroup, foreignCount)
+
+			source, target := seedEndpointPair(t, env, queryGroup, 0x0cb0)
+			rows := make([]map[string]any, 0, queriedCount+1)
+			for i := range queriedCount {
+				rows = append(rows, ac05FactRow(
+					ac05UUID(0x0cb0, 100+i), queryGroup, source, target,
+					"NOISE", lowFact))
+			}
+			rows = append(rows, ac05FactRow(ac05UUID(0x0cb0, 3), queryGroup, source, target, "SIGNAL", targetFact))
+			seedFactRows(t, env, queryGroup, rows)
+			awaitFactIndex(t, env, queryGroup, queriedCount+1)
+
+			results := ac05Search(t, env, ac05CapQuery, queryGroup, ac05LexicalProbe(search.EdgeHybridRRF),
+				&search.EdgeSearchFilter{EdgeTypes: []string{"SIGNAL"}}, nil)
+			facts := ac05FactTexts(results.Edges)
+			if len(facts) != 1 || facts[0] != targetFact {
+				t.Fatalf("%s returned %v for a partitioned query over %d matching documents (%d of them in the queried partition), want the eligible target: the native count must be taken before the partition predicate, or a truncated window reads as complete",
+					env.target.provider, facts, int(foreignCount)+queriedCount+1, queriedCount+1)
+			}
+			for _, edge := range results.Edges {
+				if edge.GroupID != queryGroup {
+					t.Fatalf("%s returned a fact from partition %q for a query scoped to %q", env.target.provider, edge.GroupID, queryGroup)
+				}
 			}
 		})
 
@@ -619,24 +720,22 @@ func TestAC05_FiltersBeforeLimitsBeyondCap(t *testing.T) {
 			// and whose validity instant is set, and one unlabeled, undated
 			// fact in the same partition.
 			labeled, err := env.gm.AddTriplet(t.Context(),
-				models.EntityNode{Name: "signal source", GroupID: group, Labels: []string{corpusVesselType().Name}},
-				models.EntityNode{Name: "signal target", GroupID: group, Labels: []string{corpusVesselType().Name}},
+				models.EntityNode{UUID: nodeUUID("signal source"), Name: "signal source", GroupID: group, Labels: []string{corpusVesselType().Name}},
+				models.EntityNode{UUID: nodeUUID("signal target"), Name: "signal target", GroupID: group, Labels: []string{corpusVesselType().Name}},
 				models.EntityEdge{GroupID: group, Name: "SIGNAL", Fact: "quasar alpha entry", ValidAt: new(validAt)},
 				nil)
 			if err != nil {
 				t.Fatalf("writing the labeled fact fixture on %s failed: %v", env.target.provider, err)
 			}
-			plain, err := env.gm.AddTriplet(t.Context(),
-				models.EntityNode{Name: "plain source", GroupID: group},
-				models.EntityNode{Name: "plain target", GroupID: group},
+			if _, err := env.gm.AddTriplet(t.Context(),
+				models.EntityNode{UUID: nodeUUID("plain source"), Name: "plain source", GroupID: group},
+				models.EntityNode{UUID: nodeUUID("plain target"), Name: "plain target", GroupID: group},
 				models.EntityEdge{GroupID: group, Name: "NOISE", Fact: "quasar beta entry"},
-				nil)
-			if err != nil {
+				nil); err != nil {
 				t.Fatalf("writing the unlabeled fact fixture on %s failed: %v", env.target.provider, err)
 			}
 
 			labeledEdge := labeled.Edges[0]
-			plainEdge := plain.Edges[0]
 			cases := []struct {
 				name   string
 				filter *search.EdgeSearchFilter
@@ -645,36 +744,36 @@ func TestAC05_FiltersBeforeLimitsBeyondCap(t *testing.T) {
 				{
 					name:   "edge type",
 					filter: &search.EdgeSearchFilter{EdgeTypes: []string{"SIGNAL"}},
-					want:   []string{labeledEdge.Fact},
+					want:   []string{"quasar alpha entry"},
 				},
 				{
 					name:   "edge identity",
 					filter: &search.EdgeSearchFilter{EdgeUUIDs: []string{labeledEdge.UUID}},
-					want:   []string{labeledEdge.Fact},
+					want:   []string{"quasar alpha entry"},
 				},
 				{
 					name:   "source endpoint",
 					filter: &search.EdgeSearchFilter{EdgeSourceNodeUUIDs: []string{labeledEdge.SourceNodeUUID}},
-					want:   []string{labeledEdge.Fact},
+					want:   []string{"quasar alpha entry"},
 				},
 				{
 					name:   "target endpoint",
 					filter: &search.EdgeSearchFilter{EdgeTargetNodeUUIDs: []string{labeledEdge.TargetNodeUUID}},
-					want:   []string{labeledEdge.Fact},
+					want:   []string{"quasar alpha entry"},
 				},
 				{
 					// The label alternation applies to BOTH endpoints, so the
 					// half-labeled fact cannot pass.
 					name:   "both endpoint labels",
 					filter: &search.EdgeSearchFilter{NodeLabels: []string{corpusVesselType().Name}},
-					want:   []string{labeledEdge.Fact},
+					want:   []string{"quasar alpha entry"},
 				},
 				{
 					name: "date comparison excludes the unset date",
 					filter: &search.EdgeSearchFilter{ValidAt: [][]search.DateFilter{
 						{{Date: new(before), Op: search.DateGt}},
 					}},
-					want: []string{labeledEdge.Fact},
+					want: []string{"quasar alpha entry"},
 				},
 				{
 					name: "date comparison before every instant matches nothing",
@@ -688,7 +787,7 @@ func TestAC05_FiltersBeforeLimitsBeyondCap(t *testing.T) {
 					filter: &search.EdgeSearchFilter{ValidAt: [][]search.DateFilter{
 						{{Op: search.DateIsNull}},
 					}},
-					want: []string{plainEdge.Fact},
+					want: []string{"quasar beta entry"},
 				},
 				{
 					name: "or groups admit both the set and the unset date",
@@ -696,7 +795,7 @@ func TestAC05_FiltersBeforeLimitsBeyondCap(t *testing.T) {
 						{{Date: new(validAt), Op: search.DateEq}},
 						{{Op: search.DateIsNull}},
 					}},
-					want: []string{labeledEdge.Fact, plainEdge.Fact},
+					want: []string{"quasar alpha entry", "quasar beta entry"},
 				},
 			}
 			for _, tc := range cases {
@@ -907,6 +1006,37 @@ func assertFactScopeCases(t *testing.T, env *matrixEnv, group string) {
 		}
 	})
 
+	t.Run("one rank position per matching record", func(t *testing.T) {
+		// The term sits in the indexed name, in the fact text and repeated
+		// inside it, so this record matches through several native property
+		// documents. The raw document count itself is not observable from
+		// outside the adapter; what is observable, and what the count exists
+		// to protect, is that one canonical identity occupies exactly one rank
+		// position no matter how many documents it matched.
+		multi, err := env.gm.AddTripletScoped(t.Context(), graphmemory.ScopedTripletInput{
+			GroupID: group, SourceName: "multi source", TargetName: "multi target",
+			EdgeName: "QUASAR LEDGER", Fact: "quasar ledger quasar quasar anchor",
+		})
+		if err != nil {
+			t.Fatalf("writing the multi-document fixture on %s failed: %v", env.target.provider, err)
+		}
+
+		results := ac05Search(t, env, "quasar", group, ac05LexicalProbe(search.EdgeHybridRRF), nil, nil)
+		positions := make(map[string]int, len(results.Edges))
+		for _, edge := range results.Edges {
+			positions[edge.UUID]++
+		}
+		if positions[multi.EdgeUUID] != 1 {
+			t.Fatalf("%s returned a record matching through several property documents %d times, want exactly one rank position",
+				env.target.provider, positions[multi.EdgeUUID])
+		}
+		for uuid, count := range positions {
+			if count > 1 {
+				t.Fatalf("%s returned the identity %s %d times in one answer", env.target.provider, uuid, count)
+			}
+		}
+	})
+
 	t.Run("projection stays out of the entity scope", func(t *testing.T) {
 		results := ac05Search(t, env, "quasar", group, ac05LexicalProbe(search.NodeHybridRRF), nil, nil)
 		if len(results.Nodes) != 0 {
@@ -916,6 +1046,7 @@ func assertFactScopeCases(t *testing.T, env *matrixEnv, group string) {
 	})
 
 	t.Run("projection never becomes a domain record", func(t *testing.T) {
+		// A cheap end-to-end invariant: the isolating proof lives in the bolt unit fixtures.
 		projections := []string{factOnly.EdgeUUID, quiet.EdgeUUID}
 
 		stored, err := env.gm.GetNodesByUUIDs(t.Context(), group, projections)
@@ -1075,13 +1206,17 @@ func ac05CheckMemgraphInternalCap(t *testing.T, env *matrixEnv) {
 	source, target := seedEndpointPair(t, env, group, 0x0cab)
 	rows := make([]map[string]any, 0, ac05BeyondWindowCount+1)
 	for i := range ac05BeyondWindowCount {
-		rows = append(rows, ac05FactRow(ac05UUID(0x0cab, 100+i), group, source, target, "NOISE", "quasar ledger"))
+		rows = append(rows, ac05FactRow(ac05UUID(0x0cab, 100+i), group, source, target, "NOISE", ac05DistractorFact))
 	}
+	// Every filler carries the query term twice and the target carries it once
+	// in a much longer fact, so the target ranks last by construction and only
+	// an enlarged window can reach it.
 	targetFact := "quasar ledger entry recorded by the harbor office beneath the night watch with far more words than any distractor carries"
 	rows = append(rows, ac05FactRow(ac05UUID(0x0cab, 3), group, source, target, "SIGNAL", targetFact))
 	seedFactRows(t, env, group, rows)
+	awaitFactIndex(t, env, group, ac05BeyondWindowCount+1)
 
-	results := ac05Search(t, env, "quasar", group, ac05LexicalProbe(search.EdgeHybridRRF),
+	results := ac05Search(t, env, ac05CapQuery, group, ac05LexicalProbe(search.EdgeHybridRRF),
 		&search.EdgeSearchFilter{EdgeTypes: []string{"SIGNAL"}}, nil)
 	facts := ac05FactTexts(results.Edges)
 	if len(facts) != 1 || facts[0] != targetFact {

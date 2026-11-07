@@ -119,16 +119,18 @@ func (r *gateRecorder) snapshot() []gateRow {
 }
 
 // accountingFailures enforces the skip accounting: in the acceptance posture
-// every required gate row must exist for every provider, must have run at
-// least one case, must not have skipped, and must not have failed.
-func (r *gateRecorder) accountingFailures(acceptance bool) []string {
+// every required gate row must exist for every selected provider, must have
+// run at least one case, must not have skipped, and must not have failed. A
+// provider outside the selection is not part of the run, so it is never
+// reported as missing.
+func (r *gateRecorder) accountingFailures(acceptance bool, providers []string) []string {
 	if !acceptance {
 		return nil
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var failures []string
-	for _, provider := range matrixProviders() {
+	for _, provider := range providers {
 		for _, gate := range requiredGates {
 			row, ok := r.rows[gateKey{provider: provider, gate: gate}]
 			if !ok {
@@ -168,33 +170,38 @@ func (r *gateRecorder) printTally() {
 	}
 }
 
-// summaryDocument is the on-disk shape of one written summary.
+// summaryDocument is the on-disk shape of one written summary. Providers names
+// the set the run covered, so a single-provider run is readable later without
+// trusting which files happen to exist next to it.
 type summaryDocument struct {
 	GeneratedAt string    `json:"generated_at"`
 	Acceptance  bool      `json:"acceptance"`
+	Providers   []string  `json:"providers"`
 	Command     string    `json:"command"`
 	Rows        []gateRow `json:"rows"`
 }
 
 // write dumps the run record under dir: one aggregate summary.json and one
-// per-provider summary.json. The servers are no-auth loopback instances and
-// the rows carry no credentials, only the endpoint and the pinned image
-// digest.
-func (r *gateRecorder) write(dir string) error {
+// per-provider summary.json. Only the selected providers get a file. The
+// servers are no-auth loopback instances and the rows carry no credentials,
+// only the endpoint and the pinned image digest.
+func (r *gateRecorder) write(dir string, providers []string) error {
 	rows := r.snapshot()
 	document := summaryDocument{
 		GeneratedAt: time.Now().UTC().Format(time.RFC3339),
 		Acceptance:  acceptanceMode(),
+		Providers:   providers,
 		Command:     strings.Join(os.Args, " "),
 		Rows:        rows,
 	}
 	if err := writeSummaryFile(dir, document); err != nil {
 		return err
 	}
-	for _, provider := range matrixProviders() {
+	for _, provider := range providers {
 		perProvider := summaryDocument{
 			GeneratedAt: document.GeneratedAt,
 			Acceptance:  document.Acceptance,
+			Providers:   []string{provider},
 			Command:     document.Command,
 		}
 		for _, row := range rows {
@@ -227,13 +234,21 @@ func writeSummaryFile(dir string, document summaryDocument) error {
 
 // TestMain runs the suite, prints the tally, enforces the acceptance skip
 // accounting, and writes the run record when an evidence directory is set. The
-// exit status is the worst of the suite status and the accounting verdict.
+// exit status is the worst of the suite status and the accounting verdict. A
+// malformed provider selection stops the run before any suite work: every
+// test would otherwise fail with the same configuration error.
 func TestMain(m *testing.M) {
+	providers, err := matrixProviders()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "conformance configuration: %v\n", err)
+		os.Exit(1)
+	}
+
 	status := m.Run()
 
 	gateLog.printTally()
 
-	failures := gateLog.accountingFailures(acceptanceMode())
+	failures := gateLog.accountingFailures(acceptanceMode(), providers)
 	for _, failure := range failures {
 		fmt.Fprintf(os.Stderr, "conformance accounting: %s\n", failure)
 	}
@@ -242,7 +257,7 @@ func TestMain(m *testing.M) {
 	}
 
 	if dir := os.Getenv(envEvidenceDir); dir != "" {
-		if err := gateLog.write(dir); err != nil {
+		if err := gateLog.write(dir, providers); err != nil {
 			fmt.Fprintf(os.Stderr, "conformance evidence: %v\n", err)
 			status = 1
 		}
@@ -274,10 +289,10 @@ func TestGateRecorderAccounting(t *testing.T) {
 		t.Fatalf("the recorder did not accumulate: run=%d passed=%d", rows[0].TestsRun, rows[0].Passed)
 	}
 
-	if failures := gateLog.accountingFailures(false); len(failures) != 0 {
+	if failures := gateLog.accountingFailures(false, providerRoster()); len(failures) != 0 {
 		t.Fatalf("the baseline posture fails on absent rows: %v", failures)
 	}
-	if failures := gateLog.accountingFailures(true); len(failures) == 0 {
+	if failures := gateLog.accountingFailures(true, providerRoster()); len(failures) == 0 {
 		t.Fatalf("the acceptance posture accepted an incomplete roster")
 	}
 
@@ -285,7 +300,7 @@ func TestGateRecorderAccounting(t *testing.T) {
 	gateLog = &gateRecorder{rows: map[gateKey]*gateRow{
 		{provider: provider, gate: gateCorpus}: {Provider: provider, Gate: gateCorpus, TestsRun: 1, Skipped: 1},
 	}}
-	failures := gateLog.accountingFailures(true)
+	failures := gateLog.accountingFailures(true, providerRoster())
 	if !slices.ContainsFunc(failures, func(f string) bool {
 		return strings.Contains(f, "skipped 1 case")
 	}) {

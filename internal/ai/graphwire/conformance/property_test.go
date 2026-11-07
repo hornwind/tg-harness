@@ -76,8 +76,8 @@ func roundTripAttributes(t *testing.T, attributes models.Attributes) {
 			env.observer.purgeGroupOnCleanup(t, group)
 
 			result, err := env.gm.AddTriplet(t.Context(),
-				models.EntityNode{Name: "property keeper", GroupID: group, Attributes: attributes},
-				models.EntityNode{Name: "property partner", GroupID: group},
+				models.EntityNode{UUID: nodeUUID("property keeper"), Name: "property keeper", GroupID: group, Attributes: attributes},
+				models.EntityNode{UUID: nodeUUID("property partner"), Name: "property partner", GroupID: group},
 				models.EntityEdge{GroupID: group, Name: "PROPERTY", Fact: "the property keeper carries the value",
 					ValidAt: new(corpusHarborReferenceTime)},
 				nil)

@@ -100,9 +100,10 @@ func TestMetamorphic_UUIDReuse(t *testing.T) {
 		const reused = "e11c0000-0000-4000-8000-000000000011"
 		write := func(group, name string) {
 			t.Helper()
+			partner := fmt.Sprintf("%s partner", name)
 			if _, err := env.gm.AddTriplet(t.Context(),
 				models.EntityNode{UUID: reused, Name: name, GroupID: group},
-				models.EntityNode{Name: fmt.Sprintf("%s partner", name), GroupID: group},
+				models.EntityNode{UUID: nodeUUID(partner), Name: partner, GroupID: group},
 				models.EntityEdge{GroupID: group, Name: "REUSE", Fact: fmt.Sprintf("%s keeps watch alone", name),
 					ValidAt: new(corpusHarborReferenceTime)},
 				nil); err != nil {
