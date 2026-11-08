@@ -46,6 +46,12 @@ const (
 // syntax. The sanitizer replaces every one of them with whitespace before
 // tokens exist, so this escaping is a second line of defense rather than the
 // mechanism that makes the sanitized form safe.
+//
+// Safe is not match-equivalent: the engine's analyzer keeps an ASCII
+// apostrophe inside a word while the sanitizer splits on it, so a stored word
+// containing an apostrophe is indexed as one token no sanitized body can
+// spell. That accepted gap is recorded in the provider's lexical deviation
+// register; it changes no rendering here.
 const neo4jReservedChars = `+-(){}[]^"~*?:\/!&|`
 
 // qNeo4jNodeTextSearch is the recorded node fulltext head. The projection

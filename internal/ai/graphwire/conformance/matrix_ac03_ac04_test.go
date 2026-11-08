@@ -87,7 +87,7 @@ func nodeNames(nodes []models.EntityNode) []string {
 // labels, attribute kinds and validity instants survive a write and a read
 // through the production seams.
 func TestAC03_ModelRoundTripAllKinds(t *testing.T) {
-	runEnvGate(t, gateAC03, func(t *testing.T, env *matrixEnv) {
+	runEnvGate(t, caseAC03ModelRoundTripAllKinds, func(t *testing.T, env *matrixEnv) {
 		group := testGroup(t, "kinds")
 		env.observer.purgeGroupOnCleanup(t, group)
 
@@ -99,7 +99,7 @@ func TestAC03_ModelRoundTripAllKinds(t *testing.T) {
 			"ports":     []string{"north", "south"},
 			"levels":    []int64{1, 2, 3},
 			"flags":     []bool{true, false},
-			"empty":     []string{},
+			"empty":     []any{},
 		}
 		edgeAttributes := models.Attributes{
 			"strength": 0.75,
@@ -155,7 +155,7 @@ func TestAC03_ModelRoundTripAllKinds(t *testing.T) {
 			t.Errorf("the %s round-trip dropped the Vessel label: %v", env.target.provider, node.Labels)
 		}
 		for key, want := range attributes {
-			assertAttribute(t, env.target.provider, key, node.Attributes[key], want)
+			assertAttribute(t, caseAC03ModelRoundTripAllKinds, env.target.provider, key, node.Attributes[key], want)
 		}
 
 		edgeUUID := result.Edges[0].UUID
@@ -173,15 +173,19 @@ func TestAC03_ModelRoundTripAllKinds(t *testing.T) {
 			t.Errorf("the %s round-trip returned invalid_at %v, want %v", env.target.provider, edraft.InvalidAt, invalidAt)
 		}
 		for key, want := range edgeAttributes {
-			assertAttribute(t, env.target.provider, key, edraft.Attributes[key], want)
+			assertAttribute(t, caseAC03ModelRoundTripAllKinds, env.target.provider, key, edraft.Attributes[key], want)
 		}
 	})
 }
 
-// assertAttribute compares one attribute value on exact identity of the
-// canonical representation.
-func assertAttribute(t *testing.T, provider, key string, got, want any) {
+// assertAttribute compares one attribute value exactly. When a provider
+// disposition covers the assertion, the recorded form replaces the authored
+// expectation; everything else stays an exact comparison.
+func assertAttribute(t *testing.T, caseKey, provider, key string, got, want any) {
 	t.Helper()
+	if override, ok := envelopeOverride(caseKey, provider, key); ok {
+		want = override
+	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("the %s round-trip returned attribute %q as %#v (%T), want %#v (%T)",
 			provider, key, got, got, want, want)
@@ -191,7 +195,7 @@ func assertAttribute(t *testing.T, provider, key string, got, want any) {
 // TestAC03_NumericBoundaries proves the signed, representability and float
 // boundaries survive a round trip unchanged.
 func TestAC03_NumericBoundaries(t *testing.T) {
-	runEnvGate(t, gateAC03, func(t *testing.T, env *matrixEnv) {
+	runEnvGate(t, caseAC03NumericBoundaries, func(t *testing.T, env *matrixEnv) {
 		group := testGroup(t, "numbers")
 		env.observer.purgeGroupOnCleanup(t, group)
 
@@ -222,7 +226,7 @@ func TestAC03_NumericBoundaries(t *testing.T) {
 			t.Fatalf("reading the numeric node from %s returned %d records (err %v), want 1", env.target.provider, len(stored), err)
 		}
 		for key, want := range attributes {
-			assertAttribute(t, env.target.provider, key, stored[0].Attributes[key], want)
+			assertAttribute(t, caseAC03NumericBoundaries, env.target.provider, key, stored[0].Attributes[key], want)
 		}
 	})
 }
@@ -230,7 +234,7 @@ func TestAC03_NumericBoundaries(t *testing.T) {
 // TestAC03_RejectionsZeroMutations proves every shape the canonical value
 // domain rejects fails before any semantic write reaches the server.
 func TestAC03_RejectionsZeroMutations(t *testing.T) {
-	runEnvGate(t, gateAC03, func(t *testing.T, env *matrixEnv) {
+	runEnvGate(t, caseAC03RejectionsZeroMutations, func(t *testing.T, env *matrixEnv) {
 		group := testGroup(t, "reject")
 		env.observer.purgeGroupOnCleanup(t, group)
 
@@ -272,7 +276,7 @@ func TestAC03_RejectionsZeroMutations(t *testing.T) {
 // the canonical domain and that a JSON-decoded number and a directly
 // supplied integer keep their distinct kinds instead of being coerced.
 func TestAC03_LegacyAndUnionFixtures(t *testing.T) {
-	runEnvGate(t, gateAC03, func(t *testing.T, env *matrixEnv) {
+	runEnvGate(t, caseAC03LegacyAndUnionFixtures, func(t *testing.T, env *matrixEnv) {
 		group := testGroup(t, "union")
 		env.observer.purgeGroupOnCleanup(t, group)
 
@@ -303,18 +307,214 @@ func TestAC03_LegacyAndUnionFixtures(t *testing.T) {
 			t.Fatalf("reading the union node from %s returned %d records (err %v), want 1", env.target.provider, len(stored), err)
 		}
 		read := stored[0].Attributes
-		assertAttribute(t, env.target.provider, "narrow_int", read["narrow_int"], int64(7))
-		assertAttribute(t, env.target.provider, "narrow_float", read["narrow_float"], float64(0.5))
-		assertAttribute(t, env.target.provider, "narrow_uint", read["narrow_uint"], int64(9))
-		assertAttribute(t, env.target.provider, "direct_int", read["direct_int"], int64(42))
-		assertAttribute(t, env.target.provider, "json_number", read["json_number"], float64(42))
+		assertAttribute(t, caseAC03LegacyAndUnionFixtures, env.target.provider, "narrow_int", read["narrow_int"], int64(7))
+		assertAttribute(t, caseAC03LegacyAndUnionFixtures, env.target.provider, "narrow_float", read["narrow_float"], float64(0.5))
+		assertAttribute(t, caseAC03LegacyAndUnionFixtures, env.target.provider, "narrow_uint", read["narrow_uint"], int64(9))
+		assertAttribute(t, caseAC03LegacyAndUnionFixtures, env.target.provider, "direct_int", read["direct_int"], int64(42))
+		assertAttribute(t, caseAC03LegacyAndUnionFixtures, env.target.provider, "json_number", read["json_number"], float64(42))
+	})
+}
+
+// envelopeClass names one owner-adjudicated provider limitation. Each class
+// covers a fixed set of attributes; a class is never applied as a blanket
+// exemption for a case or a provider.
+type envelopeClass string
+
+const (
+	// envelopeFloat32Exact covers float64 values the provider cannot
+	// round-trip naked: whole-valued values render as integers and fractional
+	// replies are truncated to fifteen significant digits.
+	envelopeFloat32Exact envelopeClass = "V-FLOAT32-EXACT"
+	// envelopeArraysTyped covers non-empty array attributes that decode as a
+	// generic element list instead of a typed slice.
+	envelopeArraysTyped envelopeClass = "V-ARRAYS-TYPED"
+)
+
+// envelopeDisposition binds one case key and attribute to the exact form the
+// limited provider returns. An attribute without a disposition is compared
+// exactly against the authored value.
+type envelopeDisposition struct {
+	CaseKey   string
+	Provider  string
+	Attribute string
+	Class     envelopeClass
+	Want      any
+}
+
+// envelopeDispositions records the per-assertion dispositions. Every CaseKey
+// is filled from the case manifest; an empty key fails the validator below,
+// which also proves the set is exactly the adjudicated one.
+var envelopeDispositions = []envelopeDisposition{
+	// V-FLOAT32-EXACT, FalkorDB
+	{CaseKey: caseAC03NumericBoundaries, Provider: providerFalkorDB, Attribute: "wide_third", Class: envelopeFloat32Exact, Want: 0.333333333333333},
+	{CaseKey: caseAC03NumericBoundaries, Provider: providerFalkorDB, Attribute: "whole_power", Class: envelopeFloat32Exact, Want: int64(4611686018427388000)},
+	{CaseKey: caseAC03NumericBoundaries, Provider: providerFalkorDB, Attribute: "largest_float", Class: envelopeFloat32Exact, Want: int64(9223372036854775807)},
+	{CaseKey: caseAC03LegacyAndUnionFixtures, Provider: providerFalkorDB, Attribute: "json_number", Class: envelopeFloat32Exact, Want: int64(42)},
+	// V-ARRAYS-TYPED, FalkorDB
+	{CaseKey: caseAC03ModelRoundTripAllKinds, Provider: providerFalkorDB, Attribute: "ports", Class: envelopeArraysTyped, Want: []any{"north", "south"}},
+	{CaseKey: caseAC03ModelRoundTripAllKinds, Provider: providerFalkorDB, Attribute: "levels", Class: envelopeArraysTyped, Want: []any{int64(1), int64(2), int64(3)}},
+	{CaseKey: caseAC03ModelRoundTripAllKinds, Provider: providerFalkorDB, Attribute: "flags", Class: envelopeArraysTyped, Want: []any{true, false}},
+	{CaseKey: caseAC03ModelRoundTripAllKinds, Provider: providerFalkorDB, Attribute: "tags", Class: envelopeArraysTyped, Want: []any{"night"}},
+}
+
+// envelopeOverride returns the recorded form for one assertion, when a
+// disposition covers it.
+func envelopeOverride(caseKey, provider, attribute string) (any, bool) {
+	for _, disposition := range envelopeDispositions {
+		if disposition.CaseKey == caseKey && disposition.Provider == provider && disposition.Attribute == attribute {
+			return disposition.Want, true
+		}
+	}
+	return nil, false
+}
+
+// TestAC03EnvelopeDispositionsAreScoped pins the disposition table to the
+// adjudicated set: exactly the eight limited attributes, on the one provider
+// that returns them that way, keyed by manifest cases, and never a no-op that
+// would weaken an assertion it claims to describe.
+func TestAC03EnvelopeDispositionsAreScoped(t *testing.T) {
+	// dispositionPair is the identity of one disposition: the case that owns
+	// the assertion and the attribute it covers.
+	type dispositionPair struct {
+		caseKey   string
+		attribute string
+	}
+	adjudicated := []dispositionPair{
+		{caseKey: caseAC03NumericBoundaries, attribute: "wide_third"},
+		{caseKey: caseAC03NumericBoundaries, attribute: "whole_power"},
+		{caseKey: caseAC03NumericBoundaries, attribute: "largest_float"},
+		{caseKey: caseAC03LegacyAndUnionFixtures, attribute: "json_number"},
+		{caseKey: caseAC03ModelRoundTripAllKinds, attribute: "ports"},
+		{caseKey: caseAC03ModelRoundTripAllKinds, attribute: "levels"},
+		{caseKey: caseAC03ModelRoundTripAllKinds, attribute: "flags"},
+		{caseKey: caseAC03ModelRoundTripAllKinds, attribute: "tags"},
+	}
+	// authored is the value each case supplies to the write, before the
+	// provider has any effect on it.
+	authored := map[dispositionPair]any{
+		{caseKey: caseAC03NumericBoundaries, attribute: "wide_third"}:       1.0 / 3.0,
+		{caseKey: caseAC03NumericBoundaries, attribute: "whole_power"}:      float64(1 << 62),
+		{caseKey: caseAC03NumericBoundaries, attribute: "largest_float"}:    math.MaxFloat64,
+		{caseKey: caseAC03LegacyAndUnionFixtures, attribute: "json_number"}: float64(42),
+		{caseKey: caseAC03ModelRoundTripAllKinds, attribute: "ports"}:       []string{"north", "south"},
+		{caseKey: caseAC03ModelRoundTripAllKinds, attribute: "levels"}:      []int64{1, 2, 3},
+		{caseKey: caseAC03ModelRoundTripAllKinds, attribute: "flags"}:       []bool{true, false},
+		{caseKey: caseAC03ModelRoundTripAllKinds, attribute: "tags"}:        []string{"night"},
+	}
+
+	t.Run("pair set", func(t *testing.T) {
+		if len(envelopeDispositions) != len(adjudicated) {
+			t.Errorf("the disposition table holds %d entries, want %d", len(envelopeDispositions), len(adjudicated))
+		}
+		want := make(map[dispositionPair]bool, len(adjudicated))
+		for _, pair := range adjudicated {
+			want[pair] = true
+		}
+		got := make(map[dispositionPair]bool, len(envelopeDispositions))
+		for _, disposition := range envelopeDispositions {
+			pair := dispositionPair{caseKey: disposition.CaseKey, attribute: disposition.Attribute}
+			if got[pair] {
+				t.Errorf("the disposition table covers the pair %q/%q more than once", pair.caseKey, pair.attribute)
+			}
+			got[pair] = true
+		}
+		for pair := range want {
+			if !got[pair] {
+				t.Errorf("the disposition table is missing the adjudicated pair %q/%q", pair.caseKey, pair.attribute)
+			}
+		}
+		for pair := range got {
+			if !want[pair] {
+				t.Errorf("the disposition table covers %q/%q, which is not adjudicated", pair.caseKey, pair.attribute)
+			}
+		}
+	})
+
+	t.Run("classes and provider", func(t *testing.T) {
+		for _, disposition := range envelopeDispositions {
+			if disposition.Provider != providerFalkorDB {
+				t.Errorf("the disposition %q/%q is scoped to %q, want %q only",
+					disposition.CaseKey, disposition.Attribute, disposition.Provider, providerFalkorDB)
+			}
+			switch disposition.Class {
+			case envelopeFloat32Exact, envelopeArraysTyped:
+			default:
+				t.Errorf("the disposition %q/%q names the class %q, want one of the two adjudicated classes",
+					disposition.CaseKey, disposition.Attribute, disposition.Class)
+			}
+		}
+	})
+
+	t.Run("manifest keys", func(t *testing.T) {
+		allowed := make(map[string]caseEntry, 3)
+		for _, key := range []string{caseAC03ModelRoundTripAllKinds, caseAC03NumericBoundaries, caseAC03LegacyAndUnionFixtures} {
+			entry, ok := caseByKey(key)
+			if !ok {
+				t.Fatalf("the manifest does not hold the model round-trip case key %q", key)
+			}
+			allowed[entry.Key] = entry
+		}
+		for _, disposition := range envelopeDispositions {
+			entry, ok := caseByKey(disposition.CaseKey)
+			if !ok {
+				t.Errorf("the disposition %q/%q names a case key the manifest does not hold",
+					disposition.CaseKey, disposition.Attribute)
+				continue
+			}
+			if _, ok := allowed[entry.Key]; !ok {
+				t.Errorf("the disposition %q/%q rides the test %q, which is not one of the three model round-trip cases",
+					disposition.CaseKey, disposition.Attribute, entry.TestPath)
+			}
+			if entry.Gate != gateAC03 {
+				t.Errorf("the disposition %q/%q rides the gate %q, want %q",
+					disposition.CaseKey, disposition.Attribute, entry.Gate, gateAC03)
+			}
+			if entry.Stage != stageCore {
+				t.Errorf("the disposition %q/%q rides the stage %q, want %q",
+					disposition.CaseKey, disposition.Attribute, entry.Stage, stageCore)
+			}
+		}
+	})
+
+	t.Run("no weakening", func(t *testing.T) {
+		for _, disposition := range envelopeDispositions {
+			if disposition.Attribute == "empty" {
+				t.Errorf("the disposition table covers the empty array, which is kind-neutral by contract and is asserted exactly on every provider")
+			}
+			if entry, ok := caseByKey(disposition.CaseKey); ok && entry.Gate == gateG3 {
+				t.Errorf("the disposition %q/%q names a metamorphic case; those exercise no typed array and stay exactly asserted",
+					disposition.CaseKey, disposition.Attribute)
+			}
+			pair := dispositionPair{caseKey: disposition.CaseKey, attribute: disposition.Attribute}
+			original, ok := authored[pair]
+			if !ok {
+				t.Errorf("the disposition %q/%q covers no authored value, so its effect cannot be judged",
+					disposition.CaseKey, disposition.Attribute)
+				continue
+			}
+			if reflect.DeepEqual(disposition.Want, original) {
+				t.Errorf("the disposition %q/%q records the authored value %#v, so it weakens nothing and must not be listed",
+					disposition.CaseKey, disposition.Attribute, original)
+			}
+		}
+		// The array class describes the generic decode only: the authored
+		// values stay typed slices, so a provider without a disposition keeps
+		// comparing the exact container.
+		for _, attribute := range []string{"ports", "levels", "flags", "tags"} {
+			original := authored[dispositionPair{caseKey: caseAC03ModelRoundTripAllKinds, attribute: attribute}]
+			valueType := reflect.TypeOf(original)
+			if valueType == nil || valueType.Kind() != reflect.Slice || valueType.Elem().Kind() == reflect.Interface {
+				t.Errorf("the authored %q value is %v, want a typed slice so the providers without a disposition stay exact",
+					attribute, valueType)
+			}
+		}
 	})
 }
 
 // TestAC04_UUIDReuseAcrossGroupsAndKinds proves one identity value used in
 // two partitions and in two record kinds stays four distinct records.
 func TestAC04_UUIDReuseAcrossGroupsAndKinds(t *testing.T) {
-	runEnvGate(t, gateAC04, func(t *testing.T, env *matrixEnv) {
+	runEnvGate(t, caseAC04UUIDReuseAcrossGroups, func(t *testing.T, env *matrixEnv) {
 		alpha := testGroup(t, "ua")
 		beta := testGroup(t, "ub")
 		env.observer.purgeGroupOnCleanup(t, alpha, beta)
@@ -381,7 +581,7 @@ func TestAC04_UUIDReuseAcrossGroupsAndKinds(t *testing.T) {
 // TestAC04_ConcurrentSameKeyAtomic proves concurrent writes of one entity
 // identity converge on exactly one stored record per name.
 func TestAC04_ConcurrentSameKeyAtomic(t *testing.T) {
-	runEnvGate(t, gateAC04, func(t *testing.T, env *matrixEnv) {
+	runEnvGate(t, caseAC04ConcurrentSameKeyAtomic, func(t *testing.T, env *matrixEnv) {
 		const writers = 6
 		group := testGroup(t, "samekey")
 		env.observer.purgeGroupOnCleanup(t, group)
@@ -423,7 +623,7 @@ func TestAC04_ConcurrentSameKeyAtomic(t *testing.T) {
 // silently re-pointed when a write reuses its identity with different
 // endpoints: the original stays intact and a new fact is created beside it.
 func TestAC04_EndpointConflictRejection(t *testing.T) {
-	runEnvGate(t, gateAC04, func(t *testing.T, env *matrixEnv) {
+	runEnvGate(t, caseAC04EndpointConflictRejection, func(t *testing.T, env *matrixEnv) {
 		group := testGroup(t, "endpoint")
 		env.observer.purgeGroupOnCleanup(t, group)
 
@@ -458,7 +658,7 @@ func TestAC04_EndpointConflictRejection(t *testing.T) {
 // TestAC04_ForeignIncidentEdgeFailBeforeMutation proves a delete issued in
 // one partition never mutates a relationship owned by another partition.
 func TestAC04_ForeignIncidentEdgeFailBeforeMutation(t *testing.T) {
-	runEnvGate(t, gateAC04, func(t *testing.T, env *matrixEnv) {
+	runEnvGate(t, caseAC04ForeignIncidentEdge, func(t *testing.T, env *matrixEnv) {
 		owner := testGroup(t, "own")
 		foreign := testGroup(t, "foreign")
 		env.observer.purgeGroupOnCleanup(t, owner, foreign)
@@ -490,7 +690,7 @@ func TestAC04_ForeignIncidentEdgeFailBeforeMutation(t *testing.T) {
 // TestAC04_ScopedDeletionIdempotent proves deleting one relationship is
 // idempotent and leaves every other partition's data untouched.
 func TestAC04_ScopedDeletionIdempotent(t *testing.T) {
-	runEnvGate(t, gateAC04, func(t *testing.T, env *matrixEnv) {
+	runEnvGate(t, caseAC04ScopedDeletionIdempotent, func(t *testing.T, env *matrixEnv) {
 		group := testGroup(t, "idem")
 		other := testGroup(t, "idemother")
 		env.observer.purgeGroupOnCleanup(t, group, other)
@@ -528,7 +728,7 @@ func TestAC04_ScopedDeletionIdempotent(t *testing.T) {
 // stays distinguishable by its stored group property. Bolt providers run
 // the partition mirror of the same rule.
 func TestAC04_FalkorLegacyAliasFixtures(t *testing.T) {
-	runEnvGate(t, gateAC04, func(t *testing.T, env *matrixEnv) {
+	runEnvGate(t, caseAC04FalkorLegacyAliasFixtures, func(t *testing.T, env *matrixEnv) {
 		if env.target.provider != providerFalkorDB {
 			assertBoltPartitionMirror(t, env)
 			return
@@ -612,11 +812,11 @@ func assertBoltPartitionMirror(t *testing.T, env *matrixEnv) {
 		t.Fatalf("writing into the literal default-key partition on %s failed: %v", env.target.provider, err)
 	}
 
-	if nodes := env.observer.countNodesInGroup(t, reserved); nodes != 2 {
-		t.Fatalf("the reserved partition on %s holds %d nodes, want 2", env.target.provider, nodes)
+	if nodes := env.observer.countDomainNodesInGroup(t, reserved); nodes != 2 {
+		t.Fatalf("the reserved partition on %s holds %d domain nodes, want 2", env.target.provider, nodes)
 	}
-	if nodes := env.observer.countNodesInGroup(t, literal); nodes != 2 {
-		t.Fatalf("a partition named %q on %s holds %d nodes, want the same value to be an ordinary partition there", literal, env.target.provider, nodes)
+	if nodes := env.observer.countDomainNodesInGroup(t, literal); nodes != 2 {
+		t.Fatalf("a partition named %q on %s holds %d domain nodes, want the same value to be an ordinary partition there", literal, env.target.provider, nodes)
 	}
 }
 

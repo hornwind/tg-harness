@@ -153,6 +153,14 @@ func ac05LexicalProbe(base search.Recipe) *search.Recipe {
 	return probe
 }
 
+// ac05CandidateWindow is the per-method candidate budget the production edge
+// recipe requests: the recipe doubles the caller's limit and the statement
+// applies that budget as its own bound. A fixture places its target beyond
+// this window, not beyond an arbitrary larger one.
+func ac05CandidateWindow(probe *search.Recipe) int {
+	return 2 * probe.Limit
+}
+
 // ac05ExactNodeFilter forces the exact similarity scan of the entity scope: a
 // set filter field makes the dispatch exact on every provider, and every
 // entity already carries the built-in kind label, so the candidate set stays
@@ -318,14 +326,14 @@ SET c = {uuid: row.uuid, group_id: row.group_id, name: row.name, summary: row.su
 // without one is not a searchable fact there.
 func seedFactsStatement(provider string) string {
 	if provider == providerMemgraph {
-		return `
+		return fmt.Sprintf(`
 UNWIND $rows AS row
 MATCH (a:Entity {uuid: row.source_uuid, group_id: row.group_id})
 MATCH (b:Entity {uuid: row.target_uuid, group_id: row.group_id})
 MERGE (a)-[r:RELATES_TO {uuid: row.uuid, group_id: row.group_id}]->(b)
 SET r = {uuid: row.uuid, source_node_uuid: row.source_uuid, target_node_uuid: row.target_uuid, name: row.name, fact: row.fact, group_id: row.group_id, created_at: row.created_at}
-MERGE (f:GraphMemoryFact {uuid: row.uuid, group_id: row.group_id})
-SET f = {uuid: row.uuid, group_id: row.group_id, source_node_uuid: row.source_uuid, target_node_uuid: row.target_uuid, name: row.name, fact: row.fact}`
+MERGE (f:%s {uuid: row.uuid, group_id: row.group_id})
+SET f = {uuid: row.uuid, group_id: row.group_id, source_node_uuid: row.source_uuid, target_node_uuid: row.target_uuid, name: row.name, fact: row.fact}`, derivedFactRecordLabel)
 	}
 	return `
 UNWIND $rows AS row
@@ -376,12 +384,14 @@ func ac05FactRow(uuid, group, source, target, name, fact string) map[string]any 
 // ac05CapQuery is the term every beyond-cap fixture repeats.
 const ac05CapQuery = "quasar"
 
-// awaitFactIndex waits until a query observes the whole authored match set.
-// Rows written through the observation connection are visible to the store
-// before the engine finishes indexing them, so a read landing in that window
-// sees a short match set and a filter over an incomplete window would fail a
-// correct provider. Two consecutive reads of the full size count as settled.
-func awaitFactIndex(t *testing.T, env *matrixEnv, group string, want int) {
+// awaitFactIndex waits until a query observes the whole authored match set and
+// returns that settled answer, so the caller can read the target's rank from
+// the same observation instead of issuing a second full-size query. Rows
+// written through the observation connection are visible to the store before
+// the engine finishes indexing them, so a read landing in that window sees a
+// short match set and a filter over an incomplete window would fail a correct
+// provider. Two consecutive reads of the full size count as settled.
+func awaitFactIndex(t *testing.T, env *matrixEnv, group string, want int) search.Results {
 	t.Helper()
 	probe := ac05WithLimit(ac05LexicalProbe(search.EdgeHybridRRF), want)
 	deadline := time.Now().Add(ac05IndexDeadline)
@@ -396,6 +406,7 @@ func awaitFactIndex(t *testing.T, env *matrixEnv, group string, want int) {
 		time.Sleep(ac05IndexPoll)
 		results = ac05Search(t, env, ac05CapQuery, group, probe, nil, nil)
 	}
+	return results
 }
 
 // ac05SeedVectorTriple writes the three entity fixtures whose vectors against
@@ -482,7 +493,7 @@ func ac05SeedCommunityTriple(t *testing.T, env *matrixEnv, group string) []ac05C
 // set at each threshold cut is exactly the set the arithmetic predicts, and
 // the canonical aligned, orthogonal and opposed vectors land on 1, 0.5 and 0.
 func TestAC05_VectorOracleTriples(t *testing.T) {
-	runEnvGate(t, gateAC05, func(t *testing.T, env *matrixEnv) {
+	runEnvGate(t, caseAC05VectorOracleTriples, func(t *testing.T, env *matrixEnv) {
 		query := "ada liggett"
 
 		// The triple itself, before any provider is compared: aligned 1,
@@ -541,7 +552,7 @@ func TestAC05_VectorOracleTriples(t *testing.T) {
 // exactly the minimum is excluded, and the same candidate is kept the moment
 // the minimum drops below it.
 func TestAC05_ThresholdStrictExclusion(t *testing.T) {
-	runEnvGate(t, gateAC05, func(t *testing.T, env *matrixEnv) {
+	runEnvGate(t, caseAC05ThresholdStrictExclusion, func(t *testing.T, env *matrixEnv) {
 		group := testGroup(t, "strict")
 		env.observer.purgeGroupOnCleanup(t, group)
 		ac05SeedVectorTriple(t, env, group)
@@ -598,7 +609,7 @@ func TestAC05_ThresholdStrictExclusion(t *testing.T) {
 // identity, both endpoints, endpoint labels and the date operators including
 // their three-valued-logic behavior on unset dates.
 func TestAC05_FiltersBeforeLimitsBeyondCap(t *testing.T) {
-	runEnvGate(t, gateAC05, func(t *testing.T, env *matrixEnv) {
+	runEnvGate(t, caseAC05FiltersBeforeLimitsBeyondCap, func(t *testing.T, env *matrixEnv) {
 		t.Run("beyond-cap", func(t *testing.T) {
 			group := testGroup(t, "cap")
 			env.observer.purgeGroupOnCleanup(t, group)
@@ -634,16 +645,37 @@ func TestAC05_FiltersBeforeLimitsBeyondCap(t *testing.T) {
 
 			// Wait for the store to observe the whole authored set before asking
 			// a windowed question: rows written through the observation
-			// connection can be stored before the engine has indexed them.
-			awaitFactIndex(t, env, group, count+1)
+			// connection can be stored before the engine has indexed them. The
+			// settled answer is the complete match set, so the target's rank is
+			// read from the provider's own relevance order.
+			probe := ac05LexicalProbe(search.EdgeHybridRRF)
+			window := ac05CandidateWindow(probe)
+			settled := awaitFactIndex(t, env, group, count+1)
 
-			// Control: without the filter the eligible target is outside the top
-			// count answer, so recovering it below really is the filter working
-			// ahead of the bound rather than the target's rank.
-			control := ac05Search(t, env, ac05CapQuery, group, ac05WithLimit(ac05LexicalProbe(search.EdgeHybridRRF), count), nil, nil)
-			if slices.Contains(ac05FactTexts(control.Edges), targetFact) {
-				t.Fatalf("%s returned the single-occurrence target among the top %d of %d matching documents; the fixture does not place it beyond that window",
-					env.target.provider, count, count+1)
+			rank := slices.IndexFunc(settled.Edges, func(edge models.EntityEdge) bool { return edge.Fact == targetFact })
+			if rank < 0 {
+				t.Fatalf("%s did not return the authored target in the complete %d-row answer", env.target.provider, count+1)
+			}
+			t.Logf("the %s fixture ranks the target at position %d of %d matching documents; the production request asks for %d candidates",
+				env.target.provider, rank+1, count+1, window)
+			// The adversariality assertion is scoped to the arm this repair
+			// owns. The Bolt arms keep their recorded evidence: their earlier
+			// control at the full population already excluded the target, so
+			// the fixture is known to place it beyond the production window
+			// there.
+			if env.target.provider == providerFalkorDB && rank < window {
+				t.Fatalf("%s ranks the target at position %d of the complete %d-row answer, inside the %d-candidate window this request asks for; the fixture is not adversarial",
+					env.target.provider, rank+1, count+1, window)
+			}
+
+			// Control: the identical production request with the filter removed
+			// does not reach the target, so recovering it below really is the
+			// filter working ahead of the candidate window rather than the
+			// target's rank.
+			control := ac05Search(t, env, ac05CapQuery, group, probe, nil, nil)
+			if slices.ContainsFunc(control.Edges, func(edge models.EntityEdge) bool { return edge.Fact == targetFact }) {
+				t.Fatalf("%s returned the target in the unfiltered top %d over %d matching documents; the fixture does not place it beyond the request's candidate window",
+					env.target.provider, probe.Limit, count+1)
 			}
 
 			filtered := ac05Search(t, env, ac05CapQuery, group, ac05LexicalProbe(search.EdgeHybridRRF),
@@ -717,8 +749,8 @@ func TestAC05_FiltersBeforeLimitsBeyondCap(t *testing.T) {
 			before := validAt.Add(-time.Hour)
 
 			// One fact whose endpoints both carry the configured custom label
-			// and whose validity instant is set, and one unlabeled, undated
-			// fact in the same partition.
+			// and whose validity instant is set, and one unlabeled fact in the
+			// same partition whose validity instant stays unset.
 			labeled, err := env.gm.AddTriplet(t.Context(),
 				models.EntityNode{UUID: nodeUUID("signal source"), Name: "signal source", GroupID: group, Labels: []string{corpusVesselType().Name}},
 				models.EntityNode{UUID: nodeUUID("signal target"), Name: "signal target", GroupID: group, Labels: []string{corpusVesselType().Name}},
@@ -727,11 +759,18 @@ func TestAC05_FiltersBeforeLimitsBeyondCap(t *testing.T) {
 			if err != nil {
 				t.Fatalf("writing the labeled fact fixture on %s failed: %v", env.target.provider, err)
 			}
+			// A nil episode hands the timestamp stage the clock as its reference
+			// time, and the scripted model answers that stage with a concrete
+			// date, so a bare triplet is stored dated. An episode with no
+			// reference time skips the stage and keeps this row genuinely
+			// undated, which is the row the null check and the comparison
+			// directions are defined against.
+			undatedReference := models.EpisodicNode{UUID: nodeUUID("undated fact reference"), GroupID: group}
 			if _, err := env.gm.AddTriplet(t.Context(),
 				models.EntityNode{UUID: nodeUUID("plain source"), Name: "plain source", GroupID: group},
 				models.EntityNode{UUID: nodeUUID("plain target"), Name: "plain target", GroupID: group},
 				models.EntityEdge{GroupID: group, Name: "NOISE", Fact: "quasar beta entry"},
-				nil); err != nil {
+				&undatedReference); err != nil {
 				t.Fatalf("writing the unlabeled fact fixture on %s failed: %v", env.target.provider, err)
 			}
 
@@ -820,7 +859,7 @@ func TestAC05_FiltersBeforeLimitsBeyondCap(t *testing.T) {
 // every live-classified deviation row of the provider's register under the
 // live check that row names.
 func TestAC05_LexicalScopesAndDeviations(t *testing.T) {
-	runEnvGate(t, gateAC05, func(t *testing.T, env *matrixEnv) {
+	runEnvGate(t, caseAC05LexicalScopesAndDeviations, func(t *testing.T, env *matrixEnv) {
 		t.Run("native-scopes", func(t *testing.T) {
 			group := testGroup(t, "scopes")
 			env.observer.purgeGroupOnCleanup(t, group)
@@ -1047,9 +1086,16 @@ func assertFactScopeCases(t *testing.T, env *matrixEnv, group string) {
 
 	t.Run("projection never becomes a domain record", func(t *testing.T) {
 		// A cheap end-to-end invariant: the isolating proof lives in the bolt unit fixtures.
-		projections := []string{factOnly.EdgeUUID, quiet.EdgeUUID}
+		// projectionIdentities are relationship UUIDs reused by the derived record.
+		// They are only meaningful against node-shaped results.
+		projectionIdentities := []string{factOnly.EdgeUUID, quiet.EdgeUUID}
+		for _, identity := range projectionIdentities {
+			if identity == factOnly.SourceNodeUUID || identity == quiet.SourceNodeUUID {
+				t.Fatalf("the projection identity %q collides with a node identity; the node checks below would pass without observing anything", identity)
+			}
+		}
 
-		stored, err := env.gm.GetNodesByUUIDs(t.Context(), group, projections)
+		stored, err := env.gm.GetNodesByUUIDs(t.Context(), group, projectionIdentities)
 		if err != nil {
 			t.Fatalf("reading the projection identities through the entity read on %s failed: %v", env.target.provider, err)
 		}
@@ -1059,7 +1105,7 @@ func assertFactScopeCases(t *testing.T, env *matrixEnv, group string) {
 
 		vectorResults := ac05Search(t, env, "quasar", group, ac05ExactProbe(search.NodeHybridRRF, -1), nil, ac05ExactNodeFilter())
 		for _, node := range vectorResults.Nodes {
-			if slices.Contains(projections, node.UUID) {
+			if slices.Contains(projectionIdentities, node.UUID) {
 				t.Fatalf("%s returned the fact projection %q as an entity vector candidate", env.target.provider, node.UUID)
 			}
 		}
@@ -1067,15 +1113,26 @@ func assertFactScopeCases(t *testing.T, env *matrixEnv, group string) {
 		origins := []string{factOnly.SourceNodeUUID, quiet.SourceNodeUUID}
 		reached := ac05SearchTraversal(t, env, group, ac05TraversalProbe(search.NodeHybridRRF), origins)
 		for _, node := range reached.Nodes {
-			if slices.Contains(projections, node.UUID) {
+			if slices.Contains(projectionIdentities, node.UUID) {
 				t.Fatalf("%s reached the fact projection %q in a traversal", env.target.provider, node.UUID)
 			}
 		}
 		walked := ac05SearchTraversal(t, env, group, ac05TraversalProbe(search.EdgeHybridRRF), origins)
+
+		// The canonical edge carries the identity the derived record copies. Seeing
+		// it here is correct behavior and is the control that keeps this traversal
+		// meaningful after the identity comparison was removed.
+		var walkedEdgeUUIDs []string
 		for _, edge := range walked.Edges {
-			if slices.Contains(projections, edge.UUID) {
-				t.Fatalf("%s walked the fact projection %q as a relationship", env.target.provider, edge.UUID)
-			}
+			walkedEdgeUUIDs = append(walkedEdgeUUIDs, edge.UUID)
+		}
+		if !slices.ContainsFunc(walked.Edges, func(edge models.EntityEdge) bool {
+			return edge.UUID == factOnly.EdgeUUID &&
+				edge.SourceNodeUUID != "" && edge.TargetNodeUUID != "" &&
+				edge.Fact == "a quasar crossed the ledger"
+		}) {
+			t.Fatalf("%s did not return the canonical edge %q for a traversal from its source; got %v: the traversal must keep running so the projection checks are not vacuous",
+				env.target.provider, factOnly.EdgeUUID, walkedEdgeUUIDs)
 		}
 
 		// Community construction runs last: it writes community records into
@@ -1085,12 +1142,12 @@ func assertFactScopeCases(t *testing.T, env *matrixEnv, group string) {
 			t.Fatalf("building communities on %s failed: %v", env.target.provider, err)
 		}
 		for _, membership := range memberships {
-			if slices.Contains(projections, membership.SourceNodeUUID) || slices.Contains(projections, membership.TargetNodeUUID) {
+			if slices.Contains(projectionIdentities, membership.SourceNodeUUID) || slices.Contains(projectionIdentities, membership.TargetNodeUUID) {
 				t.Fatalf("%s recorded the fact projection %q as a community member", env.target.provider, membership.TargetNodeUUID)
 			}
 		}
 
-		provenance, err := env.gm.GetNodesAndEdgesByEpisodeUUIDs(t.Context(), group, projections)
+		provenance, err := env.gm.GetNodesAndEdgesByEpisodeUUIDs(t.Context(), group, projectionIdentities)
 		if err != nil {
 			t.Fatalf("reading the projection identities as provenance on %s failed: %v", env.target.provider, err)
 		}
@@ -1158,10 +1215,11 @@ func ac05CheckFactScope(t *testing.T, env *matrixEnv) {
 	assertFactScopeCases(t, env, group)
 }
 
-// ac05CheckTokenizerAlignment proves the sanitizer's separator handling
-// aligns with the engine tokenizer: a query holding the same separators as
-// the stored value still matches, and a merged spelling that the engine never
-// produced does not.
+// ac05CheckTokenizerAlignment proves the accepted tokenizer behavior recorded
+// for this provider's register row: separators the engine splits keep matching
+// through the sanitized body, and the apostrophe word follows the analyzer
+// each provider pins. A change in either direction fails here, which is what
+// keeps every recorded row current.
 func ac05CheckTokenizerAlignment(t *testing.T, env *matrixEnv) {
 	t.Helper()
 	group := testGroup(t, "token")
@@ -1176,18 +1234,40 @@ func ac05CheckTokenizerAlignment(t *testing.T, env *matrixEnv) {
 	}}
 	seedRows(t, env, group, seedEntitiesStatement(), rows)
 
-	for _, query := range []string{"O'Brien", "foo(bar)"} {
+	// Each provider's register row decides which spellings reach the stored
+	// apostrophe word; the remaining tokens and the split separators are
+	// shared.
+	reach := []string{"foo(bar)", "Keep", "quay"}
+	gap := []string{"OBrien"}
+	switch env.target.provider {
+	case providerNeo4j:
+		// The analyzer indexes the apostrophe word as one token, so the
+		// sanitizer's halves cannot spell it.
+		gap = append(gap, "O'Brien", "O", "Brien")
+	case providerMemgraph:
+		// The analyzer splits the apostrophe word, so the sanitizer's halves
+		// reach the same word the apostrophe spelling does.
+		reach = append(reach, "O'Brien", "O", "Brien")
+	default:
+		t.Fatalf("the %s provider has no recorded tokenizer-alignment expectation", env.target.provider)
+	}
+
+	matches := func(query string) bool {
 		results := ac05Search(t, env, query, group, ac05LexicalProbe(search.NodeHybridRRF), nil, nil)
-		if !slices.Contains(nodeNames(results.Nodes), "O'Brien Keep") {
-			t.Fatalf("%s did not match %q against the stored value %q: the sanitizer's separator handling must align with the engine tokenizer",
+		return slices.Contains(nodeNames(results.Nodes), "O'Brien Keep")
+	}
+
+	for _, query := range reach {
+		if !matches(query) {
+			t.Fatalf("%s did not match %q against the stored value %q: this spelling must keep reaching the value under the recorded tokenization",
 				env.target.provider, query, "O'Brien Keep")
 		}
 	}
-
-	merged := ac05Search(t, env, "OBrien", group, ac05LexicalProbe(search.NodeHybridRRF), nil, nil)
-	if slices.Contains(nodeNames(merged.Nodes), "O'Brien Keep") {
-		t.Fatalf("%s matched the merged spelling %q against a value the engine tokenizes on the separator: the two tokenizations do not align",
-			env.target.provider, "OBrien")
+	for _, query := range gap {
+		if matches(query) {
+			t.Fatalf("%s matched %q against the stored value %q: the recorded tokenization does not make this spelling reachable, so the analyzer or the sanitizer changed and the deviation row must be revisited",
+				env.target.provider, query, "O'Brien Keep")
+		}
 	}
 }
 
@@ -1230,7 +1310,7 @@ func ac05CheckMemgraphInternalCap(t *testing.T, env *matrixEnv) {
 // node projection and for the relationships walked, and that a traversal
 // origin outside the partition reaches nothing.
 func TestAC05_TraversalStatements(t *testing.T) {
-	runEnvGate(t, gateAC05, func(t *testing.T, env *matrixEnv) {
+	runEnvGate(t, caseAC05TraversalStatements, func(t *testing.T, env *matrixEnv) {
 		group := testGroup(t, "bfs")
 		env.observer.purgeGroupOnCleanup(t, group)
 		result := ingestCorpus(t, env, group, corpusHarborEpisode.UUID)
@@ -1318,7 +1398,7 @@ func ac05ReachableFromOracle(origin string) ([]string, []string) {
 // own similarity score: the score list is positionally paired with the entity
 // list, so a shuffled pair cannot pass.
 func TestAC05_PostCommitVisibilityScorePairing(t *testing.T) {
-	runEnvGate(t, gateAC05, func(t *testing.T, env *matrixEnv) {
+	runEnvGate(t, caseAC05PostCommitVisibilityScorePairing, func(t *testing.T, env *matrixEnv) {
 		group := testGroup(t, "pair")
 		env.observer.purgeGroupOnCleanup(t, group)
 		ac05SeedVectorTriple(t, env, group)
@@ -1347,7 +1427,7 @@ func TestAC05_PostCommitVisibilityScorePairing(t *testing.T) {
 // scan is in flight and requires every observed candidate set to be the
 // complete pre-state or the complete post-state, never a mixture.
 func TestAC05_CandidateSnapshotBarrier(t *testing.T) {
-	runEnvGate(t, gateAC05, func(t *testing.T, env *matrixEnv) {
+	runEnvGate(t, caseAC05CandidateSnapshotBarrier, func(t *testing.T, env *matrixEnv) {
 		group := testGroup(t, "snapshot")
 		env.observer.purgeGroupOnCleanup(t, group)
 		firstRead(t, env.gm, group)
@@ -1439,7 +1519,7 @@ func ac05AuthoredFactCount(facts []string, oracle graphOracle) int {
 // concatenates in the requested group order, deduplicates within each
 // partition, and leaves an explicitly empty partition unreachable.
 func TestAC05_MultiGroupMirror(t *testing.T) {
-	runEnvGate(t, gateAC05, func(t *testing.T, env *matrixEnv) {
+	runEnvGate(t, caseAC05MultiGroupMirror, func(t *testing.T, env *matrixEnv) {
 		alpha := testGroup(t, "mirrora")
 		beta := testGroup(t, "mirrorb")
 		env.observer.purgeGroupOnCleanup(t, alpha, beta)
@@ -1536,7 +1616,7 @@ func TestAC05_MultiGroupMirror(t *testing.T) {
 // lexical query, and a query no text can match still reaches a community
 // through the exact similarity path alone.
 func TestAC05_CommunityExactFallback(t *testing.T) {
-	runEnvGate(t, gateAC05, func(t *testing.T, env *matrixEnv) {
+	runEnvGate(t, caseAC05CommunityExactFallback, func(t *testing.T, env *matrixEnv) {
 		t.Run("built", func(t *testing.T) {
 			group := testGroup(t, "comm")
 			env.observer.purgeGroupOnCleanup(t, group)
@@ -1583,6 +1663,37 @@ func TestAC05_CommunityExactFallback(t *testing.T) {
 			results := ac05Search(t, env, query, group, ac05ExactProbe(search.CommunityHybridRRF, 0.5), nil, nil)
 			assertOracleCut(t, env.target.provider, "community", query, 0.5, ac05CommunityNames(results.Communities), candidates)
 		})
+	})
+}
+
+// TestAC05BeyondCapFixtureSitsBeyondCandidateWindow pins the beyond-cap
+// fixture against the window the production request asks for: the window is
+// the doubled caller limit, and each arm's population stays larger than the
+// bound that arm applies, so the target really is outside the reachable
+// candidate set.
+func TestAC05BeyondCapFixtureSitsBeyondCandidateWindow(t *testing.T) {
+	probe := ac05LexicalProbe(search.EdgeHybridRRF)
+
+	t.Run("window derivation", func(t *testing.T) {
+		const wantWindow = 20
+		if got := ac05CandidateWindow(probe); got != wantWindow {
+			t.Fatalf("the production edge request asks for %d candidates at a caller limit of %d, want %d: the fixture window must be the doubled caller limit",
+				got, probe.Limit, wantWindow)
+		}
+	})
+
+	t.Run("falkordb population", func(t *testing.T) {
+		if ac05BeyondCapCount <= ac05CandidateWindow(probe) {
+			t.Fatalf("the graph-key fixture holds %d rows, which does not exceed the %d-candidate window the request asks for",
+				ac05BeyondCapCount, ac05CandidateWindow(probe))
+		}
+	})
+
+	t.Run("bolt population", func(t *testing.T) {
+		if ac05BeyondWindowCount <= corpusCandidateCap {
+			t.Fatalf("the Bolt fixture holds %d rows, which does not exceed the %d-row candidate cap measured on the pin",
+				ac05BeyondWindowCount, corpusCandidateCap)
+		}
 	})
 }
 

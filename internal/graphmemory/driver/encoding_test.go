@@ -93,6 +93,75 @@ func newEncoded(t *testing.T, attrs map[string]any) error {
 	return err
 }
 
+// TestEncodePropertiesRejectsNilSlices proves the encoder never fabricates
+// an empty array from a nil slice: rebuilding it would discard the element
+// kind and store a value the caller never supplied. Explicit empty slices
+// stay accepted and untyped nil keeps meaning property removal.
+func TestEncodePropertiesRejectsNilSlices(t *testing.T) {
+	t.Parallel()
+
+	rejected := []struct {
+		name  string
+		value any
+	}{
+		{name: "string slice", value: []string(nil)},
+		{name: "interface slice", value: []any(nil)},
+		{name: "int64 slice", value: []int64(nil)},
+		{name: "bool slice", value: []bool(nil)},
+		{name: "float64 slice", value: []float64(nil)},
+		{name: "float32 slice", value: []float32(nil)},
+	}
+	for _, tc := range rejected {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			out, err := EncodeProperties(map[string]any{"bad_value": tc.value})
+			if err == nil {
+				t.Fatalf("a nil %T attribute must be rejected, got no error and value %#v", tc.value, out["bad_value"])
+			}
+			if !strings.Contains(err.Error(), `"bad_value"`) {
+				t.Fatalf("error must name the offending attribute key, got: %v", err)
+			}
+			if !strings.Contains(err.Error(), "explicit empty slice") {
+				t.Fatalf("error must name the remedy, got: %v", err)
+			}
+			assertValidationKind(t, err)
+		})
+	}
+
+	t.Run("explicit empty slice is accepted", func(t *testing.T) {
+		t.Parallel()
+		encoded, err := EncodeProperties(map[string]any{"ok_value": []string{}})
+		if err != nil {
+			t.Fatalf("an explicit empty slice must encode, got: %v", err)
+		}
+		empty, ok := encoded["ok_value"].([]string)
+		if !ok {
+			t.Fatalf("an explicit empty slice must encode as an array, got %T", encoded["ok_value"])
+		}
+		if len(empty) != 0 {
+			t.Fatalf("an explicit empty slice must stay empty, got %v", empty)
+		}
+		decoded, err := DecodeProperties(map[string]any{"ok_value": []any{}})
+		if err != nil {
+			t.Fatalf("the canonical empty array must decode, got: %v", err)
+		}
+		if !reflect.DeepEqual(decoded["ok_value"], []any{}) {
+			t.Fatalf("the canonical empty array must decode as an empty array, got %#v", decoded["ok_value"])
+		}
+	})
+
+	t.Run("untyped nil still removes the property", func(t *testing.T) {
+		t.Parallel()
+		encoded, err := EncodeProperties(map[string]any{"gone": nil})
+		if err != nil {
+			t.Fatalf("untyped nil is the removal channel and must encode, got: %v", err)
+		}
+		if _, ok := encoded["gone"].(NullValue); !ok {
+			t.Fatalf("untyped nil must encode as the null sentinel, got %T", encoded["gone"])
+		}
+	})
+}
+
 // Encode followed by decode returns the original custom attributes: base
 // keys are subtracted per kind, null-valued keys are removed properties, and
 // every scalar shape survives verbatim. A name legal on edges but reserved

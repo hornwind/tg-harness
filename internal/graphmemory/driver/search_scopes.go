@@ -306,9 +306,31 @@ LIMIT $limit`)
 // communitySimilarity always takes the approximate Community vector
 // index: communities take no filter input, so nothing can force the exact
 // scan, and the group membership condition is graph-key-redundant under
-// routing.
+// routing. A call whose active recipes consume no vector leaves the query
+// embedding at the zero vector, the search entry's no-embedding signal.
+// Cosine distance against a zero vector is undefined: the server answers
+// a non-finite distance the pinned client cannot parse, which would fail
+// the whole community search. No candidate can survive a non-finite
+// similarity anyway, so the arm returns empty without dispatching.
 func (s *FalkorSearcher) communitySimilarity(ctx context.Context, q search.Query, limit int, minScore float64) ([]search.Candidate, error) {
+	if zeroEmbedding(q.Embedding) {
+		return nil, nil
+	}
 	return s.vectorANN(ctx, qCommunityVectorANN, q, limit, minScore)
+}
+
+// zeroEmbedding reports whether a query vector carries no direction: every
+// component is zero, the shape the search entry uses when no active scope
+// asked for an embedding. Nil and empty slices are covered too: they carry
+// no direction either, so this predicate answers them instead of letting
+// the parameter layer reject them (no production caller supplies one).
+func zeroEmbedding(vector []float32) bool {
+	for _, value := range vector {
+		if value != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // ProductionScopeSearchers builds the per-call scope searchers over one

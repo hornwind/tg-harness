@@ -160,7 +160,7 @@ func (g *GraphMemory) AddEpisode(ctx context.Context, req AddEpisodeRequest) (*A
 
 	// Step 11: MENTIONS, raw-content blanking and the four persistence
 	// points in upstream order.
-	episodicEdges, episode, err := g.processEpisodeData(ctx, bound.ops, episode, hydrated, entityEdges, now, nodeEpisodeIdx)
+	episodicEdges, episode, err := g.processEpisodeData(ctx, bound, episode, hydrated, entityEdges, now, nodeEpisodeIdx)
 	if err != nil {
 		return nil, err
 	}
@@ -549,7 +549,7 @@ func truncateAtSentence(text string, maxChars int) string {
 // the stored content when raw storage is disabled, replace the episode's
 // entity-edge list and persist episodes, entity nodes, MENTIONS and
 // RELATES_TO in that order.
-func (g *GraphMemory) processEpisodeData(ctx context.Context, ops scopedStorage, episode models.EpisodicNode, nodes []models.EntityNode, entityEdges []models.EntityEdge, now time.Time, nodeEpisodeIndex map[string][]int) ([]models.MentionsEdge, models.EpisodicNode, error) {
+func (g *GraphMemory) processEpisodeData(ctx context.Context, bound boundStorage, episode models.EpisodicNode, nodes []models.EntityNode, entityEdges []models.EntityEdge, now time.Time, nodeEpisodeIndex map[string][]int) ([]models.MentionsEdge, models.EpisodicNode, error) {
 	const op = "process-episode-data"
 	episodicEdges := buildMentionsEdges(nodes, []string{episode.UUID}, now, nodeEpisodeIndex)
 	for i := range episodicEdges {
@@ -573,7 +573,7 @@ func (g *GraphMemory) processEpisodeData(ctx context.Context, ops scopedStorage,
 	// Episodes first: get-or-update stores a new episode as given and, on
 	// re-add, keeps the stored name/content while adopting the replaced
 	// entity-edge list.
-	episode, err := ops.edges.SaveEpisodeGetOrUpdate(ctx, episode)
+	episode, err := bound.ops.edges.SaveEpisodeGetOrUpdate(ctx, episode)
 	if err != nil {
 		return nil, models.EpisodicNode{}, err
 	}
@@ -583,14 +583,30 @@ func (g *GraphMemory) processEpisodeData(ctx context.Context, ops scopedStorage,
 		if err := g.ensureNodeEmbeddings(ctx, op, nodes); err != nil {
 			return nil, models.EpisodicNode{}, err
 		}
-		if err := ops.entities.SaveBatch(ctx, nodes); err != nil {
+		// The last identity check and the entity batch are one critical
+		// section, exactly as in the triplet path: a concurrent writer of
+		// one name must be adopted, not duplicated. Extraction, inference
+		// and search above stay outside the guard.
+		identityRemap, releaseIdentities, err := g.adoptStoredIdentities(ctx, bound, nodes)
+		if err != nil {
 			return nil, models.EpisodicNode{}, err
+		}
+		saveErr := func() error {
+			// Deferred so a panic in the save cannot leak the identity and
+			// block every later writer of these names.
+			defer releaseIdentities()
+			return bound.ops.entities.SaveBatch(ctx, nodes)
+		}()
+		remapMentionTargets(episodicEdges, identityRemap)
+		remapEdgeEndpoints(entityEdges, identityRemap)
+		if saveErr != nil {
+			return nil, models.EpisodicNode{}, saveErr
 		}
 	}
 
 	// MENTIONS, then RELATES_TO.
 	if len(episodicEdges) > 0 {
-		if err := ops.edges.SaveMentionsBatch(ctx, episodicEdges); err != nil {
+		if err := bound.ops.edges.SaveMentionsBatch(ctx, episodicEdges); err != nil {
 			return nil, models.EpisodicNode{}, err
 		}
 	}
@@ -598,7 +614,7 @@ func (g *GraphMemory) processEpisodeData(ctx context.Context, ops scopedStorage,
 		if err := g.ensureEdgeEmbeddings(ctx, op, entityEdges); err != nil {
 			return nil, models.EpisodicNode{}, err
 		}
-		if err := ops.edges.SaveEntityEdgeBatch(ctx, entityEdges); err != nil {
+		if err := bound.ops.edges.SaveEntityEdgeBatch(ctx, entityEdges); err != nil {
 			return nil, models.EpisodicNode{}, err
 		}
 	}

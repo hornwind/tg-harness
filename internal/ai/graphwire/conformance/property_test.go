@@ -68,9 +68,6 @@ func roundTripAttributes(t *testing.T, attributes models.Attributes) {
 	t.Helper()
 	for _, tgt := range matrixTargets(t) {
 		t.Run(tgt.provider, func(t *testing.T) {
-			ticket := gateTicket{target: tgt, gate: gateG3}
-			defer ticket.close(t)
-
 			env := newMatrixEnv(t, tgt)
 			group := testGroup(t, "property")
 			env.observer.purgeGroupOnCleanup(t, group)
@@ -89,7 +86,7 @@ func roundTripAttributes(t *testing.T, attributes models.Attributes) {
 				t.Fatalf("reading the property node from %s returned %d records (err %v), want 1", tgt.provider, len(stored), err)
 			}
 			for key, want := range attributes {
-				if got := stored[0].Attributes[key]; !sameAttribute(got, want) {
+				if got := stored[0].Attributes[key]; !sameAttribute(tgt.provider, got, want) {
 					t.Fatalf("the %s round trip changed %q from %#v (%T) to %#v (%T)",
 						tgt.provider, key, want, want, got, got)
 				}
@@ -98,9 +95,13 @@ func roundTripAttributes(t *testing.T, attributes models.Attributes) {
 	}
 }
 
-// sameAttribute compares two canonical values, treating any two empty
-// slices as equal because the empty array is kind-neutral by contract.
-func sameAttribute(got, want any) bool {
+// sameAttribute compares a stored value with the authored one on one provider.
+// Any two empty slices are equal because the empty array is kind-neutral by
+// contract. An array keeps its element kind on the typed providers. On the
+// provider that decodes arrays generically, a non-empty array compares by
+// element value and order: the container type is the recorded envelope
+// limitation, the elements are not.
+func sameAttribute(provider string, got, want any) bool {
 	if reflect.DeepEqual(got, want) {
 		return true
 	}
@@ -108,5 +109,16 @@ func sameAttribute(got, want any) bool {
 	if gotValue.Kind() != reflect.Slice || wantValue.Kind() != reflect.Slice {
 		return false
 	}
-	return gotValue.Len() == 0 && wantValue.Len() == 0
+	if gotValue.Len() == 0 && wantValue.Len() == 0 {
+		return true
+	}
+	if provider != providerFalkorDB || gotValue.Len() != wantValue.Len() {
+		return false
+	}
+	for index := range gotValue.Len() {
+		if !reflect.DeepEqual(gotValue.Index(index).Interface(), wantValue.Index(index).Interface()) {
+			return false
+		}
+	}
+	return true
 }

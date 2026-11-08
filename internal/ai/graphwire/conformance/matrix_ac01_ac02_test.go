@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,17 +30,40 @@ import (
 // need their own configuration, group naming and cleanup, and the
 // observation-client counters the failure and isolation gates rely on.
 
-// runTargetGate runs body for every provider target the environment
-// supplies and records exactly one outcome row per provider. The row is
-// written from a deferred call so an assertion failure still leaves a
-// failed row instead of a missing one, and a skipped case is recorded as a
-// skip rather than hidden inside a pass.
-func runTargetGate(t *testing.T, gate string, body func(t *testing.T, tgt target)) {
+// runTargetGate runs body for every provider the case's stage and scope select
+// and records exactly one row per provider from the case key. The stage check
+// happens before the targets are resolved, so an unselected stage costs no
+// server work and no skip. The first case of a (provider, stage) pair recreates
+// the fixture footprint before the body runs.
+func runTargetGate(t *testing.T, key string, body func(t *testing.T, tgt target)) {
 	t.Helper()
+	entry, ok := caseByKey(key)
+	if !ok {
+		t.Fatalf("case key %q has no manifest entry; every recorded row must name a case key from the manifest", key)
+	}
+	sel, err := stageSelectionFromEnv()
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	if !sel.includes(entry.Stage) {
+		t.Logf("case %s belongs to the %s stage, which the %s stage selection does not run; nothing is recorded",
+			key, entry.Stage, sel)
+		return
+	}
+	representative, err := representativeProvider()
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
 	for _, tgt := range matrixTargets(t) {
+		if !scopeCovers(entry.Scope, tgt.provider, representative) {
+			t.Logf("case %s has scope %s, which does not cover provider %s with the Bolt representative %s; it records no row",
+				key, entry.Scope, tgt.provider, representative)
+			continue
+		}
 		t.Run(tgt.provider, func(t *testing.T) {
-			ticket := gateTicket{target: tgt, gate: gate}
-			defer ticket.close(t)
+			ticket := gateTicket{target: tgt, entry: entry}
+			t.Cleanup(func() { ticket.close(t) })
+			prepareProviderRun(t, tgt, entry.Stage)
 			body(t, tgt)
 		})
 	}
@@ -47,33 +71,35 @@ func runTargetGate(t *testing.T, gate string, body func(t *testing.T, tgt target
 
 // runEnvGate is runTargetGate for gates that need the production stack
 // constructed for every provider.
-func runEnvGate(t *testing.T, gate string, body func(t *testing.T, env *matrixEnv)) {
+func runEnvGate(t *testing.T, key string, body func(t *testing.T, env *matrixEnv)) {
 	t.Helper()
-	runTargetGate(t, gate, func(t *testing.T, tgt target) {
+	runTargetGate(t, key, func(t *testing.T, tgt target) {
 		body(t, newMatrixEnv(t, tgt))
 	})
 }
 
-// gateTicket records one provider's outcome for one gate.
+// gateTicket records one provider's outcome for one manifest case.
 type gateTicket struct {
 	target target
-	gate   string
+	entry  caseEntry
+	detail string
 }
 
-// close writes the ticket's row. It runs from a defer, so the test's final
-// state is what gets recorded.
+// close writes the ticket's row. It runs from a cleanup, so the test's final
+// state is what gets recorded: a cleanup registered later by the body, such as
+// the environment teardown, still reaches the row.
 func (g gateTicket) close(t *testing.T) {
 	t.Helper()
+	outcome := outcomePassed
 	switch {
 	case t.Skipped():
-		// A skipped case ran, so it must not be recorded as zero runs: the
-		// skip accounting distinguishes "ran and skipped" from "never ran".
-		recordGate(t, g.target, g.gate, 1, 0, 0, 1)
+		// A skipped case ran, so it must not be recorded as a pass: the
+		// accounting distinguishes "ran and skipped" from "never ran".
+		outcome = outcomeSkipped
 	case t.Failed():
-		recordGate(t, g.target, g.gate, 1, 0, 1, 0)
-	default:
-		recordGate(t, g.target, g.gate, 1, 1, 0, 0)
+		outcome = outcomeFailed
 	}
+	recordCase(t, g.target, g.entry.Key, outcome, g.detail)
 }
 
 // runtimeParts is the model, embedder and pool a test needs when it builds
@@ -251,6 +277,29 @@ func (o *observationClient) countNodesNamed(t *testing.T, group, name string) in
 		map[string]any{"group": group, "name": name})
 }
 
+// derivedFactRecordLabel is the single label of the derived node a provider
+// uses as the substrate for fact-text search. It is private to the adapter,
+// so the harness names it once here and the seeding path uses the same value.
+const derivedFactRecordLabel = "GraphMemoryFact"
+
+// domainNodeLabels are the reserved domain node kinds. A derived record
+// carries only its own label, so counting these kinds excludes it by
+// construction instead of by subtraction.
+var domainNodeLabels = []string{"Entity", "Episodic", "Community", "Saga"}
+
+// countDomainNodesInGroup reports how many domain nodes one partition holds.
+// Derived fact records are not domain nodes: they are native-index substrates
+// and must never be counted as entities, episodes, communities or sagas.
+func (o *observationClient) countDomainNodesInGroup(t *testing.T, group string) int64 {
+	t.Helper()
+	predicate := make([]string, len(domainNodeLabels))
+	for i, label := range domainNodeLabels {
+		predicate[i] = fmt.Sprintf("n:%s", label)
+	}
+	query := fmt.Sprintf("MATCH (n) WHERE n.group_id = $group AND (%s) RETURN count(n)", strings.Join(predicate, " OR "))
+	return o.countScalar(t, group, query, map[string]any{"group": group})
+}
+
 // countScalar runs one read-only aggregate on the observation connection
 // and returns its single integer value. Observation bypasses the system
 // under test; it never produces an expectation, only a measurement.
@@ -319,6 +368,77 @@ func (o *observationClient) purgeGroupOnCleanup(t *testing.T, groups ...string) 
 	t.Cleanup(func() { o.purgeGroup(t, groups...) })
 }
 
+// indexCatalogStatement returns the catalog statement a provider exposes and
+// whether the provider has a comparable cross-partition inventory at all.
+// FalkorDB keeps one index set per graph key, so no cross-group comparison is
+// meaningful there.
+func indexCatalogStatement(provider string) (string, bool) {
+	switch provider {
+	case providerMemgraph:
+		return "SHOW INDEX INFO", true
+	case providerNeo4j:
+		return "SHOW INDEXES YIELD name RETURN name", true
+	default:
+		return "", false
+	}
+}
+
+// indexCatalogRows reads the provider's index catalog on a session statement
+// and returns its raw rows. The managed-transaction helper cannot be used
+// because one provider refuses storage-information queries inside an explicit
+// transaction. The result is drained fully, and the session is always closed
+// under a context that is still live.
+func (o *observationClient) indexCatalogRows(t *testing.T) []*neo4j.Record {
+	t.Helper()
+	query, ok := indexCatalogStatement(o.provider)
+	if !ok {
+		t.Fatalf("the %s provider exposes no comparable index catalog", o.provider)
+	}
+	ctx, cancel := observationContext()
+	defer cancel()
+	closeCtx, closeCancel := observationContext()
+	defer closeCancel()
+	session := o.driver.NewSession(ctx, neo4j.SessionConfig{DatabaseName: o.database})
+	defer func() {
+		if err := session.Close(closeCtx); err != nil {
+			t.Errorf("closing the %s index-catalog session failed: %v", o.provider, err)
+		}
+	}()
+	result, err := session.Run(ctx, query, nil)
+	if err != nil {
+		t.Fatalf("reading the %s index inventory failed: %v", o.provider, err)
+	}
+	var rows []*neo4j.Record
+	for result.Next(ctx) {
+		rows = append(rows, result.Record())
+	}
+	if err := result.Err(); err != nil {
+		t.Fatalf("draining the %s index inventory failed: %v", o.provider, err)
+	}
+	if _, err := result.Consume(closeCtx); err != nil {
+		t.Fatalf("consuming the %s index inventory failed: %v", o.provider, err)
+	}
+	return rows
+}
+
+// indexCatalogNames returns the rendered catalog type text of every row that
+// carries one. On Memgraph the type text names the index in the form
+// "label_text (name: <index>)"; rows without a string index-type value are
+// skipped because they cannot satisfy any plan entry.
+func (o *observationClient) indexCatalogNames(t *testing.T) []string {
+	t.Helper()
+	rows := o.indexCatalogRows(t)
+	names := make([]string, 0, len(rows))
+	for _, row := range rows {
+		text, ok := row.AsMap()["index type"].(string)
+		if !ok {
+			continue
+		}
+		names = append(names, text)
+	}
+	return names
+}
+
 // indexCount reports the number of indexes the Bolt server exposes, or -1
 // when the provider has no comparable inventory (FalkorDB keeps one index
 // set per graph key, so a cross-group comparison is not meaningful).
@@ -327,15 +447,7 @@ func (o *observationClient) indexCount(t *testing.T) int {
 	if o.graphs != nil {
 		return -1
 	}
-	query := "SHOW INDEXES YIELD name RETURN name"
-	if o.provider == providerMemgraph {
-		query = "SHOW INDEX INFO"
-	}
-	result, err := o.runCypher(t, query, nil)
-	if err != nil {
-		t.Fatalf("reading the %s index inventory failed: %v", o.provider, err)
-	}
-	return len(result.Records)
+	return len(o.indexCatalogRows(t))
 }
 
 // countingListener accepts connections and counts them, so a test can prove
@@ -449,7 +561,7 @@ func firstRead(t *testing.T, gm *graphmemory.GraphMemory, group string) []models
 // the production factory and answers a real request on the partition the
 // fixture configuration selects.
 func TestAC01_ConstructionPerProvider(t *testing.T) {
-	runEnvGate(t, gateAC01, func(t *testing.T, env *matrixEnv) {
+	runEnvGate(t, caseAC01ConstructionPerProvider, func(t *testing.T, env *matrixEnv) {
 		group := testGroup(t, "c")
 		env.observer.purgeGroupOnCleanup(t, group)
 
@@ -464,7 +576,7 @@ func TestAC01_ConstructionPerProvider(t *testing.T) {
 // fails explicitly and never degrades into another provider, and that an
 // unsupported provider name is rejected before any construction.
 func TestAC01_NoFallbackOnUnavailable(t *testing.T) {
-	runTargetGate(t, gateAC01, func(t *testing.T, tgt target) {
+	runTargetGate(t, caseAC01NoFallbackOnUnavailable, func(t *testing.T, tgt target) {
 		rt := newScriptedRuntime(t)
 		cfg := configForTarget(tgt, rt, deadEndpoint(tgt))
 		cfg.GraphMemory.ConnectTimeout = "500ms"
@@ -515,7 +627,7 @@ func TestAC01_NoFallbackOnUnavailable(t *testing.T) {
 // TestAC01_DisabledCreatesNothing proves a disabled section constructs
 // nothing and performs no network work, whatever address it carries.
 func TestAC01_DisabledCreatesNothing(t *testing.T) {
-	runTargetGate(t, gateAC01, func(t *testing.T, tgt target) {
+	runTargetGate(t, caseAC01DisabledCreatesNothing, func(t *testing.T, tgt target) {
 		rt := newScriptedRuntime(t)
 		listener := startCountingListener(t)
 
@@ -546,7 +658,7 @@ func TestAC01_DisabledCreatesNothing(t *testing.T) {
 // caller deadline stop a request, and that a server which accepts a socket
 // and never answers cannot hold an operation forever.
 func TestAC01_DeadlineBoundariesLive(t *testing.T) {
-	runEnvGate(t, gateAC01, func(t *testing.T, env *matrixEnv) {
+	runEnvGate(t, caseAC01DeadlineCallerCancel, func(t *testing.T, env *matrixEnv) {
 		group := testGroup(t, "dl")
 		env.observer.purgeGroupOnCleanup(t, group)
 
@@ -563,7 +675,7 @@ func TestAC01_DeadlineBoundariesLive(t *testing.T) {
 		}
 	})
 
-	runTargetGate(t, gateAC01, func(t *testing.T, tgt target) {
+	runTargetGate(t, caseAC01DeadlineConnectBound, func(t *testing.T, tgt target) {
 		rt := newScriptedRuntime(t)
 		stalled := startStalledListener(t)
 		cfg := configForTarget(tgt, rt, endpointForListener(tgt, stalled.Addr()))
@@ -600,7 +712,7 @@ func TestAC01_DeadlineBoundariesLive(t *testing.T) {
 // TestAC02_ConcurrentFirstUse proves a burst of concurrent first calls
 // converges on one readiness path and all of them succeed.
 func TestAC02_ConcurrentFirstUse(t *testing.T) {
-	runEnvGate(t, gateAC02, func(t *testing.T, env *matrixEnv) {
+	runEnvGate(t, caseAC02ConcurrentFirstUse, func(t *testing.T, env *matrixEnv) {
 		const callers = 8
 		group := testGroup(t, "burst")
 		env.observer.purgeGroupOnCleanup(t, group)
@@ -629,7 +741,7 @@ func TestAC02_ConcurrentFirstUse(t *testing.T) {
 // shutdown rather than hanging, close is idempotent, and a fresh
 // construction over the same target works afterwards.
 func TestAC02_RestartCancelClose(t *testing.T) {
-	runEnvGate(t, gateAC02, func(t *testing.T, env *matrixEnv) {
+	runEnvGate(t, caseAC02RestartCancelClose, func(t *testing.T, env *matrixEnv) {
 		group := testGroup(t, "life")
 		env.observer.purgeGroupOnCleanup(t, group)
 		firstRead(t, env.gm, group)
@@ -659,7 +771,7 @@ func TestAC02_RestartCancelClose(t *testing.T) {
 // vector is refused on a live server, and none of those attempts drops
 // existing data.
 func TestAC02_WrongDimensionSchemaLive(t *testing.T) {
-	runEnvGate(t, gateAC02, func(t *testing.T, env *matrixEnv) {
+	runEnvGate(t, caseAC02WrongDimensionSchema, func(t *testing.T, env *matrixEnv) {
 		group := testGroup(t, "dim")
 		env.observer.purgeGroupOnCleanup(t, group)
 		before := env.observer.countNodesInGroup(t, group)
@@ -712,7 +824,7 @@ func TestAC02_WrongDimensionSchemaLive(t *testing.T) {
 // index inventory is unchanged and data in the first partition survives;
 // on FalkorDB the per-key graph sets stay distinct.
 func TestAC02_SharedDDLPreservesGroups(t *testing.T) {
-	runEnvGate(t, gateAC02, func(t *testing.T, env *matrixEnv) {
+	runEnvGate(t, caseAC02SharedDDLPreservesGroups, func(t *testing.T, env *matrixEnv) {
 		alpha := testGroup(t, "ga")
 		beta := testGroup(t, "gb")
 		env.observer.purgeGroupOnCleanup(t, alpha, beta)
@@ -724,9 +836,22 @@ func TestAC02_SharedDDLPreservesGroups(t *testing.T) {
 		firstRead(t, env.gm, beta)
 		indexesAfter := env.observer.indexCount(t)
 
-		if indexesBefore >= 0 && indexesAfter != indexesBefore {
-			t.Fatalf("the index inventory on %s changed from %d to %d when a second partition first used the store; shared schema must install once",
-				env.target.provider, indexesBefore, indexesAfter)
+		if env.target.provider != providerFalkorDB {
+			if indexesBefore <= 0 {
+				t.Fatalf("the %s index inventory is empty before the second partition's first use; an empty inventory makes the shared-schema assertion vacuous", env.target.provider)
+			}
+			if indexesAfter != indexesBefore {
+				t.Fatalf("the index inventory on %s changed from %d to %d when a second partition first used the store; shared schema must install once",
+					env.target.provider, indexesBefore, indexesAfter)
+			}
+			if env.target.provider == providerMemgraph {
+				names := env.observer.indexCatalogNames(t)
+				for _, want := range []string{"ent_ft", "epi_ft", "com_ft", "fact_ft"} {
+					if !slices.ContainsFunc(names, func(text string) bool { return strings.Contains(text, want) }) {
+						t.Fatalf("the memgraph catalog does not name the %q text index: %v", want, names)
+					}
+				}
+			}
 		}
 		if nodes := env.observer.countNodesNamed(t, alpha, "shared ddl target"); nodes != 1 {
 			t.Fatalf("the first partition holds %d copies of its target on %s after the second partition's first use", nodes, env.target.provider)
@@ -740,13 +865,28 @@ func TestAC02_SharedDDLPreservesGroups(t *testing.T) {
 // TestAC02_SeparateSessionVisibility proves a committed write is visible
 // from a separate session on the same pinned server.
 func TestAC02_SeparateSessionVisibility(t *testing.T) {
-	runEnvGate(t, gateAC02, func(t *testing.T, env *matrixEnv) {
+	runEnvGate(t, caseAC02SeparateSessionVisibility, func(t *testing.T, env *matrixEnv) {
 		group := testGroup(t, "vis")
 		env.observer.purgeGroupOnCleanup(t, group)
 
 		writeTriplet(t, env, group, "visible source", "visible target", "VISIBLE")
-		if nodes := env.observer.countNodesInGroup(t, group); nodes != 2 {
-			t.Fatalf("the observation session on %s sees %d nodes after one triplet, want exactly 2", env.target.provider, nodes)
+		if nodes := env.observer.countDomainNodesInGroup(t, group); nodes != 2 {
+			t.Fatalf("the observation session on %s sees %d domain nodes after one triplet, want exactly 2", env.target.provider, nodes)
+		}
+		// The derived record must still exist: the domain count excludes it,
+		// and the total count proves the exclusion is not an absent write.
+		if env.target.provider == providerMemgraph {
+			if total := env.observer.countNodesInGroup(t, group); total != 3 {
+				t.Fatalf("the memgraph server holds %d nodes after one triplet, want 3 including the derived fact record", total)
+			}
+		}
+		// A real extra entity must still be counted: the exclusion is the
+		// derived record's label, not a blanket decrement.
+		env.observer.execWrite(t, group,
+			"CREATE (:Entity {uuid: $uuid, group_id: $group, name: $name})",
+			map[string]any{"uuid": nodeUUID("observer counter fixture"), "group": group, "name": "observer counter fixture"})
+		if nodes := env.observer.countDomainNodesInGroup(t, group); nodes != 3 {
+			t.Fatalf("the observer on %s counted %d domain nodes after a third entity was inserted, want 3", env.target.provider, nodes)
 		}
 		if edges := env.observer.countEdgesInGroup(t, group); edges < 1 {
 			t.Fatalf("the observation session on %s sees %d relationships after one triplet, want at least 1", env.target.provider, edges)
@@ -759,7 +899,7 @@ func TestAC02_SeparateSessionVisibility(t *testing.T) {
 // milliseconds, a minimum ceiling is accepted, and a read under it either
 // completes or fails as a classified error, never as a panic.
 func TestAC02_PerStatementTimeout(t *testing.T) {
-	runTargetGate(t, gateAC02, func(t *testing.T, tgt target) {
+	runTargetGate(t, caseAC02PerStatementTimeout, func(t *testing.T, tgt target) {
 		rt := newScriptedRuntime(t)
 
 		tiny := configForTarget(tgt, rt, tgt.endpoint)
@@ -786,6 +926,29 @@ func TestAC02_PerStatementTimeout(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestIndexCatalogStatementSelectsPerProvider proves the catalog read picks
+// the statement each provider exposes and reports no comparable inventory for
+// FalkorDB.
+func TestIndexCatalogStatementSelectsPerProvider(t *testing.T) {
+	tests := []struct {
+		provider string
+		want     string
+		wantOK   bool
+	}{
+		{provider: providerMemgraph, want: "SHOW INDEX INFO", wantOK: true},
+		{provider: providerNeo4j, want: "SHOW INDEXES YIELD name RETURN name", wantOK: true},
+		{provider: providerFalkorDB, wantOK: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.provider, func(t *testing.T) {
+			got, ok := indexCatalogStatement(tc.provider)
+			if ok != tc.wantOK || got != tc.want {
+				t.Fatalf("indexCatalogStatement(%q) = (%q, %v), want (%q, %v)", tc.provider, got, ok, tc.want, tc.wantOK)
+			}
+		})
+	}
 }
 
 // graphErrorKind reports the taxonomy kind of an engine failure.
