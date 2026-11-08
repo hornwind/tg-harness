@@ -3,6 +3,7 @@ package driver
 import (
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -58,6 +59,17 @@ func EncodeProperties(attrs map[string]any) (map[string]any, error) {
 }
 
 func encodePropertyValue(value any, key string) (any, error) {
+	// An any holding a typed nil slice is not == nil, and the slice branches
+	// below would rebuild it into a fresh empty array. The element kind it
+	// erased cannot be recovered at read time, so the nil slice is rejected
+	// here before any branch can fabricate a value the caller never supplied.
+	rv := reflect.ValueOf(value)
+	if rv.IsValid() && rv.Kind() == reflect.Slice && rv.IsNil() {
+		return nil, grapherr.NewValidationError(opEncode, fmt.Sprintf(
+			"attribute %q rejected: a nil slice erases its element kind; pass an explicit empty slice for an empty value",
+			key,
+		))
+	}
 	switch typed := value.(type) {
 	case nil:
 		return NullValue{}, nil

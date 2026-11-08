@@ -1,7 +1,7 @@
 # OpenAI Telegram Bot Makefile
 # Includes comprehensive test targets for core business logic
 
-.PHONY: help build test test-unit test-integration test-concurrent test-all test-race test-benchmark fuzz coverage clean lint run graphmemory-acceptance graphmemory-acceptance-falkordb graphmemory-acceptance-memgraph graphmemory-acceptance-neo4j
+.PHONY: help build test test-unit test-integration test-concurrent test-all test-race test-benchmark fuzz coverage clean lint run graphmemory-acceptance graphmemory-acceptance-falkordb graphmemory-acceptance-falkordb-shared graphmemory-acceptance-memgraph graphmemory-acceptance-memgraph-shared graphmemory-acceptance-neo4j graphmemory-acceptance-neo4j-shared
 
 # Pinned server image digests, copied verbatim from
 # features/graphmemory-db-backends/evidence/pins.md. A server cannot report
@@ -106,57 +106,96 @@ fuzz: ## Run the graphmemory boundary fuzz targets briefly (driver/models seed c
 	# environment exported into the make process (GRAPHMEMORY_ACCEPTANCE=1
 	# plus every provider endpoint/digest pair). Without that environment
 	# these three lines skip and execute nothing; this target does not set it
-	# for you, so run `make graphmemory-acceptance` with compose up first and
-	# export the same variables before exploring the value domain here.
+	# for you. The acceptance targets start and stop their own servers, so
+	# bring up one pinned server yourself and export the same variables before
+	# exploring the value domain here.
 	go test -run '^FuzzValueRoundTrip$$' -fuzz='^FuzzValueRoundTrip$$' -fuzztime=5s ./internal/ai/graphwire/conformance/ 2>&1
 	go test -run '^FuzzIntegerBoundaryRoundTrip$$' -fuzz='^FuzzIntegerBoundaryRoundTrip$$' -fuzztime=5s ./internal/ai/graphwire/conformance/ 2>&1
 	go test -run '^FuzzArrayRoundTrip$$' -fuzz='^FuzzArrayRoundTrip$$' -fuzztime=5s ./internal/ai/graphwire/conformance/ 2>&1
 
-# Live tri-provider acceptance matrix
+# Live provider acceptance stages
 #
 # Every target here runs in the acceptance posture: each provider it selects
-# must be configured and reachable or the run fails. The all-in-one target
-# needs all three servers up at once; run one of the per-provider targets
-# instead when the host is short on memory.
-graphmemory-acceptance: ## Run the live tri-provider acceptance matrix (requires all three servers up; fails if any provider gate has not run)
-	@echo "Running live tri-provider acceptance matrix..."
-	GRAPHMEMORY_ACCEPTANCE=1 \
-	GRAPHMEMORY_PROVIDERS=falkordb,memgraph,neo4j \
-	GRAPHMEMORY_TEST_ADDR=127.0.0.1:6390 \
-	GRAPHMEMORY_TEST_DIGEST=$(GRAPHMEMORY_FALKORDB_DIGEST) \
-	GRAPHMEMORY_MEMGRAPH_URI=bolt://127.0.0.1:7687 \
-	GRAPHMEMORY_MEMGRAPH_DIGEST=$(GRAPHMEMORY_MEMGRAPH_DIGEST) \
-	GRAPHMEMORY_NEO4J_URI=bolt://127.0.0.1:7688 \
-	GRAPHMEMORY_NEO4J_DIGEST=$(GRAPHMEMORY_NEO4J_DIGEST) \
-	GRAPHMEMORY_EVIDENCE_DIR=$(CURDIR)/features/graphmemory-db-backends/evidence/live-matrix \
-	go test -count=1 -timeout 60m ./internal/ai/graphwire/conformance/
+# must be configured and reachable or the run fails. One database server runs
+# at a time: a per-provider target runs one stage against one provider, and
+# the all-provider target brings each provider up, runs both of its stages,
+# tears it down, and only then moves to the next provider.
+graphmemory-acceptance: ## Run both live stages for all three providers, one server at a time
+	@echo "Running the live acceptance stages sequentially; one database server at a time."
+	docker compose -f features/graphmemory-db-backends/servers/compose.yaml --profile falkordb down -v
+	docker compose -f features/graphmemory-db-backends/servers/compose.yaml --profile falkordb up -d
+	-$(MAKE) graphmemory-acceptance-falkordb
+	@if rg -q '"exit_code": 0' features/graphmemory-db-backends/evidence/live-matrix/stage1/falkordb/summary.json && ! rg -q '"outcome": "failed"' features/graphmemory-db-backends/evidence/live-matrix/stage1/falkordb/summary.json; then $(MAKE) graphmemory-acceptance-falkordb-shared; else echo "falkordb core failed: shared stage skipped, support withheld"; fi
+	docker compose -f features/graphmemory-db-backends/servers/compose.yaml --profile falkordb down -v
+	docker compose -f features/graphmemory-db-backends/servers/compose.yaml --profile memgraph up -d
+	-$(MAKE) graphmemory-acceptance-memgraph
+	@if rg -q '"exit_code": 0' features/graphmemory-db-backends/evidence/live-matrix/stage1/memgraph/summary.json && ! rg -q '"outcome": "failed"' features/graphmemory-db-backends/evidence/live-matrix/stage1/memgraph/summary.json; then $(MAKE) graphmemory-acceptance-memgraph-shared; else echo "memgraph core failed: shared stage skipped, support withheld"; fi
+	docker compose -f features/graphmemory-db-backends/servers/compose.yaml --profile memgraph down -v
+	docker compose -f features/graphmemory-db-backends/servers/compose.yaml --profile neo4j up -d
+	-$(MAKE) graphmemory-acceptance-neo4j
+	@if rg -q '"exit_code": 0' features/graphmemory-db-backends/evidence/live-matrix/stage1/neo4j/summary.json && ! rg -q '"outcome": "failed"' features/graphmemory-db-backends/evidence/live-matrix/stage1/neo4j/summary.json; then $(MAKE) graphmemory-acceptance-neo4j-shared; else echo "neo4j core failed: shared stage skipped, support withheld"; fi
+	docker compose -f features/graphmemory-db-backends/servers/compose.yaml --profile neo4j down -v
+	@! rg -q '"outcome": "failed"' features/graphmemory-db-backends/evidence/live-matrix/stage1 features/graphmemory-db-backends/evidence/live-matrix/stage2
 
-graphmemory-acceptance-falkordb: ## Run the live acceptance matrix against FalkorDB only
-	@echo "Running live FalkorDB acceptance matrix..."
+graphmemory-acceptance-falkordb: ## Run the core stage against FalkorDB only
+	@echo "Running the live FalkorDB core stage..."
 	GRAPHMEMORY_ACCEPTANCE=1 \
+	GRAPHMEMORY_STAGE=core \
 	GRAPHMEMORY_PROVIDERS=falkordb \
 	GRAPHMEMORY_TEST_ADDR=127.0.0.1:6390 \
 	GRAPHMEMORY_TEST_DIGEST=$(GRAPHMEMORY_FALKORDB_DIGEST) \
-	GRAPHMEMORY_EVIDENCE_DIR=$(CURDIR)/features/graphmemory-db-backends/evidence/live-matrix \
-	go test -count=1 -timeout 60m ./internal/ai/graphwire/conformance/
+	GRAPHMEMORY_EVIDENCE_DIR=$(CURDIR)/features/graphmemory-db-backends/evidence/live-matrix/stage1 \
+	go test -v -count=1 -timeout 60m ./internal/ai/graphwire/conformance/
 
-graphmemory-acceptance-memgraph: ## Run the live acceptance matrix against Memgraph only
-	@echo "Running live Memgraph acceptance matrix..."
+graphmemory-acceptance-falkordb-shared: ## Run the shared stage against FalkorDB only
+	@echo "Running the live FalkorDB shared stage..."
 	GRAPHMEMORY_ACCEPTANCE=1 \
+	GRAPHMEMORY_STAGE=shared \
+	GRAPHMEMORY_PROVIDERS=falkordb \
+	GRAPHMEMORY_TEST_ADDR=127.0.0.1:6390 \
+	GRAPHMEMORY_TEST_DIGEST=$(GRAPHMEMORY_FALKORDB_DIGEST) \
+	GRAPHMEMORY_EVIDENCE_DIR=$(CURDIR)/features/graphmemory-db-backends/evidence/live-matrix/stage2 \
+	go test -v -count=1 -timeout 60m ./internal/ai/graphwire/conformance/
+
+graphmemory-acceptance-memgraph: ## Run the core stage against Memgraph only
+	@echo "Running the live Memgraph core stage..."
+	GRAPHMEMORY_ACCEPTANCE=1 \
+	GRAPHMEMORY_STAGE=core \
 	GRAPHMEMORY_PROVIDERS=memgraph \
 	GRAPHMEMORY_MEMGRAPH_URI=bolt://127.0.0.1:7687 \
 	GRAPHMEMORY_MEMGRAPH_DIGEST=$(GRAPHMEMORY_MEMGRAPH_DIGEST) \
-	GRAPHMEMORY_EVIDENCE_DIR=$(CURDIR)/features/graphmemory-db-backends/evidence/live-matrix \
-	go test -count=1 -timeout 60m ./internal/ai/graphwire/conformance/
+	GRAPHMEMORY_EVIDENCE_DIR=$(CURDIR)/features/graphmemory-db-backends/evidence/live-matrix/stage1 \
+	go test -v -count=1 -timeout 60m ./internal/ai/graphwire/conformance/
 
-graphmemory-acceptance-neo4j: ## Run the live acceptance matrix against Neo4j only
-	@echo "Running live Neo4j acceptance matrix..."
+graphmemory-acceptance-memgraph-shared: ## Run the shared stage against Memgraph only
+	@echo "Running the live Memgraph shared stage..."
 	GRAPHMEMORY_ACCEPTANCE=1 \
+	GRAPHMEMORY_STAGE=shared \
+	GRAPHMEMORY_PROVIDERS=memgraph \
+	GRAPHMEMORY_MEMGRAPH_URI=bolt://127.0.0.1:7687 \
+	GRAPHMEMORY_MEMGRAPH_DIGEST=$(GRAPHMEMORY_MEMGRAPH_DIGEST) \
+	GRAPHMEMORY_EVIDENCE_DIR=$(CURDIR)/features/graphmemory-db-backends/evidence/live-matrix/stage2 \
+	go test -v -count=1 -timeout 60m ./internal/ai/graphwire/conformance/
+
+graphmemory-acceptance-neo4j: ## Run the core stage against Neo4j only
+	@echo "Running the live Neo4j core stage..."
+	GRAPHMEMORY_ACCEPTANCE=1 \
+	GRAPHMEMORY_STAGE=core \
 	GRAPHMEMORY_PROVIDERS=neo4j \
 	GRAPHMEMORY_NEO4J_URI=bolt://127.0.0.1:7688 \
 	GRAPHMEMORY_NEO4J_DIGEST=$(GRAPHMEMORY_NEO4J_DIGEST) \
-	GRAPHMEMORY_EVIDENCE_DIR=$(CURDIR)/features/graphmemory-db-backends/evidence/live-matrix \
-	go test -count=1 -timeout 60m ./internal/ai/graphwire/conformance/
+	GRAPHMEMORY_EVIDENCE_DIR=$(CURDIR)/features/graphmemory-db-backends/evidence/live-matrix/stage1 \
+	go test -v -count=1 -timeout 60m ./internal/ai/graphwire/conformance/
+
+graphmemory-acceptance-neo4j-shared: ## Run the shared stage against Neo4j only
+	@echo "Running the live Neo4j shared stage..."
+	GRAPHMEMORY_ACCEPTANCE=1 \
+	GRAPHMEMORY_STAGE=shared \
+	GRAPHMEMORY_PROVIDERS=neo4j \
+	GRAPHMEMORY_NEO4J_URI=bolt://127.0.0.1:7688 \
+	GRAPHMEMORY_NEO4J_DIGEST=$(GRAPHMEMORY_NEO4J_DIGEST) \
+	GRAPHMEMORY_EVIDENCE_DIR=$(CURDIR)/features/graphmemory-db-backends/evidence/live-matrix/stage2 \
+	go test -v -count=1 -timeout 60m ./internal/ai/graphwire/conformance/
 
 # Coverage targets
 coverage: ## Generate comprehensive coverage report

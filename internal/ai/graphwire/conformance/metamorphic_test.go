@@ -62,7 +62,7 @@ func sortedFacts(answers []edgeAnswer) []string {
 // TestMetamorphic_GroupIndependence proves writes in one partition never
 // change an answer computed in another partition.
 func TestMetamorphic_GroupIndependence(t *testing.T) {
-	runEnvGate(t, gateG3, func(t *testing.T, env *matrixEnv) {
+	runEnvGate(t, caseG3GroupIndependence, func(t *testing.T, env *matrixEnv) {
 		watched := testGroup(t, "watched")
 		noise := testGroup(t, "noise")
 		env.observer.purgeGroupOnCleanup(t, watched, noise)
@@ -92,7 +92,7 @@ func TestMetamorphic_GroupIndependence(t *testing.T) {
 // partitions stays two independent records, each reachable only in its own
 // partition.
 func TestMetamorphic_UUIDReuse(t *testing.T) {
-	runEnvGate(t, gateG3, func(t *testing.T, env *matrixEnv) {
+	runEnvGate(t, caseG3UUIDReuse, func(t *testing.T, env *matrixEnv) {
 		alpha := testGroup(t, "reusea")
 		beta := testGroup(t, "reuseb")
 		env.observer.purgeGroupOnCleanup(t, alpha, beta)
@@ -132,7 +132,7 @@ func TestMetamorphic_UUIDReuse(t *testing.T) {
 // TestMetamorphic_InsertionOrder proves the same facts inserted in the
 // opposite order yield the same reachable set.
 func TestMetamorphic_InsertionOrder(t *testing.T) {
-	runEnvGate(t, gateG3, func(t *testing.T, env *matrixEnv) {
+	runEnvGate(t, caseG3InsertionOrder, func(t *testing.T, env *matrixEnv) {
 		forward := testGroup(t, "forward")
 		reverse := testGroup(t, "reverse")
 		env.observer.purgeGroupOnCleanup(t, forward, reverse)

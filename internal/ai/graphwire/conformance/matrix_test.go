@@ -125,8 +125,18 @@ func registerScriptedBackend(t *testing.T, model *scriptedModel) string {
 
 // TestMatrix runs the shared corpus for every target the environment supplies.
 // Each provider is an independent subtest: one provider's failure never
-// removes another provider's column from the record.
+// removes another provider's column from the record. The corpus case belongs
+// to the core stage, so a shared-stage run starts no provider here.
 func TestMatrix(t *testing.T) {
+	sel, err := stageSelectionFromEnv()
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	if !sel.includes(stageCore) {
+		t.Logf("the %s stage selection does not run the corpus case, which belongs to the %s stage; no provider is started",
+			sel, stageCore)
+		return
+	}
 	for _, tgt := range matrixTargets(t) {
 		t.Run(tgt.provider, func(t *testing.T) {
 			env := newMatrixEnv(t, tgt)
@@ -139,20 +149,21 @@ func TestMatrix(t *testing.T) {
 }
 
 // runCorpusGate ingests the fixture episode through the production pipeline and
-// compares the resulting graph against the hand-authored oracle. The gate row
-// is recorded even when the comparison fails, so the run record shows the
-// failing provider instead of a missing row.
+// compares the resulting graph against the hand-authored oracle. The case row
+// is recorded from a cleanup, so the run record shows the failing provider
+// instead of a missing row.
 func runCorpusGate(t *testing.T, env *matrixEnv) {
 	t.Helper()
-	passed, failed := 0, 0
-	defer func() {
-		if t.Failed() {
-			failed = 1
-		} else {
-			passed = 1
+	t.Cleanup(func() {
+		outcome := outcomePassed
+		switch {
+		case t.Skipped():
+			outcome = outcomeSkipped
+		case t.Failed():
+			outcome = outcomeFailed
 		}
-		recordGate(t, env.target, gateCorpus, 1, passed, failed, 0)
-	}()
+		recordCase(t, env.target, caseCorpusIngestOracle, outcome, "")
+	})
 
 	result, err := env.gm.AddEpisode(t.Context(), corpusAddEpisodeRequest(t))
 	if err != nil {

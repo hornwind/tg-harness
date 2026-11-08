@@ -16,13 +16,21 @@ import (
 // same shape. A server cannot report its image digest over the protocol, so
 // the endpoint/digest pair IS the identity check of the server under test.
 const (
-	envAcceptance  = "GRAPHMEMORY_ACCEPTANCE"
-	envEvidenceDir = "GRAPHMEMORY_EVIDENCE_DIR"
-	envProviders   = "GRAPHMEMORY_PROVIDERS"
+	envAcceptance     = "GRAPHMEMORY_ACCEPTANCE"
+	envEvidenceDir    = "GRAPHMEMORY_EVIDENCE_DIR"
+	envProviders      = "GRAPHMEMORY_PROVIDERS"
+	envStage          = "GRAPHMEMORY_STAGE"
+	envRepresentative = "GRAPHMEMORY_REPRESENTATIVE"
 
 	providerFalkorDB = "falkordb"
 	providerMemgraph = "memgraph"
 	providerNeo4j    = "neo4j"
+
+	representativeNone = "none"
+
+	stageNameAll    = "all"
+	stageNameCore   = "core"
+	stageNameShared = "shared"
 )
 
 // Pinned server identities, copied verbatim from the recorded pin manifest.
@@ -58,29 +66,36 @@ type providerGuard struct {
 	digestVar    string
 	pinnedDigest string
 	database     string
+	// defaultEndpoint is the loopback address the pinned compose profile
+	// publishes. It is the address the isolation preflight probes when a
+	// provider is configured without an explicit endpoint.
+	defaultEndpoint string
 }
 
 var providerGuards = []providerGuard{
 	{
-		provider:     providerFalkorDB,
-		endpointVar:  "GRAPHMEMORY_TEST_ADDR",
-		digestVar:    "GRAPHMEMORY_TEST_DIGEST",
-		pinnedDigest: pinnedFalkorDigest,
-		database:     "",
+		provider:        providerFalkorDB,
+		endpointVar:     "GRAPHMEMORY_TEST_ADDR",
+		digestVar:       "GRAPHMEMORY_TEST_DIGEST",
+		pinnedDigest:    pinnedFalkorDigest,
+		database:        "",
+		defaultEndpoint: "127.0.0.1:6390",
 	},
 	{
-		provider:     providerMemgraph,
-		endpointVar:  "GRAPHMEMORY_MEMGRAPH_URI",
-		digestVar:    "GRAPHMEMORY_MEMGRAPH_DIGEST",
-		pinnedDigest: pinnedMemgraphDigest,
-		database:     "",
+		provider:        providerMemgraph,
+		endpointVar:     "GRAPHMEMORY_MEMGRAPH_URI",
+		digestVar:       "GRAPHMEMORY_MEMGRAPH_DIGEST",
+		pinnedDigest:    pinnedMemgraphDigest,
+		database:        "",
+		defaultEndpoint: "bolt://127.0.0.1:7687",
 	},
 	{
-		provider:     providerNeo4j,
-		endpointVar:  "GRAPHMEMORY_NEO4J_URI",
-		digestVar:    "GRAPHMEMORY_NEO4J_DIGEST",
-		pinnedDigest: pinnedNeo4jDigest,
-		database:     "",
+		provider:        providerNeo4j,
+		endpointVar:     "GRAPHMEMORY_NEO4J_URI",
+		digestVar:       "GRAPHMEMORY_NEO4J_DIGEST",
+		pinnedDigest:    pinnedNeo4jDigest,
+		database:        "",
+		defaultEndpoint: "bolt://127.0.0.1:7688",
 	},
 }
 
@@ -305,4 +320,260 @@ func TestProviderSelection(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A stage selection names the live command a run executes. The stages are
+// disjoint and split the manifest, so a run records only the cases its stage
+// selects; the recorded row set is the run's own statement of what it covered.
+type stageSelection struct {
+	all    bool
+	core   bool
+	shared bool
+}
+
+// stageSelectionFromEnv parses the stage selector. An unset value means every
+// stage in the baseline posture and is a configuration error in the acceptance
+// posture, because a live command must name the stage it runs: a mistyped
+// variable would otherwise turn a partial run into a full rerun.
+func stageSelectionFromEnv() (stageSelection, error) {
+	raw := strings.TrimSpace(os.Getenv(envStage))
+	switch raw {
+	case "":
+		if acceptanceMode() {
+			return stageSelection{}, fmt.Errorf(
+				"%s is unset; a live acceptance run must name the stage it executes, and the accepted values are %s, %s, %s",
+				envStage, stageNameCore, stageNameShared, stageNameAll)
+		}
+		return stageSelection{all: true}, nil
+	case stageNameAll:
+		return stageSelection{all: true}, nil
+	case stageNameCore:
+		return stageSelection{core: true}, nil
+	case stageNameShared:
+		return stageSelection{shared: true}, nil
+	default:
+		return stageSelection{}, fmt.Errorf(
+			"%s names %q, which is not a conformance stage; the accepted values are %s, %s, %s",
+			envStage, raw, stageNameCore, stageNameShared, stageNameAll)
+	}
+}
+
+// includes reports whether the selection runs one stage.
+func (s stageSelection) includes(stage caseStage) bool {
+	switch stage {
+	case stageCore:
+		return s.all || s.core
+	case stageShared:
+		return s.all || s.shared
+	}
+	return false
+}
+
+// String renders the selector for the summary document ("all", "core",
+// "shared"). A selection that names no stage runs nothing.
+func (s stageSelection) String() string {
+	switch {
+	case s.all:
+		return stageNameAll
+	case s.core:
+		return stageNameCore
+	case s.shared:
+		return stageNameShared
+	default:
+		return "none"
+	}
+}
+
+// representativeProvider names the Bolt provider that carries the family-shared
+// rows for this run. "none" means no Bolt representative exists, so those rows
+// are required on FalkorDB only; the value is recorded verbatim, because the
+// summary states which provider carried the shared rows. FalkorDB is the
+// incumbent and is never a Bolt representative.
+func representativeProvider() (string, error) {
+	raw := strings.TrimSpace(os.Getenv(envRepresentative))
+	switch raw {
+	case "":
+		return providerMemgraph, nil
+	case providerMemgraph, providerNeo4j, representativeNone:
+		return raw, nil
+	case providerFalkorDB:
+		return "", fmt.Errorf(
+			"%s names %q; FalkorDB is the incumbent and not a Bolt representative, so the accepted values are %s, %s, %s",
+			envRepresentative, raw, providerMemgraph, providerNeo4j, representativeNone)
+	default:
+		return "", fmt.Errorf(
+			"%s names %q, which is not a Bolt provider; the accepted values are %s, %s, %s",
+			envRepresentative, raw, providerMemgraph, providerNeo4j, representativeNone)
+	}
+}
+
+// scopeCovers reports whether a provider owes an outcome for a case. With no
+// Bolt representative the family-shared scope covers FalkorDB only, so the
+// restore rows stay required everywhere while the family-shared rows do not.
+func scopeCovers(scope caseScope, provider, representative string) bool {
+	switch scope {
+	case scopeAllProviders:
+		return slices.Contains(providerRoster(), provider)
+	case scopeFamilyShared:
+		return provider == providerFalkorDB || provider == representative
+	}
+	return false
+}
+
+// TestStageSelection pins the selector contract the stage accounting relies on:
+// an unset stage is every stage in the baseline posture and a configuration
+// error in the acceptance posture, the three named stages select disjoint case
+// sets, and the representative defaults to Memgraph and accepts only a Bolt
+// provider or the literal "none".
+func TestStageSelection(t *testing.T) {
+	t.Run("unset_is_every_stage_in_the_baseline_posture", func(t *testing.T) {
+		t.Setenv(envAcceptance, "")
+		t.Setenv(envStage, "")
+		sel, err := stageSelectionFromEnv()
+		if err != nil {
+			t.Fatalf("an unset %s failed in the baseline posture: %v", envStage, err)
+		}
+		if !sel.includes(stageCore) || !sel.includes(stageShared) || sel.String() != stageNameAll {
+			t.Fatalf("an unset %s selected %s, want every stage", envStage, sel)
+		}
+	})
+
+	t.Run("unset_is_a_configuration_error_in_the_acceptance_posture", func(t *testing.T) {
+		t.Setenv(envAcceptance, "1")
+		t.Setenv(envStage, "")
+		_, err := stageSelectionFromEnv()
+		if err == nil {
+			t.Fatalf("an unset %s was accepted in the acceptance posture", envStage)
+		}
+		for _, want := range []string{envStage, stageNameCore, stageNameShared, stageNameAll} {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("the stage configuration error does not name %q: %v", want, err)
+			}
+		}
+	})
+
+	t.Run("core_selects_only_core", func(t *testing.T) {
+		t.Setenv(envAcceptance, "")
+		t.Setenv(envStage, stageNameCore)
+		sel, err := stageSelectionFromEnv()
+		if err != nil {
+			t.Fatalf("%s=%s failed: %v", envStage, stageNameCore, err)
+		}
+		if !sel.includes(stageCore) || sel.includes(stageShared) || sel.String() != stageNameCore {
+			t.Fatalf("%s=%s selected %s", envStage, stageNameCore, sel)
+		}
+	})
+
+	t.Run("shared_selects_only_shared", func(t *testing.T) {
+		t.Setenv(envAcceptance, "")
+		t.Setenv(envStage, stageNameShared)
+		sel, err := stageSelectionFromEnv()
+		if err != nil {
+			t.Fatalf("%s=%s failed: %v", envStage, stageNameShared, err)
+		}
+		if sel.includes(stageCore) || !sel.includes(stageShared) || sel.String() != stageNameShared {
+			t.Fatalf("%s=%s selected %s", envStage, stageNameShared, sel)
+		}
+	})
+
+	t.Run("all_selects_both_stages", func(t *testing.T) {
+		t.Setenv(envAcceptance, "")
+		t.Setenv(envStage, stageNameAll)
+		sel, err := stageSelectionFromEnv()
+		if err != nil {
+			t.Fatalf("%s=%s failed: %v", envStage, stageNameAll, err)
+		}
+		if !sel.includes(stageCore) || !sel.includes(stageShared) || sel.String() != stageNameAll {
+			t.Fatalf("%s=%s selected %s, want every stage", envStage, stageNameAll, sel)
+		}
+	})
+
+	t.Run("unknown_stage_is_a_configuration_error", func(t *testing.T) {
+		t.Setenv(envAcceptance, "")
+		t.Setenv(envStage, "restore")
+		_, err := stageSelectionFromEnv()
+		if err == nil {
+			t.Fatalf("%s=restore was accepted", envStage)
+		}
+		for _, want := range []string{"restore", stageNameCore, stageNameShared, stageNameAll} {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("the stage configuration error does not name %q: %v", want, err)
+			}
+		}
+	})
+
+	t.Run("representative_defaults_to_memgraph", func(t *testing.T) {
+		t.Setenv(envRepresentative, "")
+		got, err := representativeProvider()
+		if err != nil || got != providerMemgraph {
+			t.Fatalf("an unset %s resolved to %q (err %v), want %q", envRepresentative, got, err, providerMemgraph)
+		}
+	})
+
+	t.Run("representative_accepts_none", func(t *testing.T) {
+		t.Setenv(envRepresentative, representativeNone)
+		got, err := representativeProvider()
+		if err != nil {
+			t.Fatalf("%s=%s failed: %v", envRepresentative, representativeNone, err)
+		}
+		if got != representativeNone {
+			t.Fatalf("%s=%s recorded %q, want the literal %q", envRepresentative, representativeNone, got, representativeNone)
+		}
+		if !scopeCovers(scopeFamilyShared, providerFalkorDB, got) {
+			t.Fatalf("with no Bolt representative the family-shared scope does not cover %s", providerFalkorDB)
+		}
+		for _, provider := range []string{providerMemgraph, providerNeo4j} {
+			if scopeCovers(scopeFamilyShared, provider, got) {
+				t.Fatalf("with no Bolt representative the family-shared scope covers %s", provider)
+			}
+		}
+	})
+
+	t.Run("representative_must_be_a_bolt_provider", func(t *testing.T) {
+		t.Setenv(envRepresentative, providerFalkorDB)
+		if _, err := representativeProvider(); err == nil || !strings.Contains(err.Error(), "not a Bolt representative") {
+			t.Fatalf("%s=%s was accepted or its error does not state that FalkorDB is not a Bolt representative: %v",
+				envRepresentative, providerFalkorDB, err)
+		}
+		t.Setenv(envRepresentative, "dgraph")
+		_, err := representativeProvider()
+		if err == nil {
+			t.Fatalf("%s=dgraph was accepted", envRepresentative)
+		}
+		for _, want := range []string{providerMemgraph, providerNeo4j, representativeNone} {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("the representative configuration error does not name the accepted value %q: %v", want, err)
+			}
+		}
+	})
+
+	t.Run("family_shared_scope_covers_falkordb_and_the_representative_only", func(t *testing.T) {
+		cases := []struct {
+			provider       string
+			representative string
+			want           bool
+		}{
+			{provider: providerFalkorDB, representative: providerMemgraph, want: true},
+			{provider: providerMemgraph, representative: providerMemgraph, want: true},
+			{provider: providerNeo4j, representative: providerMemgraph, want: false},
+			{provider: providerMemgraph, representative: providerNeo4j, want: false},
+			{provider: providerNeo4j, representative: providerNeo4j, want: true},
+		}
+		for _, tc := range cases {
+			if got := scopeCovers(scopeFamilyShared, tc.provider, tc.representative); got != tc.want {
+				t.Fatalf("the family-shared scope covers %s with representative %s: got %t, want %t",
+					tc.provider, tc.representative, got, tc.want)
+			}
+		}
+	})
+
+	t.Run("all_provider_scope_covers_every_provider", func(t *testing.T) {
+		for _, provider := range providerRoster() {
+			for _, representative := range []string{providerMemgraph, providerNeo4j, representativeNone} {
+				if !scopeCovers(scopeAllProviders, provider, representative) {
+					t.Fatalf("the all-providers scope does not cover %s with representative %s", provider, representative)
+				}
+			}
+		}
+	})
 }

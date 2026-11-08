@@ -183,15 +183,12 @@ func TestProductionCommunityCandidatesStatements(t *testing.T) {
 			t.Fatalf("candidates = %+v", got)
 		}
 		call := exec.calls[0]
-		for _, want := range []string{
-			"CALL db.idx.fulltext.queryNodes('Community', $query)",
-			"YIELD node AS c, score",
-			"WHERE c.group_id IN $group_ids",
-			"RETURN c.uuid AS uuid, score AS score",
-		} {
-			if !strings.Contains(call.query, want) {
-				t.Fatalf("community BM25 statement missing %q:\n%s", want, call.query)
-			}
+		// The exact statement, the projection line included: the row reader
+		// is keyed by the returned column names, so an alias that moves
+		// behind a clause reorder must fail here instead of on the server.
+		const want = "\nCALL db.idx.fulltext.queryNodes('Community', $query)\nYIELD node AS c, score\nWITH c, score\nWHERE c.group_id IN $group_ids\nRETURN c.uuid AS uuid, score AS score\nORDER BY score DESC\nLIMIT $limit"
+		if call.query != want {
+			t.Fatalf("community BM25 statement:\n%s\nwant:\n%s", call.query, want)
 		}
 	})
 	t.Run("cosine", func(t *testing.T) {
@@ -206,11 +203,29 @@ func TestProductionCommunityCandidatesStatements(t *testing.T) {
 			t.Fatalf("candidates = %+v, want the raw distance 0.2 converted to similarity 0.9", got)
 		}
 		call := exec.calls[0]
-		if !strings.Contains(call.query, "db.idx.vector.queryNodes('Community', 'name_embedding'") {
-			t.Fatalf("community similarity statement must call the Community vector index:\n%s", call.query)
+		const want = "\nCALL db.idx.vector.queryNodes('Community', 'name_embedding', $k, vecf32($search_vector))\nYIELD node AS c, score\nRETURN c.uuid AS uuid, score AS score"
+		if call.query != want {
+			t.Fatalf("community similarity statement:\n%s\nwant:\n%s", call.query, want)
+		}
+		if call.params["k"] != 6 {
+			t.Fatalf("k param = %v, want the caller's candidate budget", call.params["k"])
 		}
 		if strings.Contains(call.query, "group_id IN") {
 			t.Fatalf("no group supplied: the community statements carry no group condition, got\n%s", call.query)
+		}
+	})
+	t.Run("cosine_zero_vector", func(t *testing.T) {
+		t.Parallel()
+		searcher, exec := testSearcher(t, nil, false)
+		got, err := searcher.CommunityCandidates(t.Context(), search.MethodCosineSimilarity, search.Query{Embedding: make([]float32, 4)}, 6, 0.6)
+		if err != nil {
+			t.Fatalf("CommunityCandidates: %v", err)
+		}
+		if len(got) != 0 {
+			t.Fatalf("candidates = %+v, want none: a zero query vector carries no direction", got)
+		}
+		if len(exec.calls) != 0 {
+			t.Fatalf("the zero query vector dispatched %d statements, want none", len(exec.calls))
 		}
 	})
 	t.Run("unknown_method", func(t *testing.T) {

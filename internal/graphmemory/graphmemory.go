@@ -119,6 +119,11 @@ type GraphMemory struct {
 	storage   Storage
 	bindScope func(groupID *string) scopedStorage
 
+	// identities serializes the entity identity check and save of the
+	// write paths that create entities, one guard per (group, normalized
+	// name), so two writers of one name cannot both create it.
+	identities *identityGuard
+
 	// updateCommunities is the community update seam; New assigns this
 	// task's bound method value, so a per-call flag set always runs the
 	// real episode-driven update.
@@ -265,6 +270,7 @@ func New(backend Storage, gen llm.LLMClient, emb embedder.Embedder, ce crossenco
 		logger:                 logger,
 		clock:                  clock,
 		uuids:                  uuids,
+		identities:             newIdentityGuard(),
 		shutdownCtx:            shutdownCtx,
 		shutdownCancel:         shutdownCancel,
 	}

@@ -547,13 +547,28 @@ func (g *GraphMemory) AddTriplet(ctx context.Context, source, target models.Enti
 	if err := g.ensureNodeEmbeddings(ctx, op, nodes); err != nil {
 		return AddTripletResult{}, err
 	}
+	// The last identity check and the entity batch are one critical
+	// section: two writers of one name must not both observe absence and
+	// both create. The guard covers the candidate re-read and this save
+	// only; the searches and the dedupe inference above stay outside it.
+	identityRemap, releaseIdentities, err := g.adoptStoredIdentities(ctx, bound, nodes)
+	if err != nil {
+		return AddTripletResult{}, err
+	}
 	// The first semantic mutation of this invocation is the entity batch:
 	// crossing before the dispatch means a failed save still counts as
 	// dispatched-and-unknown, never as a predispatch failure.
 	var boundary dispatchBoundary
 	boundary.Cross()
-	if err := bound.ops.entities.SaveBatch(ctx, nodes); err != nil {
-		return AddTripletResult{}, boundary.wrapFailure(op, edge.UUID, err)
+	saveErr := func() error {
+		// Deferred so a panic in the save cannot leak the identity and
+		// block every later writer of these names.
+		defer releaseIdentities()
+		return bound.ops.entities.SaveBatch(ctx, nodes)
+	}()
+	remapEdgeEndpoints(edges, identityRemap)
+	if saveErr != nil {
+		return AddTripletResult{}, boundary.wrapFailure(op, edge.UUID, saveErr)
 	}
 	if err := bound.ops.edges.SaveEntityEdgeBatch(ctx, edges); err != nil {
 		return AddTripletResult{}, boundary.wrapFailure(op, edge.UUID, err)

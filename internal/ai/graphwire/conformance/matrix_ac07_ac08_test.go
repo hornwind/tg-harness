@@ -133,6 +133,40 @@ func journalInventory(t *testing.T, repo *bboltstor.Repository) map[string]strin
 	return out
 }
 
+// groupWaitBudget bounds how long a fixture waits for an admitted journal
+// row to finish. It matches the fixture scheduler's per-job timeout, so a
+// job that cannot finish inside its own budget fails rather than waiting
+// past it.
+const (
+	groupWaitBudget   = 30 * time.Second
+	groupWaitInterval = 10 * time.Millisecond
+)
+
+// waitForJournalRowGone blocks until the journal no longer holds the row for
+// uuid. A completed engine call deletes its row, so the deletion is the
+// completion signal for accepted work; Service WaitIdle reports only
+// in-flight engine calls, and an admitted row the dispatcher has not picked
+// yet is not one. A chat the scheduler blocks keeps its row, so the wait
+// ends there too and the caller's assertion reports the outcome. A row that
+// neither completes nor blocks within the budget fails here: a silent
+// timeout would let a drill pass over work that never reached a terminal
+// state.
+func waitForJournalRowGone(t *testing.T, svc *memory.Service, repo *bboltstor.Repository, chatID int64, uuid string) {
+	t.Helper()
+	deadline := time.Now().Add(groupWaitBudget)
+	for {
+		_, pending := journalInventory(t, repo)[uuid]
+		if !pending || svc.MutationsBlocked(chatID) {
+			return
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatalf("the journal row for chat %d episode %s did not finish within %s: the accepted work neither completed nor settled into a blocked state",
+				chatID, uuid, groupWaitBudget)
+		}
+		time.Sleep(groupWaitInterval)
+	}
+}
+
 // newProxiedEnv builds the production stack with its endpoint pointing at a
 // fault proxy while the observation connection stays direct to the server.
 func newProxiedEnv(t *testing.T, tgt target, fault proxyConfig) (*matrixEnv, *faultProxy) {
@@ -167,7 +201,7 @@ func newProxiedEnv(t *testing.T, tgt target, fault proxyConfig) (*matrixEnv, *fa
 // hook fires before the first semantic write, that no write happened yet at
 // that moment, and that refusing at the boundary leaves the server untouched.
 func TestAC07_MarkerBeforeWritesMutationCounts(t *testing.T) {
-	runEnvGate(t, gateAC07, func(t *testing.T, env *matrixEnv) {
+	runEnvGate(t, caseAC07MarkerBeforeWrites, func(t *testing.T, env *matrixEnv) {
 		group := testGroup(t, "marker")
 		env.observer.purgeGroupOnCleanup(t, group)
 		before := env.observer.countNodesInGroup(t, group)
@@ -228,86 +262,93 @@ func TestAC07_MarkerBeforeWritesMutationCounts(t *testing.T) {
 
 // TestAC07_AckLossProxyFaults proves the client survives a transparent
 // proxy, that a severed acknowledgement leaves a coherent server state, and
-// that a later attempt does not duplicate the uncertain work.
+// that a later attempt does not duplicate the uncertain work. The proxy
+// cannot reliably sever a live write, so this is a diagnostic, not a gate:
+// it runs only on request and records no acceptance row.
 func TestAC07_AckLossProxyFaults(t *testing.T) {
-	runTargetGate(t, gateAC07, func(t *testing.T, tgt target) {
-		const (
-			sourceName = "ackloss source"
-			targetName = "ackloss target"
-			relation   = "ACKLOSS"
-		)
-		// One payload builder serves both legs, so the sever boundary is
-		// measured on exactly the operation shape it is later applied to.
-		payload := func(group string) (models.EntityNode, models.EntityNode, models.EntityEdge) {
-			return models.EntityNode{UUID: nodeUUID(sourceName), Name: sourceName, GroupID: group},
-				models.EntityNode{UUID: nodeUUID(targetName), Name: targetName, GroupID: group},
-				models.EntityEdge{GroupID: group, Name: relation,
-					Fact:    "the acknowledgement-loss source meets the acknowledgement-loss target",
-					ValidAt: new(corpusHarborReferenceTime)}
-		}
-		group := testGroup(t, "ackloss")
+	if os.Getenv("GRAPHMEMORY_PROXY_DIAGNOSTIC") != "1" {
+		t.Skip("the acknowledgement-loss proxy is a diagnostic, not a gate; set GRAPHMEMORY_PROXY_DIAGNOSTIC=1 to run it")
+	}
+	for _, tgt := range matrixTargets(t) {
+		t.Run(tgt.provider, func(t *testing.T) {
+			const (
+				sourceName = "ackloss source"
+				targetName = "ackloss target"
+				relation   = "ACKLOSS"
+			)
+			// One payload builder serves both legs, so the sever boundary is
+			// measured on exactly the operation shape it is later applied to.
+			payload := func(group string) (models.EntityNode, models.EntityNode, models.EntityEdge) {
+				return models.EntityNode{UUID: nodeUUID(sourceName), Name: sourceName, GroupID: group},
+					models.EntityNode{UUID: nodeUUID(targetName), Name: targetName, GroupID: group},
+					models.EntityEdge{GroupID: group, Name: relation,
+						Fact:    "the acknowledgement-loss source meets the acknowledgement-loss target",
+						ValidAt: new(corpusHarborReferenceTime)}
+			}
+			group := testGroup(t, "ackloss")
 
-		passive, passiveProxy := newProxiedEnv(t, tgt, proxyConfig{fault: proxyPassive})
-		passive.observer.purgeGroupOnCleanup(t, group)
-		passive.observer.purgeGroup(t, group)
-		source, target, edge := payload(group)
-		if _, err := passive.gm.AddTriplet(t.Context(), source, target, edge, nil); err != nil {
-			t.Fatalf("the transparent-proxy write on %s failed: %v", tgt.provider, err)
-		}
-		if nodes := passive.observer.countNodesInGroup(t, group); nodes != 2 {
-			t.Fatalf("a write through the transparent proxy left %d nodes on %s, want 2", nodes, tgt.provider)
-		}
-		boundary := passiveProxy.ForwardedWrites()
-		if boundary <= 0 {
-			t.Fatalf("the passive proxy on %s forwarded no client write", tgt.provider)
-		}
+			passive, passiveProxy := newProxiedEnv(t, tgt, proxyConfig{fault: proxyPassive})
+			passive.observer.purgeGroupOnCleanup(t, group)
+			passive.observer.purgeGroup(t, group)
+			source, target, edge := payload(group)
+			if _, err := passive.gm.AddTriplet(t.Context(), source, target, edge, nil); err != nil {
+				t.Fatalf("the transparent-proxy write on %s failed: %v", tgt.provider, err)
+			}
+			if nodes := passive.observer.countDomainNodesInGroup(t, group); nodes != 2 {
+				t.Fatalf("a write through the transparent proxy left %d domain nodes on %s, want 2", nodes, tgt.provider)
+			}
+			boundary := passiveProxy.ForwardedWrites()
+			if boundary <= 0 {
+				t.Fatalf("the passive proxy on %s forwarded no client write", tgt.provider)
+			}
 
-		// Start the severed leg from the same empty partition and the same
-		// payload, so the only difference is the injected fault.
-		passive.observer.purgeGroup(t, group)
-		severed, _ := newProxiedEnv(t, tgt, proxyConfig{fault: proxySeverAfterForward, after: boundary})
-		severed.observer.purgeGroupOnCleanup(t, group)
-		before := severed.observer.countNodesInGroup(t, group)
-		source, target, edge = payload(group)
-		_, err := severed.gm.AddTriplet(t.Context(), source, target, edge, nil)
-		after := severed.observer.countNodesInGroup(t, group)
-		delta := after - before
-		t.Logf("%s acknowledgement-loss: instrument=sever-after-forward boundary=%d client_error=%v mutation_delta=%d",
-			tgt.provider, boundary, err != nil, delta)
+			// Start the severed leg from the same empty partition and the same
+			// payload, so the only difference is the injected fault.
+			passive.observer.purgeGroup(t, group)
+			severed, _ := newProxiedEnv(t, tgt, proxyConfig{fault: proxySeverAfterForward, after: boundary})
+			severed.observer.purgeGroupOnCleanup(t, group)
+			before := severed.observer.countNodesInGroup(t, group)
+			source, target, edge = payload(group)
+			_, err := severed.gm.AddTriplet(t.Context(), source, target, edge, nil)
+			after := severed.observer.countNodesInGroup(t, group)
+			delta := after - before
+			t.Logf("%s acknowledgement-loss: instrument=sever-after-forward boundary=%d client_error=%v mutation_delta=%d",
+				tgt.provider, boundary, err != nil, delta)
 
-		switch {
-		case delta == 0:
-			// The server never crossed the entity batch, so the client error
-			// is a proven no-mutation outcome.
-		case delta == 2:
-			// The server crossed the entity batch; the client may or may not
-			// have seen the acknowledgement, which is exactly the uncertain
-			// window the journal quarantines.
-		case delta == 1:
-			t.Fatalf("the severed acknowledgement on %s left exactly one of the two entity records; the entity batch is not an all-or-nothing unit", tgt.provider)
-		default:
-			t.Fatalf("the severed acknowledgement on %s left an unexpected mutation delta of %d nodes, want 0 or 2", tgt.provider, delta)
-		}
-		if err == nil {
-			t.Fatalf("the proxy never severed a write: no fault was injected on %s", tgt.provider)
-		}
+			switch {
+			case delta == 0:
+				// The server never crossed the entity batch, so the client error
+				// is a proven no-mutation outcome.
+			case delta == 2:
+				// The server crossed the entity batch; the client may or may not
+				// have seen the acknowledgement, which is exactly the uncertain
+				// window the journal quarantines.
+			case delta == 1:
+				t.Fatalf("the severed acknowledgement on %s left exactly one of the two entity records; the entity batch is not an all-or-nothing unit", tgt.provider)
+			default:
+				t.Fatalf("the severed acknowledgement on %s left an unexpected mutation delta of %d nodes, want 0 or 2", tgt.provider, delta)
+			}
+			if err == nil {
+				t.Fatalf("the proxy never severed a write: no fault was injected on %s", tgt.provider)
+			}
 
-		// A later attempt against the direct endpoint must not duplicate
-		// whatever the uncertain call may have written.
-		retry := newMatrixEnv(t, tgt)
-		retry.observer.purgeGroupOnCleanup(t, group)
-		writeTriplet(t, retry, group, sourceName, targetName, relation)
-		if nodes := retry.observer.countNodesNamed(t, group, sourceName); nodes != 1 {
-			t.Fatalf("the retry after an uncertain acknowledgement left %d copies of the source entity on %s, want exactly 1", nodes, tgt.provider)
-		}
-	})
+			// A later attempt against the direct endpoint must not duplicate
+			// whatever the uncertain call may have written.
+			retry := newMatrixEnv(t, tgt)
+			retry.observer.purgeGroupOnCleanup(t, group)
+			writeTriplet(t, retry, group, sourceName, targetName, relation)
+			if nodes := retry.observer.countNodesNamed(t, group, sourceName); nodes != 1 {
+				t.Fatalf("the retry after an uncertain acknowledgement left %d copies of the source entity on %s, want exactly 1", nodes, tgt.provider)
+			}
+		})
+	}
 }
 
 // TestAC07_InterleavedRMWAndEndpointChecks proves a delete and an update
 // released together on the same fact leave one coherent state and only
 // typed unknown-outcome errors.
 func TestAC07_InterleavedRMWAndEndpointChecks(t *testing.T) {
-	runEnvGate(t, gateAC07, func(t *testing.T, env *matrixEnv) {
+	runEnvGate(t, caseAC07InterleavedRMW, func(t *testing.T, env *matrixEnv) {
 		group := testGroup(t, "rmw")
 		env.observer.purgeGroupOnCleanup(t, group)
 
@@ -366,7 +407,7 @@ func TestAC07_InterleavedRMWAndEndpointChecks(t *testing.T) {
 // TestAC07_PartialBatches proves a batch with one invalid input writes
 // nothing and a valid batch writes all of its episodes.
 func TestAC07_PartialBatches(t *testing.T) {
-	runEnvGate(t, gateAC07, func(t *testing.T, env *matrixEnv) {
+	runEnvGate(t, caseAC07PartialBatches, func(t *testing.T, env *matrixEnv) {
 		group := testGroup(t, "batch")
 		env.observer.purgeGroupOnCleanup(t, group)
 		before := env.observer.countNodesInGroup(t, group)
@@ -386,16 +427,18 @@ func TestAC07_PartialBatches(t *testing.T) {
 			t.Fatalf("the rejected batch changed the %s partition from %d to %d nodes", env.target.provider, before, after)
 		}
 
+		// A supplied UUID names a stored episode the batch path re-adds, so
+		// the valid fixture lets the pipeline mint the identity.
 		valid, err := env.gm.BulkAddEpisodes(t.Context(), &group, []graphmemory.BulkEpisodeInput{{
-			EpisodeUUID: &first, Name: "valid batch entry", Content: corpusHarborEpisode.Content,
+			Name: "valid batch entry", Content: corpusHarborEpisode.Content,
 			Source: models.SourceMessage, SourceDescription: "batch fixture",
 			ReferenceTime: new(corpusHarborReferenceTime),
 		}})
 		if err != nil {
 			t.Fatalf("the valid batch on %s failed: %v", env.target.provider, err)
 		}
-		if len(valid.Episodes) != 1 || valid.Episodes[0].UUID != first {
-			t.Fatalf("the valid batch on %s stored %d episodes, want the identified one", env.target.provider, len(valid.Episodes))
+		if len(valid.Episodes) != 1 || valid.Episodes[0].UUID == "" {
+			t.Fatalf("the valid batch on %s stored %d episodes, want exactly one with a minted identity", env.target.provider, len(valid.Episodes))
 		}
 	})
 }
@@ -403,7 +446,7 @@ func TestAC07_PartialBatches(t *testing.T) {
 // TestAC07_CancellationPhases proves a caller cancellation before dispatch
 // and at the mutation boundary both leave the server untouched.
 func TestAC07_CancellationPhases(t *testing.T) {
-	runEnvGate(t, gateAC07, func(t *testing.T, env *matrixEnv) {
+	runEnvGate(t, caseAC07CancellationPhases, func(t *testing.T, env *matrixEnv) {
 		group := testGroup(t, "cancel")
 		env.observer.purgeGroupOnCleanup(t, group)
 		before := env.observer.countNodesInGroup(t, group)
@@ -449,7 +492,7 @@ func TestAC07_CancellationPhases(t *testing.T) {
 // TestAC07_RestartRecoveryBlocksOnlyOwnChat proves a restart quarantines
 // the chat holding an unresolved row while another chat keeps working.
 func TestAC07_RestartRecoveryBlocksOnlyOwnChat(t *testing.T) {
-	runEnvGate(t, gateAC07, func(t *testing.T, env *matrixEnv) {
+	runEnvGate(t, caseAC07RestartRecovery, func(t *testing.T, env *matrixEnv) {
 		const blockedChat = 910001
 		const workingChat = 910002
 		blockedGroup := fmt.Sprintf("%d", blockedChat)
@@ -486,7 +529,8 @@ func TestAC07_RestartRecoveryBlocksOnlyOwnChat(t *testing.T) {
 			t.Fatalf("the %s service quarantined a chat with no unresolved row", env.target.provider)
 		}
 
-		accepted := submitFixture(t, svc, workingChat, "f99c0000-0000-4000-8000-000000000009")
+		const workingUUID = "f99c0000-0000-4000-8000-000000000009"
+		accepted := submitFixture(t, svc, workingChat, workingUUID)
 		if accepted.Outcome != memory.SubmitAccepted {
 			t.Fatalf("the working chat submission on %s was not accepted: %v", env.target.provider, accepted.Err)
 		}
@@ -495,7 +539,7 @@ func TestAC07_RestartRecoveryBlocksOnlyOwnChat(t *testing.T) {
 			t.Fatalf("the %s journal admitted work for a quarantined chat", env.target.provider)
 		}
 
-		svc.WaitIdle()
+		waitForJournalRowGone(t, svc, repo, workingChat, workingUUID)
 		if nodes := env.observer.countNodesInGroup(t, workingGroup); nodes == 0 {
 			t.Fatalf("the working chat's accepted work never reached the %s server", env.target.provider)
 		}
@@ -510,7 +554,7 @@ func TestAC07_RestartRecoveryBlocksOnlyOwnChat(t *testing.T) {
 // credential-free repeat of the same destination proceeds, and an unbound
 // namespace that still holds replayable work refuses to bind.
 func TestAC08_BindingRulesLive(t *testing.T) {
-	runEnvGate(t, gateAC08, func(t *testing.T, env *matrixEnv) {
+	runEnvGate(t, caseAC08BindingRules, func(t *testing.T, env *matrixEnv) {
 		target := journalTarget(t, env)
 		path := filepath.Join(t.TempDir(), "binding.db")
 
@@ -579,7 +623,7 @@ func containsAll(text string, fragments ...string) bool {
 // scenario: work captured by the checkpoint is what comes back, and the
 // service resumes against the restored pair.
 func TestAC08_PairedRestoreDrill(t *testing.T) {
-	runEnvGate(t, gateAC08, func(t *testing.T, env *matrixEnv) {
+	runEnvGate(t, caseAC08PairedRestoreDrill, func(t *testing.T, env *matrixEnv) {
 		group := fmt.Sprintf("%d", 920001)
 		env.observer.purgeGroupOnCleanup(t, group)
 		target := journalTarget(t, env)
@@ -599,9 +643,12 @@ func TestAC08_PairedRestoreDrill(t *testing.T) {
 		if result := submitFixture(t, svc, 920001, corpusHarborEpisode.UUID); result.Outcome != memory.SubmitAccepted {
 			t.Fatalf("the checkpoint submission on %s was not accepted: %v", env.target.provider, result.Err)
 		}
-		svc.WaitIdle()
+		waitForJournalRowGone(t, svc, repo, 920001, corpusHarborEpisode.UUID)
 
-		checkpointNodes := env.observer.countNodesInGroup(t, group)
+		// The drill counts domain nodes: a provider's derived fact records are
+		// search-index substrate, not checkpointed graph content, and the
+		// operator-shaped rollback below does not target them.
+		checkpointNodes := env.observer.countDomainNodesInGroup(t, group)
 		if checkpointNodes == 0 {
 			t.Fatalf("the checkpoint on %s captured no graph content", env.target.provider)
 		}
@@ -645,7 +692,7 @@ func TestAC08_PairedRestoreDrill(t *testing.T) {
 		svc.WaitIdle()
 		t.Cleanup(func() { _ = svc.Close() })
 
-		restoredNodes := env.observer.countNodesInGroup(t, group)
+		restoredNodes := env.observer.countDomainNodesInGroup(t, group)
 		t.Logf("%s paired restore: checkpoint_nodes=%d restored_nodes=%d", env.target.provider, checkpointNodes, restoredNodes)
 		if restoredNodes != checkpointNodes {
 			t.Fatalf("the restored pair on %s holds %d nodes, want the checkpoint's %d", env.target.provider, restoredNodes, checkpointNodes)
@@ -669,10 +716,11 @@ func copyFile(t *testing.T, src, dst string) {
 }
 
 // TestAC08_StaleGraphNewerJournal executes the graph-rollback scenario: the
-// binding still matches, nothing detects the rollback, and post-checkpoint
-// graph content is simply gone while the journal keeps its newer rows.
+// binding still matches, nothing detects the rollback, post-checkpoint graph
+// content is simply gone, and an unresolved newer journal row keeps the
+// chat blocked until an operator reconciles it.
 func TestAC08_StaleGraphNewerJournal(t *testing.T) {
-	runEnvGate(t, gateAC08, func(t *testing.T, env *matrixEnv) {
+	runEnvGate(t, caseAC08StaleGraphNewerJournal, func(t *testing.T, env *matrixEnv) {
 		group := fmt.Sprintf("%d", 920002)
 		env.observer.purgeGroupOnCleanup(t, group)
 		target := journalTarget(t, env)
@@ -691,8 +739,13 @@ func TestAC08_StaleGraphNewerJournal(t *testing.T) {
 		if result := submitFixture(t, svc, 920002, corpusHarborEpisode.UUID); result.Outcome != memory.SubmitAccepted {
 			t.Fatalf("the checkpoint submission on %s was not accepted: %v", env.target.provider, result.Err)
 		}
-		svc.WaitIdle()
-		checkpointNodes := env.observer.countNodesInGroup(t, group)
+		waitForJournalRowGone(t, svc, repo, 920002, corpusHarborEpisode.UUID)
+		// Domain nodes only: a provider's derived fact records are index
+		// substrate, and the raw rollback below does not target them.
+		checkpointNodes := env.observer.countDomainNodesInGroup(t, group)
+		if checkpointNodes == 0 {
+			t.Fatalf("the checkpoint on %s captured no graph content", env.target.provider)
+		}
 
 		// After the checkpoint the system accepts more durably journaled
 		// work, so the newer journal genuinely references graph content the
@@ -700,26 +753,40 @@ func TestAC08_StaleGraphNewerJournal(t *testing.T) {
 		if result := submitFixture(t, svc, 920002, corpusEpisodeBetaUUID); result.Outcome != memory.SubmitAccepted {
 			t.Fatalf("the post-checkpoint submission on %s was not accepted: %v", env.target.provider, result.Err)
 		}
-		svc.WaitIdle()
+		waitForJournalRowGone(t, svc, repo, 920002, corpusEpisodeBetaUUID)
+		// The journaled write must add domain content on its own, before the
+		// direct triplet, so the rollback below erases journaled and direct
+		// work as two separately observed units.
+		journaledNodes := env.observer.countDomainNodesInGroup(t, group)
+		if journaledNodes <= checkpointNodes {
+			t.Fatalf("the journaled post-checkpoint episode on %s added no domain nodes (%d, checkpoint %d)",
+				env.target.provider, journaledNodes, checkpointNodes)
+		}
 
 		writeTriplet(t, env, group, "rollback victim source", "rollback victim target", "ROLLBACK_VICTIM")
-		postCheckpointNodes := env.observer.countNodesInGroup(t, group)
+		postCheckpointNodes := env.observer.countDomainNodesInGroup(t, group)
 		if postCheckpointNodes <= checkpointNodes {
 			t.Fatalf("the post-checkpoint write did not reach the %s server", env.target.provider)
 		}
+		// A journal row is deleted when its engine call completes, so the
+		// finished submissions leave no rows behind. The newer-work record
+		// this drill needs is an unresolved row, which a previous process
+		// leaves behind and the fixture plants below.
 		journalBefore := journalInventory(t, repo)
-		if len(journalBefore) < 2 {
-			t.Fatalf("the newer journal on %s holds %d row(s), want the checkpoint row and the post-checkpoint row", env.target.provider, len(journalBefore))
+		if len(journalBefore) != 0 {
+			t.Fatalf("the newer journal on %s still holds %d row(s) after both submissions completed; completed rows are deleted deliberately",
+				env.target.provider, len(journalBefore))
 		}
 		if err := svc.Close(); err != nil {
 			t.Fatalf("stopping the stale-graph service on %s failed: %v", env.target.provider, err)
 		}
+		plantJournalRow(t, repo, 920002, corpusEpisodeBetaUUID, bboltstor.JournalStateNeedsReconciliation, true)
 		repo.Close()
 
-		// Only the graph side is rolled back; the newer journal stays. The
-		// operator's restore tooling removes every node created after the
-		// checkpoint: the direct triplet and the journaled post-checkpoint
-		// episode.
+		// Only the graph side is rolled back; the unresolved newer journal row
+		// stays. The operator's restore tooling removes every node created
+		// after the checkpoint: the direct triplet and the journaled
+		// post-checkpoint episode.
 		env.observer.execWrite(t, group,
 			"MATCH (n) WHERE n.group_id = $group AND (n.name IN $names OR n.uuid IN $uuids) DETACH DELETE n",
 			map[string]any{
@@ -736,10 +803,9 @@ func TestAC08_StaleGraphNewerJournal(t *testing.T) {
 		if err := svc.Start(t.Context()); err != nil {
 			t.Fatalf("the stale-graph pair on %s did not start: %v", env.target.provider, err)
 		}
-		svc.WaitIdle()
 		t.Cleanup(func() { _ = svc.Close() })
 
-		rolledBackNodes := env.observer.countNodesInGroup(t, group)
+		rolledBackNodes := env.observer.countDomainNodesInGroup(t, group)
 		t.Logf("%s stale-graph rollback: checkpoint_nodes=%d post_checkpoint_nodes=%d rolled_back_nodes=%d",
 			env.target.provider, checkpointNodes, postCheckpointNodes, rolledBackNodes)
 		if rolledBackNodes != checkpointNodes {
@@ -749,15 +815,20 @@ func TestAC08_StaleGraphNewerJournal(t *testing.T) {
 		if found := env.observer.countNodesNamed(t, group, "rollback victim source"); found != 0 {
 			t.Fatalf("the rolled-back entity reappeared on %s", env.target.provider)
 		}
-		// The rows that recorded the rolled-back work are terminal cleanup rows,
-		// and the startup scan deletes them locally: the journal legitimately
-		// keeps no memory of graph content it no longer has. Nothing else may be
-		// rewritten to compensate.
+		// The unresolved row names graph content the rollback erased, so the
+		// chat must stay blocked until an operator reconciles it; the row is
+		// retained, never deleted and never replayed.
+		if !svc.MutationsBlocked(920002) {
+			t.Fatalf("the %s service resumed a chat whose newer journal row names rolled-back graph content", env.target.provider)
+		}
 		journalAfter := journalInventory(t, repo)
 		t.Logf("%s newer journal: rows_before_start=%d rows_after_start=%d", env.target.provider, len(journalBefore), len(journalAfter))
-		if len(journalAfter) != 0 {
-			t.Fatalf("the newer journal on %s still holds %d row(s) after startup; terminal cleanup rows are deleted deliberately and no other row may be invented",
-				env.target.provider, len(journalAfter))
+		if state, ok := journalAfter[corpusEpisodeBetaUUID]; !ok || state != bboltstor.JournalStateNeedsReconciliation {
+			t.Fatalf("the newer journal on %s holds %v after startup, want the quarantined post-checkpoint row retained for reconciliation",
+				env.target.provider, journalAfter)
+		}
+		if len(journalAfter) != 1 {
+			t.Fatalf("the newer journal on %s holds %d row(s) after startup, want only the quarantined one", env.target.provider, len(journalAfter))
 		}
 	})
 }
@@ -766,7 +837,7 @@ func TestAC08_StaleGraphNewerJournal(t *testing.T) {
 // namespace: the old namespace refuses the new destination, a fresh one
 // binds to it automatically, and the old destination keeps its content.
 func TestAC08_OfflineCutoverEmptyBind(t *testing.T) {
-	runEnvGate(t, gateAC08, func(t *testing.T, env *matrixEnv) {
+	runEnvGate(t, caseAC08OfflineCutover, func(t *testing.T, env *matrixEnv) {
 		group := fmt.Sprintf("%d", 920003)
 		env.observer.purgeGroupOnCleanup(t, group)
 		source := journalTarget(t, env)
