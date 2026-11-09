@@ -79,6 +79,12 @@ type GraphMemorySearchConfig struct {
 	EpisodesDefaultLimit int `yaml:"episodes_default_limit" mapstructure:"episodes_default_limit"`
 	EpisodesMaxLimit     int `yaml:"episodes_max_limit" mapstructure:"episodes_max_limit"`
 	ResultBudgetBytes    int `yaml:"result_budget_bytes" mapstructure:"result_budget_bytes"`
+	// Cosine floors use raw cosine. Nil inherits the builtin recipe floor.
+	NodeMinCosineScore  *float64 `yaml:"node_min_cosine_score" mapstructure:"node_min_cosine_score"`
+	FactsMinCosineScore *float64 `yaml:"facts_min_cosine_score" mapstructure:"facts_min_cosine_score"`
+	// BM25 floors use provider score units. Zero disables lexical filtering.
+	NodeMinBM25Score  float64 `yaml:"node_min_bm25_score" mapstructure:"node_min_bm25_score"`
+	FactsMinBM25Score float64 `yaml:"facts_min_bm25_score" mapstructure:"facts_min_bm25_score"`
 }
 
 // GraphMemoryBoltConfig is the connection surface for the Bolt-protocol
@@ -229,6 +235,28 @@ func (g *GraphMemoryConfig) ResolvedDatabaseBackend() string {
 // rechecks it.
 func (c *Config) validateGraphMemory() error {
 	g := &c.GraphMemory
+	for _, floor := range []struct {
+		field string
+		value *float64
+	}{
+		{"node_min_cosine_score", g.Search.NodeMinCosineScore},
+		{"facts_min_cosine_score", g.Search.FactsMinCosineScore},
+	} {
+		if floor.value != nil && (math.IsNaN(*floor.value) || math.IsInf(*floor.value, 0) || *floor.value < -1 || *floor.value > 1) {
+			return fmt.Errorf("graphmemory.search.%s must be a finite raw cosine score between -1 and 1", floor.field)
+		}
+	}
+	for _, floor := range []struct {
+		field string
+		value float64
+	}{
+		{"node_min_bm25_score", g.Search.NodeMinBM25Score},
+		{"facts_min_bm25_score", g.Search.FactsMinBM25Score},
+	} {
+		if math.IsNaN(floor.value) || math.IsInf(floor.value, 0) || floor.value < 0 {
+			return fmt.Errorf("graphmemory.search.%s must be a finite nonnegative provider score, with zero disabling the BM25 floor", floor.field)
+		}
+	}
 
 	// Timeout value types are checked on every section, disabled or not.
 	// Positivity is required only when enabled: the driver errors on zero

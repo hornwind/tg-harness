@@ -399,6 +399,7 @@ func runEdges(ctx context.Context, d Deps, s Searcher, r Recipe, q Query, filter
 		results = append(results, expanded)
 	}
 	observeCandidates(d.Observer, r.Methods, results)
+	filterBM25Candidates(r, results)
 	uuidOrder := firstSeenUUIDs(results)
 	if len(uuidOrder) == 0 {
 		return nil, nil, nil
@@ -555,6 +556,7 @@ func runNodes(ctx context.Context, d Deps, s NodeSearcher, r Recipe, q Query, fi
 		results = append(results, expanded)
 	}
 	observeCandidates(d.Observer, r.Methods, results)
+	filterBM25Candidates(r, results)
 	uuidOrder := firstSeenUUIDs(results)
 	if len(uuidOrder) == 0 {
 		return nil, nil, nil

@@ -39,6 +39,7 @@ type Recipe struct {
 	Reranker         RerankerKind
 	Limit            int
 	MinScore         float64
+	BM25MinScore     float64 // provider score units, zero disables the lexical floor
 	RerankerMinScore float64
 	MMRLambda        float64 // 0 means default 0.5; combined MMR recipes set 1
 }
@@ -195,6 +196,7 @@ func Run(ctx context.Context, s Searcher, r Recipe, q Query, filter *EdgeSearchF
 	if err != nil {
 		return nil, err
 	}
+	filterBM25Candidates(r, results)
 	rankLists := make([][]string, len(results))
 	for i, candidates := range results {
 		uuids := make([]string, len(candidates))
@@ -234,4 +236,25 @@ func methodMinScore(r Recipe, method Method) float64 {
 		return r.MinScore
 	}
 	return 0
+}
+
+// filterBM25Candidates applies the lexical floor before source scores are
+// discarded. New slices preserve any storage-owned candidate windows.
+func filterBM25Candidates(r Recipe, results [][]Candidate) {
+	if r.BM25MinScore <= 0 {
+		return
+	}
+	for i, method := range r.Methods {
+		if method != MethodBM25 {
+			continue
+		}
+		candidates := results[i]
+		filtered := make([]Candidate, 0, len(candidates))
+		for _, candidate := range candidates {
+			if candidate.Score > r.BM25MinScore {
+				filtered = append(filtered, candidate)
+			}
+		}
+		results[i] = filtered
+	}
 }

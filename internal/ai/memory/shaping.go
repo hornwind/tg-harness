@@ -134,6 +134,10 @@ func factCurrentAsOf(fact models.EntityEdge, asOf time.Time) bool {
 func (s *SearchShaper) SearchNodes(ctx context.Context, group, query string) (string, error) {
 	recipe := search.NodeHybridRRF.Clone()
 	recipe.Limit = s.cfg.NodeCap
+	if s.cfg.NodeMinCosineScore != nil {
+		recipe.MinScore = (1 + *s.cfg.NodeMinCosineScore) / 2
+	}
+	recipe.BM25MinScore = s.cfg.NodeMinBM25Score
 	res, err := s.port.Search(ctx, search.SearchInput{
 		Query:    query,
 		GroupIDs: []string{group},
@@ -173,6 +177,10 @@ func (s *SearchShaper) SearchMemoryFacts(ctx context.Context, group, query strin
 	candidateLimit := s.cfg.FactsCap * s.cfg.OverfetchFactor
 	recipe := search.EdgeHybridRRF.Clone()
 	recipe.Limit = candidateLimit
+	if s.cfg.FactsMinCosineScore != nil {
+		recipe.MinScore = (1 + *s.cfg.FactsMinCosineScore) / 2
+	}
+	recipe.BM25MinScore = s.cfg.FactsMinBM25Score
 	res, err := s.port.Search(ctx, search.SearchInput{
 		Query:    query,
 		GroupIDs: []string{group},
