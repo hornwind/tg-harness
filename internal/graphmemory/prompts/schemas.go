@@ -198,10 +198,10 @@ func EdgeDuplicateSchema() *llm.Schema {
 	return &llm.Schema{
 		Name: "EdgeDuplicate",
 		Properties: []llm.Property{
-			{Name: "duplicate_facts", Type: "array", Required: true, Title: "Duplicate Facts",
+			{Name: "duplicate_facts", Type: "array", Title: "Duplicate Facts",
 				Description: "List of idx values of duplicate facts (only from EXISTING FACTS range). Empty list if none.",
 				Items:       &llm.Items{Type: "integer"}},
-			{Name: "contradicted_facts", Type: "array", Required: true, Title: "Contradicted Facts",
+			{Name: "contradicted_facts", Type: "array", Title: "Contradicted Facts",
 				Description: "List of idx values of contradicted facts (from full idx range). Empty list if none.",
 				Items:       &llm.Items{Type: "integer"}},
 		},

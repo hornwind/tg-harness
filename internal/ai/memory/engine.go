@@ -30,7 +30,14 @@ type EnginePort interface {
 	GetEpisodeEntities(ctx context.Context, groupID string, episodeUUIDs []string) (graphmemory.EpisodeContents, error)
 	// Scoped episode removal: a resolved miss returns the zero counts
 	// with SummaryRefreshComplete; partial or unknown cleanup returns
-	// the engine's typed error.
+	// the engine's typed error. An acknowledged removal carries the
+	// aggregate summary-refresh state: complete means every survivor was
+	// executed and either rebuilt from its remaining episodes or had an
+	// empty prior summary; a survivor the fan-out never reached counts as
+	// incomplete even when its prior summary was empty; stale-kept and
+	// stale-and-incomplete mean a survivor kept its prior summary, which
+	// may still reference the deleted episode; incomplete-or-unknown means
+	// a survivor failed or never ran and none kept prior content.
 	DeleteEpisode(ctx context.Context, groupID *string, episodeUUID string) (graphmemory.ScopedEpisodeRemovalResult, error)
 	// Scoped episode-less triplet write carrying its typed outcome.
 	AddTriplet(ctx context.Context, in graphmemory.ScopedTripletInput) (graphmemory.ScopedTripletResult, error)

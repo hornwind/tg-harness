@@ -117,7 +117,25 @@ func TestFloorVocabularyDrift(t *testing.T) {
 	}
 	assert.Equal(t, longest, floorWorstOutcome, "the floor must spell the longest engine outcome")
 	assert.Equal(t, string(graphmemory.OutcomeCompletedWithWarning), floorWorstOutcome)
+
+	states := []graphmemory.SummaryRefreshState{
+		graphmemory.SummaryRefreshComplete,
+		graphmemory.SummaryRefreshStaleKept,
+		graphmemory.SummaryRefreshIncompleteOrUnknown,
+		graphmemory.SummaryRefreshStaleAndIncomplete,
+	}
+	longestState := ""
+	for _, state := range states {
+		if len(string(state)) > len(longestState) {
+			longestState = string(state)
+		}
+	}
+	assert.Equal(t, longestState, floorWorstSummaryRefresh, "the floor must spell the longest engine summary-refresh state")
 	assert.Equal(t, string(graphmemory.SummaryRefreshIncompleteOrUnknown), floorWorstSummaryRefresh)
+
+	// The floor stays put because the incomplete spelling is the widest one;
+	// this assertion documents why no production floor edit lands.
+	assert.Greater(t, len(floorWorstSummaryRefresh), len(string(graphmemory.SummaryRefreshStaleAndIncomplete)))
 }
 
 func TestMutationEnvelopeSurvival(t *testing.T) {

@@ -18,13 +18,21 @@ import (
 	"github.com/hornwind/tg-harness/pkg/logging"
 )
 
-// warningSummaryRefreshIncompleteOrUnknown is the one stable warning code
-// the episode-deletion completion emits: required graph cleanup finished,
-// but the derived-entity summary refresh did not complete or its
-// completion could not be established. The outcome and summary_refresh
-// fields carry the same semantics; this record is optional and may be
-// clipped by the result budget without changing the outcome.
+// Warning codes derived from the durable summary-refresh state. At most one
+// is emitted per deletion, so no ordering applies. They are optional detail:
+// the result budget may clip them, while summary_refresh always survives.
+
+// warningSummaryRefreshIncompleteOrUnknown marks a refresh that did not
+// complete, or one whose completion could not be established.
 const warningSummaryRefreshIncompleteOrUnknown = "summary-refresh-incomplete-or-unknown"
+
+// warningSummaryRefreshStaleKept marks a kept prior summary that may
+// reference the deleted episode.
+const warningSummaryRefreshStaleKept = "summary-refresh-stale-kept"
+
+// warningSummaryRefreshStaleAndIncomplete marks a removal where the prior
+// summary was kept and another survivor's refresh did not complete.
+const warningSummaryRefreshStaleAndIncomplete = "summary-refresh-stale-and-incomplete"
 
 // EpisodeDeleter is the delete_episode seam: service admission, the
 // per-chat mutation gate, blocked-chat refusal, the per-operation
@@ -64,8 +72,9 @@ func (t *DeleteEpisodeTool) HasRequestScopedState() bool { return false }
 
 // deleteEpisodeDescription states mechanics and honest outcome semantics
 // only: the synchronous uncertainty of a non-journaled mutation, the
-// possible summary-refresh gap, and the absent erasure or saga guarantee.
-const deleteEpisodeDescription = `Delete one episode from this chat's graph memory, remove its support from associated facts, and remove facts/entities that become unsupported under the retention rules. Shared facts and entities with remaining references are retained. Summary refresh may be incomplete. This synchronous operation is not journaled; partial or unknown results require inspection before retry. It does not guarantee complete erasure or repair saga/community state.`
+// possible summary-refresh gap and the stale retained summary, and the
+// absent erasure or saga guarantee.
+const deleteEpisodeDescription = `Delete one episode from this chat's graph memory, remove its support from associated facts, and remove facts/entities that become unsupported under the retention rules. Shared facts and entities with remaining references are retained. Summary refresh may be incomplete. A retained summary may be stale and may reference the deleted episode. This synchronous operation is not journaled; partial or unknown results require inspection before retry. It does not guarantee complete erasure or repair saga/community state.`
 
 // deleteEpisodeParameters is the single-argument schema. The uuid property
 // carries no description: the tool description already states the
@@ -135,11 +144,11 @@ func parseDeleteEpisodeArgs(input string, limits config.GraphMemoryToolLimitsCon
 }
 
 // deletionEnvelopeFromResult assembles the completion envelope from the
-// acknowledged cleanup counts. Only an explicitly acknowledged complete
-// summary refresh reports complete; any other state (including an
-// unrecognized one) reports the refresh as uncertain and carries the
-// stable warning code rather than claiming the old summary is certainly
-// preserved.
+// acknowledged cleanup counts. Only the exact complete state reports
+// completed/complete. Every other state sets completed-with-warning, copies
+// the state into summary_refresh, and adds one warning code for that state;
+// an unrecognized state degrades to incomplete-or-unknown with the incomplete
+// warning, so the envelope never claims a certainly fresh summary.
 func deletionEnvelopeFromResult(episodeUUID string, res graphmemory.ScopedEpisodeRemovalResult) envelope.EpisodeDeletionEnvelope {
 	env := envelope.EpisodeDeletionEnvelope{
 		Outcome: string(graphmemory.OutcomeCompleted),
@@ -153,11 +162,23 @@ func deletionEnvelopeFromResult(episodeUUID string, res graphmemory.ScopedEpisod
 		SummaryRefresh: string(graphmemory.SummaryRefreshComplete),
 		Warnings:       []envelope.Warning{},
 	}
-	if res.SummaryRefresh != graphmemory.SummaryRefreshComplete {
-		env.Outcome = string(graphmemory.OutcomeCompletedWithWarning)
+	switch res.SummaryRefresh {
+	case graphmemory.SummaryRefreshComplete:
+		return env
+	case graphmemory.SummaryRefreshStaleKept:
+		env.SummaryRefresh = string(graphmemory.SummaryRefreshStaleKept)
+		env.Warnings = []envelope.Warning{{Code: warningSummaryRefreshStaleKept}}
+	case graphmemory.SummaryRefreshStaleAndIncomplete:
+		env.SummaryRefresh = string(graphmemory.SummaryRefreshStaleAndIncomplete)
+		env.Warnings = []envelope.Warning{{Code: warningSummaryRefreshStaleAndIncomplete}}
+	default:
+		// Incomplete-or-unknown and every unrecognized state: the
+		// conservative fallback that keeps the old behavior for the empty
+		// value and for any future state this build does not know.
 		env.SummaryRefresh = string(graphmemory.SummaryRefreshIncompleteOrUnknown)
 		env.Warnings = []envelope.Warning{{Code: warningSummaryRefreshIncompleteOrUnknown}}
 	}
+	env.Outcome = string(graphmemory.OutcomeCompletedWithWarning)
 	return env
 }
 

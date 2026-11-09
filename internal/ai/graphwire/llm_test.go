@@ -8,10 +8,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
@@ -22,8 +24,12 @@ import (
 	"github.com/hornwind/tg-harness/pkg/agentpool"
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms/openai"
+	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 // fakePool executes submitted tasks synchronously on the caller's
@@ -114,6 +120,64 @@ func newScriptedServer(t *testing.T, script []scriptedResp) (*httptest.Server, *
 	return srv, &calls
 }
 
+// requestLog records the body of every scripted request in call order.
+type requestLog struct {
+	mu     sync.Mutex
+	bodies [][]byte
+}
+
+func (l *requestLog) add(b []byte) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.bodies = append(l.bodies, b)
+}
+
+func (l *requestLog) all() [][]byte {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([][]byte(nil), l.bodies...)
+}
+
+// wireMessage is one entry of the chat-completions messages array.
+type wireMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+// messagesAt decodes the n-th recorded request's messages array.
+func messagesAt(t *testing.T, log *requestLog, n int) []wireMessage {
+	t.Helper()
+	bodies := log.all()
+	require.Greater(t, len(bodies), n, "request %d was never recorded", n)
+	var req struct {
+		Messages []wireMessage `json:"messages"`
+	}
+	require.NoError(t, json.Unmarshal(bodies[n], &req))
+	return req.Messages
+}
+
+// newCapturingServer mirrors newScriptedServer but also records every
+// request body, so tests can assert the wire shape per attempt.
+func newCapturingServer(t *testing.T, script []scriptedResp) (*httptest.Server, *atomic.Int32, *requestLog) {
+	t.Helper()
+	var calls atomic.Int32
+	log := &requestLog{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		log.add(body)
+		i := int(calls.Add(1)) - 1
+		resp := script[min(i, len(script)-1)]
+		if resp.status != http.StatusOK {
+			http.Error(w, "scripted failure", resp.status)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(chatBody(resp.content))
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &calls, log
+}
+
 // registerBackend registers a real backend, backed by a real LLM pointing
 // at srvURL, in the real global BackendRegistry under a unique name.
 func registerBackend(t *testing.T, name string, native bool, srvURL string) {
@@ -134,6 +198,13 @@ func registerBackend(t *testing.T, name string, native bool, srvURL string) {
 
 func newTestAdapter(t *testing.T, pool poolSubmitter, defaultName, smallName string, wait llmWaitFunc, randFn func() float64) *LLMAdapter {
 	t.Helper()
+	return newTestAdapterLogged(t, pool, defaultName, smallName, wait, randFn, nil)
+}
+
+// newTestAdapterLogged mirrors newTestAdapter with an injected audit
+// logger so tests can observe the adapter's own records.
+func newTestAdapterLogged(t *testing.T, pool poolSubmitter, defaultName, smallName string, wait llmWaitFunc, randFn func() float64, logger *logging.Logger) *LLMAdapter {
+	t.Helper()
 	adapter, err := NewLLMAdapter(LLMAdapterConfig{
 		Registry: core.GetBackendRegistry(),
 		Pool:     pool,
@@ -141,11 +212,20 @@ func newTestAdapter(t *testing.T, pool poolSubmitter, defaultName, smallName str
 			llm.TierDefault: defaultName,
 			llm.TierSmall:   smallName,
 		},
-		Wait: wait,
-		Rand: randFn,
+		Logger: logger,
+		Wait:   wait,
+		Rand:   randFn,
 	})
 	require.NoError(t, err)
 	return adapter
+}
+
+// recordWaits returns a Wait seam recording every requested backoff.
+func recordWaits(waits *[]time.Duration) llmWaitFunc {
+	return func(_ context.Context, d time.Duration) error {
+		*waits = append(*waits, d)
+		return nil
+	}
 }
 
 func testSchema() *llm.Schema {
@@ -540,29 +620,383 @@ func TestRetryTableAndBound(t *testing.T) {
 	})
 }
 
-func TestValidateOnceTerminal(t *testing.T) {
+// rejectionPhrase is the fixed opening of the correction message; the
+// quoted violation follows it.
+const rejectionPhrase = "The previous response was rejected by schema validation"
+
+// TestShapeViolationRetriesToExhaustion replaces the former validate-once
+// contract test. The script ends on an invalid body on purpose: a valid
+// final entry would make the retry succeed and hide the exhaustion path.
+func TestShapeViolationRetriesToExhaustion(t *testing.T) {
 	srv, calls := newScriptedServer(t, []scriptedResp{
 		{status: http.StatusTooManyRequests},
-		{status: http.StatusOK, content: `{"other": 1}`},
-		{status: http.StatusOK, content: `{"answer":"never reached"}`},
+		{status: http.StatusOK, content: `{"other": 1}`},     // missing required property
+		{status: http.StatusOK, content: `{"answer": 42}`},   // wrong type
+		{status: http.StatusOK, content: `{"answer": null}`}, // null for a non-nullable property
+		// Never served while the budget holds; a fifth call would return a
+		// valid body and expose an over-budget attempt as a nil error.
+		{status: http.StatusOK, content: `{"answer": "never reached"}`},
 	})
-	registerBackend(t, "graphwire-validate", false, srv.URL)
+	registerBackend(t, "graphwire-f1-exhaustion", false, srv.URL)
 	var waits []time.Duration
-	adapter := newTestAdapter(t, &fakePool{}, "graphwire-validate", "graphwire-validate",
-		func(_ context.Context, d time.Duration) error {
-			waits = append(waits, d)
-			return nil
-		}, func() float64 { return 0 })
+	adapter := newTestAdapter(t, &fakePool{}, "graphwire-f1-exhaustion", "graphwire-f1-exhaustion",
+		recordWaits(&waits), func() float64 { return 0 })
 
 	_, err := adapter.Generate(t.Context(), llm.TierDefault, baseMessages(), testSchema())
 	require.Error(t, err)
 	ge, ok := errors.AsType[*grapherr.Error](err)
 	require.True(t, ok)
 	assert.Equal(t, grapherr.KindValidation, ge.Kind)
-	assert.Contains(t, err.Error(), `"answer" is missing`)
+	assert.ErrorIs(t, err, errShapeViolation)
 
-	// Validation runs once after the final decode and is terminal: the
-	// 429 was retried, the schema violation was not.
+	// Four attempts, three waits, and only the last violation survives.
+	assert.EqualValues(t, 4, calls.Load())
+	assert.Equal(t, []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second}, waits)
+	assert.Contains(t, err.Error(), "after 4 attempts")
+	assert.Contains(t, err.Error(), `"answer" is null`)
+	assert.NotContains(t, err.Error(), "is missing")
+	assert.NotContains(t, err.Error(), "is a JSON number")
+}
+
+func TestShapeViolationThenValidReturnsBody(t *testing.T) {
+	srv, calls := newScriptedServer(t, []scriptedResp{
+		{status: http.StatusOK, content: `{"other": 1}`},
+		{status: http.StatusOK, content: `{"answer":"ok"}`},
+	})
+	registerBackend(t, "graphwire-f1-then-valid", false, srv.URL)
+	var waits []time.Duration
+	adapter := newTestAdapter(t, &fakePool{}, "graphwire-f1-then-valid", "graphwire-f1-then-valid",
+		recordWaits(&waits), func() float64 { return 0 })
+
+	raw, err := adapter.Generate(t.Context(), llm.TierDefault, baseMessages(), testSchema())
+	require.NoError(t, err)
+	assert.Equal(t, `{"answer":"ok"}`, raw)
 	assert.EqualValues(t, 2, calls.Load())
-	require.Len(t, waits, 1)
+	assert.Equal(t, []time.Duration{5 * time.Second}, waits)
+}
+
+// schemaViolationLogMsg is the fixed audit message for one schema-invalid
+// attempt.
+const schemaViolationLogMsg = "graphmemory generation attempt produced a schema-invalid response"
+
+func TestSchemaViolationRetryIsLogged(t *testing.T) {
+	srv, calls := newScriptedServer(t, []scriptedResp{
+		{status: http.StatusOK, content: `{"other": 1}`},   // missing required property
+		{status: http.StatusOK, content: `{"answer": 42}`}, // wrong type
+		{status: http.StatusOK, content: `{"answer": "ok"}`},
+	})
+	const backend = "graphwire-n2-logged"
+	registerBackend(t, backend, true, srv.URL)
+	obsCore, obs := observer.New(zapcore.DebugLevel)
+	logger := &logging.Logger{SugaredLogger: zap.New(obsCore).Sugar()}
+	var waits []time.Duration
+	adapter := newTestAdapterLogged(t, &fakePool{}, backend, backend,
+		recordWaits(&waits), func() float64 { return 0 }, logger)
+
+	raw, err := adapter.Generate(t.Context(), llm.TierDefault, baseMessages(), testSchema())
+	require.NoError(t, err)
+	assert.Equal(t, `{"answer": "ok"}`, raw)
+	assert.EqualValues(t, 3, calls.Load())
+	assert.Equal(t, []time.Duration{5 * time.Second, 10 * time.Second}, waits)
+
+	entries := obs.FilterMessage(schemaViolationLogMsg).All()
+	require.Len(t, entries, 2, "one record per schema violation and none for the valid attempt")
+	wantFragments := []string{`"answer" is missing`, "is a JSON number"}
+	for i, entry := range entries {
+		assert.Equal(t, zapcore.WarnLevel, entry.Level)
+		fields := entry.ContextMap()
+		assert.Equal(t, "graphwire", fields["component"])
+		assert.Equal(t, backend, fields["backend"])
+		assert.EqualValues(t, i+1, fields["attempt"])
+		got, ok := fields["error"].(string)
+		require.True(t, ok, "the record must carry the violation as text")
+		assert.Contains(t, got, wantFragments[i])
+		assert.True(t, utf8.ValidString(got), "the logged violation must stay valid UTF-8")
+		assert.LessOrEqual(t, len(got), correctionMaxBytes, "the logged violation must stay inside the correction cap")
+	}
+
+	t.Run("transport retries are not schema violations", func(t *testing.T) {
+		srv, calls := newScriptedServer(t, []scriptedResp{
+			{status: http.StatusTooManyRequests},
+			{status: http.StatusOK, content: `{"answer": "ok"}`},
+		})
+		const backend = "graphwire-n2-logged-transport"
+		registerBackend(t, backend, true, srv.URL)
+		obsCore, obs := observer.New(zapcore.DebugLevel)
+		logger := &logging.Logger{SugaredLogger: zap.New(obsCore).Sugar()}
+		var waits []time.Duration
+		adapter := newTestAdapterLogged(t, &fakePool{}, backend, backend,
+			recordWaits(&waits), func() float64 { return 0 }, logger)
+
+		raw, err := adapter.Generate(t.Context(), llm.TierDefault, baseMessages(), testSchema())
+		require.NoError(t, err)
+		assert.Equal(t, `{"answer": "ok"}`, raw)
+		assert.EqualValues(t, 2, calls.Load())
+		assert.Zero(t, obs.FilterMessage(schemaViolationLogMsg).Len())
+	})
+}
+
+func TestShapeViolationOnlyExhaustsBudget(t *testing.T) {
+	srv, calls := newScriptedServer(t, []scriptedResp{
+		{status: http.StatusOK, content: `{"other": 1}`},
+		{status: http.StatusOK, content: `{"answer": 42}`},
+		{status: http.StatusOK, content: `{"answer": null}`},
+		{status: http.StatusOK, content: `{"different": true}`},
+		{status: http.StatusOK, content: `{"answer": "never reached"}`},
+	})
+	registerBackend(t, "graphwire-f1-exhaust-only", false, srv.URL)
+	var waits []time.Duration
+	adapter := newTestAdapter(t, &fakePool{}, "graphwire-f1-exhaust-only", "graphwire-f1-exhaust-only",
+		recordWaits(&waits), func() float64 { return 0 })
+
+	_, err := adapter.Generate(t.Context(), llm.TierDefault, baseMessages(), testSchema())
+	require.Error(t, err)
+	ge, ok := errors.AsType[*grapherr.Error](err)
+	require.True(t, ok)
+	assert.Equal(t, grapherr.KindValidation, ge.Kind)
+	assert.ErrorIs(t, err, errShapeViolation)
+	assert.Contains(t, err.Error(), "after 4 attempts")
+	assert.EqualValues(t, 4, calls.Load())
+	assert.Equal(t, []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second}, waits)
+}
+
+func TestAttemptRequestsCarryExactlyOneCorrection(t *testing.T) {
+	srv, calls, log := newCapturingServer(t, []scriptedResp{
+		{status: http.StatusOK, content: `{"other": 1}`},
+		{status: http.StatusOK, content: `{"answer":"ok"}`},
+	})
+	registerBackend(t, "graphwire-f1-correction-shape", true, srv.URL)
+	pool := &fakePool{}
+	var waits []time.Duration
+	adapter := newTestAdapter(t, pool, "graphwire-f1-correction-shape", "graphwire-f1-correction-shape",
+		recordWaits(&waits), func() float64 { return 0 })
+
+	raw, err := adapter.Generate(t.Context(), llm.TierDefault, baseMessages(), testSchema())
+	require.NoError(t, err)
+	assert.Equal(t, `{"answer":"ok"}`, raw)
+	assert.EqualValues(t, 2, calls.Load())
+
+	first := messagesAt(t, log, 0)
+	require.Len(t, first, 2)
+	assert.Equal(t, wireMessage{Role: "system", Content: "system instructions"}, first[0])
+	assert.Equal(t, wireMessage{Role: "user", Content: "user input"}, first[1])
+
+	retry := messagesAt(t, log, 1)
+	require.Len(t, retry, 3)
+	assert.Equal(t, first, retry[:2], "the original messages must survive a retry unchanged")
+	assert.Equal(t, "user", retry[2].Role)
+	assert.Contains(t, retry[2].Content, `"answer" is missing`)
+	assert.Contains(t, retry[2].Content, "Return the complete JSON object")
+	assert.Equal(t, 1, strings.Count(retry[2].Content, rejectionPhrase))
+	for _, m := range retry[:2] {
+		assert.NotContains(t, m.Content, rejectionPhrase)
+	}
+
+	// One pool task per model attempt, so the wire capture lines up.
+	tasks := pool.submitted()
+	require.Len(t, tasks, 2)
+	assert.EqualValues(t, len(tasks), calls.Load())
+}
+
+func TestCorrectionReplacesPriorViolation(t *testing.T) {
+	srv, calls, log := newCapturingServer(t, []scriptedResp{
+		{status: http.StatusOK, content: `{"other": 1}`},
+		{status: http.StatusOK, content: `{"answer": 42}`},
+		{status: http.StatusOK, content: `{"answer":"ok"}`},
+	})
+	registerBackend(t, "graphwire-f1-replace", true, srv.URL)
+	var waits []time.Duration
+	adapter := newTestAdapter(t, &fakePool{}, "graphwire-f1-replace", "graphwire-f1-replace",
+		recordWaits(&waits), func() float64 { return 0 })
+
+	raw, err := adapter.Generate(t.Context(), llm.TierDefault, baseMessages(), testSchema())
+	require.NoError(t, err)
+	assert.Equal(t, `{"answer":"ok"}`, raw)
+	assert.EqualValues(t, 3, calls.Load())
+	assert.Equal(t, []time.Duration{5 * time.Second, 10 * time.Second}, waits)
+
+	require.Len(t, messagesAt(t, log, 0), 2)
+
+	second := messagesAt(t, log, 1)
+	require.Len(t, second, 3)
+	assert.Contains(t, second[2].Content, `"answer" is missing`)
+	assert.NotContains(t, second[2].Content, `"answer" is a JSON number`)
+	assert.Equal(t, 1, strings.Count(second[2].Content, rejectionPhrase))
+
+	third := messagesAt(t, log, 2)
+	require.Len(t, third, 3, "corrections must not accumulate across retries")
+	assert.Contains(t, third[2].Content, `"answer" is a JSON number`)
+	assert.NotContains(t, third[2].Content, `"answer" is missing`)
+	assert.Equal(t, 1, strings.Count(third[2].Content, rejectionPhrase))
+}
+
+func TestPreflightFailuresMakeZeroCalls(t *testing.T) {
+	srv, calls := newScriptedServer(t, []scriptedResp{
+		{status: http.StatusOK, content: `{"answer":"ok"}`},
+	})
+	registerBackend(t, "graphwire-f1-preflight", false, srv.URL)
+
+	emptyTypeSchema := &llm.Schema{
+		Name: "extraction",
+		Properties: []llm.Property{
+			{Name: "answer", Type: "", Required: true},
+		},
+	}
+	testCases := []struct {
+		name     string
+		messages []llm.Message
+		schema   *llm.Schema
+	}{
+		{name: "nil schema", messages: baseMessages(), schema: nil},
+		{name: "empty message list", messages: nil, schema: testSchema()},
+		{name: "unserializable property type", messages: baseMessages(), schema: emptyTypeSchema},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := &fakePool{}
+			adapter := newTestAdapter(t, pool, "graphwire-f1-preflight", "graphwire-f1-preflight",
+				func(context.Context, time.Duration) error { return nil }, func() float64 { return 0 })
+
+			raw, err := adapter.Generate(t.Context(), llm.TierDefault, tc.messages, tc.schema)
+			require.Error(t, err)
+			assert.Empty(t, raw)
+			ge, ok := errors.AsType[*grapherr.Error](err)
+			require.True(t, ok)
+			assert.Equal(t, grapherr.KindValidation, ge.Kind)
+			assert.False(t, errors.Is(err, errShapeViolation), "a preflight failure is not a retryable shape violation")
+			assert.EqualValues(t, 0, calls.Load())
+			assert.Empty(t, pool.submitted())
+		})
+	}
+}
+
+func TestMixedTransportAndShapeViolationShareOneBudget(t *testing.T) {
+	srv, calls, log := newCapturingServer(t, []scriptedResp{
+		{status: http.StatusTooManyRequests},
+		{status: http.StatusOK, content: `{"answer": 42}`},
+		{status: http.StatusOK, content: `{"answer":"ok"}`},
+	})
+	registerBackend(t, "graphwire-f1-mixed-budget", true, srv.URL)
+	var waits []time.Duration
+	adapter := newTestAdapter(t, &fakePool{}, "graphwire-f1-mixed-budget", "graphwire-f1-mixed-budget",
+		recordWaits(&waits), func() float64 { return 0 })
+
+	raw, err := adapter.Generate(t.Context(), llm.TierDefault, baseMessages(), testSchema())
+	require.NoError(t, err)
+	assert.Equal(t, `{"answer":"ok"}`, raw)
+	assert.EqualValues(t, 3, calls.Load())
+	assert.Equal(t, []time.Duration{5 * time.Second, 10 * time.Second}, waits)
+
+	assert.Len(t, messagesAt(t, log, 1), 2, "a transport retry carries no correction")
+	retry := messagesAt(t, log, 2)
+	require.Len(t, retry, 3)
+	assert.Contains(t, retry[2].Content, `"answer" is a JSON number`)
+	assert.Equal(t, 1, strings.Count(retry[2].Content, rejectionPhrase))
+}
+
+func TestCorrectionNotCarriedPastTransportRetry(t *testing.T) {
+	srv, calls, log := newCapturingServer(t, []scriptedResp{
+		{status: http.StatusOK, content: `{"other": 1}`},
+		{status: http.StatusTooManyRequests},
+		{status: http.StatusOK, content: `{"answer":"ok"}`},
+	})
+	registerBackend(t, "graphwire-f1-past-transport", true, srv.URL)
+	var waits []time.Duration
+	adapter := newTestAdapter(t, &fakePool{}, "graphwire-f1-past-transport", "graphwire-f1-past-transport",
+		recordWaits(&waits), func() float64 { return 0 })
+
+	raw, err := adapter.Generate(t.Context(), llm.TierDefault, baseMessages(), testSchema())
+	require.NoError(t, err)
+	assert.Equal(t, `{"answer":"ok"}`, raw)
+	assert.EqualValues(t, 3, calls.Load())
+	assert.Equal(t, []time.Duration{5 * time.Second, 10 * time.Second}, waits)
+
+	first := messagesAt(t, log, 0)
+	require.Len(t, first, 2)
+	corrected := messagesAt(t, log, 1)
+	require.Len(t, corrected, 3)
+	assert.Equal(t, 1, strings.Count(corrected[2].Content, rejectionPhrase))
+
+	afterTransport := messagesAt(t, log, 2)
+	assert.Equal(t, first, afterTransport, "a retry after a transport failure derives a fresh request from the base")
+	for _, m := range afterTransport {
+		assert.NotContains(t, m.Content, rejectionPhrase)
+	}
+}
+
+func TestCancellationDuringWaitAfterShapeViolation(t *testing.T) {
+	srv, calls := newScriptedServer(t, []scriptedResp{
+		{status: http.StatusOK, content: `{"other": 1}`},
+		{status: http.StatusOK, content: `{"answer":"ok"}`},
+	})
+	registerBackend(t, "graphwire-f1-cancel-wait", false, srv.URL)
+	var waits []time.Duration
+	adapter := newTestAdapter(t, &fakePool{}, "graphwire-f1-cancel-wait", "graphwire-f1-cancel-wait",
+		func(_ context.Context, d time.Duration) error {
+			waits = append(waits, d)
+			return context.Canceled
+		}, func() float64 { return 0 })
+
+	raw, err := adapter.Generate(t.Context(), llm.TierDefault, baseMessages(), testSchema())
+	require.Error(t, err)
+	ge, ok := errors.AsType[*grapherr.Error](err)
+	require.True(t, ok)
+	assert.Equal(t, grapherr.KindCancelled, ge.Kind)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Empty(t, raw)
+	assert.EqualValues(t, 1, calls.Load())
+	assert.Equal(t, []time.Duration{5 * time.Second}, waits)
+}
+
+func TestCorrectionIsBoundedAndRuneSafe(t *testing.T) {
+	// The marker is budgeted inside the cap, never appended past it.
+	quoteBudget := correctionMaxBytes - len(correctionMarker)
+
+	testCases := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "short valid violation passes through",
+			input: rejectionPhrase,
+			want:  rejectionPhrase,
+		},
+		{
+			name:  "exactly the cap passes through",
+			input: strings.Repeat("a", correctionMaxBytes),
+			want:  strings.Repeat("a", correctionMaxBytes),
+		},
+		{
+			name:  "long ASCII is clipped with the marker",
+			input: strings.Repeat("a", correctionMaxBytes*4),
+			want:  fmt.Sprintf("%s%s", strings.Repeat("a", quoteBudget), correctionMarker),
+		},
+		{
+			name:  "a rune straddling the cap is dropped whole",
+			input: fmt.Sprintf("%s€%s", strings.Repeat("a", quoteBudget-1), strings.Repeat("b", 64)),
+			want:  fmt.Sprintf("%s%s", strings.Repeat("a", quoteBudget-1), correctionMarker),
+		},
+		{
+			name:  "invalid bytes become the replacement character",
+			input: "\xff",
+			want:  fmt.Sprintf("%s%s", "�", correctionMarker),
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := truncateViolation(tc.input)
+			assert.Equal(t, tc.want, got)
+			assert.LessOrEqual(t, len(got), correctionMaxBytes)
+			assert.True(t, utf8.ValidString(got), "the quoted violation must stay valid UTF-8")
+		})
+	}
+
+	t.Run("correction message quotes only the bounded violation", func(t *testing.T) {
+		long := strings.Repeat("x", correctionMaxBytes*3)
+		wantQuote := fmt.Sprintf("%s%s", strings.Repeat("x", quoteBudget), correctionMarker)
+		msg := correctionMessage(errors.New(long))
+		assert.Equal(t, fmt.Sprintf(correctionFormat, wantQuote), msg)
+		assert.NotContains(t, msg, long, "the unbounded violation must never reach the request")
+	})
 }

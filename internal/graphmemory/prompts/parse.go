@@ -334,12 +334,12 @@ func ParseDedupeEdges(raw string, log *logging.Logger) (EdgeDuplicate, error) {
 	duplicates, ok := int64List(top, "duplicate_facts")
 	if !ok {
 		return EdgeDuplicate{}, grapherr.NewValidationError(opParseDedupe, fmt.Sprintf(
-			"the field %q of the edge dedupe response is missing or not a list of integers; it must list the duplicate fact idx values, empty when there are none. Request the dedupe call again", "duplicate_facts"))
+			"the field %q of the edge dedupe response is not a list of integers; it must list the duplicate fact idx values, empty when there are none. Request the dedupe call again", "duplicate_facts"))
 	}
 	contradicted, ok := int64List(top, "contradicted_facts")
 	if !ok {
 		return EdgeDuplicate{}, grapherr.NewValidationError(opParseDedupe, fmt.Sprintf(
-			"the field %q of the edge dedupe response is missing or not a list of integers; it must list the contradicted fact idx values, empty when there are none. Request the dedupe call again", "contradicted_facts"))
+			"the field %q of the edge dedupe response is not a list of integers; it must list the contradicted fact idx values, empty when there are none. Request the dedupe call again", "contradicted_facts"))
 	}
 	out.DuplicateFacts = duplicates
 	out.ContradictedFacts = contradicted
@@ -1005,11 +1005,12 @@ func intList(obj map[string]any, field string) ([]int, bool) {
 }
 
 // int64List returns the named top-level field when it is a present
-// list of integral JSON numbers.
+// list of integral JSON numbers; absent reports true with a nil list,
+// mirroring intList so omission means "none" for the caller.
 func int64List(obj map[string]any, field string) ([]int64, bool) {
 	value, present := obj[field]
 	if !present {
-		return nil, false
+		return nil, true
 	}
 	list, ok := value.([]any)
 	if !ok {

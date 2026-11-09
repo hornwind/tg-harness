@@ -8,8 +8,10 @@ import (
 	"math/rand"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
@@ -30,7 +32,9 @@ const (
 	generationTemperature = 1.0
 
 	// maxAttempts is the total attempt budget: one initial try plus three
-	// retries, shared by HTTP-level and content-level failures (FR-9).
+	// retries, shared by every retryable class - HTTP status, empty or
+	// undecodable content, and response bodies that decode but violate
+	// the response schema. No class is retried on a separate budget.
 	maxAttempts = 4
 
 	minBackoff        = 5 * time.Second
@@ -49,7 +53,65 @@ const schemaAppendFormat = "\n\nRespond with a JSON object in the following form
 var (
 	errEmptyResponse = errors.New("llm: empty response content")
 	errJSONDecode    = errors.New("llm: response content failed JSON decode")
+
+	// errShapeViolation marks a response body that decodes as JSON but
+	// violates the response schema. It is the retryable content class for
+	// model-output shape problems; the validation error rides along as a
+	// second cause so callers still observe the taxonomy kind.
+	errShapeViolation = errors.New("llm: response content violates the response schema")
 )
+
+// shapeViolation wraps a schema validation failure as the retryable
+// content class while keeping the validation error reachable through
+// errors.As, so the kind survives the exhaustion wrap.
+func shapeViolation(verr error) error {
+	return fmt.Errorf("%w: %w", errShapeViolation, verr)
+}
+
+// correctionMaxBytes bounds the quoted violation so a retry request never
+// grows without limit regardless of how long the validator message is.
+const correctionMaxBytes = 512
+
+// correctionMarker is appended when the violation is clipped; it is
+// budgeted inside the cap, never appended past it.
+const correctionMarker = "...[truncated]"
+
+// correctionFormat names the rejection, quotes the violation, and asks
+// for the whole object. It carries only schema vocabulary: the validator
+// reports property names, prompted types and JSON kinds, never values.
+const correctionFormat = "The previous response was rejected by schema validation: %s\n\nReturn the complete JSON object that matches the requested schema, including every required property."
+
+// correctionMessage renders the one user message a violation retry
+// carries.
+func correctionMessage(verr error) string {
+	return fmt.Sprintf(correctionFormat, truncateViolation(verr.Error()))
+}
+
+// truncateViolation bounds the quoted violation to correctionMaxBytes
+// including the marker, cutting only at rune boundaries so the text stays
+// valid UTF-8. Input that already fits and is valid UTF-8 passes through
+// unchanged; invalid bytes decode to the replacement character, which
+// keeps the output valid while the walk still advances.
+func truncateViolation(s string) string {
+	if len(s) <= correctionMaxBytes && utf8.ValidString(s) {
+		return s
+	}
+	budget := correctionMaxBytes - len(correctionMarker)
+	var b strings.Builder
+	b.Grow(budget)
+	for i := 0; i < len(s) && b.Len() < budget; {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		var enc [utf8.UTFMax]byte
+		n := utf8.EncodeRune(enc[:], r)
+		if b.Len()+n > budget {
+			break
+		}
+		b.Write(enc[:n])
+		i += size
+	}
+	b.WriteString(correctionMarker)
+	return b.String()
+}
 
 // fenceStartRe and fenceEndRe strip one wrapping markdown code fence
 // (```json ... ```); duplicated from the pinned reference client
@@ -138,10 +200,12 @@ func NewLLMAdapter(cfg LLMAdapterConfig) (*LLMAdapter, error) {
 	}, nil
 }
 
-// Generate runs one structured call (FR-3..FR-9): validate and serialize
-// the schema, resolve the tier's backend, prepare a copy of the caller's
-// messages, run the bounded retry loop over single-shot pool tasks, and
-// validate the final decoded JSON against the schema exactly once.
+// Generate runs one structured call: validate and serialize the schema,
+// resolve the tier's backend, prepare a copy of the caller's messages,
+// then run the bounded retry loop over single-shot pool tasks. Schema
+// validation runs inside the loop, so a body that decodes but violates
+// the schema is retried with a correction message instead of failing the
+// call outright; a body that passes is returned unchanged.
 func (a *LLMAdapter) Generate(ctx context.Context, tier llm.Tier, messages []llm.Message, schema *llm.Schema) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", grapherr.NewCancelledError(opGenerate, err)
@@ -169,7 +233,7 @@ func (a *LLMAdapter) Generate(ctx context.Context, tier llm.Tier, messages []llm
 		framing = fmt.Sprintf(schemaAppendFormat, serialized)
 	}
 	prepared := prepMessages(messages, framing, a.languageInstr)
-	raw, err := a.retryRun(ctx, backend, prepared, payload)
+	raw, err := a.retryRun(ctx, backend, prepared, payload, schema.Validate)
 	if err != nil {
 		// Cancellation wins over the wrapped failure so callers see the
 		// ctx error, not a retryable transport error.
@@ -177,9 +241,6 @@ func (a *LLMAdapter) Generate(ctx context.Context, tier llm.Tier, messages []llm
 			return "", grapherr.NewCancelledError(opGenerate, ctxErr)
 		}
 		return "", err
-	}
-	if verr := schema.Validate(raw); verr != nil {
-		return "", verr
 	}
 	return raw, nil
 }
@@ -280,19 +341,58 @@ type attemptResult struct {
 	err  error
 }
 
-// retryRun owns the bounded retry loop OUTSIDE pool slots (FR-9): at
-// most four total attempts, retrying only HTTP 429, HTTP 5xx, empty
-// content and JSON-decode failures, with randomized exponential waits
-// clamped to 5-120 s. Cancellation is checked before and after every
-// attempt and while waiting; it is terminal and prevents another
-// attempt.
-func (a *LLMAdapter) retryRun(ctx context.Context, backend *core.Backend, prepared []llms.MessageContent, payload json.RawMessage) (string, error) {
+// retryRun owns the bounded retry loop OUTSIDE pool slots: at most four
+// total attempts, retrying HTTP 429, HTTP 5xx, empty content,
+// JSON-decode failures, and decoded bodies that violate the response
+// schema. Shape violations are content failures: they share the same
+// four-attempt budget and the same randomized exponential waits clamped
+// to 5-120 s, and the next request carries one correction user message.
+// A body that passes the validator is returned unchanged; exhaustion
+// wraps the last failure so a run that ends on a shape violation still
+// reaches the caller as validation. Cancellation is checked before and
+// after every attempt and while waiting; it is terminal and prevents
+// another attempt.
+func (a *LLMAdapter) retryRun(
+	ctx context.Context,
+	backend *core.Backend,
+	prepared []llms.MessageContent,
+	payload json.RawMessage,
+	validate func(string) error,
+) (string, error) {
+	var pendingCorrection string
 	var lastErr error
 	for i := range maxAttempts {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return "", grapherr.NewCancelledError(opGenerate, ctxErr)
 		}
-		raw, err := a.attemptOnce(ctx, backend, prepared, payload)
+		// Derived from the base request every time: history can never
+		// accumulate, and the base slice is never appended to in place.
+		attemptMsgs := prepared
+		if pendingCorrection != "" {
+			attemptMsgs = append(slices.Clone(prepared), llms.MessageContent{
+				Role:  llms.ChatMessageTypeHuman,
+				Parts: []llms.ContentPart{llms.TextContent{Text: pendingCorrection}},
+			})
+			pendingCorrection = ""
+		}
+		raw, err := a.attemptOnce(ctx, backend, attemptMsgs, payload)
+		if err == nil && validate != nil {
+			// A decoded body that fails the schema is a content failure,
+			// not a configuration failure: wrap it so the retry gate
+			// accepts it and the taxonomy kind survives.
+			if verr := validate(raw); verr != nil {
+				if a.logger != nil {
+					a.logger.
+						WithString("component", "graphwire").
+						WithString("backend", backend.GetName()).
+						WithInt("attempt", i+1).
+						WithError(errors.New(truncateViolation(verr.Error()))).
+						Warn("graphmemory generation attempt produced a schema-invalid response")
+				}
+				pendingCorrection = correctionMessage(verr)
+				err = shapeViolation(verr)
+			}
+		}
 		if err == nil {
 			return raw, nil
 		}
@@ -440,8 +540,11 @@ func decodeContent(resp *llms.ContentResponse) (string, error) {
 // class worth spending the remaining budget on (FR-9): HTTP 429, HTTP
 // 5xx, empty content, undecodable content. Connection and timeout
 // classes stay terminal, mirroring the pinned reference client's table.
+// A decodable body that violates the response schema is retryable as
+// well; only the package's shape marker opens that gate, so a bare
+// validation error stays terminal.
 func isRetryable(err error) bool {
-	if errors.Is(err, errEmptyResponse) || errors.Is(err, errJSONDecode) {
+	if errors.Is(err, errEmptyResponse) || errors.Is(err, errJSONDecode) || errors.Is(err, errShapeViolation) {
 		return true
 	}
 	if se, ok := errors.AsType[*openai.APIStatusError](err); ok {
