@@ -650,6 +650,8 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("graphmemory.search.episodes_default_limit", defaultConfig.GraphMemory.Search.EpisodesDefaultLimit)
 	v.SetDefault("graphmemory.search.episodes_max_limit", defaultConfig.GraphMemory.Search.EpisodesMaxLimit)
 	v.SetDefault("graphmemory.search.result_budget_bytes", defaultConfig.GraphMemory.Search.ResultBudgetBytes)
+	v.SetDefault("graphmemory.search.node_min_bm25_score", defaultConfig.GraphMemory.Search.NodeMinBM25Score)
+	v.SetDefault("graphmemory.search.facts_min_bm25_score", defaultConfig.GraphMemory.Search.FactsMinBM25Score)
 
 	// Metrics defaults
 	v.SetDefault("metrics.enabled", defaultConfig.Metrics.Enabled)
@@ -741,6 +743,20 @@ func bindEnvironment(v *viper.Viper) error {
 
 	// Enable automatic environment variable binding
 	v.AutomaticEnv()
+	// Bind the search floors to shell-friendly names, including optional keys.
+	for _, binding := range []struct {
+		key string
+		env string
+	}{
+		{"graphmemory.search.node_min_cosine_score", "TG_BOT_GRAPHMEMORY_SEARCH_NODE_MIN_COSINE_SCORE"},
+		{"graphmemory.search.facts_min_cosine_score", "TG_BOT_GRAPHMEMORY_SEARCH_FACTS_MIN_COSINE_SCORE"},
+		{"graphmemory.search.node_min_bm25_score", "TG_BOT_GRAPHMEMORY_SEARCH_NODE_MIN_BM25_SCORE"},
+		{"graphmemory.search.facts_min_bm25_score", "TG_BOT_GRAPHMEMORY_SEARCH_FACTS_MIN_BM25_SCORE"},
+	} {
+		if err := v.BindEnv(binding.key, binding.env); err != nil {
+			return fmt.Errorf("failed to bind %s: %w", binding.env, err)
+		}
+	}
 
 	// Explicit bindings for the documented snake-case names. AutomaticEnv only
 	// resolves the uppercased camelCase keys (TG_BOT_LOGLEVEL etc.), which left

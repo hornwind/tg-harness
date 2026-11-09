@@ -266,6 +266,27 @@ Only direct `bolt://`, `bolt+s://`, and `bolt+ssc://` addresses are accepted. `n
 | `graphmemory.search.episodes_default_limit` | int | `10` | `get_episodes` default limit |
 | `graphmemory.search.episodes_max_limit` | int | `50` | `get_episodes` hard cap; larger requests clamp and report truncation |
 | `graphmemory.search.result_budget_bytes` | int | `16384` | Encoded byte budget applied to complete search result envelopes |
+| `graphmemory.search.node_min_cosine_score` | optional float | inherited raw cosine `0.2` | `search_nodes` cosine floor in `[-1, 1]` |
+| `graphmemory.search.facts_min_cosine_score` | optional float | inherited raw cosine `0.2` | `search_memory_facts` cosine floor in `[-1, 1]` |
+| `graphmemory.search.node_min_bm25_score` | float | `0` | `search_nodes` lexical floor in the selected provider's score units |
+| `graphmemory.search.facts_min_bm25_score` | float | `0` | `search_memory_facts` lexical floor in the selected provider's score units |
+
+Cosine settings use raw cosine and convert to the engine's normalized scale `(1 + raw) / 2`. Omission inherits the existing recipe floor. Explicit cosine `0` requires raw cosine strictly above zero. A BM25 value of `0` disables the lexical floor, and positive values require a score strictly above the floor. All four settings must be finite, and BM25 values must be nonnegative.
+
+Each channel applies its own admission rule before reciprocal rank fusion. A candidate qualifies through either passing channel, so tightening the cosine floor still permits passing lexical matches. BM25 scores depend on the provider and corpus. Provider-window score logs retain their existing meaning and can include lexical candidates removed by the configured floor. The existing bounded candidate windows remain in effect.
+
+The following is an explicit trial configuration to calibrate on the deployed provider and embedder. The values are provisional. Restart the bot after changing these settings.
+
+```yaml
+graphmemory:
+  search:
+    node_min_cosine_score: 0.6
+    facts_min_cosine_score: 0.6
+    node_min_bm25_score: 1.0
+    facts_min_bm25_score: 1.0
+```
+
+Environment overrides use `TG_BOT_GRAPHMEMORY_SEARCH_NODE_MIN_COSINE_SCORE`, `TG_BOT_GRAPHMEMORY_SEARCH_FACTS_MIN_COSINE_SCORE`, `TG_BOT_GRAPHMEMORY_SEARCH_NODE_MIN_BM25_SCORE`, and `TG_BOT_GRAPHMEMORY_SEARCH_FACTS_MIN_BM25_SCORE`. For example, `export TG_BOT_GRAPHMEMORY_SEARCH_NODE_MIN_COSINE_SCORE=0.6` sets the node cosine floor.
 
 ### Validation
 
