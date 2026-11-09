@@ -455,7 +455,13 @@ func TestGraphToolDescriptionsStateRetentionLimits(t *testing.T) {
 		{
 			name: "delete_episode",
 			desc: deleteEpisodeDescription,
-			has:  []string{"not journaled", "does not guarantee complete erasure", "saga/community state"},
+			has: []string{
+				"not journaled",
+				"does not guarantee complete erasure",
+				"saga/community state",
+				"retained summary may be stale",
+				"may reference the deleted episode",
+			},
 		},
 		{
 			name: "add_triplet",
@@ -472,6 +478,9 @@ func TestGraphToolDescriptionsStateRetentionLimits(t *testing.T) {
 		t.Run(p.name, func(t *testing.T) {
 			for _, want := range p.has {
 				assert.Contains(t, p.desc, want)
+			}
+			if p.name == "delete_episode" {
+				assert.Contains(t, p.desc, "A retained summary may be stale and may reference the deleted episode.")
 			}
 		})
 	}

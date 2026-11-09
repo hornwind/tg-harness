@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -464,25 +466,25 @@ func TestScopedRemovalSupportCleanupExact(t *testing.T) {
 	if res.EpisodeDeleted != 1 || res.FactsUpdated != 1 || res.FactsDeleted != 1 || res.EntitiesDeleted != 0 {
 		t.Fatalf("counts = %+v, want EpisodeDeleted=1 FactsUpdated=1 FactsDeleted=1 EntitiesDeleted=0", res)
 	}
-	if res.SummaryRefresh != SummaryRefreshComplete {
-		t.Fatalf("summary refresh = %q, want complete", res.SummaryRefresh)
+	if res.SummaryRefresh != SummaryRefreshStaleKept {
+		t.Fatalf("summary refresh = %q, want stale-kept: node-a keeps its prior summary", res.SummaryRefresh)
 	}
-	if got := ClassifyScopedRemoval(res, nil); got != OutcomeCompleted {
-		t.Fatalf("a fully acknowledged removal classifies as completed, got %q", got)
+	if got := ClassifyScopedRemoval(res, nil); got != OutcomeCompletedWithWarning {
+		t.Fatalf("a kept stale summary classifies as completed-with-warning, got %q", got)
 	}
 
 	// Pinned dispatch order: the shared-edge save, the fact delete, the
-	// episode delete, then the two survivor rebuild saves (concurrent, so
-	// unordered among themselves). The legacy broad statements never appear.
+	// episode delete, then the one survivor rebuild save (node-b). Node-a
+	// is not saved. The legacy broad statements never appear.
 	order := env.store.writeOrder()
-	if len(order) != 5 {
-		t.Fatalf("write order = %v, want the five-entry pinned sequence", order)
+	if len(order) != 4 {
+		t.Fatalf("write order = %v, want the four-entry pinned sequence: node-a is not saved", order)
 	}
 	if want := []string{"relates", "relates-to-delete", "episodic-node-delete"}; !slices.Equal(order[:3], want) {
 		t.Fatalf("dispatch order = %v, want the pinned prefix %v", order, want)
 	}
-	if !slices.Equal(order[3:], []string{"entity", "entity"}) {
-		t.Fatalf("survivor rebuild saves = %v, want exactly two entity saves (order %v)", order[3:], order)
+	if !slices.Equal(order[3:], []string{"entity"}) {
+		t.Fatalf("survivor rebuild saves = %v, want exactly one rebuild save (node-b); the zero-episode survivor must not be saved (order %v)", order[3:], order)
 	}
 	for _, banned := range []string{"edge-delete", "episode-delete"} {
 		if slices.Contains(order, banned) {
@@ -525,17 +527,29 @@ func TestScopedRemovalSupportCleanupExact(t *testing.T) {
 	}
 
 	// node-a loses its only mentioner but survives on the retained shared
-	// edge; its episode-derived summary resets to empty and persists with no
-	// generation call (the only model call serves node-b).
+	// edge; its prior summary is kept byte for byte with no generation call
+	// (the only model call serves node-b).
 	nodeA, ok := helperStoredNode(env.store, "node-a")
 	if !ok {
 		t.Fatal("the zero-mentioner node survives on its retained incident fact edge")
 	}
-	if nodeA.Summary != "" {
-		t.Fatalf("the zero-remaining-episode survivor's summary must reset to empty, got %q", nodeA.Summary)
+	if nodeA.Summary != "summary of node-a" {
+		t.Fatalf("the zero-remaining-episode survivor's summary must keep the prior summary byte for byte, got %q", nodeA.Summary)
 	}
-	if nodeA.NameEmbedding == nil {
-		t.Fatal("the reset survivor is still saved with a regenerated name embedding")
+	if nodeA.NameEmbedding != nil {
+		t.Fatal("the zero-episode survivor must not be saved; a regeneration would set a vector")
+	}
+	// The stored row is exactly the seeded row: no save occurred, so nothing
+	// was rewritten, including the summary and the (absent) prior embedding.
+	wantNodeA := models.EntityNode{
+		UUID:      "node-a",
+		GroupID:   testGroupID,
+		Name:      "node-a",
+		Summary:   "summary of node-a",
+		CreatedAt: helperTimeBase,
+	}
+	if !reflect.DeepEqual(nodeA, wantNodeA) {
+		t.Fatalf("stored row = %+v, want the seeded row untouched", nodeA)
 	}
 	nodeB, ok := helperStoredNode(env.store, "node-b")
 	if !ok || nodeB.Summary != "rebuilt summary of node-b" {
@@ -555,9 +569,9 @@ func TestScopedRemovalSupportCleanupExact(t *testing.T) {
 // TestScopedRemovalEntityRetention pins the retention rule case by case: a
 // distinct second-episode mentioner survives, duplicate MENTIONS links from
 // the removed episode alone do not keep a node alive, retained incident fact
-// edges (including self-loops) retain a zero-mentioner node whose summary
-// resets and persists, and a node whose only incident edges are the ones
-// this removal deletes dies with the episode.
+// edges (including self-loops) retain a zero-mentioner node whose prior
+// summary is kept and reported stale, and a node whose only incident edges
+// are the ones this removal deletes dies with the episode.
 func TestScopedRemovalEntityRetention(t *testing.T) {
 	t.Parallel()
 
@@ -611,7 +625,7 @@ func TestScopedRemovalEntityRetention(t *testing.T) {
 		}
 	})
 
-	t.Run("retained incident edge retains a zero mentioner with a persisted empty summary", func(t *testing.T) {
+	t.Run("retained incident edge retains a zero mentioner with its prior summary kept", func(t *testing.T) {
 		t.Parallel()
 		env, _ := newScopedRemovalEnv(t)
 		store := env.store
@@ -635,21 +649,27 @@ func TestScopedRemovalEntityRetention(t *testing.T) {
 		if res.EntitiesDeleted != 0 {
 			t.Fatalf("the incident-supported node survives, got %+v", res)
 		}
-		if res.SummaryRefresh != SummaryRefreshComplete {
-			t.Fatalf("the zero-remaining survivor rebuild completes without generation, got %q", res.SummaryRefresh)
+		if res.SummaryRefresh != SummaryRefreshStaleKept {
+			t.Fatalf("the zero-remaining survivor keeps its prior summary and reports stale-kept, got %q", res.SummaryRefresh)
 		}
 		survivor, ok := helperStoredNode(store, "node-a")
 		if !ok {
 			t.Fatal("the zero-mentioner node survives on its retained incident fact edge")
 		}
-		if survivor.Summary != "" {
-			t.Fatalf("the reset summary must persist as empty, got %q", survivor.Summary)
+		if survivor.Summary != "summary of node-a" {
+			t.Fatalf("the prior summary must persist byte for byte, got %q", survivor.Summary)
 		}
-		if survivor.NameEmbedding == nil {
-			t.Fatal("the reset survivor is saved with a regenerated name embedding")
+		if survivor.NameEmbedding != nil {
+			t.Fatal("no node save may run for a zero-episode survivor")
 		}
 		if slices.Contains(store.writeOrder(), "node-delete") {
 			t.Fatalf("no node delete may dispatch, got %v", store.writeOrder())
+		}
+		if want := []string{"episodic-node-delete"}; !slices.Equal(store.writeOrder(), want) {
+			t.Fatalf("write order = %v, want %v: the episode detach is the only write this removal dispatches", store.writeOrder(), want)
+		}
+		if calls := env.llm.callList(); len(calls) != 0 {
+			t.Fatalf("summarization calls = %d, want 0 for a zero-episode survivor", len(calls))
 		}
 	})
 
@@ -1032,6 +1052,21 @@ func TestScopedRemovalClassification(t *testing.T) {
 			want: OutcomeCompletedWithWarning,
 		},
 		{
+			name: "stale-kept warns",
+			res:  ScopedEpisodeRemovalResult{EpisodeDeleted: 1, SummaryRefresh: SummaryRefreshStaleKept},
+			want: OutcomeCompletedWithWarning,
+		},
+		{
+			name: "stale-and-incomplete warns",
+			res:  ScopedEpisodeRemovalResult{EpisodeDeleted: 1, SummaryRefresh: SummaryRefreshStaleAndIncomplete},
+			want: OutcomeCompletedWithWarning,
+		},
+		{
+			name: "unrecognized state warns conservatively",
+			res:  ScopedEpisodeRemovalResult{EpisodeDeleted: 1, SummaryRefresh: SummaryRefreshState("partially-refreshed")},
+			want: OutcomeCompletedWithWarning,
+		},
+		{
 			name: "unknown outcome marker is partial or unknown",
 			res:  ScopedEpisodeRemovalResult{},
 			err:  unknown,
@@ -1148,5 +1183,334 @@ func TestScopedRemovalNoForbiddenRepair(t *testing.T) {
 		if slices.Contains(order, banned) {
 			t.Fatalf("the scoped path never repairs saga chains, got %v", order)
 		}
+	}
+}
+
+// TestAggregateSummaryRefresh pins the fold of per-survivor summary
+// outcomes into the durable state: every condition a survivor reports
+// survives the fold, and a fan-out that stopped submitting still forces an
+// incomplete condition even when every written slot looks complete.
+func TestAggregateSummaryRefresh(t *testing.T) {
+	t.Parallel()
+	fanErr := errors.New("fan-out stopped")
+	tests := []struct {
+		name     string
+		outcomes []summaryOutcome
+		fanErr   error
+		want     SummaryRefreshState
+	}{
+		{
+			name: "no survivors",
+			want: SummaryRefreshComplete,
+		},
+		{
+			name:   "no survivors with a stopped fan-out",
+			fanErr: fanErr,
+			want:   SummaryRefreshComplete,
+		},
+		{
+			name:     "all rebuilt",
+			outcomes: []summaryOutcome{summaryOutcomeComplete, summaryOutcomeComplete},
+			want:     SummaryRefreshComplete,
+		},
+		{
+			name:     "one kept prior",
+			outcomes: []summaryOutcome{summaryOutcomeKeptPrior},
+			want:     SummaryRefreshStaleKept,
+		},
+		{
+			name:     "rebuilt plus kept prior",
+			outcomes: []summaryOutcome{summaryOutcomeComplete, summaryOutcomeKeptPrior},
+			want:     SummaryRefreshStaleKept,
+		},
+		{
+			name:     "one failed",
+			outcomes: []summaryOutcome{summaryOutcomeIncomplete},
+			want:     SummaryRefreshIncompleteOrUnknown,
+		},
+		{
+			name:     "rebuilt plus failed",
+			outcomes: []summaryOutcome{summaryOutcomeComplete, summaryOutcomeIncomplete},
+			want:     SummaryRefreshIncompleteOrUnknown,
+		},
+		{
+			name:     "kept prior plus failed",
+			outcomes: []summaryOutcome{summaryOutcomeKeptPrior, summaryOutcomeIncomplete},
+			want:     SummaryRefreshStaleAndIncomplete,
+		},
+		{
+			name:     "rebuilt plus kept prior plus failed",
+			outcomes: []summaryOutcome{summaryOutcomeComplete, summaryOutcomeKeptPrior, summaryOutcomeIncomplete},
+			want:     SummaryRefreshStaleAndIncomplete,
+		},
+		{
+			name:     "stopped fan-out with every written slot complete",
+			outcomes: []summaryOutcome{summaryOutcomeComplete, summaryOutcomeComplete},
+			fanErr:   fanErr,
+			want:     SummaryRefreshIncompleteOrUnknown,
+		},
+		{
+			name:     "stopped fan-out with a kept prior survivor",
+			outcomes: []summaryOutcome{summaryOutcomeKeptPrior},
+			fanErr:   fanErr,
+			want:     SummaryRefreshStaleAndIncomplete,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := aggregateSummaryRefresh(tc.outcomes, tc.fanErr); got != tc.want {
+				t.Fatalf("aggregateSummaryRefresh(%v, %v) = %q, want %q", tc.outcomes, tc.fanErr, got, tc.want)
+			}
+		})
+	}
+}
+
+// seedRetainedZeroEpisodeNode seeds a node no remaining episode mentions but
+// a retained incident fact edge keeps alive.
+func seedRetainedZeroEpisodeNode(env *scriptedEnv, uuid, summary string) {
+	helperSeedNode(env.store, uuid, uuid, summary)
+	helperSeedMention(env.store, "ep-removed", uuid)
+	helperSeedEdge(env.store, models.EntityEdge{
+		UUID:           fmt.Sprintf("edge-keep-%s", uuid),
+		GroupID:        testGroupID,
+		SourceNodeUUID: uuid,
+		TargetNodeUUID: uuid,
+		Name:           "KEEPS",
+		Fact:           fmt.Sprintf("%s is kept by a fact outside the removed episode", uuid),
+		Episodes:       []string{"ep-external"},
+	})
+}
+
+// seedRebuiltSurvivor seeds a node with one remaining mentioning episode.
+func seedRebuiltSurvivor(env *scriptedEnv, uuid string) {
+	helperSeedNode(env.store, uuid, uuid, fmt.Sprintf("prior summary of %s", uuid))
+	helperSeedMention(env.store, "ep-removed", uuid)
+	helperSeedMention(env.store, "ep-other", uuid)
+}
+
+// summaryCalls counts scripted summarization calls.
+func summaryCalls(env *scriptedEnv) int {
+	calls := 0
+	for _, call := range env.llm.callList() {
+		if call.Schema == "SummarizedEntities" {
+			calls++
+		}
+	}
+	return calls
+}
+
+// entitySaveCount counts recorded node saves.
+func entitySaveCount(env *scriptedEnv) int {
+	writes := 0
+	for _, entry := range env.store.writeOrder() {
+		if entry == "entity" {
+			writes++
+		}
+	}
+	return writes
+}
+
+// TestScopedRemovalSummaryRetentionOutcomes pins the removal's aggregate
+// summary-refresh states end to end: a zero-episode survivor keeps or lacks
+// a prior summary, a survivor with remaining episodes rebuilds, and mixed
+// survivors fold into the combined states without extra writes.
+func TestScopedRemovalSummaryRetentionOutcomes(t *testing.T) {
+	t.Parallel()
+
+	t.Run("zero-episode survivor keeps a non-empty prior summary", func(t *testing.T) {
+		t.Parallel()
+		env, _ := newScopedRemovalEnv(t)
+		helperSeedEpisode(env.store, "ep-removed", helperTimeBase)
+		seedRetainedZeroEpisodeNode(env, "node-kept", "prior summary of node-kept")
+		seeded, ok := helperStoredNode(env.store, "node-kept")
+		if !ok {
+			t.Fatal("the seeded node must be readable")
+		}
+		seeded.NameEmbedding = []float32{0.25, 0.5, 0.75, 1}
+		env.store.mu.Lock()
+		env.store.entities["node-kept"] = seeded
+		env.store.mu.Unlock()
+
+		res, err := env.g.RemoveEpisodeScoped(t.Context(), nil, "ep-removed")
+		requireNoError(t, err)
+		if res.SummaryRefresh != SummaryRefreshStaleKept {
+			t.Fatalf("summary refresh = %q, want %q", res.SummaryRefresh, SummaryRefreshStaleKept)
+		}
+		kept, ok := helperStoredNode(env.store, "node-kept")
+		if !ok {
+			t.Fatal("the incident-supported node must survive")
+		}
+		if kept.Summary != "prior summary of node-kept" {
+			t.Fatalf("summary = %q, want the prior summary byte for byte", kept.Summary)
+		}
+		if !slices.Equal(kept.NameEmbedding, seeded.NameEmbedding) {
+			t.Fatalf("name embedding = %v, want the prior vector untouched", kept.NameEmbedding)
+		}
+		if slices.Contains(env.store.writeOrder(), "entity") {
+			t.Fatalf("the zero-episode survivor must not be saved, got %v", env.store.writeOrder())
+		}
+		if got := summaryCalls(env); got != 0 {
+			t.Fatalf("summarization calls = %d, want 0", got)
+		}
+	})
+
+	t.Run("zero-episode survivor with an empty prior summary reports complete", func(t *testing.T) {
+		t.Parallel()
+		env, _ := newScopedRemovalEnv(t)
+		helperSeedEpisode(env.store, "ep-removed", helperTimeBase)
+		seedRetainedZeroEpisodeNode(env, "node-empty", "")
+
+		res, err := env.g.RemoveEpisodeScoped(t.Context(), nil, "ep-removed")
+		requireNoError(t, err)
+		if res.SummaryRefresh != SummaryRefreshComplete {
+			t.Fatalf("summary refresh = %q, want %q: nothing was ever summarized for this node", res.SummaryRefresh, SummaryRefreshComplete)
+		}
+		kept, ok := helperStoredNode(env.store, "node-empty")
+		if !ok {
+			t.Fatal("the incident-supported node must survive")
+		}
+		if kept.Summary != "" {
+			t.Fatalf("summary = %q, want the empty prior summary kept", kept.Summary)
+		}
+		if kept.NameEmbedding != nil {
+			t.Fatalf("the zero-episode survivor must not be saved, got embedding %v", kept.NameEmbedding)
+		}
+		if slices.Contains(env.store.writeOrder(), "entity") {
+			t.Fatalf("nothing was rebuilt, so nothing may be saved, got %v", env.store.writeOrder())
+		}
+		if got := summaryCalls(env); got != 0 {
+			t.Fatalf("summarization calls = %d, want 0", got)
+		}
+	})
+
+	t.Run("survivor with remaining episodes rebuilds and reports complete", func(t *testing.T) {
+		t.Parallel()
+		env, _ := newScopedRemovalEnv(t)
+		helperSeedEpisode(env.store, "ep-removed", helperTimeBase)
+		helperSeedEpisode(env.store, "ep-other", helperTimeBase.Add(time.Hour))
+		seedRebuiltSurvivor(env, "node-rebuilt")
+		env.llm.responses["SummarizedEntities"] = `{"summaries":[{"name":"node-rebuilt","summary":"rebuilt summary of node-rebuilt"}]}`
+
+		res, err := env.g.RemoveEpisodeScoped(t.Context(), nil, "ep-removed")
+		requireNoError(t, err)
+		if res.SummaryRefresh != SummaryRefreshComplete {
+			t.Fatalf("summary refresh = %q, want %q", res.SummaryRefresh, SummaryRefreshComplete)
+		}
+		rebuilt, ok := helperStoredNode(env.store, "node-rebuilt")
+		if !ok || rebuilt.Summary != "rebuilt summary of node-rebuilt" {
+			t.Fatalf("stored summary = %q ok=%v, want the scripted rebuild", rebuilt.Summary, ok)
+		}
+		if got := summaryCalls(env); got != 1 {
+			t.Fatalf("summarization calls = %d, want 1", got)
+		}
+		if got := entitySaveCount(env); got != 1 {
+			t.Fatalf("node saves = %d, want exactly one (order %v)", got, env.store.writeOrder())
+		}
+	})
+
+	t.Run("rebuilt plus stale reports stale-kept", func(t *testing.T) {
+		t.Parallel()
+		env, _ := newScopedRemovalEnv(t)
+		helperSeedEpisode(env.store, "ep-removed", helperTimeBase)
+		helperSeedEpisode(env.store, "ep-other", helperTimeBase.Add(time.Hour))
+		seedRebuiltSurvivor(env, "node-rebuilt")
+		seedRetainedZeroEpisodeNode(env, "node-kept", "prior summary of node-kept")
+		env.llm.responses["SummarizedEntities"] = `{"summaries":[{"name":"node-rebuilt","summary":"rebuilt summary of node-rebuilt"}]}`
+
+		res, err := env.g.RemoveEpisodeScoped(t.Context(), nil, "ep-removed")
+		requireNoError(t, err)
+		if res.SummaryRefresh != SummaryRefreshStaleKept {
+			t.Fatalf("summary refresh = %q, want %q", res.SummaryRefresh, SummaryRefreshStaleKept)
+		}
+		rebuilt, ok := helperStoredNode(env.store, "node-rebuilt")
+		if !ok || rebuilt.Summary != "rebuilt summary of node-rebuilt" {
+			t.Fatalf("rebuilt summary = %q ok=%v, want the scripted rebuild", rebuilt.Summary, ok)
+		}
+		kept, ok := helperStoredNode(env.store, "node-kept")
+		if !ok || kept.Summary != "prior summary of node-kept" {
+			t.Fatalf("stale summary = %q ok=%v, want the prior summary byte for byte", kept.Summary, ok)
+		}
+		if got := entitySaveCount(env); got != 1 {
+			t.Fatalf("node saves = %d, want exactly one (order %v)", got, env.store.writeOrder())
+		}
+	})
+
+	t.Run("failed plus stale reports stale-and-incomplete", func(t *testing.T) {
+		t.Parallel()
+		env, _ := newScopedRemovalEnv(t)
+		helperSeedEpisode(env.store, "ep-removed", helperTimeBase)
+		helperSeedEpisode(env.store, "ep-other", helperTimeBase.Add(time.Hour))
+		seedRebuiltSurvivor(env, "node-rebuilt")
+		seedRetainedZeroEpisodeNode(env, "node-kept", "prior summary of node-kept")
+		env.llm.fail = func(call llmCall, _ int) error {
+			if call.Schema == "SummarizedEntities" && strings.Contains(call.User, "node-rebuilt") {
+				return grapherr.QueryError("scripted-llm", errors.New("summary generation failed"))
+			}
+			return nil
+		}
+
+		res, err := env.g.RemoveEpisodeScoped(t.Context(), nil, "ep-removed")
+		requireNoError(t, err)
+		if res.SummaryRefresh != SummaryRefreshStaleAndIncomplete {
+			t.Fatalf("summary refresh = %q, want %q", res.SummaryRefresh, SummaryRefreshStaleAndIncomplete)
+		}
+		rebuilt, ok := helperStoredNode(env.store, "node-rebuilt")
+		if !ok || rebuilt.Summary != "prior summary of node-rebuilt" {
+			t.Fatalf("failed rebuild summary = %q ok=%v, want the prior summary preserved", rebuilt.Summary, ok)
+		}
+		kept, ok := helperStoredNode(env.store, "node-kept")
+		if !ok || kept.Summary != "prior summary of node-kept" {
+			t.Fatalf("stale summary = %q ok=%v, want the prior summary byte for byte", kept.Summary, ok)
+		}
+		if slices.Contains(env.store.writeOrder(), "entity") {
+			t.Fatalf("the failed rebuild saves nothing, got %v", env.store.writeOrder())
+		}
+	})
+
+	t.Run("no survivors reports complete", func(t *testing.T) {
+		t.Parallel()
+		env, _ := newScopedRemovalEnv(t)
+		helperSeedEpisode(env.store, "ep-removed", helperTimeBase)
+
+		res, err := env.g.RemoveEpisodeScoped(t.Context(), nil, "ep-removed")
+		requireNoError(t, err)
+		if res.SummaryRefresh != SummaryRefreshComplete {
+			t.Fatalf("summary refresh = %q, want %q: there is no summary leg", res.SummaryRefresh, SummaryRefreshComplete)
+		}
+		if got := summaryCalls(env); got != 0 {
+			t.Fatalf("summarization calls = %d, want 0", got)
+		}
+		if slices.Contains(env.store.writeOrder(), "entity") {
+			t.Fatalf("no survivors means no rebuild saves, got %v", env.store.writeOrder())
+		}
+	})
+}
+
+// TestScopedRemovalFanoutCancellationNotComplete proves the cancellation path
+// reports incomplete and never complete. The non-nil fan-out error alone
+// forces the incomplete condition, so this test cannot isolate the
+// per-survivor execution-status rule; TestAggregateSummaryRefresh covers that
+// rule in isolation with a nil fanErr and an unexecuted slot.
+func TestScopedRemovalFanoutCancellationNotComplete(t *testing.T) {
+	t.Parallel()
+	env, _ := newScopedRemovalEnv(t)
+	helperSeedEpisode(env.store, "ep-removed", helperTimeBase)
+	seedRetainedZeroEpisodeNode(env, "node-empty", "")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	res, err := env.g.RemoveEpisodeScoped(ctx, nil, "ep-removed")
+	requireNoError(t, err)
+	requireScopedFullCounts(t, res)
+	if res.SummaryRefresh == SummaryRefreshComplete {
+		t.Fatal("a survivor the fan-out never executed must never be reported complete, even with an empty prior summary")
+	}
+	if res.SummaryRefresh != SummaryRefreshIncompleteOrUnknown {
+		t.Fatalf("summary refresh = %q, want %q (no stale survivor exists)", res.SummaryRefresh, SummaryRefreshIncompleteOrUnknown)
+	}
+	if slices.Contains(env.store.writeOrder(), "entity") {
+		t.Fatalf("a canceled fan-out rebuilds nothing, got %v", env.store.writeOrder())
 	}
 }

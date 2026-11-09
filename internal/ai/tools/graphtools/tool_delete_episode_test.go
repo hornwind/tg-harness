@@ -354,7 +354,7 @@ func TestDeleteEpisodeToolRefusalPredispatch(t *testing.T) {
 // description, honest synchronous-operation caveats, and impersonal
 // wording.
 func TestDeleteEpisodeToolSchemaAndDescription(t *testing.T) {
-	specDescription := `Delete one episode from this chat's graph memory, remove its support from associated facts, and remove facts/entities that become unsupported under the retention rules. Shared facts and entities with remaining references are retained. Summary refresh may be incomplete. This synchronous operation is not journaled; partial or unknown results require inspection before retry. It does not guarantee complete erasure or repair saga/community state.`
+	specDescription := `Delete one episode from this chat's graph memory, remove its support from associated facts, and remove facts/entities that become unsupported under the retention rules. Shared facts and entities with remaining references are retained. Summary refresh may be incomplete. A retained summary may be stale and may reference the deleted episode. This synchronous operation is not journaled; partial or unknown results require inspection before retry. It does not guarantee complete erasure or repair saga/community state.`
 	wantParams := map[string]any{
 		"type": "object",
 		"properties": map[string]any{
@@ -438,4 +438,46 @@ func TestDeleteEpisodeToolEnvelopeFitsBudget(t *testing.T) {
 		assert.Contains(t, out, `"truncated":true`)
 		assert.Contains(t, out, `"outcome":"completed-with-warning"`)
 	})
+}
+
+// TestDeleteEpisodeToolSummaryStateMapping pins the state-to-envelope mapping
+// through the live Call path. ClassifyScopedRemoval is not used: it has no
+// production caller, so this test is the load-bearing check for the
+// completed-with-warning mapping.
+func TestDeleteEpisodeToolSummaryStateMapping(t *testing.T) {
+	cases := []struct {
+		name        string
+		state       graphmemory.SummaryRefreshState
+		wantOutcome string
+		wantRefresh string
+		wantCode    string
+	}{
+		{"complete stays completed", graphmemory.SummaryRefreshComplete, "completed", "complete", ""},
+		{"stale-kept warns", graphmemory.SummaryRefreshStaleKept, "completed-with-warning", "stale-kept", warningSummaryRefreshStaleKept},
+		{"incomplete warns", graphmemory.SummaryRefreshIncompleteOrUnknown, "completed-with-warning", "incomplete-or-unknown", warningSummaryRefreshIncompleteOrUnknown},
+		{"stale and incomplete warns with the combined code", graphmemory.SummaryRefreshStaleAndIncomplete, "completed-with-warning", "stale-and-incomplete", warningSummaryRefreshStaleAndIncomplete},
+		{"unrecognized state degrades", graphmemory.SummaryRefreshState("partially-refreshed"), "completed-with-warning", "incomplete-or-unknown", warningSummaryRefreshIncompleteOrUnknown},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			deleter := &scriptedEpisodeDeleter{steps: []scriptedEpisodeStep{{
+				res: graphmemory.ScopedEpisodeRemovalResult{EpisodeDeleted: 1, SummaryRefresh: tc.state},
+			}}}
+			out, err := newDeleteEpisodeTool(deleter).Call(mainScopeCtx(t, 5), episodeInput(canonicalUUID))
+			require.NoError(t, err)
+
+			var doc envelope.EpisodeDeletionEnvelope
+			require.NoError(t, json.Unmarshal([]byte(out), &doc))
+			assert.Equal(t, tc.wantOutcome, doc.Outcome)
+			assert.Equal(t, tc.wantRefresh, doc.SummaryRefresh)
+			if tc.wantCode == "" {
+				assert.Empty(t, doc.Warnings)
+				assert.NotContains(t, out, "completed-with-warning")
+				return
+			}
+			require.Len(t, doc.Warnings, 1, "at most one warning code per deletion")
+			assert.Equal(t, tc.wantCode, doc.Warnings[0].Code)
+			assert.NotContains(t, out, `"summary_refresh":"complete"`, "a non-complete refresh must never report complete")
+		})
+	}
 }

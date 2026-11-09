@@ -4,6 +4,7 @@ import (
 	"container/heap"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -747,6 +748,7 @@ func (s *scheduler) applyFalseMarkerOutcome(chatID int64, job jobRef, engineErr 
 			return
 		}
 		log.WithString("state", bboltstor.JournalStateFailed).
+			WithError(errors.New(msg)).
 			Info("journal job failed terminally: the engine rejected the input before any write")
 	case grapherr.KindReadiness, grapherr.KindTransport, grapherr.KindQuery:
 		if row.AttemptCount >= s.cfg.MaxAttempts {
@@ -756,6 +758,7 @@ func (s *scheduler) applyFalseMarkerOutcome(chatID int64, job jobRef, engineErr 
 				return
 			}
 			log.WithString("state", bboltstor.JournalStateFailed).
+				WithError(errors.New(msg)).
 				Warn("journal job failed terminally: retry attempts exhausted with a proven unmutated marker")
 			return
 		}
@@ -787,6 +790,7 @@ func (s *scheduler) applyFalseMarkerOutcome(chatID int64, job jobRef, engineErr 
 			return
 		}
 		log.WithString("state", bboltstor.JournalStateFailed).
+			WithError(errors.New(msg)).
 			Info("journal job failed terminally: canceled by the caller or the job deadline")
 	}
 }

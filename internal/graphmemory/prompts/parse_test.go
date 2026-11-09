@@ -382,6 +382,13 @@ func TestParsersFixtureCases(t *testing.T) {
 		t.Fatal("the response model fixture carries no cases")
 	}
 	for _, c := range fx.Cases {
+		// This case records the upstream contract that both idx lists are
+		// required. Omission is accepted by design now, and the fixture
+		// stays as the upstream record, so the case is not executed here;
+		// the tolerance is asserted by TestParseDedupeEdgesAbsentLists.
+		if c.ID == "dedupe_edges_missing_contradicted_facts" {
+			continue
+		}
 		text := string(c.Input)
 		log := logging.GetLogger()
 		var parseErr error
@@ -457,6 +464,93 @@ func TestParsersFixtureCases(t *testing.T) {
 		// neither signal is a contract break.
 		if !c.OK && parseErr == nil && skipped == 0 {
 			t.Errorf("case %s is rejected by the pinned response model but the parser accepted it with no error and no skipped items", c.ID)
+		}
+	}
+}
+
+// TestParseDedupeEdgesAbsentLists pins the absence-tolerant contract at
+// the parser layer: an omitted idx list reads as nil (none), while a
+// present empty array stays a non-nil zero-length slice.
+func TestParseDedupeEdgesAbsentLists(t *testing.T) {
+	t.Parallel()
+	log := logging.GetLogger()
+	cases := []struct {
+		name    string
+		raw     string
+		wantDup []int64
+		wantCon []int64
+	}{
+		{"both absent", `{}`, nil, nil},
+		{"duplicate absent", `{"contradicted_facts": [3]}`, nil, []int64{3}},
+		{"contradicted absent", `{"duplicate_facts": [0, 1]}`, []int64{0, 1}, nil},
+		{"both present empty", `{"duplicate_facts": [], "contradicted_facts": []}`, []int64{}, []int64{}},
+	}
+	for _, c := range cases {
+		got, err := ParseDedupeEdges(c.raw, log)
+		if err != nil {
+			t.Errorf("case %s must parse, got: %v", c.name, err)
+			continue
+		}
+		if len(got.DuplicateFacts) != len(c.wantDup) || len(got.ContradictedFacts) != len(c.wantCon) {
+			t.Errorf("case %s lists = %v/%v, want %v/%v", c.name, got.DuplicateFacts, got.ContradictedFacts, c.wantDup, c.wantCon)
+		}
+		if c.wantDup == nil && got.DuplicateFacts != nil {
+			t.Errorf("case %s absent duplicate_facts must yield a nil slice, got %v", c.name, got.DuplicateFacts)
+		}
+		if c.wantCon == nil && got.ContradictedFacts != nil {
+			t.Errorf("case %s absent contradicted_facts must yield a nil slice, got %v", c.name, got.ContradictedFacts)
+		}
+		if c.wantDup != nil && got.DuplicateFacts == nil {
+			t.Errorf("case %s present duplicate_facts must yield a non-nil slice", c.name)
+		}
+		if c.wantCon != nil && got.ContradictedFacts == nil {
+			t.Errorf("case %s present contradicted_facts must yield a non-nil slice", c.name)
+		}
+		for i, want := range c.wantDup {
+			if got.DuplicateFacts[i] != want {
+				t.Errorf("case %s duplicate idx %d = %d, want %d", c.name, i, got.DuplicateFacts[i], want)
+			}
+		}
+		for i, want := range c.wantCon {
+			if got.ContradictedFacts[i] != want {
+				t.Errorf("case %s contradicted idx %d = %d, want %d", c.name, i, got.ContradictedFacts[i], want)
+			}
+		}
+	}
+}
+
+// TestParseDedupeEdgesRejectsPresentWrongTypes pins that absence
+// tolerance did not loosen present values: containers, null, fractional
+// and non-numeric elements stay validation errors, and the wording no
+// longer claims a present field is missing.
+func TestParseDedupeEdgesRejectsPresentWrongTypes(t *testing.T) {
+	t.Parallel()
+	log := logging.GetLogger()
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{"duplicate string", `{"duplicate_facts": "none", "contradicted_facts": []}`},
+		{"duplicate object", `{"duplicate_facts": {}, "contradicted_facts": []}`},
+		{"duplicate number", `{"duplicate_facts": 1, "contradicted_facts": []}`},
+		{"duplicate null", `{"duplicate_facts": null, "contradicted_facts": []}`},
+		{"contradicted string", `{"duplicate_facts": [], "contradicted_facts": "none"}`},
+		{"contradicted null", `{"duplicate_facts": [], "contradicted_facts": null}`},
+		{"fractional element", `{"duplicate_facts": [1.5], "contradicted_facts": []}`},
+		{"non-numeric element", `{"duplicate_facts": [0, "one"], "contradicted_facts": []}`},
+	}
+	for _, c := range cases {
+		_, err := ParseDedupeEdges(c.raw, log)
+		if err == nil {
+			t.Errorf("case %s must be rejected by the parser", c.name)
+			continue
+		}
+		ge, ok := errors.AsType[*grapherr.Error](err)
+		if !ok || ge.Kind != grapherr.KindValidation {
+			t.Errorf("case %s error is not a validation error: %v", c.name, err)
+		}
+		if strings.Contains(err.Error(), "missing") {
+			t.Errorf("case %s error still claims the field is missing: %v", c.name, err)
 		}
 	}
 }

@@ -731,11 +731,32 @@ func TestRemoveEpisodeSummaryRebuildBatchesOf10EpisodesPerNode(t *testing.T) {
 	if !ok {
 		t.Fatal("Gamma survives its episode's removal")
 	}
-	if gamma.Summary != "" {
-		t.Fatalf("Gamma's summary restarts empty with no episodes to rebuild from, got %q", gamma.Summary)
+	if gamma.Summary != "gamma before" {
+		t.Fatalf("Gamma keeps its prior summary; nothing remains to rebuild from, got %q", gamma.Summary)
 	}
-	if gamma.NameEmbedding == nil {
-		t.Fatal("Gamma is still saved with a regenerated name embedding")
+	if gamma.NameEmbedding != nil {
+		t.Fatal("Gamma must not be saved: a save would set a name embedding")
+	}
+	// Exactly two node saves remain (Alpha and Beta); the zero-episode survivor
+	// contributes none.
+	entityWrites := 0
+	for _, entry := range store.writeOrder() {
+		if entry == "entity" {
+			entityWrites++
+		}
+	}
+	if entityWrites != 2 {
+		t.Fatalf("node saves = %d, want 2 (Alpha and Beta only; order %v)", entityWrites, store.writeOrder())
+	}
+	wantGamma := models.EntityNode{
+		UUID:      "node-gamma",
+		GroupID:   testGroupID,
+		Name:      "Gamma",
+		Summary:   "gamma before",
+		CreatedAt: helperTimeBase,
+	}
+	if !reflect.DeepEqual(gamma, wantGamma) {
+		t.Fatalf("Gamma's stored row must be untouched, got %+v", gamma)
 	}
 	if peak := env.llm.peakInFlight(); peak < 2 {
 		t.Fatalf("surviving nodes must rebuild concurrently (peak in flight = %d), want at least 2", peak)
@@ -1570,5 +1591,50 @@ func TestGetNodesByUUIDsInvalidGroupRejected(t *testing.T) {
 	}
 	if len(scenario.queriedKeys) != 0 {
 		t.Fatalf("a rejected group ID resolves no view, graph keys resolved = %v", scenario.queriedKeys)
+	}
+}
+
+func TestRebuildSummaryZeroRemainingKeepsPrior(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name  string
+		prior string
+		want  summaryOutcome
+	}{
+		{name: "non-empty prior summary is kept", prior: "prior summary content", want: summaryOutcomeKeptPrior},
+		{name: "empty prior summary reports complete", prior: "", want: summaryOutcomeComplete},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := newHelpersEnv(t)
+			store := env.store
+			helperSeedEpisode(store, "ep-removed", helperTimeBase)
+			node := helperSeedNode(store, "node-a", "node-a", tc.prior)
+			helperSeedMention(store, "ep-removed", "node-a")
+
+			counting := &countingEmbedder{inner: env.emb}
+			env.emb = counting
+			env.rebuild(*env.baseConfig())
+
+			outcome, err := env.g.rebuildSummary(t.Context(), boundFor(t, env, testGroupID), &node, "ep-removed")
+			requireNoError(t, err)
+			if outcome != tc.want {
+				t.Fatalf("outcome = %v, want %v", outcome, tc.want)
+			}
+			if node.Summary != tc.prior {
+				t.Fatalf("summary = %q, want the prior summary byte-identical", node.Summary)
+			}
+			if schemas := env.llm.schemaOrder(); slices.Contains(schemas, "SummarizedEntities") {
+				t.Fatalf("a zero-episode survivor must not call the summarizer, got calls %v", schemas)
+			}
+			if counting.calls != 0 {
+				t.Fatalf("a zero-episode survivor must not embed, got %d calls", counting.calls)
+			}
+			if order := store.writeOrder(); slices.Contains(order, "entity") {
+				t.Fatalf("a zero-episode survivor must not be saved, got write order %v", order)
+			}
+		})
 	}
 }

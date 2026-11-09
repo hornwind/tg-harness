@@ -171,14 +171,17 @@ func nodeUUIDs(nodes []models.EntityNode) []string {
 }
 
 // rebuildNodeSummaryAfterRemoval rewrites one surviving node's summary
-// from the episodes that still mention it. Any failure restores the
-// node's prior summary in memory, logs, and leaves the removal
-// succeeding; the node is only saved after its full rebuild succeeds, so
-// a failed rebuild never writes a partial summary.
+// from the episodes that still mention it. A node with no episode left
+// keeps the summary it already carries, and that kept-prior outcome is
+// deliberately ignored here: the unscoped removal reports no summary
+// state, returns no error for it, and performs no write. Any failure
+// restores the node's prior summary in memory, logs, and leaves the
+// removal succeeding; the node is only saved after its full rebuild
+// succeeds, so a failed rebuild never writes a partial summary.
 func (g *GraphMemory) rebuildNodeSummaryAfterRemoval(ctx context.Context, bound boundStorage, node *models.EntityNode, removedEpisodeUUID string) {
 	const op = opRebuildSummary
 	prior := node.Summary
-	if err := g.rebuildSummary(ctx, bound, node, removedEpisodeUUID); err != nil {
+	if _, err := g.rebuildSummary(ctx, bound, node, removedEpisodeUUID); err != nil {
 		node.Summary = prior
 		g.logger.WithString("op", op).
 			WithString("node_uuid", node.UUID).
@@ -188,11 +191,26 @@ func (g *GraphMemory) rebuildNodeSummaryAfterRemoval(ctx context.Context, bound 
 	}
 }
 
-func (g *GraphMemory) rebuildSummary(ctx context.Context, bound boundStorage, node *models.EntityNode, removedEpisodeUUID string) error {
+// summaryOutcome is what one survivor's summary refresh did. The zero
+// value is deliberately incomplete: a fan-out slot whose worker never ran
+// must not be readable as done.
+type summaryOutcome uint8
+
+const (
+	summaryOutcomeIncomplete summaryOutcome = iota
+	summaryOutcomeComplete
+	summaryOutcomeKeptPrior
+)
+
+// rebuildSummary rebuilds one survivor's derived summary from its
+// remaining episodes. It reports what happened to the summary so the
+// caller can aggregate the removal's outcome, and it mutates node only in
+// the remaining-episode path.
+func (g *GraphMemory) rebuildSummary(ctx context.Context, bound boundStorage, node *models.EntityNode, removedEpisodeUUID string) (summaryOutcome, error) {
 	const op = opRebuildSummary
 	episodes, err := bound.ops.helpers.EpisodesByNode(ctx, node.UUID)
 	if err != nil {
-		return err
+		return summaryOutcomeIncomplete, err
 	}
 	// One entry per remaining episode: duplicate MENTIONS rows would
 	// double episode content inside a batch and shift the batch
@@ -208,6 +226,17 @@ func (g *GraphMemory) rebuildSummary(ctx context.Context, bound boundStorage, no
 		return episodeEffectiveTime(a).Compare(episodeEffectiveTime(b))
 	})
 
+	// No episode remains: the node keeps the summary it already carries.
+	// Resetting it would delete the only description the entity still has,
+	// and the stored row stays valid because the name - and therefore its
+	// embedding - never changed.
+	if len(remaining) == 0 {
+		if node.Summary != "" {
+			return summaryOutcomeKeptPrior, nil
+		}
+		return summaryOutcomeComplete, nil
+	}
+
 	// The summary restarts from empty and regrows one episode batch at a
 	// time. Every batch goes through the LLM: the raw fact-appending
 	// shortcut belongs to the ingestion path only and is unreachable from
@@ -216,7 +245,7 @@ func (g *GraphMemory) rebuildSummary(ctx context.Context, bound boundStorage, no
 	for start := 0; start < len(remaining); start += summaryRebuildBatchSize {
 		end := min(start+summaryRebuildBatchSize, len(remaining))
 		if err := g.summarizeNodeFromEpisodes(ctx, node, remaining[start:end]); err != nil {
-			return err
+			return summaryOutcomeIncomplete, err
 		}
 	}
 
@@ -224,10 +253,13 @@ func (g *GraphMemory) rebuildSummary(ctx context.Context, bound boundStorage, no
 	// vector) and the node is saved once its rebuild fully succeeded.
 	one := []models.EntityNode{*node}
 	if err := g.ensureNodeEmbeddings(ctx, op, one); err != nil {
-		return err
+		return summaryOutcomeIncomplete, err
 	}
 	*node = one[0]
-	return bound.ops.entities.SaveBatch(ctx, one)
+	if err := bound.ops.entities.SaveBatch(ctx, one); err != nil {
+		return summaryOutcomeIncomplete, err
+	}
+	return summaryOutcomeComplete, nil
 }
 
 // episodeEffectiveTime picks the episode's ordering key: valid_at when

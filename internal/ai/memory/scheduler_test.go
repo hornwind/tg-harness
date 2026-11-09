@@ -6,14 +6,20 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/hornwind/tg-harness/internal/graphmemory"
 	grapherr "github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
 	"github.com/hornwind/tg-harness/internal/graphmemory/models"
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
+	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 // schedEnv bundles one temp bbolt store, a scripted fake engine, and the
@@ -831,4 +837,206 @@ func TestStopSchedulingInterruptsSlotAcquisition(t *testing.T) {
 	assert.True(t, markerFalse(row))
 	assert.False(t, env.svc.MutationsBlocked(chatB))
 	// env cleanup frees the held call via shutdownCancel before stopping.
+}
+
+// captureSchedulerLogs swaps the logging singleton's zap core for an
+// observer. The scheduler captures its logger at construction, so this
+// must run before newSchedEnv. The restore is registered first so the
+// environment teardown (which drains workers) runs first under LIFO.
+//
+// Do not call t.Parallel in this file: the swap mutates a process-wide
+// singleton.
+func captureSchedulerLogs(t *testing.T) *observer.ObservedLogs {
+	t.Helper()
+	core, obs := observer.New(zapcore.DebugLevel)
+	g := logging.GetLogger()
+	orig := g.SugaredLogger
+	g.SugaredLogger = zap.New(core).Sugar()
+	t.Cleanup(func() { g.SugaredLogger = orig })
+	return obs
+}
+
+// fixedErrorEngine returns one caller-supplied engine error from every
+// AddEpisode call. It models a proven-before-any-write failure: the
+// mutation hook is never invoked, so the seeded false marker stays false
+// and the scheduler routes the job through the terminal branches.
+type fixedErrorEngine struct {
+	EnginePort
+	err error
+}
+
+func (e fixedErrorEngine) AddEpisode(context.Context, graphmemory.AddEpisodeRequest) (*graphmemory.AddEpisodeResult, error) {
+	return nil, e.err
+}
+
+const (
+	terminalValidationMsg   = "journal job failed terminally: the engine rejected the input before any write"
+	terminalExhaustedMsg    = "journal job failed terminally: retry attempts exhausted with a proven unmutated marker"
+	terminalCancellationMsg = "journal job failed terminally: canceled by the caller or the job deadline"
+	retryScheduledMsg       = "journal job retry scheduled with persisted backoff"
+)
+
+func TestTerminalValidationLogCarriesSanitizedEngineError(t *testing.T) {
+	logs := captureSchedulerLogs(t) // before construction
+	env := newSchedEnv(t, fastCfg(1), nil)
+	const chat = int64(150)
+	const uuid = "ep-invalid-shape"
+	env.addRow(chat, uuid, 1, nil) // putPendingRow seeds MutationStarted: new(false)
+
+	injected := grapherr.NewValidationError(
+		"dedupe-response",
+		`response is missing required property "duplicate_facts"`,
+	)
+	// Replace the engine seam after construction, before start; start()
+	// launches the dispatcher and supplies the happens-before edge.
+	env.sched.engine = fixedErrorEngine{EnginePort: env.eng, err: injected}
+	env.sched.enqueue(chat, uuid, 1, time.Time{})
+	env.start()
+
+	want := SanitizeErrorText(injected.Error())
+
+	// Observe the log record itself; the journal row is written before
+	// the log line, so polling the row alone would race the record.
+	env.await(func() bool {
+		return logs.FilterMessage(terminalValidationMsg).Len() == 1
+	})
+
+	entry := logs.FilterMessage(terminalValidationMsg).All()[0]
+	fields := entry.ContextMap()
+	assert.Equal(t, zapcore.InfoLevel, entry.Level)
+	require.Contains(t, fields, "error", "the terminal line must carry the sanitized engine error")
+	assert.Equal(t, want, fields["error"], "the logged text must be the same sanitized value the journal stores")
+	assert.Contains(t, fields["error"], "duplicate_facts", "the concrete violation reason must survive")
+	assert.Equal(t, bboltstor.JournalStateFailed, fields["state"])
+	assert.Equal(t, "validation", fields["cause"])
+	assert.EqualValues(t, 1, fields["attempt"], "the terminal line must carry the attempt count")
+	assert.EqualValues(t, uint64(1), fields["sequence"])
+
+	row := env.row(chat, uuid) // outside the polled condition: env.row uses require
+	assert.Equal(t, bboltstor.JournalStateFailed, row.State)
+	assert.Equal(t, "validation", row.LastErrorKind)
+	assert.Equal(t, want, row.LastErrorMessage)
+}
+
+func TestTerminalCancellationLogCarriesSanitizedEngineError(t *testing.T) {
+	logs := captureSchedulerLogs(t) // before construction
+	env := newSchedEnv(t, fastCfg(1), nil)
+	const chat = int64(152)
+	const uuid = "ep-canceled"
+	env.addRow(chat, uuid, 1, nil) // putPendingRow seeds MutationStarted: new(false)
+
+	injected := grapherr.NewCancelledError("dedupe-response", context.DeadlineExceeded)
+	env.sched.engine = fixedErrorEngine{EnginePort: env.eng, err: injected}
+	env.sched.enqueue(chat, uuid, 1, time.Time{})
+	env.start()
+
+	want := SanitizeErrorText(injected.Error())
+
+	env.await(func() bool {
+		return logs.FilterMessage(terminalCancellationMsg).Len() == 1
+	})
+
+	entry := logs.FilterMessage(terminalCancellationMsg).All()[0]
+	fields := entry.ContextMap()
+	assert.Equal(t, zapcore.InfoLevel, entry.Level)
+	require.Contains(t, fields, "error", "the terminal line must carry the sanitized engine error")
+	assert.Equal(t, want, fields["error"], "the logged text must be the same sanitized value the journal stores")
+	assert.Contains(t, fields["error"], "canceled", "the cancellation cause must survive")
+	assert.Equal(t, bboltstor.JournalStateFailed, fields["state"])
+	assert.Equal(t, "canceled", fields["cause"])
+	assert.EqualValues(t, 1, fields["attempt"], "the terminal line must carry the attempt count")
+	assert.EqualValues(t, uint64(1), fields["sequence"])
+
+	row := env.row(chat, uuid) // outside the polled condition: env.row uses require
+	assert.Equal(t, bboltstor.JournalStateFailed, row.State)
+	assert.Equal(t, "canceled", row.LastErrorKind)
+	assert.Equal(t, want, row.LastErrorMessage)
+}
+
+func TestTerminalLogErrorTextIsBounded(t *testing.T) {
+	logs := captureSchedulerLogs(t)
+	env := newSchedEnv(t, fastCfg(1), nil)
+	const chat = int64(151)
+	const uuid = "ep-long-error"
+	env.addRow(chat, uuid, 1, nil)
+
+	injected := grapherr.NewValidationError("dedupe-response", strings.Repeat("x", 600))
+	env.sched.engine = fixedErrorEngine{EnginePort: env.eng, err: injected}
+	env.sched.enqueue(chat, uuid, 1, time.Time{})
+	env.start()
+
+	want := SanitizeErrorText(injected.Error())
+	env.await(func() bool {
+		return logs.FilterMessage(terminalValidationMsg).Len() == 1
+	})
+
+	fields := logs.FilterMessage(terminalValidationMsg).All()[0].ContextMap()
+	require.Contains(t, fields, "error")
+	assert.Equal(t, want, fields["error"])
+	got, ok := fields["error"].(string)
+	require.True(t, ok, "the error field must render as text")
+	assert.LessOrEqual(t, len(got), MaxLoggedErrorBytes,
+		"the logged error must stay inside the shared 512-byte cap")
+
+	assert.Equal(t, want, env.row(chat, uuid).LastErrorMessage)
+}
+
+func TestRetryExhaustionLogCarriesSanitizedEngineError(t *testing.T) {
+	cfg := fastCfg(1)
+	cfg.MaxAttempts = 1 // the first failed attempt is already terminal
+	logs := captureSchedulerLogs(t)
+	env := newSchedEnv(t, cfg, nil)
+	const chat = int64(152)
+	const uuid = "ep-exhausted"
+	env.addRow(chat, uuid, 1, nil)
+
+	injected := grapherr.NewTransportError("dedupe-response", errors.New("scripted upstream reset"))
+	env.sched.engine = fixedErrorEngine{EnginePort: env.eng, err: injected}
+	env.sched.enqueue(chat, uuid, 1, time.Time{})
+	env.start()
+
+	want := SanitizeErrorText(injected.Error())
+	env.await(func() bool {
+		return logs.FilterMessage(terminalExhaustedMsg).Len() == 1
+	})
+
+	entry := logs.FilterMessage(terminalExhaustedMsg).All()[0]
+	fields := entry.ContextMap()
+	assert.Equal(t, zapcore.WarnLevel, entry.Level)
+	require.Contains(t, fields, "error")
+	assert.Equal(t, want, fields["error"])
+	assert.Equal(t, bboltstor.JournalStateFailed, fields["state"])
+	assert.Equal(t, "transport", fields["cause"])
+	assert.Contains(t, fields["error"], "scripted upstream reset")
+
+	row := env.row(chat, uuid)
+	assert.Equal(t, bboltstor.JournalStateFailed, row.State)
+	assert.Equal(t, "transport", row.LastErrorKind)
+	assert.Equal(t, want, row.LastErrorMessage)
+}
+
+// Scope guard: only the terminal lines gain the field. A retry that is
+// still inside the budget must keep its current fields, including no
+// "error" key; attaching WithError to the shared builder would fail here.
+func TestRetryScheduledLogHasNoErrorField(t *testing.T) {
+	cfg := fastCfg(1)
+	cfg.MaxAttempts = 2
+	logs := captureSchedulerLogs(t)
+	env := newSchedEnv(t, cfg, nil)
+	const chat = int64(153)
+	const uuid = "ep-retried"
+	env.addRow(chat, uuid, 1, nil)
+
+	injected := grapherr.NewTransportError("dedupe-response", errors.New("scripted upstream reset"))
+	env.sched.engine = fixedErrorEngine{EnginePort: env.eng, err: injected}
+	env.sched.enqueue(chat, uuid, 1, time.Time{})
+	env.start()
+
+	env.await(func() bool {
+		return logs.FilterMessage(retryScheduledMsg).Len() == 1
+	})
+
+	fields := logs.FilterMessage(retryScheduledMsg).All()[0].ContextMap()
+	assert.NotContains(t, fields, "error", "the retry line is not a terminal line and must not carry the engine error")
+	assert.Equal(t, bboltstor.JournalStatePending, fields["state"])
 }

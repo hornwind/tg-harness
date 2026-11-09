@@ -23,6 +23,8 @@ type SummaryRefreshState string
 
 const (
 	SummaryRefreshComplete            SummaryRefreshState = "complete"
+	SummaryRefreshStaleKept           SummaryRefreshState = "stale-kept"
+	SummaryRefreshStaleAndIncomplete  SummaryRefreshState = "stale-and-incomplete"
 	SummaryRefreshIncompleteOrUnknown SummaryRefreshState = "incomplete-or-unknown"
 )
 
@@ -51,8 +53,9 @@ type ScopedEpisodeRemovalResult struct {
 //     statement onward returns the typed unknown-outcome error with no
 //     counts; failures before that boundary are plain classified errors
 //   - summary generation/embedding/save failures after acknowledged
-//     cleanup surface as SummaryRefreshIncompleteOrUnknown on a
-//     successful result, never as an error and never silently
+//     cleanup surface as a non-complete summary refresh on a successful
+//     result, never as an error and never silently; a survivor that
+//     kept its prior summary is reported the same way
 //   - no relinking, watermark, community, or journal repair of any kind
 func (g *GraphMemory) RemoveEpisodeScoped(ctx context.Context, groupID *string, episodeUUID string) (ScopedEpisodeRemovalResult, error) {
 	const op = opRemoveEpisodeScoped
@@ -187,21 +190,25 @@ func (g *GraphMemory) RemoveEpisodeScoped(ctx context.Context, groupID *string, 
 		return ScopedEpisodeRemovalResult{}, boundary.wrapFailure(op, episode.UUID, err)
 	}
 
-	// Summaries: every survivor rebuilds directly through rebuildSummary
+	// Summaries: every survivor is rebuilt through rebuildSummary directly
 	// (never the swallowing wrapper), so a failure surfaces on the result
-	// instead of vanishing. Each fan-out worker owns its slice slot, so the
-	// plain []bool is race-free. A survivor with zero remaining episodes
-	// still runs the rebuild: its loop body never runs, so the
-	// reset-to-empty summary is persisted with no generation call.
-	incomplete := make([]bool, len(surviving))
+	// instead of vanishing. Each fan-out worker records its own outcome in
+	// its own slot, so the slice is race-free. A survivor with zero
+	// remaining episodes keeps the summary it already carries, which may
+	// still reference the deleted episode: nothing is reset, generated,
+	// re-embedded or saved, and the retained summary is reported as
+	// stale-kept, or as stale-and-incomplete when another survivor failed
+	// or never ran.
+	outcomes := make([]summaryOutcome, len(surviving))
 	_, fanErr := fanout.RunBounded(ctx, g.maxCoroutines, len(surviving), func(ctx context.Context, i int) (struct{}, error) {
-		if err := g.rebuildSummary(ctx, bound, &surviving[i], episode.UUID); err != nil {
-			incomplete[i] = true
+		outcome, err := g.rebuildSummary(ctx, bound, &surviving[i], episode.UUID)
+		outcomes[i] = outcome
+		if err != nil {
 			g.logger.WithString("op", op).
 				WithString("node_uuid", surviving[i].UUID).
 				WithString("episode_uuid", episode.UUID).
 				WithError(err).
-				Warn("entity summary rebuild after scoped episode removal failed; the acknowledged cleanup stands and the summary refresh is incomplete-or-unknown")
+				Warn("entity summary rebuild after scoped episode removal failed; the acknowledged cleanup stands and the summary refresh is incomplete")
 		}
 		return struct{}{}, nil
 	})
@@ -210,10 +217,7 @@ func (g *GraphMemory) RemoveEpisodeScoped(ctx context.Context, groupID *string, 
 		FactsDeleted:    len(deleteEdges),
 		FactsUpdated:    len(updateEdges),
 		EntitiesDeleted: len(deleteNodes),
-		SummaryRefresh:  SummaryRefreshComplete,
-	}
-	if fanErr != nil || slices.Contains(incomplete, true) {
-		result.SummaryRefresh = SummaryRefreshIncompleteOrUnknown
+		SummaryRefresh:  aggregateSummaryRefresh(outcomes, fanErr),
 	}
 	return result, nil
 }
@@ -239,11 +243,44 @@ func hasRetainedIncidentEdge(incident []models.EntityEdge, doomedUUIDs map[strin
 	})
 }
 
+// aggregateSummaryRefresh folds one removal's per-survivor outcomes into
+// the durable summary-refresh state. A removal with no survivors is
+// complete: there is no summary leg. fanErr means the fan-out stopped
+// submitting, so survivors it never reached keep the incomplete zero value
+// and the aggregate can never claim completeness for them.
+func aggregateSummaryRefresh(outcomes []summaryOutcome, fanErr error) SummaryRefreshState {
+	if len(outcomes) == 0 {
+		return SummaryRefreshComplete
+	}
+	incomplete := fanErr != nil
+	stale := false
+	for _, outcome := range outcomes {
+		if outcome == summaryOutcomeIncomplete {
+			incomplete = true
+		}
+		if outcome == summaryOutcomeKeptPrior {
+			stale = true
+		}
+	}
+	switch {
+	case stale && incomplete:
+		return SummaryRefreshStaleAndIncomplete
+	case incomplete:
+		return SummaryRefreshIncompleteOrUnknown
+	case stale:
+		return SummaryRefreshStaleKept
+	default:
+		return SummaryRefreshComplete
+	}
+}
+
 // ClassifyScopedRemoval maps a removal's (result, error) onto the shared
-// outcome vocabulary for the port/adapter layers: nil error + complete
-// summaries = completed; nil error + incomplete summaries =
-// completed-with-warning; the unknown-outcome marker = partial-or-unknown;
-// any other error = predispatch-failed.
+// outcome vocabulary for the port/adapter layers. An error carrying the
+// unknown-outcome marker is partial-or-unknown; any other error is
+// predispatch-failed. Without an error, only a complete summary refresh
+// is completed. Incomplete-or-unknown, stale-kept, and
+// stale-and-incomplete map to completed-with-warning, because none of
+// them certifies that every surviving summary is fresh.
 func ClassifyScopedRemoval(res ScopedEpisodeRemovalResult, err error) MutationOutcome {
 	if err != nil {
 		if _, partial := errors.AsType[*PartialOrUnknownError](err); partial {
@@ -251,7 +288,9 @@ func ClassifyScopedRemoval(res ScopedEpisodeRemovalResult, err error) MutationOu
 		}
 		return OutcomePredispatchFailed
 	}
-	if res.SummaryRefresh == SummaryRefreshIncompleteOrUnknown {
+	// Every non-complete state is a warning, including one this build does
+	// not recognize: the state field is durable, the classification is not.
+	if res.SummaryRefresh != SummaryRefreshComplete {
 		return OutcomeCompletedWithWarning
 	}
 	return OutcomeCompleted

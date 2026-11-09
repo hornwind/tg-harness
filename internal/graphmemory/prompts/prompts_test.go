@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -435,7 +436,6 @@ func TestFixedSchemasSerializeFixtureBytes(t *testing.T) {
 		{"EdgeTimestamps", EdgeTimestampsSchema},
 		{"BatchEdgeTimestamps", BatchEdgeTimestampsSchema},
 		{"NodeResolutions", NodeResolutionsSchema},
-		{"EdgeDuplicate", EdgeDuplicateSchema},
 		{"SummarizedEntities", SummarizedEntitiesSchema},
 		{"Summary", SummarySchema},
 		{"SummaryDescription", SummaryDescriptionSchema},
@@ -449,6 +449,95 @@ func TestFixedSchemasSerializeFixtureBytes(t *testing.T) {
 		if want := schemaFixtureBytes(t, c.model); got != want {
 			t.Errorf("%s schema bytes mismatch:\n got  %s\n want %s", c.model, got, want)
 		}
+	}
+}
+
+// TestEdgeDuplicateSchemaDivergesFromFixtureRequiredness pins the
+// deliberate deviation from the upstream schema fixture: both dedupe
+// lists stay declared in order, neither is required, and the fixture
+// keeps recording the upstream required list.
+func TestEdgeDuplicateSchemaDivergesFromFixtureRequiredness(t *testing.T) {
+	t.Parallel()
+	got, err := EdgeDuplicateSchema().Serialize()
+	if err != nil {
+		t.Fatalf("the edge dedupe schema failed to serialize: %v", err)
+	}
+	want := `{"properties": {"duplicate_facts": {"description": "List of idx values of duplicate facts (only from EXISTING FACTS range). Empty list if none.", "items": {"type": "integer"}, "title": "Duplicate Facts", "type": "array"}, "contradicted_facts": {"description": "List of idx values of contradicted facts (from full idx range). Empty list if none.", "items": {"type": "integer"}, "title": "Contradicted Facts", "type": "array"}}, "title": "EdgeDuplicate", "type": "object"}`
+	if got != want {
+		t.Errorf("edge dedupe schema bytes mismatch:\n got  %s\n want %s", got, want)
+	}
+	if strings.Contains(got, `"required"`) {
+		t.Errorf("the edge dedupe schema must not serialize a required list: %s", got)
+	}
+	first := strings.Index(got, `"duplicate_facts"`)
+	second := strings.Index(got, `"contradicted_facts"`)
+	if first < 0 || second < 0 || first > second {
+		t.Errorf("both dedupe lists must stay declared with duplicate_facts first: %s", got)
+	}
+	fixture := schemaFixtureBytes(t, "EdgeDuplicate")
+	const upstreamRequired = `, "required": ["duplicate_facts", "contradicted_facts"]`
+	if !strings.Contains(fixture, upstreamRequired) {
+		t.Errorf("the parity fixture must keep the upstream required list as the divergence record: %s", fixture)
+	}
+	// The pinned bytes must be exactly the upstream record minus its
+	// required list, so a regenerated fixture cannot silently pass.
+	if derived := strings.Replace(fixture, upstreamRequired, "", 1); derived != want {
+		t.Errorf("the pinned bytes must equal the upstream record minus its required list:\n derived %s\n pinned  %s", derived, want)
+	}
+}
+
+// TestEdgeDuplicateSchemaAcceptsAbsentLists pins the relaxed requiredness
+// at the validation layer: omission is valid, wrong containers and null
+// are not, and array item contents stay outside schema scope.
+func TestEdgeDuplicateSchemaAcceptsAbsentLists(t *testing.T) {
+	t.Parallel()
+	schema := EdgeDuplicateSchema()
+	cases := []struct {
+		name    string
+		raw     string
+		wantErr bool
+	}{
+		{"both absent", `{}`, false},
+		{"duplicate only", `{"duplicate_facts": [0, 1]}`, false},
+		{"contradicted only", `{"contradicted_facts": [3]}`, false},
+		{"both empty", `{"duplicate_facts": [], "contradicted_facts": []}`, false},
+		{"item contents are not schema scope", `{"duplicate_facts": [1.5], "contradicted_facts": []}`, false},
+		{"null rejected", `{"duplicate_facts": null}`, true},
+		{"string rejected", `{"duplicate_facts": "none"}`, true},
+		{"object rejected", `{"duplicate_facts": {}}`, true},
+		{"number rejected", `{"duplicate_facts": 1}`, true},
+	}
+	for _, c := range cases {
+		err := schema.Validate(c.raw)
+		if c.wantErr && err == nil {
+			t.Errorf("case %s must be rejected by the schema", c.name)
+		}
+		if !c.wantErr && err != nil {
+			t.Errorf("case %s must be accepted by the schema, got: %v", c.name, err)
+		}
+	}
+}
+
+// TestEdgeDuplicateSchemaRequirednessScope pins the one fixed schema the
+// byte-level fixture test does not cover: NodeDuplicateSchema has no
+// schemas.json case, so its identity required list is asserted directly.
+// Every other fixed schema is already byte-pinned: those with fixture
+// cases by TestFixedSchemasSerializeFixtureBytes, EdgeDuplicate by its
+// own divergence test.
+func TestEdgeDuplicateSchemaRequirednessScope(t *testing.T) {
+	t.Parallel()
+	got, err := NodeDuplicateSchema().Serialize()
+	if err != nil {
+		t.Fatalf("NodeDuplicate failed to serialize: %v", err)
+	}
+	var nodeDedupe struct {
+		Required []string `json:"required"`
+	}
+	if err := json.Unmarshal([]byte(got), &nodeDedupe); err != nil {
+		t.Fatalf("NodeDuplicate serialized to undecodable JSON: %v", err)
+	}
+	if !slices.Equal(nodeDedupe.Required, []string{"id", "name", "duplicate_candidate_id"}) {
+		t.Errorf("NodeDuplicate required list = %v, want the three identity fields", nodeDedupe.Required)
 	}
 }
 
