@@ -10,6 +10,7 @@ package envelope
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -25,6 +26,22 @@ type NodeResult struct {
 	Name    string `json:"name"`
 	Type    string `json:"type"`
 	Summary string `json:"summary"`
+}
+
+// entityTypeFallback is the type reported for a node that carries no
+// custom labels. The store keeps the entity kind implicitly, so an empty
+// label set still names a type instead of leaking a blank field to the
+// caller.
+const entityTypeFallback = "Entity"
+
+// NodeType renders the output type for one node: the comma-joined custom
+// labels when any exist, the entity fallback otherwise. Every node output
+// site shares this descriptor so the field cannot diverge between tools.
+func NodeType(labels []string) string {
+	if len(labels) == 0 {
+		return entityTypeFallback
+	}
+	return strings.Join(labels, ",")
 }
 
 // FactEnvelope is the search_memory_facts output contract. candidate_limit
@@ -62,7 +79,9 @@ type FactEndpoint struct {
 	NameMissing bool   `json:"name_missing,omitempty"`
 }
 
-// EpisodeEnvelope is the get_episodes output contract.
+// EpisodeEnvelope is the get_episodes output contract. Results carry the
+// stored episode body when the storage policy retained it; a blank body
+// omits the content field, and the result budget still bounds the payload.
 type EpisodeEnvelope struct {
 	Results   []EpisodeResult `json:"results"`
 	Truncated bool            `json:"truncated"`
@@ -73,6 +92,7 @@ type EpisodeResult struct {
 	Name              string `json:"name"`
 	CreatedAt         string `json:"created_at"`
 	SourceDescription string `json:"source_description,omitempty"`
+	Content           string `json:"content,omitempty"`
 }
 
 var (
@@ -177,7 +197,7 @@ func (e *EpisodeEnvelope) markTruncated()          { e.Truncated = true }
 
 // trimStep keeps the newest episodes longest: drop trailing entries down
 // to one, halve the last episode's source description, then its name,
-// then drop the final entry.
+// then its content, then drop the final entry.
 func (e *EpisodeEnvelope) trimStep() bool {
 	if len(e.Results) > 1 {
 		e.Results = e.Results[:len(e.Results)-1]
@@ -191,6 +211,10 @@ func (e *EpisodeEnvelope) trimStep() bool {
 		}
 		if trimmed := trimTextBound(last.Name, len(last.Name)/2); len(trimmed) < len(last.Name) {
 			last.Name = trimmed
+			return true
+		}
+		if trimmed := trimTextBound(last.Content, len(last.Content)/2); len(trimmed) < len(last.Content) {
+			last.Content = trimmed
 			return true
 		}
 		e.Results = e.Results[:0]

@@ -256,6 +256,10 @@ func (f *syncOpsFakeEngine) DeleteEntityEdge(context.Context, *string, string) (
 	return graphmemory.DeleteEntityEdgeResult{}, nil
 }
 
+func (f *syncOpsFakeEngine) DeleteEntityNode(context.Context, string, string) (graphmemory.DeleteEntityNodeResult, error) {
+	return graphmemory.DeleteEntityNodeResult{}, nil
+}
+
 func (f *syncOpsFakeEngine) GetNodesByUUIDs(ctx context.Context, groupID string, uuids []string) ([]models.EntityNode, error) {
 	f.enter(groupID)
 	defer f.exit(groupID)

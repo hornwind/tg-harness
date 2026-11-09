@@ -1,7 +1,8 @@
 // Package graphtools implements the model-facing graph-memory tools:
 // durable episode admission (add_memory), three reads over the chat's
 // graph memory (search_nodes, search_memory_facts, get_episodes), and
-// single-edge deletion (delete_entity_edge). Every Call guards on an
+// single-edge and single-node deletion (delete_entity_edge,
+// delete_entity_node). Every Call guards on an
 // explicitly present main execution scope plus a trusted nonzero chat ID
 // and validates raw arguments strictly before any memory seam runs.
 package graphtools
@@ -26,6 +27,7 @@ const (
 	ToolNameGetEpisodeEntities = "get_episode_entities"
 	ToolNameDeleteEpisode      = "delete_episode"
 	ToolNameAddTriplet         = "add_triplet"
+	ToolNameDeleteEntityNode   = "delete_entity_node"
 )
 
 // ToolNames returns the canonical graph-tool names in registration order.
@@ -39,6 +41,7 @@ func ToolNames() []string {
 		ToolNameGetEpisodeEntities,
 		ToolNameDeleteEpisode,
 		ToolNameAddTriplet,
+		ToolNameDeleteEntityNode,
 	}
 }
 
@@ -87,6 +90,14 @@ type EdgeDeleter interface {
 	DeleteEntityEdge(ctx context.Context, chatID int64, edgeUUID string) (int, error)
 }
 
+// NodeDeleter is the delete_entity_node seam: gate acquisition, blocked-chat
+// refusal, the engine refusal checks, and unknown-outcome construction live
+// behind it; the return is the observed deleted count. Satisfied by
+// *memory.Service.
+type NodeDeleter interface {
+	DeleteEntityNode(ctx context.Context, chatID int64, nodeUUID string) (int, error)
+}
+
 // ToolLifecycle is the read-drain admission surface: BeginCall admits one
 // tool caller (fails fast once the service is closing), EndCall releases
 // it, and OpContext exposes the service operation context that close
@@ -120,6 +131,7 @@ type Deps struct {
 	FactSearcher        FactSearcher
 	EpisodeLister       EpisodeLister
 	EdgeDeleter         EdgeDeleter
+	NodeDeleter         NodeDeleter
 	EpisodeEntityReader EpisodeEntityReader
 	EpisodeDeleter      EpisodeDeleter
 	TripletAdder        TripletAdder
@@ -149,6 +161,9 @@ func (d Deps) validate() error {
 	}
 	if d.EdgeDeleter == nil {
 		return fmt.Errorf("graphtools deps are incomplete: EdgeDeleter is nil; bind the delete_entity_edge seam before registering the graph tools")
+	}
+	if d.NodeDeleter == nil {
+		return fmt.Errorf("graphtools deps are incomplete: NodeDeleter is nil; bind the delete_entity_node seam before registering the graph tools")
 	}
 	if d.EpisodeEntityReader == nil {
 		return fmt.Errorf("graphtools deps are incomplete: EpisodeEntityReader is nil; bind the memory service so get_episode_entities admission and the scoped lookup are wired before registering the graph tools")
@@ -199,6 +214,7 @@ func RegisterTools(register RegisterFunc, deps Deps) error {
 		NewGetEpisodeEntitiesTool(deps.EpisodeEntityReader, deps.Limits, deps.ResultCaps),
 		NewDeleteEpisodeTool(deps.EpisodeDeleter, deps.Limits, deps.ResultCaps),
 		NewAddTripletTool(deps.TripletAdder, deps.Limits, deps.ResultCaps),
+		NewDeleteEntityNodeTool(deps.NodeDeleter, deps.Limits),
 	}
 	for _, tool := range tools {
 		if err := register(tool); err != nil {

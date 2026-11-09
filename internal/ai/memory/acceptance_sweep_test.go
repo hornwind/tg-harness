@@ -206,6 +206,10 @@ func (f *sweepEngine) DeleteEntityEdge(context.Context, *string, string) (graphm
 	return graphmemory.DeleteEntityEdgeResult{}, nil
 }
 
+func (f *sweepEngine) DeleteEntityNode(context.Context, string, string) (graphmemory.DeleteEntityNodeResult, error) {
+	return graphmemory.DeleteEntityNodeResult{}, nil
+}
+
 func (f *sweepEngine) GetNodesByUUIDs(context.Context, string, []string) ([]models.EntityNode, error) {
 	return nil, nil
 }

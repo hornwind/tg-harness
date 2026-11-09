@@ -169,7 +169,7 @@ func TestEncodeUnderBudgetMinimalEnvelopeImpossible(t *testing.T) {
 }
 
 // TestMinBudgetBytes checks the read-side coverage of the budget floor.
-// The exact eight-tool floor value, dominated by the mutation completion
+// The exact nine-tool floor value, dominated by the mutation completion
 // envelopes and pinned against hand-written JSON literals, is proven by
 // the tool envelope tests.
 func TestMinBudgetBytes(t *testing.T) {

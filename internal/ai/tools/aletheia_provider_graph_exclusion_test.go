@@ -26,6 +26,7 @@ func TestAletheiaProvider_GraphToolsExcluded(t *testing.T) {
 		"get_episode_entities",
 		"delete_episode",
 		"add_triplet",
+		"delete_entity_node",
 	}
 	fixtures := append(slices.Clone(graphNames), "aletheia_probe_tool")
 	for _, name := range fixtures {

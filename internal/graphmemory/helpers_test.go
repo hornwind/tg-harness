@@ -1638,3 +1638,665 @@ func TestRebuildSummaryZeroRemainingKeepsPrior(t *testing.T) {
 		})
 	}
 }
+
+// helperSeedEpisodeWithContent seeds an episode whose stored body is the
+// given text verbatim, including a blank one for fixtures that model
+// episodes stored without content.
+func helperSeedEpisodeWithContent(store *recordingStores, uuid string, validAt time.Time, content string) {
+	helperSeedEpisode(store, uuid, validAt)
+	store.mu.Lock()
+	episode := store.episodes[uuid]
+	episode.Content = content
+	store.episodes[uuid] = episode
+	store.mu.Unlock()
+}
+
+func TestRebuildSummaryPreflightRejectsBlankEpisodeBody(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name    string
+		content string
+	}{
+		{name: "absent body", content: ""},
+		{name: "whitespace-only body", content: " \n\t "},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := newHelpersEnv(t)
+			store := env.store
+			node := helperSeedNode(store, "node-a", "node-a", "prior summary of node-a")
+			helperSeedEpisodeWithContent(store, "ep-ok", helperTimeBase, "content of ep-ok")
+			helperSeedEpisodeWithContent(store, "ep-blank", helperTimeBase.Add(time.Hour), tc.content)
+			helperSeedMention(store, "ep-ok", "node-a")
+			helperSeedMention(store, "ep-blank", "node-a")
+
+			counting := &countingEmbedder{inner: env.emb}
+			env.emb = counting
+			env.rebuild(*env.baseConfig())
+
+			outcome, err := env.g.rebuildSummary(t.Context(), boundFor(t, env, testGroupID), &node, "ep-removed")
+			if outcome != summaryOutcomeIncomplete {
+				t.Fatalf("outcome = %v, want incomplete", outcome)
+			}
+			requireQueryKind(t, err)
+			if !strings.Contains(err.Error(), "ep-blank") {
+				t.Fatalf("the error must name the empty episode, got %v", err)
+			}
+			if strings.Contains(err.Error(), "content of ep-ok") {
+				t.Fatalf("the error must not carry episode text, got %v", err)
+			}
+			if schemas := env.llm.schemaOrder(); slices.Contains(schemas, "SummarizedEntities") {
+				t.Fatalf("a preflight failure must not call the summarizer, got %v", schemas)
+			}
+			if counting.calls != 0 {
+				t.Fatalf("a preflight failure must not embed, got %d calls", counting.calls)
+			}
+			if slices.Contains(store.writeOrder(), "entity") {
+				t.Fatalf("a preflight failure must not save, got %v", store.writeOrder())
+			}
+			stored, ok := helperStoredNode(store, "node-a")
+			if !ok || stored.Summary != "prior summary of node-a" {
+				t.Fatalf("stored summary = %q ok=%v, want the prior summary byte-identical", stored.Summary, ok)
+			}
+			if node.Summary != "prior summary of node-a" {
+				t.Fatalf("in-memory summary = %q, want it untouched", node.Summary)
+			}
+		})
+	}
+
+	t.Run("first blank in effective-time order is named", func(t *testing.T) {
+		t.Parallel()
+		env := newHelpersEnv(t)
+		store := env.store
+		node := helperSeedNode(store, "node-a", "node-a", "prior summary of node-a")
+		// Seeded late first on purpose: the report must follow effective
+		// time, not insertion order.
+		helperSeedEpisodeWithContent(store, "ep-late-blank", helperTimeBase.Add(2*time.Hour), "  ")
+		helperSeedEpisodeWithContent(store, "ep-early-blank", helperTimeBase.Add(time.Hour), "")
+		helperSeedMention(store, "ep-late-blank", "node-a")
+		helperSeedMention(store, "ep-early-blank", "node-a")
+
+		outcome, err := env.g.rebuildSummary(t.Context(), boundFor(t, env, testGroupID), &node, "ep-removed")
+		if outcome != summaryOutcomeIncomplete {
+			t.Fatalf("outcome = %v, want incomplete", outcome)
+		}
+		requireQueryKind(t, err)
+		if !strings.Contains(err.Error(), "ep-early-blank") {
+			t.Fatalf("the error must name the earliest blank episode, got %v", err)
+		}
+	})
+}
+
+// summaryBatchResponder scripts per-batch summary responses for one node
+// name and counts the calls, so a test can drive a multi-batch rebuild.
+// It runs on a worker goroutine: never call t.Fatal from inside it.
+type summaryBatchResponder struct {
+	mu     sync.Mutex
+	name   string
+	calls  int
+	answer func(call int) string
+}
+
+func (r *summaryBatchResponder) respond(call llmCall) (string, bool) {
+	if call.Schema != "SummarizedEntities" || !strings.Contains(call.User, r.name) {
+		return "", false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls++
+	return r.answer(r.calls), true
+}
+
+func (r *summaryBatchResponder) count() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.calls
+}
+
+// seedRebuildSurvivor seeds one node with the given prior summary and the
+// given number of remaining mentioning episodes, all with stored bodies.
+func seedRebuildSurvivor(store *recordingStores, prior string, episodes int) models.EntityNode {
+	const nodeUUID = "node-a"
+	node := helperSeedNode(store, nodeUUID, nodeUUID, prior)
+	for i := range episodes {
+		uuid := fmt.Sprintf("%s-ep-%02d", nodeUUID, i)
+		helperSeedEpisode(store, uuid, helperTimeBase.Add(time.Duration(i+1)*time.Hour))
+		helperSeedMention(store, uuid, nodeUUID)
+	}
+	return node
+}
+
+// TestRebuildSummaryBatchPolicy covers every non-skip batch outcome.
+func TestRebuildSummaryBatchPolicy(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name     string
+		episodes int
+		answer   func(call int) string
+	}{
+		{name: "unmatched-only result", episodes: 2, answer: func(int) string {
+			return `{"summaries":[{"name":"someone-else","summary":"text"}]}`
+		}},
+		{name: "empty array after text exists", episodes: 11, answer: func(call int) string {
+			// The first batch lands text, so the empty second batch is an
+			// absent match, not a licensed skip.
+			if call == 1 {
+				return `{"summaries":[{"name":"node-a","summary":"first batch text"}]}`
+			}
+			return `{"summaries":[]}`
+		}},
+		{name: "parser-skipped entry while the candidate is empty", episodes: 2, answer: func(int) string {
+			return `{"summaries":[{"name":"node-a"}]}`
+		}},
+		{name: "matched but empty summary", episodes: 2, answer: func(int) string {
+			return `{"summaries":[{"name":"node-a","summary":""}]}`
+		}},
+		{name: "matched but whitespace summary", episodes: 2, answer: func(int) string {
+			return `{"summaries":[{"name":"node-a","summary":"   "}]}`
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := newHelpersEnv(t)
+			store := env.store
+			node := seedRebuildSurvivor(store, "prior summary of node-a", tc.episodes)
+			env.llm.respond = (&summaryBatchResponder{name: "node-a", answer: tc.answer}).respond
+
+			outcome, err := env.g.rebuildSummary(t.Context(), boundFor(t, env, testGroupID), &node, "ep-removed")
+			if outcome != summaryOutcomeIncomplete {
+				t.Fatalf("outcome = %v, want incomplete", outcome)
+			}
+			ge := requireValidationError(t, err)
+			if !strings.Contains(ge.Error(), "node-a") {
+				t.Fatalf("the error must name the node, got %v", err)
+			}
+			if slices.Contains(store.writeOrder(), "entity") {
+				t.Fatalf("a failed batch must not save, got %v", store.writeOrder())
+			}
+			stored, ok := helperStoredNode(store, "node-a")
+			if !ok || stored.Summary != "prior summary of node-a" {
+				t.Fatalf("stored summary = %q ok=%v, want the prior summary", stored.Summary, ok)
+			}
+		})
+	}
+}
+
+// TestRebuildSummaryLicensedSkip pins the all-batches-skip outcome: the
+// node keeps its prior text without any embedding or save, and an empty
+// prior reports nothing to refresh.
+func TestRebuildSummaryLicensedSkip(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name  string
+		prior string
+		want  summaryOutcome
+	}{
+		{name: "non-empty prior stays stale-kept", prior: "prior summary of node-a", want: summaryOutcomeKeptPrior},
+		{name: "empty prior reports complete", prior: "", want: summaryOutcomeComplete},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := newHelpersEnv(t)
+			store := env.store
+			counting := &countingEmbedder{inner: env.emb}
+			env.emb = counting
+			env.rebuild(*env.baseConfig())
+			node := seedRebuildSurvivor(store, tc.prior, 12)
+			responder := &summaryBatchResponder{name: "node-a", answer: func(int) string {
+				return `{"summaries":[]}`
+			}}
+			env.llm.respond = responder.respond
+
+			outcome, err := env.g.rebuildSummary(t.Context(), boundFor(t, env, testGroupID), &node, "ep-removed")
+			requireNoError(t, err)
+			if outcome != tc.want {
+				t.Fatalf("outcome = %v, want %v", outcome, tc.want)
+			}
+			if got := responder.count(); got != 2 {
+				t.Fatalf("summary batches = %d, want 2", got)
+			}
+			if counting.calls != 0 {
+				t.Fatalf("a licensed skip must not embed, got %d calls", counting.calls)
+			}
+			if slices.Contains(store.writeOrder(), "entity") {
+				t.Fatalf("a licensed skip must not save, got %v", store.writeOrder())
+			}
+			stored, ok := helperStoredNode(store, "node-a")
+			if !ok || stored.Summary != tc.prior {
+				t.Fatalf("stored summary = %q ok=%v, want %q", stored.Summary, ok, tc.prior)
+			}
+		})
+	}
+}
+
+// TestRebuildSummaryFirstBatchEmptyThenSummarizes pins the skip as a
+// continue, not a failure: a later batch still supplies the text.
+func TestRebuildSummaryFirstBatchEmptyThenSummarizes(t *testing.T) {
+	t.Parallel()
+	env := newHelpersEnv(t)
+	store := env.store
+	node := seedRebuildSurvivor(store, "prior summary of node-a", 12)
+	responder := &summaryBatchResponder{name: "node-a", answer: func(call int) string {
+		if call == 1 {
+			return `{"summaries":[]}`
+		}
+		return `{"summaries":[{"name":"node-a","summary":"second batch text"}]}`
+	}}
+	env.llm.respond = responder.respond
+
+	outcome, err := env.g.rebuildSummary(t.Context(), boundFor(t, env, testGroupID), &node, "ep-removed")
+	requireNoError(t, err)
+	if outcome != summaryOutcomeComplete {
+		t.Fatalf("outcome = %v, want complete", outcome)
+	}
+	if got := responder.count(); got != 2 {
+		t.Fatalf("summary batches = %d, want 2", got)
+	}
+	if node.Summary != "second batch text" {
+		t.Fatalf("in-memory summary = %q, want the second batch text", node.Summary)
+	}
+}
+
+// TestRebuildSummaryLastMatchingEntryWins pins the fold's last-match
+// semantics: a later entry overwrites an earlier one, and a blank last
+// match fails instead of storing the earlier text.
+func TestRebuildSummaryLastMatchingEntryWins(t *testing.T) {
+	t.Parallel()
+
+	t.Run("last matching entry wins", func(t *testing.T) {
+		t.Parallel()
+		env := newHelpersEnv(t)
+		store := env.store
+		node := seedRebuildSurvivor(store, "prior summary of node-a", 2)
+		env.llm.respond = (&summaryBatchResponder{name: "node-a", answer: func(int) string {
+			return `{"summaries":[{"name":"node-a","summary":"first entry"},{"name":"NODE-A","summary":"last entry"}]}`
+		}}).respond
+
+		outcome, err := env.g.rebuildSummary(t.Context(), boundFor(t, env, testGroupID), &node, "ep-removed")
+		requireNoError(t, err)
+		if outcome != summaryOutcomeComplete {
+			t.Fatalf("outcome = %v, want complete", outcome)
+		}
+		if node.Summary != "last entry" {
+			t.Fatalf("in-memory summary = %q, want the last matching entry", node.Summary)
+		}
+	})
+
+	t.Run("blank last matching entry fails", func(t *testing.T) {
+		t.Parallel()
+		env := newHelpersEnv(t)
+		store := env.store
+		node := seedRebuildSurvivor(store, "prior summary of node-a", 2)
+		env.llm.respond = (&summaryBatchResponder{name: "node-a", answer: func(int) string {
+			return `{"summaries":[{"name":"node-a","summary":"first entry"},{"name":"node-a","summary":""}]}`
+		}}).respond
+
+		outcome, err := env.g.rebuildSummary(t.Context(), boundFor(t, env, testGroupID), &node, "ep-removed")
+		if outcome != summaryOutcomeIncomplete {
+			t.Fatalf("outcome = %v, want incomplete", outcome)
+		}
+		_ = requireValidationError(t, err)
+	})
+}
+
+// TestRebuildSummaryStopsAtFirstFailedBatch pins the failure ordering: the
+// rebuild returns on the first bad batch and never asks for a later one.
+func TestRebuildSummaryStopsAtFirstFailedBatch(t *testing.T) {
+	t.Parallel()
+	env := newHelpersEnv(t)
+	store := env.store
+	node := seedRebuildSurvivor(store, "prior summary of node-a", 12)
+	responder := &summaryBatchResponder{name: "node-a", answer: func(call int) string {
+		if call == 1 {
+			return `{"summaries":[{"name":"node-a","summary":"first batch text"}]}`
+		}
+		return `{"summaries":[{"name":"other","summary":"x"}]}`
+	}}
+	env.llm.respond = responder.respond
+
+	outcome, err := env.g.rebuildSummary(t.Context(), boundFor(t, env, testGroupID), &node, "ep-removed")
+	if outcome != summaryOutcomeIncomplete {
+		t.Fatalf("outcome = %v, want incomplete", outcome)
+	}
+	_ = requireValidationError(t, err)
+	if got := responder.count(); got != 2 {
+		t.Fatalf("summary batches = %d, want the rebuild to stop at 2", got)
+	}
+}
+
+// TestRebuildSummaryParseAndModelErrorsKeepKind pins that the node
+// annotation does not reclassify a parser or model failure.
+func TestRebuildSummaryParseAndModelErrorsKeepKind(t *testing.T) {
+	t.Parallel()
+
+	t.Run("malformed summaries shape stays validation", func(t *testing.T) {
+		t.Parallel()
+		env := newHelpersEnv(t)
+		store := env.store
+		node := seedRebuildSurvivor(store, "prior summary of node-a", 2)
+		env.llm.responses["SummarizedEntities"] = `{"summaries":{}}`
+
+		outcome, err := env.g.rebuildSummary(t.Context(), boundFor(t, env, testGroupID), &node, "ep-removed")
+		if outcome != summaryOutcomeIncomplete {
+			t.Fatalf("outcome = %v, want incomplete", outcome)
+		}
+		ge := requireValidationError(t, err)
+		if !strings.Contains(err.Error(), "node-a") {
+			t.Fatalf("the error must name the node, got %v", ge)
+		}
+	})
+
+	t.Run("model failure stays transport", func(t *testing.T) {
+		t.Parallel()
+		env := newHelpersEnv(t)
+		store := env.store
+		node := seedRebuildSurvivor(store, "prior summary of node-a", 2)
+		env.llm.fail = func(call llmCall, _ int) error {
+			if call.Schema == "SummarizedEntities" {
+				return grapherr.NewTransportError("scripted-llm", errors.New("connection reset"))
+			}
+			return nil
+		}
+
+		outcome, err := env.g.rebuildSummary(t.Context(), boundFor(t, env, testGroupID), &node, "ep-removed")
+		if outcome != summaryOutcomeIncomplete {
+			t.Fatalf("outcome = %v, want incomplete", outcome)
+		}
+		ge, ok := errors.AsType[*grapherr.Error](err)
+		if !ok || ge.Kind != grapherr.KindTransport {
+			t.Fatalf("error = %v, want the transport kind preserved", err)
+		}
+		if !strings.Contains(err.Error(), "node-a") {
+			t.Fatalf("the error must name the node, got %v", ge)
+		}
+	})
+}
+
+// TestRebuildSummarySuccessSavesOnceAndAssigns drives two batches over one
+// survivor and pins the success contract: one save, the final batch's text,
+// one embedding regeneration, and the node updated only after the save.
+func TestRebuildSummarySuccessSavesOnceAndAssigns(t *testing.T) {
+	t.Parallel()
+	env := newHelpersEnv(t)
+	store := env.store
+	node := helperSeedNode(store, "node-a", "node-a", "prior summary of node-a")
+	for i := range 11 {
+		uuid := fmt.Sprintf("ep-%02d", i)
+		helperSeedEpisode(store, uuid, helperTimeBase.Add(time.Duration(i+1)*time.Hour))
+		helperSeedMention(store, uuid, "node-a")
+	}
+	responder := &summaryBatchResponder{name: "node-a", answer: func(call int) string {
+		if call == 1 {
+			return `{"summaries":[{"name":"node-a","summary":"first batch text"}]}`
+		}
+		return `{"summaries":[{"name":"node-a","summary":"second batch text"}]}`
+	}}
+	env.llm.respond = responder.respond
+	counting := &countingEmbedder{inner: env.emb}
+	env.emb = counting
+	env.rebuild(*env.baseConfig())
+
+	outcome, err := env.g.rebuildSummary(t.Context(), boundFor(t, env, testGroupID), &node, "ep-removed")
+	requireNoError(t, err)
+	if outcome != summaryOutcomeComplete {
+		t.Fatalf("outcome = %v, want complete", outcome)
+	}
+	if got := responder.count(); got != 2 {
+		t.Fatalf("summary calls = %d, want 2 (eleven episodes over batches of ten)", got)
+	}
+	if counting.calls != 1 {
+		t.Fatalf("embedding calls = %d, want exactly 1 name regeneration", counting.calls)
+	}
+	if got := entityWriteCount(store); got != 1 {
+		t.Fatalf("node saves = %d, want exactly 1, order %v", got, store.writeOrder())
+	}
+	stored, ok := helperStoredNode(store, "node-a")
+	if !ok || stored.Summary != "second batch text" {
+		t.Fatalf("stored summary = %q ok=%v, want the final batch's text", stored.Summary, ok)
+	}
+	if stored.NameEmbedding == nil {
+		t.Fatal("the saved node must carry a regenerated name embedding")
+	}
+	if node.Summary != "second batch text" || node.NameEmbedding == nil {
+		t.Fatalf("the caller's node must carry the saved state, got summary %q embedding %v", node.Summary, node.NameEmbedding)
+	}
+}
+
+func entityWriteCount(store *recordingStores) int {
+	writes := 0
+	for _, entry := range store.writeOrder() {
+		if entry == "entity" {
+			writes++
+		}
+	}
+	return writes
+}
+
+// TestRebuildSummaryEmbeddingFailureLeavesNodeUntouched pins the embedding
+// failure before the save dispatch: nothing is persisted and the caller's
+// node keeps the state it arrived with.
+func TestRebuildSummaryEmbeddingFailureLeavesNodeUntouched(t *testing.T) {
+	t.Parallel()
+	env := newHelpersEnv(t)
+	store := env.store
+	node := seedRebuildSurvivor(store, "prior summary of node-a", 2)
+	env.llm.respond = (&summaryBatchResponder{name: "node-a", answer: func(int) string {
+		return `{"summaries":[{"name":"node-a","summary":"rebuilt summary of node-a"}]}`
+	}}).respond
+	env.emb.(*fakeEmbedder).fail = func([]string) error {
+		return errors.New("scripted embedding failure")
+	}
+
+	outcome, err := env.g.rebuildSummary(t.Context(), boundFor(t, env, testGroupID), &node, "ep-removed")
+	if outcome != summaryOutcomeIncomplete {
+		t.Fatalf("outcome = %v, want incomplete", outcome)
+	}
+	if err == nil {
+		t.Fatal("an embedding failure must surface an error")
+	}
+	if got := entityWriteCount(store); got != 0 {
+		t.Fatalf("an embedding failure must dispatch no save, got %d entity writes (order %v)", got, store.writeOrder())
+	}
+	if node.Summary != "prior summary of node-a" {
+		t.Fatalf("in-memory summary = %q, want the prior summary", node.Summary)
+	}
+	if node.NameEmbedding != nil {
+		t.Fatal("the failed refresh must not publish an embedding to the caller's node")
+	}
+	stored, ok := helperStoredNode(store, "node-a")
+	if !ok || stored.Summary != "prior summary of node-a" {
+		t.Fatalf("stored summary = %q ok=%v, want the prior summary", stored.Summary, ok)
+	}
+}
+
+// TestRebuildSummarySaveFailureLeavesNodeUntouched pins the rejected save:
+// the store records nothing and the caller's node keeps the prior state.
+func TestRebuildSummarySaveFailureLeavesNodeUntouched(t *testing.T) {
+	t.Parallel()
+	env := newHelpersEnv(t)
+	store := env.store
+	node := seedRebuildSurvivor(store, "prior summary of node-a", 2)
+	env.llm.respond = (&summaryBatchResponder{name: "node-a", answer: func(int) string {
+		return `{"summaries":[{"name":"node-a","summary":"rebuilt summary of node-a"}]}`
+	}}).respond
+	env.wrapOps(func(bundle scopedStorage) scopedStorage {
+		bundle.entities = failingEntitySaves{
+			nodeRepoAdapter: nodeRepoAdapter{store},
+			rejectErr:       grapherr.NewTransportError("scripted-entity-save", errors.New("connection reset")),
+		}
+		return bundle
+	})
+
+	outcome, err := env.g.rebuildSummary(t.Context(), boundFor(t, env, testGroupID), &node, "ep-removed")
+	if outcome != summaryOutcomeIncomplete {
+		t.Fatalf("outcome = %v, want incomplete", outcome)
+	}
+	if err == nil {
+		t.Fatal("a rejected save must surface an error")
+	}
+	if got := entityWriteCount(store); got != 0 {
+		t.Fatalf("a rejected save records nothing, got %d entity writes (order %v)", got, store.writeOrder())
+	}
+	if node.Summary != "prior summary of node-a" {
+		t.Fatalf("in-memory summary = %q, want the prior summary", node.Summary)
+	}
+	if node.NameEmbedding != nil {
+		t.Fatal("a rejected save must not publish an embedding to the caller's node")
+	}
+	stored, ok := helperStoredNode(store, "node-a")
+	if !ok || stored.Summary != "prior summary of node-a" {
+		t.Fatalf("stored summary = %q ok=%v, want the prior summary", stored.Summary, ok)
+	}
+}
+
+// TestRebuildNodeSummaryAfterRemovalRestoresPrior pins the unscoped
+// wrapper's posture across every failure class: the caller's node keeps the
+// prior summary in memory, and a lost acknowledgement is not reported as
+// unchanged storage because the write may have landed.
+func TestRebuildNodeSummaryAfterRemovalRestoresPrior(t *testing.T) {
+	t.Parallel()
+
+	const (
+		prior     = "prior summary of node-a"
+		candidate = "rebuilt summary of node-a"
+	)
+
+	cases := []struct {
+		name string
+		// prepare installs the failure under test after the fixture is seeded.
+		prepare func(env *scriptedEnv, store *recordingStores)
+		// saveLanded marks the lost-acknowledgement class, where the write
+		// reached the store before the error surfaced.
+		saveLanded bool
+	}{
+		{name: "model failure", prepare: func(env *scriptedEnv, _ *recordingStores) {
+			env.llm.fail = func(call llmCall, _ int) error {
+				if call.Schema == "SummarizedEntities" {
+					return grapherr.QueryError("scripted-llm", errors.New("summary generation failed"))
+				}
+				return nil
+			}
+		}},
+		{name: "embedding failure", prepare: func(env *scriptedEnv, _ *recordingStores) {
+			env.emb.(*fakeEmbedder).fail = func([]string) error {
+				return errors.New("scripted embedding failure")
+			}
+		}},
+		{name: "rejected save", prepare: func(env *scriptedEnv, store *recordingStores) {
+			env.wrapOps(func(bundle scopedStorage) scopedStorage {
+				bundle.entities = failingEntitySaves{
+					nodeRepoAdapter: nodeRepoAdapter{store},
+					rejectErr:       grapherr.NewTransportError("scripted-entity-save", errors.New("connection reset")),
+				}
+				return bundle
+			})
+		}},
+		{name: "lost acknowledgement", saveLanded: true, prepare: func(env *scriptedEnv, store *recordingStores) {
+			env.wrapOps(func(bundle scopedStorage) scopedStorage {
+				bundle.entities = failingEntitySaves{
+					nodeRepoAdapter: nodeRepoAdapter{store},
+					lostAckErr:      grapherr.NewTransportError("scripted-entity-save", errors.New("connection reset")),
+				}
+				return bundle
+			})
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := newHelpersEnv(t)
+			store := env.store
+			node := seedRebuildSurvivor(store, prior, 2)
+			env.llm.respond = (&summaryBatchResponder{name: "node-a", answer: func(int) string {
+				return fmt.Sprintf(`{"summaries":[{"name":"node-a","summary":%q}]}`, candidate)
+			}}).respond
+			tc.prepare(env, store)
+
+			env.g.rebuildNodeSummaryAfterRemoval(t.Context(), boundFor(t, env, testGroupID), &node, "ep-removed")
+
+			if node.Summary != prior {
+				t.Fatalf("in-memory summary = %q, want the prior summary restored", node.Summary)
+			}
+			if node.NameEmbedding != nil {
+				t.Fatal("a failed refresh must not publish an embedding to the caller's node")
+			}
+			stored, ok := helperStoredNode(store, "node-a")
+			if !ok {
+				t.Fatal("the store must still hold the node")
+			}
+			if tc.saveLanded {
+				if stored.Summary != candidate {
+					t.Fatalf("the lost save landed, so the store must carry %q, got %q", candidate, stored.Summary)
+				}
+				if got := entityWriteCount(store); got != 1 {
+					t.Fatalf("the lost save dispatched once, got %d entity writes (order %v)", got, store.writeOrder())
+				}
+				return
+			}
+			if stored.Summary != prior {
+				t.Fatalf("storage must keep the prior summary, got %q", stored.Summary)
+			}
+			if got := entityWriteCount(store); got != 0 {
+				t.Fatalf("a failure before the save dispatch records no entity write, got %d (order %v)", got, store.writeOrder())
+			}
+		})
+	}
+}
+
+// TestRebuildSummaryLaterBatchFailuresStop drives twelve remaining episodes
+// so a valid first batch precedes a failing second one, and pins that no
+// later batch runs and nothing is saved.
+func TestRebuildSummaryLaterBatchFailuresStop(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name     string
+		response string
+	}{
+		{name: "empty list", response: `{"summaries":[]}`},
+		{name: "empty string summary", response: `{"summaries":[{"name":"node-a","summary":""}]}`},
+		{name: "whitespace summary", response: `{"summaries":[{"name":"node-a","summary":"   "}]}`},
+		{name: "non-matching name", response: `{"summaries":[{"name":"someone-else","summary":"text"}]}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := newHelpersEnv(t)
+			store := env.store
+			node := seedRebuildSurvivor(store, "prior summary of node-a", 12)
+
+			responder := &summaryBatchResponder{name: "node-a", answer: func(call int) string {
+				if call == 1 {
+					return `{"summaries":[{"name":"node-a","summary":"first batch text"}]}`
+				}
+				return tc.response
+			}}
+			env.llm.respond = responder.respond
+
+			outcome, err := env.g.rebuildSummary(t.Context(), boundFor(t, env, testGroupID), &node, "ep-removed")
+			if outcome != summaryOutcomeIncomplete {
+				t.Fatalf("outcome = %v, want incomplete", outcome)
+			}
+			_ = requireValidationError(t, err)
+			if got := responder.count(); got != 2 {
+				t.Fatalf("summary calls = %d, want 2: later batches must not run", got)
+			}
+			if entitySaveCount(env) != 0 {
+				t.Fatalf("a failed rebuild must not save, order %v", store.writeOrder())
+			}
+			stored, ok := helperStoredNode(store, "node-a")
+			if !ok || stored.Summary != "prior summary of node-a" {
+				t.Fatalf("stored summary = %q ok=%v, want the prior summary byte-identical", stored.Summary, ok)
+			}
+			if node.Summary != "prior summary of node-a" {
+				t.Fatalf("in-memory summary = %q, want it untouched", node.Summary)
+			}
+		})
+	}
+}

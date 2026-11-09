@@ -20,13 +20,13 @@ func TestEnginePortOperationSet(t *testing.T) {
 		got[pt.Method(i).Name] = true
 	}
 	want := []string{
-		"AddEpisode", "Search", "RetrieveEpisodes", "DeleteEntityEdge", "GetNodesByUUIDs",
-		"GetEpisodeEntities", "DeleteEpisode", "AddTriplet",
+		"AddEpisode", "Search", "RetrieveEpisodes", "DeleteEntityEdge", "DeleteEntityNode",
+		"GetNodesByUUIDs", "GetEpisodeEntities", "DeleteEpisode", "AddTriplet",
 	}
 	for _, name := range want {
 		assert.Truef(t, got[name], "EnginePort must declare %s", name)
 	}
-	assert.Len(t, got, len(want), "EnginePort declares exactly eight operations")
+	assert.Len(t, got, len(want), "EnginePort declares exactly nine operations")
 }
 
 func TestFakeSearchPortGetEpisodeEntities(t *testing.T) {

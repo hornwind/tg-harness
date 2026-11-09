@@ -57,6 +57,7 @@ var orchestratorExcludedTools = []string{
 	"get_episode_entities",
 	"delete_episode",
 	"add_triplet",
+	"delete_entity_node",
 }
 
 // ExcludedTools returns a clone of the session toolset exclusion list. The

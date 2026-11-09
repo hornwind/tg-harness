@@ -948,6 +948,47 @@ func TestBulkReAddGetOrUpdate(t *testing.T) {
 	}
 }
 
+// TestBulkRawContentIndependentOfFlag pins that the bulk path persists the
+// caller-supplied bodies whether or not single-writer raw storage is
+// enabled: it builds episodes from the inputs directly and never consults
+// the flag.
+func TestBulkRawContentIndependentOfFlag(t *testing.T) {
+	t.Parallel()
+	env := newScriptedEnv(t, withConfig(func(c *Config) {
+		c.StoreRawEpisodeContent = false
+	}))
+	env.llm.responses["CombinedExtraction"] = bulkCombinedSimple
+	env.llm.responses["BatchEdgeTimestamps"] = bulkTimestamps(1)
+	env.llm.responses["SummarizedEntities"] = `{"summaries":[]}`
+
+	res, err := env.g.BulkAddEpisodes(t.Context(), nil, bulkInputs("first body", "second body"))
+	requireNoError(t, err)
+	if len(res.Episodes) != 2 {
+		t.Fatalf("episodes = %d, want 2", len(res.Episodes))
+	}
+
+	got := make([]string, 0, len(res.Episodes))
+	for _, episode := range res.Episodes {
+		stored, ok := env.store.getEpisode(episode.UUID)
+		if !ok {
+			t.Fatalf("bulk episode %s not persisted", episode.UUID)
+		}
+		if episode.Content == "" || stored.Content == "" {
+			t.Fatalf("bulk episode %s stored a blank body while the single-writer flag was disabled", episode.UUID)
+		}
+		if episode.Content != stored.Content {
+			t.Fatalf("bulk episode %s content = %q, stored %q", episode.UUID, episode.Content, stored.Content)
+		}
+		got = append(got, stored.Content)
+	}
+	want := []string{"first body", "second body"}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("stored bulk contents = %v, want %v", got, want)
+	}
+}
+
 func TestBulkPrevalidationZeroWrites(t *testing.T) {
 	t.Parallel()
 

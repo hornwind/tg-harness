@@ -68,6 +68,7 @@ func TestOrchestratorToolset_ExclusionMatrix(t *testing.T) {
 		"get_episode_entities",
 		"delete_episode",
 		"add_triplet",
+		"delete_entity_node",
 	} {
 		require.NoErrorf(t, executor.registry.RegisterTool(&mockLangChainTool{name: name, description: "graph fixture"}),
 			"registering fixture %s", name)
@@ -89,6 +90,7 @@ func TestOrchestratorToolset_ExclusionMatrix(t *testing.T) {
 		"get_episode_entities",
 		"delete_episode",
 		"add_triplet",
+		"delete_entity_node",
 	}
 	schemas := executor.GetFilteredToolSchemas(excluded...)
 

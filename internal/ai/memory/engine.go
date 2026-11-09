@@ -11,9 +11,10 @@ import (
 // EnginePort is the narrow engine surface the memory service consumes:
 // episode creation with the caller's UUID and mutation-boundary hook,
 // search, episode retrieval, group-scoped single-edge deletion,
-// group-scoped node hydration, group-scoped batch episode association
-// lookup, group-scoped episode removal with typed cleanup outcomes, and
-// scoped episode-less triplet addition. Bridged to
+// group-scoped single-node removal, group-scoped node hydration,
+// group-scoped batch episode association lookup, group-scoped episode
+// removal with typed cleanup outcomes, and scoped episode-less triplet
+// addition. Bridged to
 // *graphmemory.GraphMemory by NewEngineAdapter (port method names differ
 // from the engine helper names, so only the adapter satisfies this
 // interface); scripted fakes in tests implement exactly this. Search
@@ -24,6 +25,15 @@ type EnginePort interface {
 	Search(ctx context.Context, in search.SearchInput) (search.Results, error)
 	RetrieveEpisodes(ctx context.Context, f graphmemory.EpisodeFilter) ([]models.EpisodicNode, error)
 	DeleteEntityEdge(ctx context.Context, groupID *string, edgeUUID string) (graphmemory.DeleteEntityEdgeResult, error)
+	// Scoped single-node removal: a support-free node is deleted together with
+	// every remaining incident edge, including a membership edge; a node any
+	// episode still mentions, or that any RELATES_TO fact edge still touches, is
+	// refused with no mutation; a missing or foreign-group UUID returns zero
+	// without an error. A confirmed no-mutation storage refusal arrives as a
+	// plain classified error; an unknown post-dispatch outcome arrives as
+	// *graphmemory.PartialOrUnknownError. The group is always the derived chat
+	// group, never caller input.
+	DeleteEntityNode(ctx context.Context, groupID string, nodeUUID string) (graphmemory.DeleteEntityNodeResult, error)
 	GetNodesByUUIDs(ctx context.Context, groupID string, uuids []string) ([]models.EntityNode, error)
 	// Scoped episode association read: episodes absent from the group
 	// are omitted; storage failures are errors.
@@ -69,6 +79,10 @@ func (a engineAdapter) RetrieveEpisodes(ctx context.Context, f graphmemory.Episo
 
 func (a engineAdapter) DeleteEntityEdge(ctx context.Context, groupID *string, edgeUUID string) (graphmemory.DeleteEntityEdgeResult, error) {
 	return a.g.DeleteEntityEdge(ctx, groupID, edgeUUID)
+}
+
+func (a engineAdapter) DeleteEntityNode(ctx context.Context, groupID string, nodeUUID string) (graphmemory.DeleteEntityNodeResult, error) {
+	return a.g.DeleteEntityNode(ctx, &groupID, nodeUUID)
 }
 
 func (a engineAdapter) GetNodesByUUIDs(ctx context.Context, groupID string, uuids []string) ([]models.EntityNode, error) {

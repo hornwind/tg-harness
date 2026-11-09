@@ -38,8 +38,18 @@ type EdgeKey struct {
 // the global structured logger, a nil Clock and UUIDSource fall back to
 // the package defaults, and an empty GroupID means the unset group ("_").
 type Config struct {
-	GroupID                string
-	MaxCoroutines          int // 0 means the upstream default 20
+	GroupID       string
+	MaxCoroutines int // 0 means the upstream default 20
+	// StoreRawEpisodeContent keeps the caller-supplied episode body in
+	// storage when true; when false the body is blanked before the episode
+	// is first saved, and the blank lands in both the stored and the
+	// returned copy. Production construction always enables it because a
+	// summary rebuild after episode removal reads stored bodies and has no
+	// other source. There is no configuration key for it. Nothing backfills
+	// rows written while it was disabled: those bodies stay blank, a
+	// rebuild whose remaining set contains one keeps the prior summary and
+	// reports an incomplete refresh instead of writing, and such an episode
+	// becomes rebuildable only once it is re-created.
 	StoreRawEpisodeContent bool
 	Saga                   *SagaInput
 	ExcludedEntityTypes    []string

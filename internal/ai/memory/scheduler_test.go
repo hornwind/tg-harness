@@ -1040,3 +1040,49 @@ func TestRetryScheduledLogHasNoErrorField(t *testing.T) {
 	assert.NotContains(t, fields, "error", "the retry line is not a terminal line and must not carry the engine error")
 	assert.Equal(t, bboltstor.JournalStatePending, fields["state"])
 }
+
+// One job may consume the configured attempt budget and no more: each
+// scheduler attempt is exactly one engine invocation, which is the base
+// of the combined embedding-attempt bound.
+func TestJobAttemptBudgetIsSchedulerMaxAttempts(t *testing.T) {
+	cfg := fastCfg(1)
+	cfg.MaxAttempts = 3
+	cfg.RetryBase = 20 * time.Millisecond
+	cfg.RetryCap = 40 * time.Millisecond
+	env := newSchedEnv(t, cfg, nil)
+	const chat = int64(170)
+	const uuid = "ep-budget"
+
+	env.addRow(chat, uuid, 1, nil)
+	// No `then` script: every attempt fails the same way, so the job can
+	// only stop by exhausting the budget.
+	env.eng.scripts[uuid] = &fakeScript{outcome: fakeKindError, kind: grapherr.KindTransport}
+	env.sched.enqueue(chat, uuid, 1, time.Time{})
+	env.start()
+
+	calls := env.settled(3)
+	require.Len(t, calls, 3, "one job must consume exactly MaxAttempts engine invocations")
+
+	env.await(func() bool {
+		row, err := env.store.GetJournalRow(chat, uuid)
+		return err == nil && row.State == bboltstor.JournalStateFailed
+	})
+	row := env.row(chat, uuid)
+	assert.Equal(t, 3, row.AttemptCount)
+	assert.Equal(t, "transport", row.LastErrorKind)
+
+	time.Sleep(80 * time.Millisecond)
+	assert.Equal(t, 3, env.eng.callCount(), "no fourth attempt may run after exhaustion")
+}
+
+// The accepted combined bound is three embedder attempts per failing
+// EmbedBatch call times the scheduler's job-attempt budget: fifteen
+// embedding attempts for one job at the documented defaults. The
+// embedder side is pinned in internal/ai/graphwire.
+func TestCombinedEmbedderRetryBoundPinsDefaults(t *testing.T) {
+	env := newSchedEnv(t, SchedulerConfig{}, nil)
+	require.Equal(t, defaultMaxAttempts, env.sched.cfg.MaxAttempts,
+		"a zero config must normalize to the documented default budget")
+	assert.Equal(t, 15, 3*env.sched.cfg.MaxAttempts,
+		"three embedder attempts per call times the default budget is the accepted bound")
+}

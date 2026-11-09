@@ -151,6 +151,10 @@ func (f *deleteFakeEngine) AddTriplet(context.Context, graphmemory.ScopedTriplet
 	return graphmemory.ScopedTripletResult{}, nil
 }
 
+func (f *deleteFakeEngine) DeleteEntityNode(context.Context, string, string) (graphmemory.DeleteEntityNodeResult, error) {
+	return graphmemory.DeleteEntityNodeResult{}, nil
+}
+
 // deleteEnv bundles one temp bbolt repository, the scripted fake engine,
 // and the service built over both. The scheduler is never started: the
 // delete entry point and the gate are exercisable without dispatch.

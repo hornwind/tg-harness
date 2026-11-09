@@ -73,6 +73,7 @@ func seededSortedTools() []llms.Tool {
 		"context_compaction",
 		"delegate_task",
 		"delete_entity_edge",
+		"delete_entity_node",
 		"delete_episode",
 		"get_episode_entities",
 		"get_episodes",

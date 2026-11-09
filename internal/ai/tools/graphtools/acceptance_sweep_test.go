@@ -206,6 +206,12 @@ func (e *graphSweepEngine) AddTriplet(ctx context.Context, in graphmemory.Scoped
 	return fn(ctx, in)
 }
 
+// The sweeps never dispatch a node delete; the port contract only requires the
+// method to exist, so it stays inert like the other unscripted seams.
+func (e *graphSweepEngine) DeleteEntityNode(context.Context, string, string) (graphmemory.DeleteEntityNodeResult, error) {
+	return graphmemory.DeleteEntityNodeResult{}, nil
+}
+
 // sweepStack wires the full production shape the router assembles: a real
 // memory.Service over the scripted engine port and a temp bbolt
 // repository, with the three new tools registered through RegisterTools
@@ -263,6 +269,7 @@ func newSweepStack(t *testing.T, tune func(*memory.SchedulerConfig), caps Result
 		FactSearcher:        &fakeFactSearcher{},
 		EpisodeLister:       &fakeEpisodeLister{},
 		EdgeDeleter:         &fakeEdgeDeleter{},
+		NodeDeleter:         svc,
 		EpisodeEntityReader: svc,
 		EpisodeDeleter:      svc,
 		TripletAdder:        svc,
@@ -652,7 +659,7 @@ func wideTripletFloorResult() graphmemory.ScopedTripletResult {
 }
 
 // TestSweepMinimalEnvelopeSurvivalAtFloor proves both mutation completion
-// envelopes survive at exactly the computed eight-tool floor budget: every
+// envelopes survive at exactly the computed nine-tool floor budget: every
 // mandatory field rides through, the optional arrays encode as empty arrays
 // never null, the truncation flag is set, and neither confirmed write is
 // reported failed for size.

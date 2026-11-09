@@ -70,6 +70,7 @@ var DefaultExcludedTools = []string{
 	"get_episode_entities",
 	"delete_episode",
 	"add_triplet",
+	"delete_entity_node",
 	"mcp_rust-mcp-filesystem_search_files",
 	"mcp_rust-mcp-filesystem_zip_files",
 	"mcp_shell_execute_command",

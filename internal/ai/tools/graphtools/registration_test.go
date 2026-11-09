@@ -160,6 +160,7 @@ func testDeps(t *testing.T) Deps {
 		FactSearcher:        &fakeFactSearcher{},
 		EpisodeLister:       &fakeEpisodeLister{},
 		EdgeDeleter:         &fakeEdgeDeleter{},
+		NodeDeleter:         &scriptedNodeDeleter{},
 		EpisodeEntityReader: &fakeEpisodeEntityReader{},
 		EpisodeDeleter:      &scriptedEpisodeDeleter{},
 		TripletAdder:        &fakeTripletAdder{},
@@ -169,7 +170,7 @@ func testDeps(t *testing.T) Deps {
 	}
 }
 
-func TestRegisterToolsRegistersAllEight(t *testing.T) {
+func TestRegisterToolsRegistersAllNine(t *testing.T) {
 	t.Run("registers the canonical names in order", func(t *testing.T) {
 		var registered []string
 		err := RegisterTools(func(tool Tool) error {
@@ -204,6 +205,7 @@ func TestDepsValidation(t *testing.T) {
 		{name: "nil fact searcher", mutate: func(d *Deps) { d.FactSearcher = nil }, wantIn: "FactSearcher is nil"},
 		{name: "nil episode lister", mutate: func(d *Deps) { d.EpisodeLister = nil }, wantIn: "EpisodeLister is nil"},
 		{name: "nil edge deleter", mutate: func(d *Deps) { d.EdgeDeleter = nil }, wantIn: "EdgeDeleter is nil"},
+		{name: "nil node deleter", mutate: func(d *Deps) { d.NodeDeleter = nil }, wantIn: "NodeDeleter is nil"},
 		{name: "nil episode entity reader", mutate: func(d *Deps) { d.EpisodeEntityReader = nil }, wantIn: "EpisodeEntityReader is nil"},
 		{name: "nil episode deleter", mutate: func(d *Deps) { d.EpisodeDeleter = nil }, wantIn: "EpisodeDeleter is nil"},
 		{name: "zero raw args cap", mutate: func(d *Deps) { d.Limits.MaxRawArgsBytes = 0 }, wantIn: "Limits.MaxRawArgsBytes must be positive"},
@@ -293,6 +295,21 @@ func TestSearchAndDeleteToolsDelegateTrustedGroup(t *testing.T) {
 			assert.Equal(t, 1, deleter.calls)
 			assert.Equal(t, chatID, deleter.chatID)
 			assert.Equal(t, canonicalUUID, deleter.edgeUUID)
+		}
+	})
+
+	t.Run("node delete passes the trusted chat id and canonical uuid", func(t *testing.T) {
+		for _, chatID := range []int64{123456789, -1001234567890} {
+			deleter := &scriptedNodeDeleter{steps: []scriptedNodeDeleterStep{{deleted: 1}}}
+			tool := NewDeleteEntityNodeTool(deleter, limits)
+
+			out, err := tool.Call(mainScopeCtx(t, chatID), fmt.Sprintf(`{"node_uuid":%q}`, canonicalUUID))
+			require.NoError(t, err)
+			assert.JSONEq(t, `{"deleted":1}`, out)
+			calls := deleter.recordedCalls()
+			require.Len(t, calls, 1)
+			assert.Equal(t, chatID, calls[0].ChatID)
+			assert.Equal(t, canonicalUUID, calls[0].NodeUUID)
 		}
 	})
 

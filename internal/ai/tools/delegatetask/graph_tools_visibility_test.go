@@ -19,6 +19,7 @@ var graphToolNames = []string{
 	"get_episode_entities",
 	"delete_episode",
 	"add_triplet",
+	"delete_entity_node",
 }
 
 // TestGraphTools_ForkKeepsSchemasForPrefixParity pins the fork exception:

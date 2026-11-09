@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -267,12 +266,12 @@ func buildEpisodeEntitiesEnvelope(contents graphmemory.EpisodeContents, requeste
 }
 
 // episodeEntitiesNodeDescriptor converts one stored node using the shared
-// node descriptor convention: labels joined into the type field.
+// node descriptor convention: the type field comes from envelope.NodeType.
 func episodeEntitiesNodeDescriptor(node models.EntityNode) envelope.NodeResult {
 	return envelope.NodeResult{
 		UUID:    node.UUID,
 		Name:    node.Name,
-		Type:    strings.Join(node.Labels, ","),
+		Type:    envelope.NodeType(node.Labels),
 		Summary: node.Summary,
 	}
 }

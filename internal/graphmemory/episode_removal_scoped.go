@@ -198,7 +198,10 @@ func (g *GraphMemory) RemoveEpisodeScoped(ctx context.Context, groupID *string, 
 	// still reference the deleted episode: nothing is reset, generated,
 	// re-embedded or saved, and the retained summary is reported as
 	// stale-kept, or as stale-and-incomplete when another survivor failed
-	// or never ran.
+	// or never ran. A survivor whose every batch was a prompt-licensed skip
+	// contributes the same stale-kept outcome when it had a non-empty prior
+	// summary and nothing at all when the prior summary was empty; a failed
+	// batch contributes the incomplete outcome.
 	outcomes := make([]summaryOutcome, len(surviving))
 	_, fanErr := fanout.RunBounded(ctx, g.maxCoroutines, len(surviving), func(ctx context.Context, i int) (struct{}, error) {
 		outcome, err := g.rebuildSummary(ctx, bound, &surviving[i], episode.UUID)

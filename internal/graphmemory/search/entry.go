@@ -23,6 +23,30 @@ import (
 
 const opPublicSearch = "public-search"
 
+// ScoreObservation is one retrieval channel's pre-fusion measurement of
+// one search call.
+//
+// Count is the size of the post-limit candidate window the provider
+// returned for the method, before rank reduction and fusion. Min and Max
+// are meaningful only when Count is greater than zero; both are already on
+// the reported scale, which CosineConverted names. HasThreshold reports
+// whether the provider applied a score threshold to this channel; the
+// threshold value is deliberately not carried.
+type ScoreObservation struct {
+	Method          Method
+	Count           int
+	Min             float64
+	Max             float64
+	CosineConverted bool // Min and Max were converted from the provider's normalized scale to raw cosine
+	HasThreshold    bool // the provider applied a score threshold to this channel
+}
+
+// ScoreObserver receives one ScoreObservation per scoring channel of one
+// search call. It is optional: a nil observer disables measurement and
+// leaves the search output unchanged. One search may run its scopes under
+// a bounded fan-out, so implementations must be safe for concurrent use.
+type ScoreObserver func(observation ScoreObservation)
+
 // SearchInput is one public search call. Exactly one of Recipe and
 // Combined is supplied. Episode and community scopes take no filter
 // input by contract - there are no fields for them here - and the
@@ -47,6 +71,9 @@ type SearchInput struct {
 	BFSOriginNodeUUIDs []string // feeds the breadth-first method; absent triggers the expansion pass
 	NodeFilter         *NodeSearchFilter
 	EdgeFilter         *EdgeSearchFilter
+	// Observer receives one measurement per retrieval channel of this
+	// call. Optional: nil disables measurement and changes nothing.
+	Observer ScoreObserver
 }
 
 // Entry executes one recipe search (the port of the upstream search()
@@ -54,6 +81,10 @@ type SearchInput struct {
 // group-scope binding, then the active scopes' executors gathered under
 // the dependencies' fan-out bound.
 func Entry(ctx context.Context, deps Deps, in SearchInput) (Results, error) {
+	// Measurement travels with the call: the input's optional observer is
+	// copied onto this search's dependency set, which every scope task
+	// receives.
+	deps.Observer = in.Observer
 	if deps.Searchers == nil {
 		return Results{}, grapherr.NewValidationError(opPublicSearch, "no scope searchers were supplied: Deps.Searchers must build the per-scope candidate searchers for the call's group scope")
 	}

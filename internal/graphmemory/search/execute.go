@@ -100,7 +100,8 @@ type ScopeSearchers interface {
 
 // Deps carries every collaborator a public search composes. Every seam
 // may be nil; a nil seam fails with a validation error naming it, and
-// only when a recipe actually needs it.
+// only when a recipe actually needs it. The observer is the exception:
+// nil disables measurement and never fails a search.
 type Deps struct {
 	Searchers  ScopeSearchers
 	Reader     EntityReader
@@ -123,6 +124,9 @@ type Deps struct {
 	// fan-out default; the worst-case in-flight retrieval calls are
 	// min(active scopes, MaxCoroutines) x min(max methods, MaxCoroutines).
 	MaxCoroutines int
+	// Observer receives one measurement per retrieval channel of this
+	// search. Copied from the call input; nil disables measurement.
+	Observer ScoreObserver
 }
 
 // coroutines resolves the fan-out bound for this search.
@@ -394,6 +398,7 @@ func runEdges(ctx context.Context, d Deps, s Searcher, r Recipe, q Query, filter
 		}
 		results = append(results, expanded)
 	}
+	observeCandidates(d.Observer, r.Methods, results)
 	uuidOrder := firstSeenUUIDs(results)
 	if len(uuidOrder) == 0 {
 		return nil, nil, nil
@@ -549,6 +554,7 @@ func runNodes(ctx context.Context, d Deps, s NodeSearcher, r Recipe, q Query, fi
 		}
 		results = append(results, expanded)
 	}
+	observeCandidates(d.Observer, r.Methods, results)
 	uuidOrder := firstSeenUUIDs(results)
 	if len(uuidOrder) == 0 {
 		return nil, nil, nil
@@ -814,6 +820,51 @@ func flattenedUUIDs(results [][]Candidate) []string {
 		}
 	}
 	return out
+}
+
+// observeCandidates delivers one measurement per scoring channel before
+// the caller reduces ranks. methods and results are positionally aligned:
+// results holds one candidate window per entry of methods, in submission
+// order. A breadth-first expansion window appended after them has no
+// method entry and is ignored. Breadth-first results carry order only, so
+// BFS is not a scoring channel and is never reported.
+func observeCandidates(observer ScoreObserver, methods []Method, results [][]Candidate) {
+	if observer == nil {
+		return
+	}
+	for i, method := range methods {
+		if !isScoringChannel(method) {
+			continue
+		}
+		candidates := results[i]
+		observation := ScoreObservation{
+			Method:          method,
+			Count:           len(candidates),
+			CosineConverted: method == MethodCosineSimilarity,
+			HasThreshold:    method == MethodCosineSimilarity,
+		}
+		if len(candidates) > 0 {
+			minScore, maxScore := candidates[0].Score, candidates[0].Score
+			for _, candidate := range candidates[1:] {
+				minScore = min(minScore, candidate.Score)
+				maxScore = max(maxScore, candidate.Score)
+			}
+			if observation.CosineConverted {
+				// The providers report similarity as (1 + cosine) / 2.
+				minScore = 2*minScore - 1
+				maxScore = 2*maxScore - 1
+			}
+			observation.Min = minScore
+			observation.Max = maxScore
+		}
+		observer(observation)
+	}
+}
+
+// isScoringChannel reports whether a retrieval method produces scored
+// candidates: similarity and fulltext do, breadth-first does not.
+func isScoringChannel(method Method) bool {
+	return method == MethodBM25 || method == MethodCosineSimilarity
 }
 
 // lookupEdges hydrates edge UUIDs into a lookup map.
