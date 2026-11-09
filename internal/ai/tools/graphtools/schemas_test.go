@@ -11,7 +11,7 @@ import (
 )
 
 func TestSchemaRoster(t *testing.T) {
-	want := []string{"add_memory", "search_nodes", "search_memory_facts", "get_episodes", "delete_entity_edge", "get_episode_entities", "delete_episode", "add_triplet"}
+	want := []string{"add_memory", "search_nodes", "search_memory_facts", "get_episodes", "delete_entity_edge", "get_episode_entities", "delete_episode", "add_triplet", "delete_entity_node"}
 	assert.Equal(t, want, ToolNames())
 
 	limits := testLimits()
@@ -24,6 +24,7 @@ func TestSchemaRoster(t *testing.T) {
 		NewGetEpisodeEntitiesTool(nil, limits, testResultCaps()),
 		NewDeleteEpisodeTool(nil, limits, testResultCaps()),
 		NewAddTripletTool(nil, limits, ResultCaps{NodeCap: 10, FactsCap: 20, ResultBudgetBytes: 16 * 1024}),
+		NewDeleteEntityNodeTool(nil, limits),
 	}
 	required := map[string][]string{
 		ToolNameAddMemory:          {"name", "text"},
@@ -34,6 +35,7 @@ func TestSchemaRoster(t *testing.T) {
 		ToolNameGetEpisodeEntities: {"episode_uuids"},
 		ToolNameDeleteEpisode:      {"uuid"},
 		ToolNameAddTriplet:         {"source_node_name", "edge_name", "fact", "target_node_name"},
+		ToolNameDeleteEntityNode:   {"node_uuid"},
 	}
 	for i, tool := range tools {
 		name := want[i]
@@ -67,6 +69,7 @@ func TestNoScopeLikeArguments(t *testing.T) {
 		ToolNameGetEpisodeEntities: {"episode_uuids"},
 		ToolNameDeleteEpisode:      {"uuid"},
 		ToolNameAddTriplet:         {"edge_name", "fact", "source_node_name", "source_node_uuid", "target_node_name", "target_node_uuid"},
+		ToolNameDeleteEntityNode:   {"node_uuid"},
 	}
 	allParams := map[string]map[string]any{
 		ToolNameAddMemory:          addMemoryParameters,
@@ -77,6 +80,7 @@ func TestNoScopeLikeArguments(t *testing.T) {
 		ToolNameGetEpisodeEntities: getEpisodeEntitiesParameters,
 		ToolNameDeleteEpisode:      deleteEpisodeParameters,
 		ToolNameAddTriplet:         addTripletParameters,
+		ToolNameDeleteEntityNode:   deleteEntityNodeParameters,
 	}
 	banned := []string{"scope", "group", "chat", "chat_id", "chatid"}
 	for name, params := range allParams {
@@ -103,6 +107,7 @@ func TestDescriptions(t *testing.T) {
 		{name: ToolNameGetEpisodes, desc: getEpisodesDescription, has: []string{"10", "50", "not current facts"}},
 		{name: ToolNameDeleteEntityEdge, desc: deleteEntityEdgeDescription, has: []string{"deleted count", "0 or 1"}},
 		{name: ToolNameGetEpisodeEntities, desc: getEpisodeEntitiesDescription, has: []string{"association", "truncated"}},
+		{name: ToolNameDeleteEntityNode, desc: deleteEntityNodeDescription, has: []string{"deleted count", "0 or 1"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

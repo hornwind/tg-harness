@@ -982,6 +982,64 @@ func TestGuardedNodeDeleteOwnedIncidentSucceeds(t *testing.T) {
 	}
 }
 
+// TestGuardedNodeDeleteRefusalMarksKnownNoMutation pins the storage half of the
+// no-mutation contract: a refusal the guarded statement proved possible before
+// any row changed carries the structural marker, and a failure that proves
+// nothing about the graph does not.
+func TestGuardedNodeDeleteRefusalMarksKnownNoMutation(t *testing.T) {
+	t.Run("ownership refusal is marked", func(t *testing.T) {
+		h := newGraphHarness(t)
+		node := h.seedEntity("n", "g1")
+		other := h.seedNodeInGroup(t, "foreign", "Widget")
+		h.fake.seedRel("f1", "WORKS_WITH", new("g1"), node, other)
+
+		err := h.store.DeleteEntityNodes(t.Context(), new("g1"), []string{"n"})
+		assertRefused(t, err, "deleted nothing", "g1")
+		var marked interface{ KnownNoMutation() bool }
+		if !errors.As(err, &marked) || !marked.KnownNoMutation() {
+			t.Fatalf("the ownership refusal must carry the no-mutation marker: %v", err)
+		}
+	})
+
+	t.Run("transport failure stays unmarked", func(t *testing.T) {
+		h := newGraphHarness(t)
+		h.seedEntity("n", "g1")
+		h.fake.failMutatingAt = 1
+
+		err := h.store.DeleteEntityNodes(t.Context(), new("g1"), []string{"n"})
+		if err == nil {
+			t.Fatal("want the scripted transport failure, got nil")
+		}
+		var marked interface{ KnownNoMutation() bool }
+		if errors.As(err, &marked) {
+			t.Fatalf("a transport failure must not carry the no-mutation marker: %v", err)
+		}
+	})
+}
+
+// TestGuardedNodeDeleteRemovesOwnedMembershipEdge pins that a membership edge is
+// not in the refusal set and is detached atomically with the node, while its
+// other endpoint survives.
+func TestGuardedNodeDeleteRemovesOwnedMembershipEdge(t *testing.T) {
+	h := newGraphHarness(t)
+	community := h.seedKind("c1", "g1", kindCommunityNode)
+	node := h.seedEntity("n", "g1")
+	h.fake.seedRel("mem", "HAS_MEMBER", new("g1"), community, node)
+
+	if err := h.store.DeleteEntityNodes(t.Context(), new("g1"), []string{"n"}); err != nil {
+		t.Fatalf("DeleteEntityNodes: %v", err)
+	}
+	if h.fake.hasNode("n", "g1") {
+		t.Fatal("the node survives its successful deletion")
+	}
+	if h.fake.hasRel("HAS_MEMBER", "mem") {
+		t.Fatal("the membership edge survives the detach")
+	}
+	if !h.fake.hasNode("c1", "g1") {
+		t.Fatal("the community endpoint was deleted with the node")
+	}
+}
+
 func TestDeleteEpisodeReturnsIncidentEdgeUUIDs(t *testing.T) {
 	h := newGraphHarness(t)
 	episode := h.seedKind("ep", "g1", kindEpisodicNode)

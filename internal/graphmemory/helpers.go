@@ -176,8 +176,10 @@ func nodeUUIDs(nodes []models.EntityNode) []string {
 // deliberately ignored here: the unscoped removal reports no summary
 // state, returns no error for it, and performs no write. Any failure
 // restores the node's prior summary in memory, logs, and leaves the
-// removal succeeding; the node is only saved after its full rebuild
-// succeeds, so a failed rebuild never writes a partial summary.
+// removal succeeding. A failure before the save dispatch leaves storage
+// untouched; a save that was dispatched but never acknowledged may have
+// committed, and the restoration here is in memory only - it neither
+// undoes nor disproves a remote write.
 func (g *GraphMemory) rebuildNodeSummaryAfterRemoval(ctx context.Context, bound boundStorage, node *models.EntityNode, removedEpisodeUUID string) {
 	const op = opRebuildSummary
 	prior := node.Summary
@@ -204,8 +206,9 @@ const (
 
 // rebuildSummary rebuilds one survivor's derived summary from its
 // remaining episodes. It reports what happened to the summary so the
-// caller can aggregate the removal's outcome, and it mutates node only in
-// the remaining-episode path.
+// caller can aggregate the removal's outcome. The node is mutated only
+// after a save has been acknowledged, so every failure leaves it exactly
+// as it arrived.
 func (g *GraphMemory) rebuildSummary(ctx context.Context, bound boundStorage, node *models.EntityNode, removedEpisodeUUID string) (summaryOutcome, error) {
 	const op = opRebuildSummary
 	episodes, err := bound.ops.helpers.EpisodesByNode(ctx, node.UUID)
@@ -237,29 +240,91 @@ func (g *GraphMemory) rebuildSummary(ctx context.Context, bound boundStorage, no
 		return summaryOutcomeComplete, nil
 	}
 
-	// The summary restarts from empty and regrows one episode batch at a
-	// time. Every batch goes through the LLM: the raw fact-appending
-	// shortcut belongs to the ingestion path only and is unreachable from
-	// removal.
-	node.Summary = ""
-	for start := 0; start < len(remaining); start += summaryRebuildBatchSize {
-		end := min(start+summaryRebuildBatchSize, len(remaining))
-		if err := g.summarizeNodeFromEpisodes(ctx, node, remaining[start:end]); err != nil {
-			return summaryOutcomeIncomplete, err
+	// A rebuild is only trustworthy when every remaining episode still
+	// carries its stored body: the prompt has nothing to summarize from a
+	// blank one, and accepting one would replace a real summary with an
+	// empty string. The check runs before any model call, embedding or save,
+	// so a failure here leaves the stored row byte-identical.
+	for _, episode := range remaining {
+		if strings.TrimSpace(episode.Content) == "" {
+			return summaryOutcomeIncomplete, rebuildMissingContentError(op, episode.UUID)
 		}
 	}
 
-	// The name embedding is regenerated alongside (store reads carry no
-	// vector) and the node is saved once its rebuild fully succeeded.
-	one := []models.EntityNode{*node}
-	if err := g.ensureNodeEmbeddings(ctx, op, one); err != nil {
+	// The summary restarts from empty and regrows one episode batch at a
+	// time. Each batch's existing summary is the text accumulated so far,
+	// never the prior summary: the rebuild replaces the old text instead of
+	// appending to it. Nothing is written to the node until every batch has
+	// passed and the save has been acknowledged.
+	prior := node.Summary
+	var candidate string
+	for start := 0; start < len(remaining); start += summaryRebuildBatchSize {
+		end := min(start+summaryRebuildBatchSize, len(remaining))
+		text, skipped, err := g.summarizeNodeFromEpisodes(ctx, node.Name, node.UUID, candidate, remaining[start:end])
+		if err != nil {
+			return summaryOutcomeIncomplete, err
+		}
+		if skipped {
+			continue
+		}
+		candidate = text
+	}
+
+	// Nothing was accumulated, so every batch was a prompt-licensed skip.
+	// The node keeps whatever text it arrived with, and no embedding or save
+	// runs: a skip is not a rebuild.
+	if candidate == "" {
+		if prior != "" {
+			return summaryOutcomeKeptPrior, nil
+		}
+		return summaryOutcomeComplete, nil
+	}
+
+	// The rebuilt text lives off to the side until the save is acknowledged.
+	// A failure before the dispatch therefore leaves both the in-memory node
+	// and the stored row untouched. A save that was dispatched and then
+	// failed may already have committed; it is reported as an incomplete
+	// refresh, never as unchanged storage.
+	stored := *node
+	stored.Summary = candidate
+	batch := []models.EntityNode{stored}
+	if err := g.ensureNodeEmbeddings(ctx, op, batch); err != nil {
 		return summaryOutcomeIncomplete, err
 	}
-	*node = one[0]
-	if err := bound.ops.entities.SaveBatch(ctx, one); err != nil {
+	if err := bound.ops.entities.SaveBatch(ctx, batch); err != nil {
 		return summaryOutcomeIncomplete, err
 	}
+	*node = batch[0]
 	return summaryOutcomeComplete, nil
+}
+
+// rebuildMissingContentError reports a rebuild that cannot start because one
+// remaining episode has no stored body. The query kind marks a data
+// availability failure that is not a lookup miss; the message names the
+// episode so the row can be found, and carries no episode text.
+func rebuildMissingContentError(op, episodeUUID string) error {
+	return grapherr.QueryError(op, fmt.Errorf(
+		"episode %s has no stored body text, so the summary cannot be rebuilt from it; nothing was written. Re-create the episode with its content to make the survivor rebuildable",
+		episodeUUID))
+}
+
+// rebuildUnmatchedError reports a batch whose result carries no entry the
+// rebuild can use: the node was not named, or the only entries were dropped
+// by the parser. The validation kind marks a model-output contract
+// violation; nothing was written.
+func rebuildUnmatchedError(op, nodeUUID string) error {
+	return grapherr.NewValidationError(op, fmt.Sprintf(
+		"the summary response for node %s carried no entry naming it, so the rebuild has no text to store; nothing was written. Re-run the rebuild or re-create the episode set",
+		nodeUUID))
+}
+
+// rebuildBlankSummaryError reports a batch that named the node but returned
+// an empty or whitespace-only summary. The rebuild never stores a blank
+// summary over a real one; nothing was written.
+func rebuildBlankSummaryError(op, nodeUUID string) error {
+	return grapherr.NewValidationError(op, fmt.Sprintf(
+		"the summary response for node %s carried an empty summary; the rebuild never stores a blank summary and nothing was written",
+		nodeUUID))
 }
 
 // episodeEffectiveTime picks the episode's ordering key: valid_at when
@@ -273,32 +338,61 @@ func episodeEffectiveTime(episode models.EpisodicNode) time.Time {
 }
 
 // summarizeNodeFromEpisodes runs the episode-based summary prompt for one
-// node over one episode batch, folding the produced summary into the
-// node in place. Batches run sequentially per node, so each batch's
-// existing summary is the previous batch's output.
-func (g *GraphMemory) summarizeNodeFromEpisodes(ctx context.Context, node *models.EntityNode, batch []models.EpisodicNode) error {
+// node over one episode batch and validates what that batch contributes.
+//
+// It returns the truncated summary text when the batch carries a
+// case-insensitive name match with non-blank text; when several entries
+// match, the last one wins. skipped reports the prompt-licensed omission: a
+// syntactically empty summaries array without parser-skipped items, while
+// candidate is still empty. Every other outcome is a classified error and
+// contributes nothing.
+func (g *GraphMemory) summarizeNodeFromEpisodes(ctx context.Context, nodeName, nodeUUID, candidate string, batch []models.EpisodicNode) (string, bool, error) {
 	const op = opRebuildSummary
 	system, user, err := prompts.RenderEpisodeSummaries(prompts.EpisodeSummariesInput{
 		EpisodeContent: concatEpisodes(batch),
-		Entities:       []prompts.EpisodeSummaryEntity{{Name: node.Name, ExistingSummary: node.Summary}},
+		Entities:       []prompts.EpisodeSummaryEntity{{Name: nodeName, ExistingSummary: candidate}},
 	})
 	if err != nil {
-		return grapherr.QueryError(op, err)
+		return "", false, grapherr.QueryError(op, err)
 	}
 	raw, err := g.generate(ctx, op, llm.TierSmall, system, user, prompts.SummarizedEntitiesSchema())
 	if err != nil {
-		return err
+		// The model failure keeps its own kind; the annotation only adds the
+		// node the rebuild was working on.
+		return "", false, fmt.Errorf("while rebuilding the summary of node %s: %w", nodeUUID, err)
 	}
 	parsed, err := prompts.ParseSummarizeNodes(raw, g.logger)
 	if err != nil {
-		return err
+		return "", false, fmt.Errorf("while rebuilding the summary of node %s: %w", nodeUUID, err)
 	}
+	// The shared prompt allows omitting an entity that has neither relevant
+	// episode text nor an existing summary. Only a syntactically empty array
+	// with no parser-skipped entries qualifies, and only while nothing has
+	// been accumulated: once the candidate carries text, an omission means
+	// the model dropped a node it was asked to summarize.
+	if len(parsed.Summaries) == 0 {
+		if parsed.Skipped == 0 && candidate == "" {
+			return "", true, nil
+		}
+		return "", false, rebuildUnmatchedError(op, nodeUUID)
+	}
+	var matched string
+	found := false
 	for _, summarized := range parsed.Summaries {
-		if strings.EqualFold(summarized.Name, node.Name) {
-			node.Summary = truncateAtSentence(summarized.Summary, maxSummaryChars)
+		if strings.EqualFold(summarized.Name, nodeName) {
+			matched = truncateAtSentence(summarized.Summary, maxSummaryChars)
+			found = true
 		}
 	}
-	return nil
+	if !found {
+		return "", false, rebuildUnmatchedError(op, nodeUUID)
+	}
+	// The stored value keeps the truncation exactly as the success path
+	// always produced it; only the blank test trims.
+	if strings.TrimSpace(matched) == "" {
+		return "", false, rebuildBlankSummaryError(op, nodeUUID)
+	}
+	return matched, false, nil
 }
 
 // concatEpisodes renders one batch's prompt content: a single episode's

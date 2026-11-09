@@ -95,14 +95,15 @@ func NewEmbedderAdapter(reg embedders.Registered, opts ...EmbedderOption) embedd
 	return &EmbedderAdapter{reg: reg, logger: o.logger, wait: o.wait, rand: o.rand}
 }
 
-// EmbedBatch embeds the whole text slice with one POST per attempt
-// (FR-10). Empty input returns a non-nil empty slice without any HTTP
-// request. The entry's request timeout bounds the WHOLE invocation,
-// including every retry wait; while it holds, only Transport-kind
-// failures (connection failures, client-transport timeouts, HTTP 5xx per
-// FR-16) consume the three-attempt budget. HTTP 4xx statuses (429 and
-// 408 included), corrupt index metadata and shape violations are
-// terminal, and cancellation always wins at the attempt boundary.
+// EmbedBatch embeds the whole text slice with one POST per attempt.
+// Empty input returns a non-nil empty slice without any HTTP request.
+// The entry's request timeout bounds the WHOLE invocation, including
+// every retry wait; while it holds, only retryable failures (connection
+// failures, client-transport timeouts, HTTP 5xx, and any unrecognized
+// failure, which the classifier treats as transport) consume the
+// three-attempt budget. HTTP 4xx statuses (429 and 408 included),
+// corrupt index metadata and shape violations are terminal, and
+// cancellation always wins at the attempt boundary.
 func (a *EmbedderAdapter) EmbedBatch(ctx context.Context, texts []string) ([][]float32, error) {
 	if len(texts) == 0 {
 		return [][]float32{}, nil
@@ -199,11 +200,13 @@ func validateVectors(vectors [][]float32, wantCount, wantWidth int, embedderName
 }
 
 // classifyEmbeddingFailure maps one CreateEmbedding failure onto the
-// grapherr taxonomy structurally, never by parsing message text (FR-16).
-// The bool reports whether the class is Transport and consumes retry
-// budget: connection and transport-timeout failures plus HTTP 5xx. Every
-// 4xx status (429 and 408 included), corrupt index metadata and
-// unclassified failures are terminal.
+// grapherr taxonomy structurally, never by parsing message text. The
+// bool reports whether the failure consumes retry budget: connection and
+// transport-timeout failures, HTTP 5xx, and failures no known shape
+// matches. An unrecognized failure is assumed retryable: it most often
+// originates in the response body or the transport, and the bounded
+// attempt budget caps what a terminal cause can cost. Every 4xx status
+// (429 and 408 included) and corrupt index metadata stay terminal.
 func classifyEmbeddingFailure(err error) (*grapherr.Error, bool) {
 	if errors.Is(err, openai.ErrInvalidEmbeddingIndex) {
 		return grapherr.NewValidationErrorWithCause(opEmbedBatch,
@@ -218,7 +221,7 @@ func classifyEmbeddingFailure(err error) (*grapherr.Error, bool) {
 	if _, ok := errors.AsType[*openai.TransportError](err); ok {
 		return grapherr.NewTransportError(opEmbedBatch, err), true
 	}
-	return grapherr.QueryError(opEmbedBatch, err), false
+	return grapherr.NewTransportError(opEmbedBatch, err), true
 }
 
 // backoffDuration computes the wait after the n-th failed attempt

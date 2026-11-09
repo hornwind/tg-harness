@@ -232,6 +232,9 @@ func (scriptedGraphSeams) ListEpisodes(context.Context, string, *int) (string, e
 func (scriptedGraphSeams) DeleteEntityEdge(context.Context, int64, string) (int, error) {
 	return 0, nil
 }
+func (scriptedGraphSeams) DeleteEntityNode(context.Context, int64, string) (int, error) {
+	return 0, nil
+}
 func (scriptedGraphSeams) GetEpisodeEntities(context.Context, int64, []string) (graphmemory.EpisodeContents, error) {
 	return graphmemory.EpisodeContents{}, nil
 }
@@ -281,6 +284,7 @@ func TestWireGraphMemoryRegisterStepRegistersAllGraphTools(t *testing.T) {
 					FactSearcher:        seams,
 					EpisodeLister:       seams,
 					EdgeDeleter:         seams,
+					NodeDeleter:         seams,
 					EpisodeEntityReader: seams,
 					EpisodeDeleter:      seams,
 					TripletAdder:        seams,

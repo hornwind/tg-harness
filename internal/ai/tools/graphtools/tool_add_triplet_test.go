@@ -697,3 +697,32 @@ func TestAddTripletDepsValidation(t *testing.T) {
 		})
 	}
 }
+
+// TestAddTripletNodeTypeDescriptor pins the shared node type descriptor on
+// the triplet site: label-less stored entities type as Entity, custom
+// labels join in input order. Records sort ascending by UUID, so the
+// fixture UUIDs fix the asserted order.
+func TestAddTripletNodeTypeDescriptor(t *testing.T) {
+	res := scriptedTripletResult("e-1", "n-a", "n-b")
+	res.Nodes = []models.EntityNode{
+		{UUID: "n-a", Name: "Alicia"},
+		{UUID: "n-b", Name: "Bob", Labels: []string{}},
+		{UUID: "n-c", Name: "Cleo", Labels: []string{"Person", "Engineer"}},
+	}
+	adder := &fakeTripletAdder{result: res}
+	tool := newAddTripletTool(adder, testResultCaps())
+
+	out, err := tool.Call(mainScopeCtx(t, 5), validTripletInput())
+	require.NoError(t, err)
+
+	var env envelope.TripletEnvelope
+	require.NoError(t, json.Unmarshal([]byte(out), &env))
+	require.Len(t, env.Nodes, 3)
+	wantUUIDs := []string{"n-a", "n-b", "n-c"}
+	for i, uuid := range wantUUIDs {
+		require.Equal(t, uuid, env.Nodes[i].UUID, "node %d must sort as %s", i, uuid)
+	}
+	assert.Equal(t, "Entity", env.Nodes[0].Type, "nil labels fall back to the entity type")
+	assert.Equal(t, "Entity", env.Nodes[1].Type, "an empty label slice falls back to the entity type")
+	assert.Equal(t, "Person,Engineer", env.Nodes[2].Type, "custom labels join in input order")
+}

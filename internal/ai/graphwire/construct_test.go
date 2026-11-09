@@ -360,3 +360,27 @@ func TestBuildNilCrossEncoderRecipes(t *testing.T) {
 	// The logger passes straight through with no adapter or discard.
 	assert.Same(t, logger, cfgArg.Logger)
 }
+
+func TestBuildEnablesRawEpisodeContentStorage(t *testing.T) {
+	var (
+		captured graphmemory.Config
+		called   bool
+	)
+	withGraphMemorySeam(t, func(orig graphMemoryCtor) graphMemoryCtor {
+		return func(backend graphmemory.Storage, gen llm.LLMClient, emb embedder.Embedder, ce crossencoder.CrossEncoder, cfg graphmemory.Config) (*graphmemory.GraphMemory, error) {
+			captured = cfg
+			called = true
+			return orig(backend, gen, emb, ce, cfg)
+		}
+	})
+
+	f := newBuildFixture(t)
+	gm, _, err := BuildGraphMemory(f.params)
+	require.NoError(t, err)
+	require.NotNil(t, gm)
+	t.Cleanup(func() { _ = gm.Close() })
+
+	require.True(t, called, "the assembly step did not run, so the captured config is not the production input")
+	assert.True(t, captured.StoreRawEpisodeContent,
+		"production construction must enable raw episode content storage: a summary rebuild reads stored episode bodies")
+}

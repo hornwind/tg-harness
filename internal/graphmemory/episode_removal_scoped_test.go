@@ -716,6 +716,7 @@ func TestScopedRemovalEntityRetention(t *testing.T) {
 		helperSeedNode(store, "node-lonely", "node-lonely", "lonely summary")
 		helperSeedMention(store, "ep-removed", "node-a")
 		helperSeedMention(store, "ep-other", "node-a")
+		env.llm.responses["SummarizedEntities"] = `{"summaries":[{"name":"node-a","summary":"rebuilt summary of node-a"}]}`
 
 		_, err := env.g.RemoveEpisodeScoped(t.Context(), nil, "ep-removed")
 		requireNoError(t, err)
@@ -731,6 +732,10 @@ func TestScopedRemovalEntityRetention(t *testing.T) {
 		}
 		if entitySaves != 1 {
 			t.Fatalf("only the mentioned survivor is rebuilt, entity saves = %d (order %v)", entitySaves, store.writeOrder())
+		}
+		survivor, ok := helperStoredNode(store, "node-a")
+		if !ok || survivor.Summary != "rebuilt summary of node-a" {
+			t.Fatalf("the mentioned survivor must be rebuilt and saved, got %q ok=%v", survivor.Summary, ok)
 		}
 	})
 
@@ -1512,5 +1517,247 @@ func TestScopedRemovalFanoutCancellationNotComplete(t *testing.T) {
 	}
 	if slices.Contains(env.store.writeOrder(), "entity") {
 		t.Fatalf("a canceled fan-out rebuilds nothing, got %v", env.store.writeOrder())
+	}
+}
+
+// seedRemovalSurvivor seeds the removed episode, one survivor node with the
+// given prior summary, and the given number of remaining mentioning
+// episodes, each with a stored body.
+func seedRemovalSurvivor(env *scriptedEnv, nodeUUID, prior string, episodes int) {
+	helperSeedEpisode(env.store, "ep-removed", helperTimeBase)
+	helperSeedNode(env.store, nodeUUID, nodeUUID, prior)
+	helperSeedMention(env.store, "ep-removed", nodeUUID)
+	for i := range episodes {
+		uuid := fmt.Sprintf("ep-%s-%02d", nodeUUID, i)
+		helperSeedEpisode(env.store, uuid, helperTimeBase.Add(time.Duration(i+1)*time.Hour))
+		helperSeedMention(env.store, uuid, nodeUUID)
+	}
+}
+
+// TestScopedRemovalGuardedRebuildMatrix pins the summary-refresh states a
+// removal reports for one survivor: an every-batch licensed skip splits by
+// the prior summary, a skip does not stop a later batch from supplying the
+// text, and a later failed batch leaves the summary stale without a save.
+func TestScopedRemovalGuardedRebuildMatrix(t *testing.T) {
+	t.Parallel()
+
+	// Every batch skipped, twelve remaining episodes: two batches, both
+	// licensed skips, no save and no embedding call.
+	skipCases := []struct {
+		name  string
+		prior string
+		want  SummaryRefreshState
+	}{
+		{name: "non-empty prior reports stale-kept", prior: "prior summary of node-a", want: SummaryRefreshStaleKept},
+		{name: "empty prior reports complete", prior: "", want: SummaryRefreshComplete},
+	}
+	for _, tc := range skipCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env, _ := newScopedRemovalEnv(t)
+			seedRemovalSurvivor(env, "node-a", tc.prior, 12)
+			env.llm.responses["SummarizedEntities"] = `{"summaries":[]}`
+			counting := &countingEmbedder{inner: env.emb}
+			env.emb = counting
+			env.rebuild(*env.baseConfig())
+
+			res, err := env.g.RemoveEpisodeScoped(t.Context(), nil, "ep-removed")
+			requireNoError(t, err)
+			requireScopedFullCounts(t, res)
+			if res.SummaryRefresh != tc.want {
+				t.Fatalf("summary refresh = %q, want %q", res.SummaryRefresh, tc.want)
+			}
+			if got := summaryCalls(env); got != 2 {
+				t.Fatalf("summary calls = %d, want 2 licensed skips", got)
+			}
+			if counting.calls != 0 {
+				t.Fatalf("a licensed skip must not embed, got %d calls", counting.calls)
+			}
+			if entitySaveCount(env) != 0 {
+				t.Fatalf("a licensed skip must not save, order %v", env.store.writeOrder())
+			}
+			kept, ok := helperStoredNode(env.store, "node-a")
+			if !ok || kept.Summary != tc.prior {
+				t.Fatalf("stored summary = %q ok=%v, want the prior summary", kept.Summary, ok)
+			}
+			wantClass := OutcomeCompletedWithWarning
+			if tc.want == SummaryRefreshComplete {
+				wantClass = OutcomeCompleted
+			}
+			if got := ClassifyScopedRemoval(res, nil); got != wantClass {
+				t.Fatalf("classification = %q, want %q", got, wantClass)
+			}
+		})
+	}
+
+	t.Run("first batch skipped and a later batch summarizes", func(t *testing.T) {
+		t.Parallel()
+		env, _ := newScopedRemovalEnv(t)
+		seedRemovalSurvivor(env, "node-a", "prior summary of node-a", 12)
+		responder := &summaryBatchResponder{name: "node-a", answer: func(call int) string {
+			if call == 1 {
+				return `{"summaries":[]}`
+			}
+			return `{"summaries":[{"name":"node-a","summary":"later batch text"}]}`
+		}}
+		env.llm.respond = responder.respond
+
+		res, err := env.g.RemoveEpisodeScoped(t.Context(), nil, "ep-removed")
+		requireNoError(t, err)
+		if res.SummaryRefresh != SummaryRefreshComplete {
+			t.Fatalf("summary refresh = %q, want complete", res.SummaryRefresh)
+		}
+		if got := responder.count(); got != 2 {
+			t.Fatalf("summary calls = %d, want 2", got)
+		}
+		if got := entitySaveCount(env); got != 1 {
+			t.Fatalf("node saves = %d, want exactly 1, order %v", got, env.store.writeOrder())
+		}
+		stored, ok := helperStoredNode(env.store, "node-a")
+		if !ok || stored.Summary != "later batch text" {
+			t.Fatalf("stored summary = %q ok=%v, want the later batch's text", stored.Summary, ok)
+		}
+	})
+
+	t.Run("a later batch failure reports incomplete", func(t *testing.T) {
+		t.Parallel()
+		env, _ := newScopedRemovalEnv(t)
+		seedRemovalSurvivor(env, "node-a", "prior summary of node-a", 12)
+		responder := &summaryBatchResponder{name: "node-a", answer: func(call int) string {
+			if call == 1 {
+				return `{"summaries":[{"name":"node-a","summary":"first batch text"}]}`
+			}
+			return `{"summaries":[]}`
+		}}
+		env.llm.respond = responder.respond
+
+		res, err := env.g.RemoveEpisodeScoped(t.Context(), nil, "ep-removed")
+		requireNoError(t, err)
+		requireScopedFullCounts(t, res)
+		if res.SummaryRefresh != SummaryRefreshIncompleteOrUnknown {
+			t.Fatalf("summary refresh = %q, want incomplete-or-unknown", res.SummaryRefresh)
+		}
+		if got := responder.count(); got != 2 {
+			t.Fatalf("summary calls = %d, want 2: later batches must not run", got)
+		}
+		if entitySaveCount(env) != 0 {
+			t.Fatalf("a failed rebuild must not save, order %v", env.store.writeOrder())
+		}
+		stored, ok := helperStoredNode(env.store, "node-a")
+		if !ok || stored.Summary != "prior summary of node-a" {
+			t.Fatalf("stored summary = %q ok=%v, want the prior summary", stored.Summary, ok)
+		}
+		if got := ClassifyScopedRemoval(res, nil); got != OutcomeCompletedWithWarning {
+			t.Fatalf("an incomplete refresh classifies as completed-with-warning, got %q", got)
+		}
+	})
+}
+
+// TestScopedRemovalLegacyBlankBodies pins the stored-body preflight end to
+// end: one blank body blocks the whole rebuild before any model call, and
+// an all-blank remaining set reaches no summarizer and saves nothing.
+func TestScopedRemovalLegacyBlankBodies(t *testing.T) {
+	t.Parallel()
+
+	t.Run("one blank body among non-empty bodies blocks the whole rebuild", func(t *testing.T) {
+		t.Parallel()
+		env, _ := newScopedRemovalEnv(t)
+		helperSeedEpisode(env.store, "ep-removed", helperTimeBase)
+		helperSeedNode(env.store, "node-a", "node-a", "prior summary of node-a")
+		helperSeedMention(env.store, "ep-removed", "node-a")
+		helperSeedEpisode(env.store, "ep-filled", helperTimeBase.Add(time.Hour))
+		helperSeedMention(env.store, "ep-filled", "node-a")
+		helperSeedEpisodeWithContent(env.store, "ep-blank", helperTimeBase.Add(2*time.Hour), "   ")
+		helperSeedMention(env.store, "ep-blank", "node-a")
+		env.llm.responses["SummarizedEntities"] = `{"summaries":[{"name":"node-a","summary":"rebuilt summary of node-a"}]}`
+
+		res, err := env.g.RemoveEpisodeScoped(t.Context(), nil, "ep-removed")
+		requireNoError(t, err)
+		requireScopedFullCounts(t, res)
+		if res.SummaryRefresh != SummaryRefreshIncompleteOrUnknown {
+			t.Fatalf("summary refresh = %q, want incomplete-or-unknown", res.SummaryRefresh)
+		}
+		if got := summaryCalls(env); got != 0 {
+			t.Fatalf("a preflight failure must not call the summarizer, got %d calls", got)
+		}
+		if entitySaveCount(env) != 0 {
+			t.Fatalf("a preflight failure must not save, order %v", env.store.writeOrder())
+		}
+		stored, ok := helperStoredNode(env.store, "node-a")
+		if !ok || stored.Summary != "prior summary of node-a" {
+			t.Fatalf("stored summary = %q ok=%v, want the prior summary", stored.Summary, ok)
+		}
+	})
+
+	t.Run("every remaining body blank blocks the whole rebuild", func(t *testing.T) {
+		t.Parallel()
+		env, _ := newScopedRemovalEnv(t)
+		helperSeedEpisode(env.store, "ep-removed", helperTimeBase)
+		helperSeedNode(env.store, "node-a", "node-a", "prior summary of node-a")
+		helperSeedMention(env.store, "ep-removed", "node-a")
+		helperSeedEpisodeWithContent(env.store, "ep-blank-1", helperTimeBase.Add(time.Hour), "")
+		helperSeedMention(env.store, "ep-blank-1", "node-a")
+		helperSeedEpisodeWithContent(env.store, "ep-blank-2", helperTimeBase.Add(2*time.Hour), " ")
+		helperSeedMention(env.store, "ep-blank-2", "node-a")
+
+		res, err := env.g.RemoveEpisodeScoped(t.Context(), nil, "ep-removed")
+		requireNoError(t, err)
+		requireScopedFullCounts(t, res)
+		if res.SummaryRefresh != SummaryRefreshIncompleteOrUnknown {
+			t.Fatalf("summary refresh = %q, want incomplete-or-unknown", res.SummaryRefresh)
+		}
+		if got := summaryCalls(env); got != 0 {
+			t.Fatalf("blank bodies must not reach the summarizer, got %d calls", got)
+		}
+		if entitySaveCount(env) != 0 {
+			t.Fatalf("blank bodies must not produce a save, order %v", env.store.writeOrder())
+		}
+		if got := ClassifyScopedRemoval(res, nil); got != OutcomeCompletedWithWarning {
+			t.Fatalf("the refreshed warning path classifies as completed-with-warning, got %q", got)
+		}
+	})
+}
+
+// TestScopedRemovalRetriedDeletionPerformsNoRepair pins the retry: once the
+// episode UUID no longer resolves, the removal reports a complete zero-count
+// result and cannot know that the earlier attempt left a survivor stale.
+func TestScopedRemovalRetriedDeletionPerformsNoRepair(t *testing.T) {
+	t.Parallel()
+	env, _ := newScopedRemovalEnv(t)
+	helperSeedEpisode(env.store, "ep-removed", helperTimeBase)
+	helperSeedNode(env.store, "node-a", "node-a", "prior summary of node-a")
+	helperSeedMention(env.store, "ep-removed", "node-a")
+	helperSeedEpisode(env.store, "ep-other", helperTimeBase.Add(time.Hour))
+	helperSeedMention(env.store, "ep-other", "node-a")
+	env.llm.fail = func(call llmCall, _ int) error {
+		if call.Schema == "SummarizedEntities" {
+			return grapherr.QueryError("scripted-llm", errors.New("summary generation failed"))
+		}
+		return nil
+	}
+
+	first, err := env.g.RemoveEpisodeScoped(t.Context(), nil, "ep-removed")
+	requireNoError(t, err)
+	if first.SummaryRefresh != SummaryRefreshIncompleteOrUnknown {
+		t.Fatalf("the first removal must leave the refresh incomplete, got %q", first.SummaryRefresh)
+	}
+	callsAfterFirst := summaryCalls(env)
+
+	// A later attempt with the same UUID has nothing to resolve. It must not
+	// re-run the refresh, repair it, or touch the survivor.
+	env.llm.fail = nil
+	env.llm.responses["SummarizedEntities"] = `{"summaries":[{"name":"node-a","summary":"repaired summary"}]}`
+	retry, err := env.g.RemoveEpisodeScoped(t.Context(), nil, "ep-removed")
+	requireNoError(t, err)
+	requireScopedZeroCompleted(t, retry)
+	if got := summaryCalls(env); got != callsAfterFirst {
+		t.Fatalf("summary calls changed from %d to %d: a retried miss must not run the rebuild", callsAfterFirst, got)
+	}
+	stored, ok := helperStoredNode(env.store, "node-a")
+	if !ok || stored.Summary != "prior summary of node-a" {
+		t.Fatalf("stored summary = %q ok=%v, want the untouched prior summary", stored.Summary, ok)
+	}
+	if got := ClassifyScopedRemoval(retry, nil); got != OutcomeCompleted {
+		t.Fatalf("a miss still classifies as completed, got %q", got)
 	}
 }

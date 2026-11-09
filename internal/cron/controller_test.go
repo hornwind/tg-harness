@@ -1024,6 +1024,7 @@ func seededCronTools() []llms.Tool {
 		"context_compaction",
 		"delegate_task",
 		"delete_entity_edge",
+		"delete_entity_node",
 		"delete_episode",
 		"get_episode_entities",
 		"get_episodes",
@@ -1152,6 +1153,7 @@ func TestProcessSubagentFlow_ForkRequestMatchesMainPath(t *testing.T) {
 		"get_episode_entities",
 		"delete_episode",
 		"add_triplet",
+		"delete_entity_node",
 	} {
 		assert.NotContains(t, cronToolNames(holder.Tools), name)
 	}

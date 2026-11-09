@@ -55,7 +55,7 @@ func TestRetryDecisionTable(t *testing.T) {
 	retryKinds := map[string]error{
 		"readiness_backoff": grapherr.NewReadinessError("add-episode", "index missing", nil),
 		"transport_backoff": transportErr,
-		"query_backoff":     errors.New("unclassified engine failure"),
+		"query_backoff":     grapherr.QueryError("add-episode", errors.New("scripted query failure")),
 	}
 	for name, engineErr := range retryKinds {
 		t.Run(name, func(t *testing.T) {
@@ -159,11 +159,12 @@ func TestRetryDecisionTable(t *testing.T) {
 		seedInFlight(t, env, chat, "ep-h", 1, new(false))
 		// The gate relays the callback's own error verbatim; the reread
 		// proves the marker still false, so the row requeues as a
-		// retryable infrastructure failure (default Query kind).
+		// retryable infrastructure failure (an unrecognized error takes
+		// the Transport label).
 		apply(env, chat, "ep-h", errors.New("committing the mutation-started marker failed for chat 300"), fixedNow)
 		row := env.row(chat, "ep-h")
 		assert.Equal(t, bboltstor.JournalStatePending, row.State)
-		assert.Equal(t, "query", row.LastErrorKind)
+		assert.Equal(t, "transport", row.LastErrorKind)
 		assert.Equal(t, fixedNow.Add(30*time.Second), row.NextAttemptAt)
 		assert.True(t, markerFalse(row))
 	})
@@ -185,11 +186,16 @@ func TestRetryDecisionTable(t *testing.T) {
 	})
 }
 
-func TestErrorKindDefaultIsQuery(t *testing.T) {
-	assert.Equal(t, grapherr.KindQuery, errorKind(errors.New("plain failure")))
-	assert.Equal(t, grapherr.KindQuery, errorKind(fmt.Errorf("wrapped: %w", errors.New("x"))))
-	assert.NotEqual(t, grapherr.KindValidation, errorKind(errors.New("plain failure")))
+func TestErrorKindDefaultIsTransport(t *testing.T) {
+	assert.Equal(t, grapherr.KindTransport, errorKind(errors.New("plain failure")))
+	assert.Equal(t, grapherr.KindTransport, errorKind(fmt.Errorf("wrapped: %w", errors.New("x"))))
+	assert.NotEqual(t, grapherr.KindQuery, errorKind(errors.New("plain failure")))
+
+	assert.Equal(t, grapherr.KindQuery, errorKind(grapherr.QueryError("op", errors.New("x"))))
+	assert.Equal(t, grapherr.KindReadiness, errorKind(grapherr.NewReadinessError("op", "detail", nil)))
 	assert.Equal(t, grapherr.KindValidation, errorKind(grapherr.NewValidationError("op", "detail")))
+	assert.Equal(t, grapherr.KindCancelled, errorKind(grapherr.NewCancelledError("op", context.Canceled)))
+	assert.Equal(t, grapherr.KindTransport, errorKind(grapherr.NewTransportError("op", nil)))
 	assert.Equal(t, grapherr.KindTransport, errorKind(fmt.Errorf("outer: %w", grapherr.NewTransportError("op", nil))))
 }
 
@@ -203,4 +209,73 @@ func TestRetryDelayBounds(t *testing.T) {
 	assert.Equal(t, cap, retryDelay(base, cap, 100), "huge attempt counts clamp to the cap without overflow")
 	assert.Equal(t, base, retryDelay(base, cap, 1))
 	assert.Equal(t, base, retryDelay(base, cap, 0), "a nonpositive attempt count is treated as the first")
+}
+
+// Retry routing must not depend on the label: readiness, transport and
+// query share one arm, one attempt budget and one delay, so equal attempt
+// counts must produce equal durable outcomes and only the recorded label
+// may differ.
+func TestRetryRoutingInvariantForRetryableKinds(t *testing.T) {
+	kinds := []struct {
+		name  string
+		label string
+		err   error
+	}{
+		{"readiness", "readiness", grapherr.NewReadinessError("add-episode", "index missing", nil)},
+		{"transport", "transport", grapherr.NewTransportError("add-episode", errors.New("connection reset"))},
+		{"query", "query", grapherr.QueryError("add-episode", errors.New("scripted query failure"))},
+	}
+
+	type outcome struct {
+		state       string
+		nextAttempt time.Time
+		kindLabel   string
+		attempts    int
+	}
+
+	run := func(t *testing.T, attempt int) []outcome {
+		t.Helper()
+		env := newSchedEnv(t, decisionCfg(), nil)
+		const chat = int64(310)
+		out := make([]outcome, 0, len(kinds))
+		for i, k := range kinds {
+			uuid := fmt.Sprintf("ep-invariant-%d", i)
+			env.addRow(chat, uuid, uint64(i+1), func(r *bboltstor.JournalRow) {
+				r.State = bboltstor.JournalStateInFlight
+				r.AttemptCount = attempt
+				r.MutationStarted = new(false)
+			})
+			row := env.row(chat, uuid)
+			env.sched.applyOutcome(chat, jobRef{UUID: uuid, Sequence: row.Sequence}, k.err, row, nil, fixedNow)
+			got := env.row(chat, uuid)
+			out = append(out, outcome{
+				state:       got.State,
+				nextAttempt: got.NextAttemptAt,
+				kindLabel:   got.LastErrorKind,
+				attempts:    got.AttemptCount,
+			})
+		}
+		return out
+	}
+
+	for _, attempt := range []int{1, decisionCfg().MaxAttempts - 1} {
+		t.Run(fmt.Sprintf("attempt_%d_requeues_identically", attempt), func(t *testing.T) {
+			got := run(t, attempt)
+			for i, k := range kinds {
+				assert.Equal(t, got[0].state, got[i].state, "%s must share the retry arm", k.name)
+				assert.Equal(t, bboltstor.JournalStatePending, got[i].state)
+				assert.Equal(t, got[0].nextAttempt, got[i].nextAttempt, "%s must share the delay", k.name)
+				assert.Equal(t, k.label, got[i].kindLabel, "%s keeps its own label", k.name)
+				assert.Equal(t, attempt, got[i].attempts)
+			}
+		})
+	}
+
+	t.Run("exhaustion_is_terminal_for_every_retryable_kind", func(t *testing.T) {
+		got := run(t, decisionCfg().MaxAttempts)
+		for i, k := range kinds {
+			assert.Equal(t, bboltstor.JournalStateFailed, got[i].state, "%s must exhaust into the terminal state", k.name)
+			assert.Equal(t, k.label, got[i].kindLabel)
+		}
+	})
 }

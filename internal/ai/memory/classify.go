@@ -9,15 +9,18 @@ import (
 )
 
 // errorKind maps an engine error onto the five-kind taxonomy. Matching is
-// errors.AsType[*grapherr.Error]; a non-grapherr error keeps the taxonomy's
-// zero value, Query. Kind never decides mutation outcome — the durable
-// marker does — this only routes the retry table once a fresh reread
-// proved the marker explicitly false.
+// errors.AsType[*grapherr.Error]; a nil error or one that wraps no
+// taxonomy kind is an unknown dependency failure, so it takes the
+// Transport label. The retry table already treats transport as retryable,
+// and labeling an unknown cause as a query failure hides a dependency
+// problem behind a query diagnosis. Kind never decides mutation outcome;
+// the durable marker does. Kind only routes the retry table once a fresh
+// reread proved the marker explicitly false.
 func errorKind(err error) grapherr.Kind {
 	if ge, ok := errors.AsType[*grapherr.Error](err); ok {
 		return ge.Kind
 	}
-	return grapherr.KindQuery
+	return grapherr.KindTransport
 }
 
 // kindName renders one taxonomy kind for the journal's last_error_kind

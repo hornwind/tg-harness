@@ -4,17 +4,23 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/hornwind/tg-harness/internal/ai/memory/envelope"
 	"github.com/hornwind/tg-harness/internal/graphmemory"
 	"github.com/hornwind/tg-harness/internal/graphmemory/models"
 	"github.com/hornwind/tg-harness/internal/graphmemory/search"
 	"github.com/hornwind/tg-harness/pkg/config"
+	"github.com/hornwind/tg-harness/pkg/logging"
 )
 
 // shapingTestConfig mirrors the shipped search defaults: node cap 10,
@@ -127,6 +133,10 @@ func (f *fakeSearchPort) AddTriplet(context.Context, graphmemory.ScopedTripletIn
 	return graphmemory.ScopedTripletResult{}, fmt.Errorf("unexpected AddTriplet call on the read-path fake")
 }
 
+func (f *fakeSearchPort) DeleteEntityNode(context.Context, string, string) (graphmemory.DeleteEntityNodeResult, error) {
+	return graphmemory.DeleteEntityNodeResult{}, fmt.Errorf("unexpected DeleteEntityNode call on the read-path fake")
+}
+
 // decoded endpoint shapes keep raw keys visible so absence assertions
 // (no name, no name_missing) test the encoded JSON, not just Go zero
 // values.
@@ -205,7 +215,7 @@ func TestSearchNodesClonesDefaultRRFRecipe(t *testing.T) {
 		{UUID: "node-2", Name: "Belle", Summary: "no labels"},
 		{UUID: "node-3", Name: "Cleo", Labels: []string{"Entity"}, Summary: "third entity"},
 	}}
-	shaper := NewSearchShaper(port, cfg, func() time.Time { return clock })
+	shaper := NewSearchShaper(port, cfg, func() time.Time { return clock }, nil)
 
 	out, err := shaper.SearchNodes(t.Context(), "42", "who is ada")
 	require.NoError(t, err)
@@ -238,13 +248,13 @@ func TestSearchNodesClonesDefaultRRFRecipe(t *testing.T) {
 	require.Len(t, env.Results, 3)
 	assert.Equal(t, "Ada", env.Results[0].Name)
 	assert.Equal(t, "Entity,Person", env.Results[0].Type)
-	assert.Empty(t, env.Results[1].Type, "a node without labels types as the empty string")
+	assert.Equal(t, "Entity", env.Results[1].Type, "a node without labels types as the entity fallback")
 	assert.Equal(t, "third entity", env.Results[2].Summary)
 	assert.Empty(t, port.hydrationCalls, "search_nodes never hydrates: engine nodes are pre-hydrated")
 
 	t.Run("blank engine result shapes to an empty array", func(t *testing.T) {
 		emptyPort := &fakeSearchPort{}
-		shaper := NewSearchShaper(emptyPort, cfg, func() time.Time { return clock })
+		shaper := NewSearchShaper(emptyPort, cfg, func() time.Time { return clock }, nil)
 		out, err := shaper.SearchNodes(t.Context(), "42", "nothing")
 		require.NoError(t, err)
 		assert.Contains(t, out, `"results":[]`)
@@ -255,7 +265,7 @@ func TestSearchNodesClonesDefaultRRFRecipe(t *testing.T) {
 
 func TestSearchNodesEngineErrorActionable(t *testing.T) {
 	port := &fakeSearchPort{searchErr: fmt.Errorf("falkordb connection refused")}
-	shaper := NewSearchShaper(port, shapingTestConfig(), func() time.Time { return shapingClock() })
+	shaper := NewSearchShaper(port, shapingTestConfig(), func() time.Time { return shapingClock() }, nil)
 
 	_, err := shaper.SearchNodes(t.Context(), "42", "q")
 	require.Error(t, err)
@@ -287,7 +297,7 @@ func TestSearchFactsOverfetchWindowAndScanLimited(t *testing.T) {
 
 	t.Run("scan_limited true with zero survivors", func(t *testing.T) {
 		port := &fakeSearchPort{edges: futureEdges(clock, cfg.FactsCap*cfg.OverfetchFactor)}
-		shaper := NewSearchShaper(port, cfg, func() time.Time { return clock })
+		shaper := NewSearchShaper(port, cfg, func() time.Time { return clock }, nil)
 
 		out, err := shaper.SearchMemoryFacts(t.Context(), "7", "anything")
 		require.NoError(t, err)
@@ -324,7 +334,7 @@ func TestSearchFactsOverfetchWindowAndScanLimited(t *testing.T) {
 			"src-uuid": {UUID: "src-uuid", Name: "source"},
 			"tgt-uuid": {UUID: "tgt-uuid", Name: "target"},
 		}}
-		shaper := NewSearchShaper(port, cfg, func() time.Time { return clock })
+		shaper := NewSearchShaper(port, cfg, func() time.Time { return clock }, nil)
 
 		out, err := shaper.SearchMemoryFacts(t.Context(), "7", "anything")
 		require.NoError(t, err)
@@ -341,7 +351,7 @@ func TestSearchFactsOverfetchWindowAndScanLimited(t *testing.T) {
 			edges[i].ValidAt = nil
 		}
 		port := &fakeSearchPort{edges: edges}
-		shaper := NewSearchShaper(port, cfg, func() time.Time { return clock })
+		shaper := NewSearchShaper(port, cfg, func() time.Time { return clock }, nil)
 
 		out, err := shaper.SearchMemoryFacts(t.Context(), "7", "anything")
 		require.NoError(t, err)
@@ -388,7 +398,7 @@ func TestSearchFactsHydrationTrustedGroupOnly(t *testing.T) {
 			"uuid-c": {UUID: "uuid-c", Name: "node C"},
 		},
 	}
-	shaper := NewSearchShaper(port, cfg, func() time.Time { return clock })
+	shaper := NewSearchShaper(port, cfg, func() time.Time { return clock }, nil)
 
 	out, err := shaper.SearchMemoryFacts(t.Context(), group, "who knows whom")
 	require.NoError(t, err)
@@ -439,7 +449,7 @@ func TestSearchFactsHydrationTrustedGroupOnly(t *testing.T) {
 			}},
 			hydrationErr: fmt.Errorf("bucket scan timed out"),
 		}
-		shaper := NewSearchShaper(port, cfg, func() time.Time { return clock })
+		shaper := NewSearchShaper(port, cfg, func() time.Time { return clock }, nil)
 
 		_, err := shaper.SearchMemoryFacts(t.Context(), group, "q")
 		require.Error(t, err)
@@ -462,7 +472,7 @@ func TestSearchFactsAsOfCapturedOnce(t *testing.T) {
 	shaper := NewSearchShaper(port, cfg, func() time.Time {
 		nowCalls++
 		return clock
-	})
+	}, nil)
 
 	out, err := shaper.SearchMemoryFacts(t.Context(), "7", "boundaries")
 	require.NoError(t, err)
@@ -503,7 +513,7 @@ func TestGetEpisodesClampAndExplicitBounds(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			port := &fakeSearchPort{episodes: chronological}
-			shaper := NewSearchShaper(port, cfg, func() time.Time { return clock })
+			shaper := NewSearchShaper(port, cfg, func() time.Time { return clock }, nil)
 
 			out, err := shaper.ListEpisodes(t.Context(), group, tt.limit)
 			require.NoError(t, err)
@@ -543,7 +553,7 @@ func TestGetEpisodesClampAndExplicitBounds(t *testing.T) {
 
 	t.Run("empty engine result shapes to an empty array", func(t *testing.T) {
 		port := &fakeSearchPort{}
-		shaper := NewSearchShaper(port, cfg, func() time.Time { return clock })
+		shaper := NewSearchShaper(port, cfg, func() time.Time { return clock }, nil)
 		out, err := shaper.ListEpisodes(t.Context(), group, nil)
 		require.NoError(t, err)
 		assert.Contains(t, out, `"results":[]`)
@@ -552,7 +562,7 @@ func TestGetEpisodesClampAndExplicitBounds(t *testing.T) {
 
 	t.Run("engine error is actionable", func(t *testing.T) {
 		port := &fakeSearchPort{episodesErr: fmt.Errorf("window query timed out")}
-		shaper := NewSearchShaper(port, cfg, func() time.Time { return clock })
+		shaper := NewSearchShaper(port, cfg, func() time.Time { return clock }, nil)
 		_, err := shaper.ListEpisodes(t.Context(), group, nil)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "graph episode read failed")
@@ -565,10 +575,420 @@ func TestSearchFactsEmptyResultAtExactBudgetFloor(t *testing.T) {
 	cfg := shapingTestConfig()
 	cfg.ResultBudgetBytes = envelope.MinBudgetBytes(cfg.FactsCap * cfg.OverfetchFactor)
 	port := &fakeSearchPort{}
-	shaper := NewSearchShaper(port, cfg, func() time.Time { return shapingClock() })
+	shaper := NewSearchShaper(port, cfg, func() time.Time { return shapingClock() }, nil)
 
 	out, err := shaper.SearchMemoryFacts(t.Context(), "7", "anything")
 	require.NoError(t, err, "a budget at the validated floor must encode an empty fact result")
 	assert.Contains(t, out, `"results":[]`)
 	assert.LessOrEqual(t, len(out), cfg.ResultBudgetBytes, "an empty fact result fits inside the eight-tool floor")
+}
+
+// The three primary outcomes of the strict predicate, with fixtures built
+// from the production marker constants so the expected format cannot
+// silently drift. The exhaustive matrix (null, non-object JSON, non-string
+// description, extra keys, caller-authored exact markers, whitespace-only
+// description) is extended by the F8 contract test pass.
+func TestSourceDescriptionUnwrap(t *testing.T) {
+	recognized := func(description string) string {
+		return fmt.Sprintf(`{"origin":%q,"via":%q,"description":%q}`,
+			sourceOriginCharacterAuthored, sourceViaAddMemory, description)
+	}
+	tests := []struct {
+		name   string
+		stored string
+		want   string
+	}{
+		{
+			name:   "recognized envelope returns the bare description",
+			stored: recognized("asked about the deploy"),
+			want:   "asked about the deploy",
+		},
+		{
+			name: "recognized envelope without a description omits the value",
+			stored: fmt.Sprintf(`{"origin":%q,"via":%q}`,
+				sourceOriginCharacterAuthored, sourceViaAddMemory),
+			want: "",
+		},
+		{
+			name:   "malformed value passes through raw",
+			stored: "{not json",
+			want:   "{not json",
+		},
+		{
+			name:   "value without the host markers passes through raw",
+			stored: `{"kind":"text"}`,
+			want:   `{"kind":"text"}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, sourceDescription(tt.stored))
+		})
+	}
+}
+
+// captureScoreLogs swaps the logging singleton's core for an observer, the
+// same technique the scheduler tests use. The swap mutates a process-wide
+// singleton, so the caller must not use t.Parallel. Build the logger with
+// zap.New(core).Sugar() and never zap.AddCaller(): a caller field would join
+// the exact nine-key set asserted by
+// TestScoreLogObserverRecordHasOnlyMeasurementFields.
+func captureScoreLogs(t *testing.T) *observer.ObservedLogs {
+	t.Helper()
+	core, logs := observer.New(zapcore.DebugLevel)
+	logger := logging.GetLogger()
+	original := logger.SugaredLogger
+	logger.SugaredLogger = zap.New(core).Sugar()
+	t.Cleanup(func() { logger.SugaredLogger = original })
+	return logs
+}
+
+// boundObservation records one call the shaper routed through the recorder.
+type boundObservation struct {
+	tool        string
+	group       string
+	observation search.ScoreObservation
+}
+
+func TestSearchInputsCarryBoundObserver(t *testing.T) {
+	cfg := shapingTestConfig()
+	clock := shapingClock()
+	var got []boundObservation
+	recorder := func(tool, group string, observation search.ScoreObservation) {
+		got = append(got, boundObservation{tool: tool, group: group, observation: observation})
+	}
+	port := &fakeSearchPort{}
+	shaper := NewSearchShaper(port, cfg, func() time.Time { return clock }, recorder)
+
+	_, err := shaper.SearchNodes(t.Context(), "42", "who is ada")
+	require.NoError(t, err)
+	_, err = shaper.SearchMemoryFacts(t.Context(), "7", "who knows whom")
+	require.NoError(t, err)
+
+	require.Len(t, port.searchInputs, 2)
+	for i, in := range port.searchInputs {
+		require.NotNilf(t, in.Observer, "search input %d carries no observer", i)
+	}
+
+	crafted := search.ScoreObservation{
+		Method:          search.MethodCosineSimilarity,
+		Count:           4,
+		Min:             0.21,
+		Max:             0.62,
+		CosineConverted: true,
+		HasThreshold:    true,
+	}
+	port.searchInputs[0].Observer(crafted)
+	port.searchInputs[1].Observer(crafted)
+
+	require.Len(t, got, 2)
+	assert.Equal(t, boundObservation{tool: "nodes", group: "42", observation: crafted}, got[0])
+	assert.Equal(t, boundObservation{tool: "facts", group: "7", observation: crafted}, got[1])
+}
+
+func TestNilRecorderLeavesSearchInputObserverNil(t *testing.T) {
+	cfg := shapingTestConfig()
+	port := &fakeSearchPort{}
+	shaper := NewSearchShaper(port, cfg, func() time.Time { return shapingClock() }, nil)
+
+	_, err := shaper.SearchNodes(t.Context(), "42", "q")
+	require.NoError(t, err)
+	_, err = shaper.SearchMemoryFacts(t.Context(), "7", "q")
+	require.NoError(t, err)
+
+	require.Len(t, port.searchInputs, 2)
+	assert.Nil(t, port.searchInputs[0].Observer, "no recorder means no observer on the node search")
+	assert.Nil(t, port.searchInputs[1].Observer, "no recorder means no observer on the fact search")
+}
+
+func TestScoreLogObserverRecordShape(t *testing.T) {
+	logs := captureScoreLogs(t)
+	recorder := NewScoreLogObserver("falkordb")
+
+	recorder("nodes", "42", search.ScoreObservation{
+		Method:          search.MethodCosineSimilarity,
+		Count:           3,
+		Min:             0.2,
+		Max:             0.55,
+		CosineConverted: true,
+		HasThreshold:    true,
+	})
+
+	records := logs.All()
+	require.Len(t, records, 1)
+	record := records[0]
+	assert.Equal(t, zapcore.InfoLevel, record.Level)
+	assert.Equal(t, "graph memory retrieval scores observed", record.Message)
+
+	fields := record.ContextMap()
+	assert.Equal(t, "nodes", fields["tool"])
+	assert.Equal(t, "falkordb", fields["provider"])
+	assert.Equal(t, "42", fields["group"])
+	assert.Equal(t, "cosine_similarity", fields["method"])
+	assert.Equal(t, int64(3), fields["candidate_count"])
+	assert.Equal(t, true, fields["threshold"])
+	assert.Equal(t, "raw_cosine_from_normalized", fields["score_scale"])
+	assert.InDelta(t, 0.2, fields["score_min"], 1e-9)
+	assert.InDelta(t, 0.55, fields["score_max"], 1e-9)
+}
+
+func TestScoreLogObserverOmitsExtremaAtZeroCount(t *testing.T) {
+	logs := captureScoreLogs(t)
+
+	NewScoreLogObserver("memgraph")("nodes", "42", search.ScoreObservation{Method: search.MethodBM25})
+
+	records := logs.All()
+	require.Len(t, records, 1)
+	fields := records[0].ContextMap()
+	assert.Equal(t, int64(0), fields["candidate_count"])
+	_, hasMin := fields["score_min"]
+	_, hasMax := fields["score_max"]
+	assert.False(t, hasMin, "zero candidates leave the minimum unobserved, never a zero value")
+	assert.False(t, hasMax, "zero candidates leave the maximum unobserved, never a zero value")
+}
+
+func TestScoreLogObserverScaleLabels(t *testing.T) {
+	logs := captureScoreLogs(t)
+	recorder := NewScoreLogObserver("falkordb")
+
+	recorder("nodes", "42", search.ScoreObservation{
+		Method:          search.MethodCosineSimilarity,
+		Count:           2,
+		Min:             0.3,
+		Max:             0.7,
+		CosineConverted: true,
+		HasThreshold:    true,
+	})
+	recorder("facts", "42", search.ScoreObservation{
+		Method: search.MethodBM25,
+		Count:  5,
+		Min:    1.5,
+		Max:    9.25,
+	})
+
+	records := logs.All()
+	require.Len(t, records, 2)
+	cosine := records[0].ContextMap()
+	assert.Equal(t, "raw_cosine_from_normalized", cosine["score_scale"])
+	assert.Equal(t, true, cosine["threshold"])
+	lexical := records[1].ContextMap()
+	assert.Equal(t, "provider_raw", lexical["score_scale"])
+	assert.Equal(t, false, lexical["threshold"])
+	assert.InDelta(t, 9.25, lexical["score_max"], 1e-9, "lexical values cross unconverted")
+}
+
+func TestScoreLogObserverRecordHasOnlyMeasurementFields(t *testing.T) {
+	logs := captureScoreLogs(t)
+
+	NewScoreLogObserver("falkordb")("facts", "42", search.ScoreObservation{
+		Method:       search.MethodCosineSimilarity,
+		Count:        2,
+		Min:          0.3,
+		Max:          0.7,
+		HasThreshold: true,
+	})
+
+	records := logs.All()
+	require.Len(t, records, 1)
+	fields := records[0].ContextMap()
+	assert.Equal(t,
+		[]string{
+			"candidate_count", "group", "method", "provider",
+			"score_max", "score_min", "score_scale", "threshold", "tool",
+		},
+		slices.Sorted(maps.Keys(fields)))
+	for key, value := range fields {
+		switch value.(type) {
+		case string, bool, int64, float64:
+		default:
+			t.Fatalf("field %q carries the non-measurement type %T", key, value)
+		}
+	}
+}
+
+// observingSearchPort runs the call's observer after the scripted answer, so
+// an output-identity check measures a search that actually reports.
+type observingSearchPort struct {
+	*fakeSearchPort
+	observation search.ScoreObservation
+}
+
+func (p *observingSearchPort) Search(ctx context.Context, in search.SearchInput) (search.Results, error) {
+	res, err := p.fakeSearchPort.Search(ctx, in)
+	if in.Observer != nil {
+		in.Observer(p.observation)
+	}
+	return res, err
+}
+
+func TestShapedOutputIdenticalWithAndWithoutObserver(t *testing.T) {
+	logs := captureScoreLogs(t)
+	cfg := shapingTestConfig()
+	clock := shapingClock()
+	script := func() *fakeSearchPort {
+		return &fakeSearchPort{
+			nodes: []models.EntityNode{
+				{UUID: "node-1", Name: "Ada", Labels: []string{"Entity", "Person"}, Summary: "first entity"},
+				{UUID: "node-2", Name: "Belle"},
+			},
+			edges: []models.EntityEdge{{
+				UUID: "fact-1", Fact: "ada likes belle",
+				SourceNodeUUID: "uuid-a", TargetNodeUUID: "uuid-b",
+			}},
+			nodesByUUIDs: map[string]models.EntityNode{
+				"uuid-a": {UUID: "uuid-a", Name: "node A"},
+			},
+		}
+	}
+	observation := search.ScoreObservation{
+		Method:          search.MethodCosineSimilarity,
+		Count:           2,
+		Min:             0.3,
+		Max:             0.8,
+		CosineConverted: true,
+		HasThreshold:    true,
+	}
+	quiet := NewSearchShaper(script(), cfg, func() time.Time { return clock }, nil)
+	measured := NewSearchShaper(
+		&observingSearchPort{fakeSearchPort: script(), observation: observation},
+		cfg, func() time.Time { return clock }, NewScoreLogObserver("falkordb"),
+	)
+
+	const group = "42"
+	wantNodes, err := quiet.SearchNodes(t.Context(), group, "who is ada")
+	require.NoError(t, err)
+	gotNodes, err := measured.SearchNodes(t.Context(), group, "who is ada")
+	require.NoError(t, err)
+	assert.Equal(t, wantNodes, gotNodes)
+
+	wantFacts, err := quiet.SearchMemoryFacts(t.Context(), group, "who knows whom")
+	require.NoError(t, err)
+	gotFacts, err := measured.SearchMemoryFacts(t.Context(), group, "who knows whom")
+	require.NoError(t, err)
+	assert.Equal(t, wantFacts, gotFacts)
+
+	assert.Len(t, logs.All(), 2, "each measured search reported once, so the identity check is not vacuous")
+}
+
+// TestSearchNodesNodeType pins the shared node type descriptor on the search
+// shaping site: a label-less node types as the entity fallback, custom
+// labels join in input order, and an explicit base label is preserved.
+// SearchNodes keeps engine order, so the index mapping is stable.
+func TestSearchNodesNodeType(t *testing.T) {
+	port := &fakeSearchPort{nodes: []models.EntityNode{
+		{UUID: "n-1", Name: "bare"},
+		{UUID: "n-2", Name: "empty", Labels: []string{}},
+		{UUID: "n-3", Name: "typed", Labels: []string{"Person", "Engineer"}},
+		{UUID: "n-4", Name: "base", Labels: []string{"Entity", "Person"}},
+	}}
+	shaper := NewSearchShaper(port, shapingTestConfig(), func() time.Time { return shapingClock() }, nil)
+
+	out, err := shaper.SearchNodes(t.Context(), "42", "anyone")
+	require.NoError(t, err)
+
+	var env struct {
+		Results []struct {
+			UUID string `json:"uuid"`
+			Type string `json:"type"`
+		} `json:"results"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &env))
+	require.Len(t, env.Results, 4)
+	wantUUIDs := []string{"n-1", "n-2", "n-3", "n-4"}
+	for i, uuid := range wantUUIDs {
+		require.Equal(t, uuid, env.Results[i].UUID, "result %d must be node %s", i, uuid)
+	}
+	assert.Equal(t, "Entity", env.Results[0].Type, "nil labels fall back to the entity type")
+	assert.Equal(t, "Entity", env.Results[1].Type, "an empty label slice falls back to the entity type")
+	assert.Equal(t, "Person,Engineer", env.Results[2].Type, "custom labels join in input order")
+	assert.Equal(t, "Entity,Person", env.Results[3].Type, "an explicit base label is preserved")
+}
+
+// TestListEpisodesContentAndSourceDescription drives the episode result
+// contract through the shaper and reads the encoded JSON, so an omitted
+// field is proven by key absence rather than by a Go zero value. It covers
+// the stored-body content field and every source-description predicate
+// shape, and it proves origin and via never leak as output fields. One
+// episode per case keeps the newest-first reversal out of the assertions.
+func TestListEpisodesContentAndSourceDescription(t *testing.T) {
+	recognized := func(description string) string {
+		return fmt.Sprintf(`{"origin":%q,"via":%q,"description":%q}`,
+			sourceOriginCharacterAuthored, sourceViaAddMemory, description)
+	}
+	descriptionless := fmt.Sprintf(`{"origin":%q,"via":%q}`,
+		sourceOriginCharacterAuthored, sourceViaAddMemory)
+
+	tests := []struct {
+		name        string
+		body        string
+		source      string
+		wantContent string
+		noContent   bool
+		wantSource  string
+		noSource    bool
+	}{
+		{name: "stored body is returned verbatim", body: "the stored body", wantContent: "the stored body", noSource: true},
+		{name: "blank body omits the content field", body: "", noContent: true, noSource: true},
+		{name: "recognized envelope returns the bare description", body: "body text", source: recognized("asked about the deploy"), wantContent: "body text", wantSource: "asked about the deploy"},
+		{name: "description-less envelope omits the field", body: "body text", source: descriptionless, wantContent: "body text", noSource: true},
+		{name: "legacy value passes through raw", body: "body text", source: `{"kind":"text"}`, wantContent: "body text", wantSource: `{"kind":"text"}`},
+		{name: "malformed value passes through raw", body: "body text", source: "{not json", wantContent: "body text", wantSource: "{not json"},
+		{name: "wrong origin passes through raw", body: "body text", source: `{"origin":"user","via":"add_memory","description":"d"}`, wantContent: "body text", wantSource: `{"origin":"user","via":"add_memory","description":"d"}`},
+		{name: "wrong via passes through raw", body: "body text", source: `{"origin":"character-authored","via":"manual","description":"d"}`, wantContent: "body text", wantSource: `{"origin":"character-authored","via":"manual","description":"d"}`},
+		{name: "null passes through raw", body: "body text", source: "null", wantContent: "body text", wantSource: "null"},
+		{name: "a JSON array passes through raw", body: "body text", source: "[1,2]", wantContent: "body text", wantSource: "[1,2]"},
+		{name: "a non-string description passes through raw", body: "body text", source: `{"origin":"character-authored","via":"add_memory","description":5}`, wantContent: "body text", wantSource: `{"origin":"character-authored","via":"add_memory","description":5}`},
+		{name: "extra keys beside exact markers are unwrapped", body: "body text", source: `{"origin":"character-authored","via":"add_memory","description":"hello","extra":1}`, wantContent: "body text", wantSource: "hello"},
+		{name: "caller-authored exact markers are unwrapped", body: "body text", source: recognized("hello"), wantContent: "body text", wantSource: "hello"},
+		{name: "a whitespace-only description is returned verbatim", body: "body text", source: recognized(" "), wantContent: "body text", wantSource: " "},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			port := &fakeSearchPort{episodes: []models.EpisodicNode{{
+				UUID: "ep-1", Name: "first", CreatedAt: shapingClock(),
+				Content: tt.body, SourceDescription: tt.source,
+			}}}
+			shaper := NewSearchShaper(port, shapingTestConfig(), func() time.Time { return shapingClock() }, nil)
+
+			out, err := shaper.ListEpisodes(t.Context(), "9", nil)
+			require.NoError(t, err)
+
+			var decoded struct {
+				Results []map[string]json.RawMessage `json:"results"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(out), &decoded))
+			require.Len(t, decoded.Results, 1)
+			fields := decoded.Results[0]
+			assert.Equal(t, `"ep-1"`, string(fields["uuid"]))
+
+			// Only contract keys may appear: origin and via never leak as
+			// separate output fields.
+			for key := range fields {
+				switch key {
+				case "uuid", "name", "created_at", "source_description", "content":
+				default:
+					t.Fatalf("episode result carries unexpected field %q", key)
+				}
+			}
+
+			if tt.noContent {
+				_, present := fields["content"]
+				assert.False(t, present, "a blank body must omit the content field")
+			} else {
+				var got string
+				require.NoError(t, json.Unmarshal(fields["content"], &got))
+				assert.Equal(t, tt.wantContent, got)
+			}
+
+			if tt.noSource {
+				_, present := fields["source_description"]
+				assert.False(t, present, "an empty source description must be omitted")
+			} else {
+				var got string
+				require.NoError(t, json.Unmarshal(fields["source_description"], &got))
+				assert.Equal(t, tt.wantSource, got)
+			}
+		})
+	}
 }

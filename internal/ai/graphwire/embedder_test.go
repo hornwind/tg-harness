@@ -230,6 +230,66 @@ func TestEmbedBatchRejectsMalformed(t *testing.T) {
 	})
 }
 
+func TestClassifyEmbeddingFailureKinds(t *testing.T) {
+	cases := []struct {
+		name      string
+		err       error
+		want      grapherr.Kind
+		wantRetry bool
+	}{
+		{
+			name:      "invalid index metadata is terminal validation",
+			err:       fmt.Errorf("wrapped sentinel: %w", openai.ErrInvalidEmbeddingIndex),
+			want:      grapherr.KindValidation,
+			wantRetry: false,
+		},
+		{
+			name:      "http 400 is terminal query",
+			err:       &openai.APIStatusError{StatusCode: http.StatusBadRequest},
+			want:      grapherr.KindQuery,
+			wantRetry: false,
+		},
+		{
+			name:      "http 408 is terminal query",
+			err:       &openai.APIStatusError{StatusCode: http.StatusRequestTimeout},
+			want:      grapherr.KindQuery,
+			wantRetry: false,
+		},
+		{
+			name:      "http 429 is terminal query",
+			err:       &openai.APIStatusError{StatusCode: http.StatusTooManyRequests},
+			want:      grapherr.KindQuery,
+			wantRetry: false,
+		},
+		{
+			name:      "http 500 is retryable transport",
+			err:       &openai.APIStatusError{StatusCode: http.StatusInternalServerError},
+			want:      grapherr.KindTransport,
+			wantRetry: true,
+		},
+		{
+			name:      "http 503 is retryable transport",
+			err:       &openai.APIStatusError{StatusCode: http.StatusServiceUnavailable},
+			want:      grapherr.KindTransport,
+			wantRetry: true,
+		},
+		{
+			name:      "unrecognized failure is retryable transport",
+			err:       errors.New("decode response: invalid character '{'"),
+			want:      grapherr.KindTransport,
+			wantRetry: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			classified, retryable := classifyEmbeddingFailure(tc.err)
+			requireErrKind(t, classified, tc.want)
+			assert.Equal(t, tc.wantRetry, retryable)
+			assert.ErrorIs(t, classified, tc.err, "the classified error must keep wrapping its cause")
+		})
+	}
+}
+
 func TestEmbedBatchRetryTransportOnly(t *testing.T) {
 	t.Run("connection refused exhausts budget", func(t *testing.T) {
 		// Port 1 on loopback has no listener: every dial is refused,
@@ -282,6 +342,24 @@ func TestEmbedBatchRetryTransportOnly(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestEmbedBatchUnrecognizedFailureRetriesToExhaustion(t *testing.T) {
+	// A 200 whose body is not JSON takes the unrecognized branch of the
+	// classifier: the vendored client reports the decode failure without a
+	// typed wrapper.
+	srv, hits, _ := embedServer(t, embedReply{body: "{not json"})
+	reg := registerTestEmbedder(t, srv.URL, 30*time.Second)
+	rec := &waitRecorder{}
+	emb := NewEmbedderAdapter(reg, WithEmbedderWait(rec.wait), WithEmbedderRand(halfRand))
+
+	got, err := emb.EmbedBatch(t.Context(), []string{"a", "b"})
+	requireErrKind(t, err, grapherr.KindTransport)
+	assert.Empty(t, got, "a failed batch must not return partial vectors")
+	assert.Equal(t, int32(3), hits.Load(), "an unrecognized failure consumes the full three-attempt budget")
+	assert.Equal(t, []time.Duration{1500 * time.Millisecond, 3 * time.Second}, rec.waits,
+		"two waits prove three attempts; halfRand fixes the ladder")
+	assert.Contains(t, err.Error(), "after 3 attempts")
 }
 
 func TestEmbedBatchTerminalStatuses(t *testing.T) {

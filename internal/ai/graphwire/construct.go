@@ -236,8 +236,26 @@ func BuildGraphMemory(p ConstructParams) (*graphmemory.GraphMemory, StorageTarge
 		customTypes[entry.Name] = nil
 		customDescriptions[entry.Name] = entry.Description
 	}
+	// Production retains raw episode bodies unconditionally. No
+	// configuration key enables it and the engine flag stays internal: a
+	// summary rebuild after an episode removal reads stored bodies, so an
+	// episode whose body was never stored cannot be rebuilt.
+	//
+	// Accepted consequences: every new episode persists its caller-supplied
+	// text in the same store that already holds extracted entities and
+	// facts, prior-context extraction prompts grow because they now include
+	// stored bodies, and the database grows accordingly. Deleting an episode
+	// removes its row.
+	//
+	// Legacy rows are not backfilled, and re-adding one does not restore its
+	// content: a remaining set that still holds a blank body keeps its prior
+	// summary and reports an incomplete refresh, and the set becomes
+	// rebuildable only after its episodes are re-created. Reverting this
+	// setting stops new raw writes but does not erase bodies already
+	// stored, so a rollback leaves the stored episode text in place.
 	gm, err := newGraphMemory(backend, llmClient, embClient, nil, graphmemory.Config{
 		Logger:                       p.Logger,
+		StoreRawEpisodeContent:       true,
 		ExcludedEntityTypes:          g.EntityTypes.Excluded,
 		CustomEntityTypes:            customTypes,
 		CustomEntityTypeDescriptions: customDescriptions,

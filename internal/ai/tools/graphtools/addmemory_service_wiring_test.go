@@ -52,6 +52,12 @@ func (neverEngine) AddTriplet(context.Context, graphmemory.ScopedTripletInput) (
 	panic("the add_memory admission path must never reach the engine")
 }
 
+// Admission never reaches the engine; this method panics exactly like the other
+// unscripted seams in this fake.
+func (neverEngine) DeleteEntityNode(context.Context, string, string) (graphmemory.DeleteEntityNodeResult, error) {
+	panic("the add_memory admission path must never reach the engine")
+}
+
 type seededScanRow struct {
 	chatID int64
 	key    string
@@ -164,6 +170,7 @@ func registerAddMemoryOverService(t *testing.T, store *probeStore) (Tool, *memor
 		FactSearcher:        &fakeFactSearcher{},
 		EpisodeLister:       &fakeEpisodeLister{},
 		EdgeDeleter:         &fakeEdgeDeleter{},
+		NodeDeleter:         svc, // the production wiring binds the service here too
 		EpisodeEntityReader: svc, // the production wiring binds the service here too
 		EpisodeDeleter:      svc, // the production wiring binds the service here too
 		TripletAdder:        svc, // the production wiring binds the service here too

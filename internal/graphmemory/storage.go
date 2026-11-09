@@ -108,7 +108,10 @@ type storeEpisodes interface {
 }
 
 // storeEntities persists entity nodes. Consumer: extraction pipeline,
-// summary rebuilds, triplet endpoint resolution. Mirrors entitiesStore.
+// summary rebuilds, triplet endpoint resolution, node removal. Mirrors
+// entitiesStore. GetByUUIDs is the group-scoped plural read; node removal
+// reuses it with a one-element slice as its existence check, where an absent
+// UUID and one owned by another group are both simply absent.
 type storeEntities interface {
 	SaveBatch(ctx context.Context, nodes []models.EntityNode) error
 	GetByUUIDs(ctx context.Context, uuids []string) ([]models.EntityNode, error)
@@ -158,8 +161,16 @@ type pipelineQueries interface {
 }
 
 // pipelineHelpers names the episode maintenance operations. Consumer:
-// RemoveEpisode, episode lookup, summary rebuilds. Mirrors episodeHelpers
-// minus the view parameter. Deletes skip dispatch on empty inputs.
+// RemoveEpisode, episode lookup, summary rebuilds, node removal. Mirrors
+// episodeHelpers minus the view parameter. Deletes skip dispatch on empty
+// inputs.
+//
+// DeleteEntityNodes is the group-aware detach shared by episode removal and
+// node removal: it removes each node together with every remaining incident
+// edge, membership edges included, and returns no affected-row count. A
+// confirmed no-mutation refusal comes back as an error whose dynamic type has
+// a KnownNoMutation() bool method; callers must honor that marker instead of
+// reporting an unknown outcome.
 type pipelineHelpers interface {
 	MentionedNodes(ctx context.Context, episodeUUIDs []string) ([]models.EntityNode, error)
 	NodeEpisodeCount(ctx context.Context, nodeUUID string) (int, error)

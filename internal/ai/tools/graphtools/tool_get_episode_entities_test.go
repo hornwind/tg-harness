@@ -590,6 +590,31 @@ func TestGetEpisodeEntitiesEnvelope(t *testing.T) {
 		assert.Equal(t, expected, out, "the envelope must encode in declaration key order with sorted records")
 	})
 
+	t.Run("node type falls back to Entity and joins custom labels", func(t *testing.T) {
+		reader := &fakeEpisodeEntityReader{result: graphmemory.EpisodeContents{
+			Nodes: []models.EntityNode{
+				{UUID: "n-1", Name: "bare"},
+				{UUID: "n-2", Name: "empty", Labels: []string{}},
+				{UUID: "n-3", Name: "typed", Labels: []string{"Person", "Engineer"}},
+			},
+		}}
+		tool := newGetEpisodeEntitiesTool(reader, testResultCaps())
+
+		out, err := tool.Call(mainScopeCtx(t, 5), validEpisodeEntitiesInput())
+		require.NoError(t, err)
+
+		var env envelope.EpisodeEntitiesEnvelope
+		require.NoError(t, json.Unmarshal([]byte(out), &env))
+		require.Len(t, env.Nodes, 3)
+		wantUUIDs := []string{"n-1", "n-2", "n-3"}
+		for i, uuid := range wantUUIDs {
+			require.Equal(t, uuid, env.Nodes[i].UUID, "node %d must sort as %s", i, uuid)
+		}
+		assert.Equal(t, "Entity", env.Nodes[0].Type, "nil labels fall back to the entity type")
+		assert.Equal(t, "Entity", env.Nodes[1].Type, "an empty label slice falls back to the entity type")
+		assert.Equal(t, "Person,Engineer", env.Nodes[2].Type, "custom labels join in input order")
+	})
+
 	t.Run("seam error never produces an envelope", func(t *testing.T) {
 		reader := &fakeEpisodeEntityReader{err: errors.New("the graph backend is unreachable")}
 		tool := newGetEpisodeEntitiesTool(reader, testResultCaps())

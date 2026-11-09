@@ -401,9 +401,9 @@ func (s *Store) guardedNodeDelete(ctx context.Context, op string, kind nodeKind,
 		// statement deleted nothing, and the refusal names the projection
 		// defect instead of blaming the domain relationships this call owns.
 		if allowed, present := rows[0]["allowed"].(bool); present && !allowed {
-			return nil, nil, nil, grapherr.NewValidationError(op, fmt.Sprintf(
+			return nil, nil, nil, &guardedRefusal{err: grapherr.NewValidationError(op, fmt.Sprintf(
 				"the guarded unit was refused before any mutation: at least one %s projection of the fact relationships this deletion removes is duplicated, ambiguously labeled or has an incident relationship. The nodes, their relationships and every projection are intact. Run the reserved namespace inventory for group partition %q, reconcile the listed records by hand, then retry",
-				factProjectionLabel, partition))
+				factProjectionLabel, partition))}
 		}
 	}
 	for _, row := range rows {
@@ -486,10 +486,25 @@ func (s *Store) refusalError(op, partition string, refused []string) error {
 		WithInt("refused_nodes", len(refused)).
 		WithString("node_uuids", strings.Join(refused, ",")).
 		Warn("guarded node deletion refused: an incident relationship is outside the reserved namespace")
-	return validationErrorf(op,
+	return &guardedRefusal{err: validationErrorf(op,
 		"%d of the requested nodes in group partition %q (%s) carry at least one incident relationship that graphmemory does not own - a foreign type, a group property different from the partition, an endpoint outside the reserved kinds, or no group at all. The guarded unit refuses the whole call and deleted nothing: these nodes and their incident relationships are intact. Run the reserved namespace inventory for this partition to list the offending relationships, remove or repair them, then retry",
-		len(refused), partition, strings.Join(refused, ", "))
+		len(refused), partition, strings.Join(refused, ", "))}
 }
+
+// guardedRefusal marks a guarded deletion the ownership predicate refused. The
+// guarded statement deletes nothing when any target is unsafe, so a caller may
+// treat a marked error as proof that no row was touched. The marker is a type,
+// deliberately: neither the validation kind nor the message text establishes a
+// no-mutation outcome on its own, and both must stay usable for the ordinary
+// rejections that prove nothing about the graph.
+type guardedRefusal struct{ err error }
+
+func (e *guardedRefusal) Error() string { return e.err.Error() }
+
+func (e *guardedRefusal) Unwrap() error { return e.err }
+
+// KnownNoMutation reports that the guarded statement deleted nothing.
+func (e *guardedRefusal) KnownNoMutation() bool { return true }
 
 // sweepUnits names every unit of a group deletion in execution order:
 // relationships first so the node sweep sees only relationships it must refuse

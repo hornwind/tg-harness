@@ -46,6 +46,7 @@ var (
 	_ graphMemoryHandle              = (*memory.Service)(nil)
 	_ graphtools.ToolLifecycle       = (*memory.Service)(nil)
 	_ graphtools.EdgeDeleter         = (*memory.Service)(nil)
+	_ graphtools.NodeDeleter         = (*memory.Service)(nil)
 	_ graphtools.TripletAdder        = (*memory.Service)(nil)
 	_ graphtools.EpisodeEntityReader = (*memory.Service)(nil)
 	_ memory.EpisodeSubmitter        = (*memory.Service)(nil)
@@ -257,7 +258,9 @@ func graphMemoryProductionDeps(cfg *config.Config, registry *core.BackendRegistr
 			}
 			// One shaper value binds as all three read seams; the budget
 			// and caps come straight from the validated config section.
-			shaper = memory.NewSearchShaper(enginePort, g.Search, nil)
+			// Measurement rides the search call: the observer is built
+			// here, where the constructed backend's provider name is known.
+			shaper = memory.NewSearchShaper(enginePort, g.Search, nil, memory.NewScoreLogObserver(target.Provider))
 			componentLog.WithString("stage", "service-built").Info("graph memory service constructed")
 			return svc, nil
 		},
@@ -282,6 +285,7 @@ func graphMemoryProductionDeps(cfg *config.Config, registry *core.BackendRegistr
 					EpisodeLister:       shaper,
 					EpisodeEntityReader: svc,
 					EdgeDeleter:         svc,
+					NodeDeleter:         svc,
 					EpisodeDeleter:      svc,
 					TripletAdder:        svc,
 					Limits:              g.Tools,

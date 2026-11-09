@@ -114,6 +114,7 @@ func TestGraphToolsExcluded(t *testing.T) {
 		"get_episode_entities",
 		"delete_episode",
 		"add_triplet",
+		"delete_entity_node",
 	}
 	for _, name := range graphNames {
 		assert.Contains(t, queryExcludedTools, name)

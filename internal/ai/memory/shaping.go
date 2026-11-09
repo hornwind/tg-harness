@@ -2,9 +2,9 @@ package memory
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/hornwind/tg-harness/internal/ai/memory/envelope"
@@ -12,7 +12,14 @@ import (
 	"github.com/hornwind/tg-harness/internal/graphmemory/models"
 	"github.com/hornwind/tg-harness/internal/graphmemory/search"
 	"github.com/hornwind/tg-harness/pkg/config"
+	"github.com/hornwind/tg-harness/pkg/logging"
 )
+
+// ScoreRecorder receives one pre-fusion channel measurement for one tool
+// and trusted group. The shaper binds tool and group before handing the
+// recorder to a search call, so the search layer never needs either. A
+// nil recorder disables measurement.
+type ScoreRecorder func(tool, group string, observation search.ScoreObservation)
 
 // SearchShaper shapes the three graph read tools' results. It rides the
 // engine port (no second search seam), clones the engine's default hybrid
@@ -24,18 +31,84 @@ import (
 // budget. Its three public methods match the tool layer's read seams one
 // for one, so a single shaper value binds as all three.
 type SearchShaper struct {
-	port EnginePort
-	cfg  config.GraphMemorySearchConfig
-	now  func() time.Time // injectable so boundary tests stay deterministic
+	port   EnginePort
+	cfg    config.GraphMemorySearchConfig
+	now    func() time.Time // injectable so boundary tests stay deterministic
+	scores ScoreRecorder    // optional: nil disables retrieval-score measurement
 }
 
 // NewSearchShaper builds a shaper over the engine port. now may be nil
-// and defaults to time.Now.
-func NewSearchShaper(port EnginePort, cfg config.GraphMemorySearchConfig, now func() time.Time) *SearchShaper {
+// and defaults to time.Now; scores may be nil and disables measurement.
+func NewSearchShaper(port EnginePort, cfg config.GraphMemorySearchConfig, now func() time.Time, scores ScoreRecorder) *SearchShaper {
 	if now == nil {
 		now = time.Now
 	}
-	return &SearchShaper{port: port, cfg: cfg, now: now}
+	return &SearchShaper{port: port, cfg: cfg, now: now, scores: scores}
+}
+
+// Tool labels carried by the retrieval-score record.
+const (
+	scoreToolNodes = "nodes"
+	scoreToolFacts = "facts"
+)
+
+// Score-scale labels: cosine values are converted back from the provider's
+// normalized scale, lexical values stay as the provider returned them.
+const (
+	scoreScaleRawCosine = "raw_cosine_from_normalized"
+	scoreScaleProvider  = "provider_raw"
+)
+
+const scoreObservationMessage = "graph memory retrieval scores observed"
+
+// NewScoreLogObserver builds the retrieval-score recorder the shaper hands
+// to each search call. provider is the graph backend name captured at the
+// composition root.
+//
+// The record is bounded by construction: numeric and enumerated fields
+// only, never query text, entity names, fact text, episode content, or
+// embeddings. It is also censored by the provider, which admits similarity
+// candidates only when the normalized score is strictly above the recipe
+// floor; the builtin floor of 0.6 equals raw cosine 0.2, so no value at or
+// below raw cosine 0.2 reaches this seam. Counts and extrema diagnose
+// admission volume and range; they cannot alone establish a relevance
+// threshold, including any lexical floor, which requires a separate
+// relevance evaluation.
+func NewScoreLogObserver(provider string) ScoreRecorder {
+	return func(tool, group string, observation search.ScoreObservation) {
+		log := logging.GetLogger().
+			WithString("tool", tool).
+			WithString("provider", provider).
+			WithString("group", group).
+			WithString("method", observation.Method.String()).
+			WithInt("candidate_count", observation.Count).
+			WithBool("threshold", observation.HasThreshold).
+			WithString("score_scale", scoreScaleLabel(observation.CosineConverted))
+		if observation.Count > 0 {
+			log = log.WithFloat64("score_min", observation.Min).WithFloat64("score_max", observation.Max)
+		}
+		log.Info(scoreObservationMessage)
+	}
+}
+
+// scoreScaleLabel names the unit of an observation's extrema.
+func scoreScaleLabel(cosineConverted bool) string {
+	if cosineConverted {
+		return scoreScaleRawCosine
+	}
+	return scoreScaleProvider
+}
+
+// observerFor binds the injected recorder to one tool and trusted group. A
+// nil recorder disables measurement, so the search call carries no observer
+// and no record is written.
+func (s *SearchShaper) observerFor(tool, group string) search.ScoreObserver {
+	if s.scores == nil {
+		return nil
+	}
+	return func(observation search.ScoreObservation) {
+		s.scores(tool, group, observation)
+	}
 }
 
 // factCurrentAsOf reports whether a fact is current at asOf under the
@@ -65,6 +138,7 @@ func (s *SearchShaper) SearchNodes(ctx context.Context, group, query string) (st
 		Query:    query,
 		GroupIDs: []string{group},
 		Recipe:   recipe,
+		Observer: s.observerFor(scoreToolNodes, group),
 	})
 	if err != nil {
 		return "", fmt.Errorf(
@@ -76,7 +150,7 @@ func (s *SearchShaper) SearchNodes(ctx context.Context, group, query string) (st
 		env.Results = append(env.Results, envelope.NodeResult{
 			UUID:    node.UUID,
 			Name:    node.Name,
-			Type:    strings.Join(node.Labels, ","),
+			Type:    envelope.NodeType(node.Labels),
 			Summary: node.Summary,
 		})
 	}
@@ -103,6 +177,7 @@ func (s *SearchShaper) SearchMemoryFacts(ctx context.Context, group, query strin
 		Query:    query,
 		GroupIDs: []string{group},
 		Recipe:   recipe,
+		Observer: s.observerFor(scoreToolFacts, group),
 	})
 	if err != nil {
 		return "", fmt.Errorf(
@@ -203,7 +278,8 @@ func endpointFor(names map[string]string, uuid string) envelope.FactEndpoint {
 // engine filter always carries an explicit EndTime and LastN (a nil
 // EndTime is an engine validation error and a nil LastN silently means
 // three), and the engine's chronological oldest-first order is reversed
-// for newest-first presentation.
+// for newest-first presentation. The stored body crosses verbatim when the
+// storage policy retained one and is omitted when blank.
 func (s *SearchShaper) ListEpisodes(ctx context.Context, group string, limit *int) (string, error) {
 	n := s.cfg.EpisodesDefaultLimit
 	requested := n
@@ -234,7 +310,8 @@ func (s *SearchShaper) ListEpisodes(ctx context.Context, group string, limit *in
 			UUID:              episode.UUID,
 			Name:              episode.Name,
 			CreatedAt:         episode.CreatedAt.Format(time.RFC3339),
-			SourceDescription: episode.SourceDescription,
+			SourceDescription: sourceDescription(episode.SourceDescription),
+			Content:           episode.Content,
 		})
 	}
 	encoded, err := envelope.EncodeUnderBudget(&env, s.cfg.ResultBudgetBytes)
@@ -242,6 +319,23 @@ func (s *SearchShaper) ListEpisodes(ctx context.Context, group string, limit *in
 		return "", err
 	}
 	return string(encoded), nil
+}
+
+// sourceDescription renders one stored provenance value for the caller:
+// the bare description when the value is the recognized host envelope, an
+// empty string (encoded as an omitted field) when that envelope carries no
+// description, and the stored value verbatim otherwise. The two marker
+// fields identify the host-envelope format, so a caller-authored value that
+// carries the same markers is normalized by the same rule.
+func sourceDescription(stored string) string {
+	var env sourceDescriptionEnvelope
+	if err := json.Unmarshal([]byte(stored), &env); err != nil {
+		return stored
+	}
+	if env.Origin != sourceOriginCharacterAuthored || env.Via != sourceViaAddMemory {
+		return stored
+	}
+	return env.Description
 }
 
 // formatOptionalTime renders an optional engine timestamp as RFC3339

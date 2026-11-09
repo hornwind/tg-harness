@@ -435,7 +435,7 @@ func TestNewToolLogOutcomeFields(t *testing.T) {
 }
 
 // TestGraphToolDescriptionsStateRetentionLimits pins the honesty phrases
-// every description carries and proves none of the eight descriptions
+// every description carries and proves none of the nine descriptions
 // promises erasure. The assertions run on the runtime constant values, so
 // the banned-phrase literals in this file cannot self-match.
 func TestGraphToolDescriptionsStateRetentionLimits(t *testing.T) {
@@ -473,6 +473,11 @@ func TestGraphToolDescriptionsStateRetentionLimits(t *testing.T) {
 			desc: getEpisodeEntitiesDescription,
 			has:  []string{"may be truncated"},
 		},
+		{
+			name: "delete_entity_node",
+			desc: deleteEntityNodeDescription,
+			has:  []string{"refused", "any episode", "any fact edge", "membership edges"},
+		},
 	}
 	for _, p := range phrases {
 		t.Run(p.name, func(t *testing.T) {
@@ -497,6 +502,7 @@ func TestGraphToolDescriptionsStateRetentionLimits(t *testing.T) {
 		"delete_episode":       deleteEpisodeDescription,
 		"add_triplet":          addTripletDescription,
 		"get_episode_entities": getEpisodeEntitiesDescription,
+		"delete_entity_node":   deleteEntityNodeDescription,
 	}
 	for name, desc := range all {
 		t.Run(fmt.Sprintf("%s never promises erasure", name), func(t *testing.T) {

@@ -146,6 +146,7 @@ var aletheiaExcludedToolNames = []string{
 	"get_episode_entities",
 	"delete_episode",
 	"add_triplet",
+	"delete_entity_node",
 }
 
 // aletheiaTools adapts the live registry for the Aletheia tool provider,

@@ -1147,6 +1147,94 @@ func TestAddEpisodeBlankContentWhenRawDisabled(t *testing.T) {
 	}
 }
 
+// TestAddEpisodeRawContentPersisted pins the raw-storage contract the
+// single-writer flag governs: a first insert keeps the caller body, a re-add
+// keeps the body already stored instead of adopting the caller's rewrite,
+// and enabling storage never backfills a legacy blank row.
+func TestAddEpisodeRawContentPersisted(t *testing.T) {
+	t.Parallel()
+
+	t.Run("first_insert_stores_the_caller_body", func(t *testing.T) {
+		t.Parallel()
+		env := newScriptedEnv(t, withConfig(func(c *Config) {
+			c.StoreRawEpisodeContent = true
+		}))
+		req := env.request()
+		res, err := env.g.AddEpisode(t.Context(), req)
+		requireNoError(t, err)
+		if res.Episode.Content != req.Content {
+			t.Fatalf("returned episode content = %q, want the caller body %q", res.Episode.Content, req.Content)
+		}
+		stored, ok := env.store.getEpisode(res.Episode.UUID)
+		if !ok {
+			t.Fatal("episode not persisted")
+		}
+		if stored.Content != req.Content {
+			t.Fatalf("stored episode content = %q, want the caller body %q", stored.Content, req.Content)
+		}
+	})
+
+	t.Run("re_add_keeps_the_stored_body", func(t *testing.T) {
+		t.Parallel()
+		env := newScriptedEnv(t)
+		first, err := env.add()
+		requireNoError(t, err)
+		if first.Episode.Content == "" {
+			t.Fatal("first insert stored no body; the re-add comparison would be blank against blank")
+		}
+
+		req := env.request()
+		req.EpisodeUUID = &first.Episode.UUID
+		req.Content = "caller rewrite that must not win"
+		second, err := env.g.AddEpisode(t.Context(), req)
+		requireNoError(t, err)
+
+		if second.Episode.Content != first.Episode.Content {
+			t.Fatalf("re-add content = %q, want the stored body %q", second.Episode.Content, first.Episode.Content)
+		}
+		stored, ok := env.store.getEpisode(first.Episode.UUID)
+		if !ok {
+			t.Fatal("re-add lost the stored episode")
+		}
+		if stored.Content != first.Episode.Content {
+			t.Fatalf("stored content after re-add = %q, want the stored body %q", stored.Content, first.Episode.Content)
+		}
+	})
+
+	t.Run("legacy_blank_body_stays_blank", func(t *testing.T) {
+		t.Parallel()
+		env := newScriptedEnv(t)
+		legacy := models.EpisodicNode{
+			UUID:              "aaaa0000-0000-4000-8000-00000000000b",
+			Name:              "legacy-episode",
+			Content:           "",
+			GroupID:           testGroupID,
+			Source:            models.SourceMessage,
+			SourceDescription: "fixture conversation",
+			ValidAt:           time.Date(2026, 1, 2, 8, 0, 0, 0, time.UTC),
+			CreatedAt:         time.Date(2026, 1, 2, 8, 0, 0, 0, time.UTC),
+		}
+		requireNoError(t, env.store.SaveBatch(t.Context(), []models.EpisodicNode{legacy}))
+
+		req := env.request()
+		req.EpisodeUUID = &legacy.UUID
+		req.Content = "content that must not be backfilled"
+		res, err := env.g.AddEpisode(t.Context(), req)
+		requireNoError(t, err)
+
+		if res.Episode.Content != "" {
+			t.Fatalf("re-added legacy episode returned content %q, want blank", res.Episode.Content)
+		}
+		stored, ok := env.store.getEpisode(legacy.UUID)
+		if !ok {
+			t.Fatal("legacy episode lost")
+		}
+		if stored.Content != "" {
+			t.Fatalf("legacy episode content = %q after re-add, want blank", stored.Content)
+		}
+	})
+}
+
 func TestAddEpisodeSagaEdgesAndWatermarks(t *testing.T) {
 	t.Parallel()
 	env := newScriptedEnv(t, withConfig(func(c *Config) {

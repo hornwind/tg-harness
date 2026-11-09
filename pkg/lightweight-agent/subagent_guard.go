@@ -33,6 +33,7 @@ var SubagentExcludedTools = []string{
 	"get_episode_entities",
 	"delete_episode",
 	"add_triplet",
+	"delete_entity_node",
 }
 
 // subagentGuard rejects calls to excluded tool names before they reach the

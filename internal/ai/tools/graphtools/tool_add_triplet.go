@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -398,12 +397,12 @@ func tripletOptionalTime(t *time.Time) string {
 }
 
 // tripletNodeDescriptor converts one stored node using the shared node
-// descriptor convention: labels joined into the type field.
+// descriptor convention: the type field comes from envelope.NodeType.
 func tripletNodeDescriptor(node models.EntityNode) envelope.NodeResult {
 	return envelope.NodeResult{
 		UUID:    node.UUID,
 		Name:    node.Name,
-		Type:    strings.Join(node.Labels, ","),
+		Type:    envelope.NodeType(node.Labels),
 		Summary: node.Summary,
 	}
 }

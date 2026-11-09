@@ -23,6 +23,7 @@ const (
 	floorLiteralEpisodeEntities = `{"requested_episodes":50,"nodes":[],"edges":[],"truncated":false}`
 	floorLiteralEpisodeDeletion = `{"outcome":"completed-with-warning","uuid":"123e4567-e89b-12d3-a456-426614174001","deleted":1,"affected":{"facts_deleted":9223372036854775807,"facts_updated":9223372036854775807,"entities_deleted":9223372036854775807},"summary_refresh":"incomplete-or-unknown","warnings":[],"truncated":false}`
 	floorLiteralTriplet         = `{"outcome":"completed-with-warning","source_node_uuid":"123e4567-e89b-12d3-a456-426614174001","target_node_uuid":"123e4567-e89b-12d3-a456-426614174001","edge_uuid":"123e4567-e89b-12d3-a456-426614174001","affected":{"nodes_saved":9223372036854775807,"edges_saved":9223372036854775807},"nodes":[],"edges":[],"warnings":[],"truncated":false}`
+	floorLiteralNodeDeletion    = `{"deleted":9223372036854775807}`
 )
 
 // hostileText mirrors the escaping-heavy multibyte pattern of the read
@@ -63,7 +64,7 @@ func worstTripletCore() *TripletEnvelope {
 	}
 }
 
-func TestMinBudgetBytesEightTools(t *testing.T) {
+func TestMinBudgetBytesNineTools(t *testing.T) {
 	tests := []struct {
 		name           string
 		candidateLimit int
@@ -76,7 +77,7 @@ func TestMinBudgetBytesEightTools(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			// The read floors are recomputed per candidate limit because
-			// only they vary with it; the three mandatory-minimal literals
+			// only they vary with it; the four mandatory-minimal literals
 			// are limit-independent.
 			want := max(
 				emptyEncodedLen(&NodeEnvelope{Results: []NodeResult{}}),
@@ -85,6 +86,7 @@ func TestMinBudgetBytesEightTools(t *testing.T) {
 				len(floorLiteralEpisodeEntities),
 				len(floorLiteralEpisodeDeletion),
 				len(floorLiteralTriplet),
+				len(floorLiteralNodeDeletion),
 			)
 			assert.Equal(t, want, MinBudgetBytes(tt.candidateLimit))
 		})
@@ -94,6 +96,12 @@ func TestMinBudgetBytesEightTools(t *testing.T) {
 		floor := MinBudgetBytes(60)
 		assert.GreaterOrEqual(t, floor, 300)
 		assert.LessOrEqual(t, floor, 400)
+	})
+
+	// The ninth fixed-shape tool's mandatory-minimal response must fit the
+	// floor the configuration validator derives.
+	t.Run("ninth count-only shape fits the floor", func(t *testing.T) {
+		assert.GreaterOrEqual(t, MinBudgetBytes(60), len(floorLiteralNodeDeletion))
 	})
 }
 
@@ -448,4 +456,170 @@ func TestNewEnvelopesUTF8Sweep(t *testing.T) {
 		assert.True(t, utf8.ValidString(string(encoded)), "iteration %d split a rune", i)
 		assert.LessOrEqual(t, len(encoded), budget, "iteration %d exceeded the budget", i)
 	}
+}
+
+func TestNodeTypeDescriptor(t *testing.T) {
+	tests := []struct {
+		name   string
+		labels []string
+		want   string
+	}{
+		{name: "nil labels fall back to the entity type", labels: nil, want: "Entity"},
+		{name: "empty labels fall back to the entity type", labels: []string{}, want: "Entity"},
+		{name: "single custom label is the type", labels: []string{"Person"}, want: "Person"},
+		{name: "labels join in input order", labels: []string{"Person", "Engineer"}, want: "Person,Engineer"},
+		{name: "an explicit base label is preserved verbatim", labels: []string{"Entity", "Person"}, want: "Entity,Person"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, NodeType(tt.labels))
+		})
+	}
+	require.Equal(t, "Entity", entityTypeFallback)
+}
+
+// Codec-level field contract only: content is populated and omitted by the
+// tag, and it encodes after source_description. The halving order and the
+// item drop are asserted once, by the trim-order and floor cases below.
+func TestEpisodeContentFields(t *testing.T) {
+	t.Run("content is omitted when blank", func(t *testing.T) {
+		env := &EpisodeEnvelope{Results: []EpisodeResult{{
+			UUID: "e-1", Name: "n", SourceDescription: "d", Content: "",
+		}}}
+		encoded, err := env.encode()
+		require.NoError(t, err)
+		require.NotContains(t, string(encoded), `"content"`)
+	})
+
+	t.Run("content is populated after source_description", func(t *testing.T) {
+		env := &EpisodeEnvelope{Results: []EpisodeResult{{
+			UUID: "e-1", Name: "n", SourceDescription: "d", Content: "body",
+		}}}
+		encoded, err := env.encode()
+		require.NoError(t, err)
+		require.Contains(t, string(encoded), `"source_description":"d","content":"body"`,
+			"content follows source_description in the encoded key order")
+	})
+
+	t.Run("the empty episode envelope still defines the floor", func(t *testing.T) {
+		require.Equal(t, len(`{"results":[],"truncated":false}`),
+			emptyEncodedLen(&EpisodeEnvelope{Results: []EpisodeResult{}}))
+	})
+}
+
+// episodeFixtures returns count episodes of identical shape and size, so a
+// budget measured over a two-item envelope fits two items exactly.
+func episodeFixtures(count int) []EpisodeResult {
+	results := make([]EpisodeResult, count)
+	for i := range results {
+		results[i] = EpisodeResult{
+			UUID:              fmt.Sprintf("e-%02d", i),
+			Name:              strings.Repeat("n", 64),
+			CreatedAt:         "2026-11-09T00:00:00Z",
+			SourceDescription: strings.Repeat("s", 64),
+			Content:           strings.Repeat("c", 64),
+		}
+	}
+	return results
+}
+
+// TestEpisodeTrimOrderAndFloor drives EncodeUnderBudget, so it proves the
+// clipping loop honors the episode trim order rather than testing trimStep in
+// isolation: trailing entries drop first, then the last surviving entry
+// halves its source description, name, and content before it drops. It also
+// pins that a very large stored body encodes without error and that the
+// optional content field leaves the empty-envelope floor byte-identical.
+func TestEpisodeTrimOrderAndFloor(t *testing.T) {
+	floor := emptyEncodedLen(&EpisodeEnvelope{Results: []EpisodeResult{}})
+
+	t.Run("trailing episodes drop before any field is halved", func(t *testing.T) {
+		twoItems := episodeFixtures(3)[:2]
+		twoEncoded, err := (&EpisodeEnvelope{Results: twoItems}).encode()
+		require.NoError(t, err)
+
+		env := &EpisodeEnvelope{Results: episodeFixtures(3)}
+		encoded, err := EncodeUnderBudget(env, len(twoEncoded))
+		require.NoError(t, err)
+		require.True(t, env.Truncated)
+		require.Len(t, env.Results, 2, "the third episode drops before any string is halved")
+		require.Equal(t, twoItems, env.Results, "surviving episodes stay byte-identical")
+		assert.LessOrEqual(t, len(encoded), len(twoEncoded))
+	})
+
+	t.Run("the final retained episode halves source description first", func(t *testing.T) {
+		item := EpisodeResult{
+			UUID: "e-1", Name: strings.Repeat("n", 200), CreatedAt: "2026-11-09T00:00:00Z",
+			SourceDescription: strings.Repeat("s", 200), Content: strings.Repeat("c", 200),
+		}
+		env := &EpisodeEnvelope{Results: []EpisodeResult{item}}
+		size, err := env.encode()
+		require.NoError(t, err)
+
+		_, err = EncodeUnderBudget(env, len(size)-1)
+		require.NoError(t, err)
+		require.Len(t, env.Results, 1)
+		require.Len(t, env.Results[0].SourceDescription, 100)
+		require.Equal(t, item.Name, env.Results[0].Name)
+		require.Equal(t, item.Content, env.Results[0].Content)
+	})
+
+	t.Run("an exhausted source description moves the trim to the name", func(t *testing.T) {
+		item := EpisodeResult{
+			UUID: "e-1", Name: strings.Repeat("n", 200), CreatedAt: "2026-11-09T00:00:00Z",
+			Content: strings.Repeat("c", 200),
+		}
+		env := &EpisodeEnvelope{Results: []EpisodeResult{item}}
+		size, err := env.encode()
+		require.NoError(t, err)
+
+		_, err = EncodeUnderBudget(env, len(size)-1)
+		require.NoError(t, err)
+		require.Len(t, env.Results[0].Name, 100)
+		require.Equal(t, item.Content, env.Results[0].Content)
+	})
+
+	t.Run("an exhausted name moves the trim to the content", func(t *testing.T) {
+		item := EpisodeResult{
+			UUID: "e-1", CreatedAt: "2026-11-09T00:00:00Z",
+			Content: strings.Repeat("c", 200),
+		}
+		env := &EpisodeEnvelope{Results: []EpisodeResult{item}}
+		size, err := env.encode()
+		require.NoError(t, err)
+
+		_, err = EncodeUnderBudget(env, len(size)-1)
+		require.NoError(t, err)
+		require.Len(t, env.Results, 1)
+		require.Len(t, env.Results[0].Content, 100)
+	})
+
+	t.Run("the final item drops only at the floor", func(t *testing.T) {
+		env := &EpisodeEnvelope{Results: []EpisodeResult{{
+			UUID: "e-1", CreatedAt: "2026-11-09T00:00:00Z",
+		}}}
+		encoded, err := EncodeUnderBudget(env, floor)
+		require.NoError(t, err)
+		require.True(t, env.Truncated)
+		require.Empty(t, env.Results)
+		assert.LessOrEqual(t, len(encoded), floor)
+		assert.JSONEq(t, `{"results":[],"truncated":true}`, string(encoded))
+	})
+
+	t.Run("a huge body never fails the encoding", func(t *testing.T) {
+		env := &EpisodeEnvelope{Results: []EpisodeResult{{
+			UUID: "e-1", Name: "n", CreatedAt: "2026-11-09T00:00:00Z",
+			Content: strings.Repeat("x", 100_000),
+		}}}
+		encoded, err := EncodeUnderBudget(env, floor)
+		require.NoError(t, err)
+		assert.LessOrEqual(t, len(encoded), floor)
+	})
+
+	t.Run("the optional content field leaves the floor unchanged", func(t *testing.T) {
+		const emptyEpisodeEnvelope = `{"results":[],"truncated":false}`
+		encoded, err := (&EpisodeEnvelope{Results: []EpisodeResult{}}).encode()
+		require.NoError(t, err)
+		assert.Equal(t, emptyEpisodeEnvelope, string(encoded))
+		assert.NotContains(t, string(encoded), `"content"`)
+	})
 }

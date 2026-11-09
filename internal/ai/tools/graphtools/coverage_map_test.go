@@ -74,6 +74,9 @@ var toolCoverage = []coverageRow{
 	{Tool: ToolNameAddTriplet, Member: "Service.AddTriplet", Kind: coverageKindTool,
 		Proof: "AC-04:TestAC04_ConcurrentSameKeyAtomic",
 		Notes: "gate, preflight and same-key atomicity"},
+	{Tool: ToolNameDeleteEntityNode, Member: "Service.DeleteEntityNode", Kind: coverageKindTool,
+		Proof: "graphtools:TestDeleteEntityNodeToolCountEnvelope",
+		Notes: "count-only envelope, observed-success count, refusal and unknown-outcome errors"},
 	{Tool: coverageLifecycleOwner, Member: "Service.Start", Kind: coverageKindLifecycle,
 		Proof: "AC-02:TestAC02_RestartCancelClose",
 		Notes: "startup effects and readiness before the first read"},
@@ -188,8 +191,8 @@ func TestToolCoverageMap(t *testing.T) {
 	})
 
 	t.Run("every_contract_member_is_mapped", func(t *testing.T) {
-		assert.Len(t, members, 16,
-			"the contract enumeration must see the 13 memory service and 3 shaper methods; a reflection mistake would make every coverage check pass vacuously")
+		assert.Len(t, members, 17,
+			"the contract enumeration must see the 14 memory service and 3 shaper methods; a reflection mistake would make every coverage check pass vacuously")
 		gaps := coverageGaps(mappedMembers(), members)
 		assert.Empty(t, gaps,
 			"contract members have no coverage row: %v; map each one in the coverage table in coverage_map_test.go",
@@ -234,8 +237,8 @@ func TestToolCoverageMap(t *testing.T) {
 	})
 
 	t.Run("enumeration_sees_the_contract", func(t *testing.T) {
-		assert.Len(t, registered, 8,
-			"the registration enumeration must see all eight graph tools; an empty or partial set must fail here rather than let the coverage checks pass vacuously")
+		assert.Len(t, registered, 9,
+			"the registration enumeration must see all nine graph tools; an empty or partial set must fail here rather than let the coverage checks pass vacuously")
 		assert.Contains(t, registered, ToolNameAddMemory)
 		assert.Contains(t, registered, ToolNameAddTriplet)
 		assert.Contains(t, members, "Service.Submit")

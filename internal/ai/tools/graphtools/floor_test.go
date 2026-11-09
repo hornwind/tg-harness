@@ -9,11 +9,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestFixedShapeResultsUnderCodecFloor pins the two fixed-response tools
+// TestFixedShapeResultsUnderCodecFloor pins the three fixed-response tools
 // against the shared budget floor. Their success outputs are constants
-// (one uuid and a note, one count), so a size check against the floor
-// here is the whole guarantee they need: the codec cannot encode their
-// shapes itself without importing this package.
+// (one uuid and a note, one count for each deletion), so a size check
+// against the floor here is the whole guarantee they need: the codec
+// cannot encode their shapes itself without importing this package.
 func TestFixedShapeResultsUnderCodecFloor(t *testing.T) {
 	floor := envelope.MinBudgetBytes(60)
 
@@ -30,6 +30,14 @@ func TestFixedShapeResultsUnderCodecFloor(t *testing.T) {
 	t.Run("delete_entity_edge count document", func(t *testing.T) {
 		for _, deleted := range []int{0, 1} {
 			doc, err := json.Marshal(deleteEntityEdgeEnvelope{Deleted: deleted})
+			require.NoError(t, err)
+			assert.Less(t, len(doc), floor, "deleted=%d", deleted)
+		}
+	})
+
+	t.Run("delete_entity_node count document", func(t *testing.T) {
+		for _, deleted := range []int{0, 1} {
+			doc, err := json.Marshal(deleteEntityNodeEnvelope{Deleted: deleted})
 			require.NoError(t, err)
 			assert.Less(t, len(doc), floor, "deleted=%d", deleted)
 		}

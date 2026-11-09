@@ -210,6 +210,13 @@ func (f *fakeEngine) DeleteEntityEdge(context.Context, *string, string) (graphme
 	return graphmemory.DeleteEntityEdgeResult{}, nil
 }
 
+// The node-delete seam is not scripted in this fake: no journal, scheduler, or
+// gate test dispatches it. A test that needs scripted behavior adds it where it
+// uses the seam.
+func (f *fakeEngine) DeleteEntityNode(context.Context, string, string) (graphmemory.DeleteEntityNodeResult, error) {
+	return graphmemory.DeleteEntityNodeResult{}, nil
+}
+
 func (f *fakeEngine) GetNodesByUUIDs(context.Context, string, []string) ([]models.EntityNode, error) {
 	return nil, nil
 }
