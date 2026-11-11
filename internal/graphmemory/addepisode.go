@@ -281,7 +281,7 @@ func (g *GraphMemory) extractAndResolveEdges(ctx context.Context, bound boundSto
 // extractNodeAttributes is pipeline step 10: per-node attribute extraction
 // for custom-typed entities (the call site where a required custom field
 // arriving absent fails the whole add), batch summaries in flights, then
-// one batch embed of every node name.
+// one batch embed of every entity description.
 func (g *GraphMemory) extractNodeAttributes(ctx context.Context, nodes []models.EntityNode, episode models.EpisodicNode, prev []models.EpisodicNode, newEdges []models.EntityEdge) ([]models.EntityNode, error) {
 	const op = "extract-node-attributes"
 	if len(nodes) == 0 {
@@ -314,26 +314,25 @@ func (g *GraphMemory) extractNodeAttributes(ctx context.Context, nodes []models.
 		return nil, err
 	}
 
-	// One batch embed of every node name; batch inputs keep their raw
-	// text, including newlines.
-	names := make([]string, 0, len(nodes))
+	// Embed the final name and summary together after summary generation.
+	documents := make([]string, 0, len(nodes))
 	indices := make([]int, 0, len(nodes))
 	for i, node := range nodes {
 		if node.Name == "" {
 			continue
 		}
 		indices = append(indices, i)
-		names = append(names, node.Name)
+		documents = append(documents, nodeEmbeddingText(node))
 	}
-	if len(names) > 0 {
-		vectors, err := g.emb.EmbedBatch(ctx, names)
+	if len(documents) > 0 {
+		vectors, err := g.emb.EmbedBatch(ctx, documents)
 		if err != nil {
 			return nil, classifyEmbedError(op, err)
 		}
-		if len(vectors) != len(names) {
+		if len(vectors) != len(documents) {
 			return nil, grapherr.NewValidationError(op, fmt.Sprintf(
-				"the embedder returned %d vectors for %d node names; every batch input must produce exactly one vector",
-				len(vectors), len(names)))
+				"the embedder returned %d vectors for %d entity descriptions; every batch input must produce exactly one vector",
+				len(vectors), len(documents)))
 		}
 		for j, i := range indices {
 			nodes[i].NameEmbedding = vectors[j]
@@ -585,8 +584,9 @@ func (g *GraphMemory) processEpisodeData(ctx context.Context, bound boundStorage
 		}
 		// The last identity check and the entity batch are one critical
 		// section, exactly as in the triplet path: a concurrent writer of
-		// one name must be adopted, not duplicated. Extraction, inference
-		// and search above stay outside the guard.
+		// one name must be adopted, not duplicated. Extraction and resolution
+		// stay outside the guard. Adoption refreshes a changed embedding
+		// document inside the guard before this save.
 		identityRemap, releaseIdentities, err := g.adoptStoredIdentities(ctx, bound, nodes)
 		if err != nil {
 			return nil, models.EpisodicNode{}, err
@@ -648,16 +648,25 @@ func buildMentionsEdges(nodes []models.EntityNode, episodeUUIDs []string, create
 	return edges
 }
 
-// ensureNodeEmbeddings re-embeds nodes whose name embedding is missing
-// (store loads carry none) with the single-create text preparation, so the
-// batch write's dimension prevalidation passes.
+// nodeEmbeddingText is shared by stored entity vectors and resolution
+// queries, which can carry a summary when one is already available.
+func nodeEmbeddingText(node models.EntityNode) string {
+	text := node.Name
+	if strings.TrimSpace(node.Summary) != "" {
+		text += "\n" + node.Summary
+	}
+	return embedder.PrepareSingle(text)
+}
+
+// ensureNodeEmbeddings generates missing vectors from the current name and
+// summary. A caller replacing either field must invalidate the prior vector.
 func (g *GraphMemory) ensureNodeEmbeddings(ctx context.Context, op string, nodes []models.EntityNode) error {
 	var missing []string
 	indices := make([]int, 0, len(nodes))
 	for i, node := range nodes {
 		if node.Name != "" && node.NameEmbedding == nil {
 			indices = append(indices, i)
-			missing = append(missing, embedder.PrepareSingle(node.Name))
+			missing = append(missing, nodeEmbeddingText(node))
 		}
 	}
 	if len(missing) == 0 {

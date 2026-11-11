@@ -21,7 +21,8 @@ type identityGuardEntry struct {
 
 // identityGuard serializes the identity-re-read-then-save window of one
 // entity identity inside this process. The window begins immediately
-// before the entity batch save and holds no inference or search call.
+// before the entity batch save. Identity adoption can refresh an embedding
+// when the final name or summary differs from the writer's prepared document.
 // Entries are reference counted so the map does not grow unbounded, and
 // multi-key acquisition sorts and de-duplicates first, so a write naming
 // several entities takes shared keys in one global order and cannot
@@ -141,20 +142,24 @@ func sortedUniqueKeys(keys []string) []string {
 // carries each replaced node's pre-adoption UUID, so the caller's edges and
 // MENTIONS can follow the adopted identity.
 //
-// The re-read is NodesByNames only: the similarity half of the resolver
-// needs an embedding, which would put an inference call inside the window.
-// The window is therefore exactly one store read plus the caller's one
-// batch save.
+// The re-read uses NodesByNames. Similarity resolution stays outside the
+// window. A changed embedding document is refreshed before the caller saves,
+// so another writer of the same identity can wait for that embedding call.
 func (g *GraphMemory) adoptStoredIdentities(ctx context.Context, bound boundStorage, nodes []models.EntityNode) (map[string]string, func(), error) {
 	names := make([]string, len(nodes))
 	for i, node := range nodes {
 		names[i] = node.Name
 	}
 	release := g.identities.lockIdentities(bound.group, names)
+	prepared := false
+	defer func() {
+		if !prepared {
+			release()
+		}
+	}()
 
 	stored, err := bound.ops.queries.NodesByNames(ctx, names)
 	if err != nil {
-		release()
 		return nil, nil, err
 	}
 	byName := make(map[string][]models.EntityNode, len(stored))
@@ -173,13 +178,19 @@ func (g *GraphMemory) adoptStoredIdentities(ctx context.Context, bound boundStor
 			continue
 		}
 		adopted := matches[0]
-		// Store loads carry no vector, so the writer's validated embedding
-		// stays with the adopted record.
+		// Reuse the prepared vector only if it describes the adopted payload.
 		adopted.NameEmbedding = node.NameEmbedding
 		mergeTripletPayload(&adopted, node)
+		if nodeEmbeddingText(adopted) != nodeEmbeddingText(node) {
+			adopted.NameEmbedding = nil
+		}
 		nodes[i] = adopted
 		remap[node.UUID] = adopted.UUID
 	}
+	if err := g.ensureNodeEmbeddings(ctx, "adopt-stored-identities", nodes); err != nil {
+		return nil, nil, err
+	}
+	prepared = true
 	return remap, release, nil
 }
 
