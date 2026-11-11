@@ -43,7 +43,7 @@ type EntityNode struct {
 	GroupID       string
 	Name          string
 	Summary       string
-	NameEmbedding []float32
+	NameEmbedding []float32 // embedding of the entity name and summary
 	Labels        []string
 	Attributes    Attributes
 	CreatedAt     time.Time

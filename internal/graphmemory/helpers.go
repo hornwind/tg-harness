@@ -231,8 +231,7 @@ func (g *GraphMemory) rebuildSummary(ctx context.Context, bound boundStorage, no
 
 	// No episode remains: the node keeps the summary it already carries.
 	// Resetting it would delete the only description the entity still has,
-	// and the stored row stays valid because the name - and therefore its
-	// embedding - never changed.
+	// and the stored row stays valid because its embedding document is unchanged.
 	if len(remaining) == 0 {
 		if node.Summary != "" {
 			return summaryOutcomeKeptPrior, nil
@@ -287,6 +286,7 @@ func (g *GraphMemory) rebuildSummary(ctx context.Context, bound boundStorage, no
 	// refresh, never as unchanged storage.
 	stored := *node
 	stored.Summary = candidate
+	stored.NameEmbedding = nil
 	batch := []models.EntityNode{stored}
 	if err := g.ensureNodeEmbeddings(ctx, op, batch); err != nil {
 		return summaryOutcomeIncomplete, err
@@ -531,17 +531,13 @@ func (g *GraphMemory) AddTriplet(ctx context.Context, source, target models.Enti
 		return AddTripletResult{}, err
 	}
 
-	// Caller-supplied vectors win; missing ones are generated up front
-	// because the duplicate searches ride them as query vectors.
-	endpoints := []models.EntityNode{source, target}
-	if err := g.ensureNodeEmbeddings(ctx, op, endpoints); err != nil {
-		return AddTripletResult{}, err
-	}
+	// Fact duplicate searches use the submitted fact vector. Entity resolution
+	// prepares its own query vectors before endpoint payloads are merged.
 	edgeBox := []models.EntityEdge{edge}
 	if err := g.ensureEdgeEmbeddings(ctx, op, edgeBox); err != nil {
 		return AddTripletResult{}, err
 	}
-	source, target, edge = endpoints[0], endpoints[1], edgeBox[0]
+	edge = edgeBox[0]
 
 	resolvedSource, err := g.resolveTripletEndpoint(ctx, bound, source)
 	if err != nil {
@@ -670,13 +666,19 @@ func (g *GraphMemory) AddTriplet(ctx context.Context, source, target models.Enti
 	if err := g.ensureEdgeEmbeddings(ctx, op, edges); err != nil {
 		return AddTripletResult{}, err
 	}
+	// Resolution and payload merging can replace a summary while retaining a
+	// non-nil vector. Generate endpoint vectors from their final descriptions.
+	for i := range nodes {
+		nodes[i].NameEmbedding = nil
+	}
 	if err := g.ensureNodeEmbeddings(ctx, op, nodes); err != nil {
 		return AddTripletResult{}, err
 	}
 	// The last identity check and the entity batch are one critical
 	// section: two writers of one name must not both observe absence and
 	// both create. The guard covers the candidate re-read and this save
-	// only; the searches and the dedupe inference above stay outside it.
+	// and any embedding refresh required by adoption. The searches and dedupe
+	// inference above stay outside it.
 	identityRemap, releaseIdentities, err := g.adoptStoredIdentities(ctx, bound, nodes)
 	if err != nil {
 		return AddTripletResult{}, err

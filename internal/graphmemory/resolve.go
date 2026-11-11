@@ -350,16 +350,15 @@ func (g *GraphMemory) collectNodeCandidates(ctx context.Context, bound boundStor
 		}
 	}
 
-	// Semantic candidates: embed the newline-flattened names as one batch
-	// (a search-query-shaped input), then run one similarity query per
-	// name under the fan-out bound.
+	// Resolution uses the same document as stored entity vectors, with the
+	// summary included when it is available before resolution.
 	semantic := make([][]models.EntityNode, len(extracted))
 	queryIndices := make([]int, 0, len(extracted))
 	queries := make([]string, 0, len(extracted))
 	for i, node := range extracted {
-		if strings.TrimSpace(strings.ReplaceAll(node.Name, "\n", " ")) != "" {
+		if strings.TrimSpace(node.Name) != "" {
 			queryIndices = append(queryIndices, i)
-			queries = append(queries, strings.ReplaceAll(node.Name, "\n", " "))
+			queries = append(queries, nodeEmbeddingText(node))
 		}
 	}
 	if len(queries) > 0 {
