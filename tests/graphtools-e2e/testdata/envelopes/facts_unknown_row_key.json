@@ -1,0 +1,1 @@
+{"results": [{"uuid": "fact-3", "text": "Ledger note", "source": {"uuid": "node-s"}, "target": {"uuid": "node-t"}, "rank": 2}], "candidate_limit": 6, "scan_limited": false, "truncated": false}

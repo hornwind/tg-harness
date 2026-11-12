@@ -1,0 +1,6 @@
+{"results": [
+  {"uuid": "node-a", "name": "Alpha", "type": "Entity", "summary": "first"},
+  {"uuid": "node-b", "name": "Beta", "type": "Entity", "summary": "second"},
+  {"uuid": "node-c", "name": "Gamma", "type": "Entity", "summary": "third"},
+  {"uuid": "node-d", "name": "Delta", "type": "Entity", "summary": "fourth"}
+], "truncated": true}

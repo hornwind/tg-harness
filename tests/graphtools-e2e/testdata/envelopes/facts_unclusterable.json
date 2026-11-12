@@ -1,0 +1,1 @@
+{"results": [{"uuid": "fact-13", "text": "Opened the greenhouse at dawn", "source": {"uuid": "node-50", "name": "Greenhouse"}, "target": {"uuid": "node-51", "name": "Dawn routine"}}], "candidate_limit": 6, "scan_limited": false, "truncated": false}

@@ -1,0 +1,1 @@
+{"results": [{"uuid": "fact-12", "text": "The sourdough starter doubles overnight", "source": {"uuid": "node-40", "name": "Kitchen shelf"}, "target": {"uuid": "node-41", "name": "Starter jar"}, "episodes": ["ep-uuid-1", "ep-uuid-2"]}], "candidate_limit": 6, "scan_limited": false, "truncated": false}
