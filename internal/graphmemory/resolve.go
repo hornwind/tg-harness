@@ -122,11 +122,32 @@ func episodeRefs(prev []models.EpisodicNode) []prompts.EpisodeRef {
 	return refs
 }
 
+// Warn messages for the empty-extraction observability contract. They
+// name no content: identities and counts ride the typed fields.
+const (
+	emptyExtractionWarn  = "empty extraction: the episode produced no nodes and no entity edges"
+	blankNameSkipWarn    = "extracted entity has a blank name; the item is skipped"
+	excludedTypeSkipWarn = "extracted entity carries an excluded type; the item is skipped"
+	blankEdgeSkipWarn    = "extracted edge has a blank endpoint name or fact; the item is skipped"
+)
+
+// extractionStats counts the items one add's extraction responses carried
+// and the items the item filters dropped. Observability only: the counters
+// never influence pipeline decisions. Parsed counts the shape-valid items
+// the parser returned; malformed items are counted and warned by the
+// parser itself.
+type extractionStats struct {
+	nodesParsed  int
+	nodesSkipped int
+	edgesParsed  int
+	edgesSkipped int
+}
+
 // extractNodes runs the node-extraction prompt for the episode's source
 // kind, converts the response to entity nodes with episode attribution and
 // collapses same-message exact-duplicate names. Zero nodes is a valid
 // outcome (including the empty-type-context early return).
-func (g *GraphMemory) extractNodes(ctx context.Context, episode models.EpisodicNode, prev []models.EpisodicNode) ([]models.EntityNode, map[string][]int, error) {
+func (g *GraphMemory) extractNodes(ctx context.Context, episode models.EpisodicNode, prev []models.EpisodicNode, stats *extractionStats) ([]models.EntityNode, map[string][]int, error) {
 	const op = "extract-nodes"
 	typesContext := g.entityTypesContext()
 	if len(typesContext) == 0 {
@@ -170,10 +191,16 @@ func (g *GraphMemory) extractNodes(ctx context.Context, episode models.EpisodicN
 	// add_episode extracts from exactly one episode; the index clamping
 	// keeps the general shape the multi-episode bulk path shares.
 	episodes := []models.EpisodicNode{episode}
+	stats.nodesParsed = len(parsed.Nodes)
 	nodes := make([]models.EntityNode, 0, len(parsed.Nodes))
 	indexMap := make(map[string][]int, len(parsed.Nodes))
-	for _, extracted := range parsed.Nodes {
+	for i, extracted := range parsed.Nodes {
 		if strings.TrimSpace(extracted.Name) == "" {
+			stats.nodesSkipped++
+			g.logger.WithString("op", op).
+				WithString("episode_uuid", episode.UUID).
+				WithInt("index", i).
+				Warn(blankNameSkipWarn)
 			continue
 		}
 		typeName := "Entity"
@@ -181,6 +208,12 @@ func (g *GraphMemory) extractNodes(ctx context.Context, episode models.EpisodicN
 			typeName = typesContext[extracted.EntityTypeID].Name
 		}
 		if _, excluded := g.excluded[typeName]; excluded {
+			stats.nodesSkipped++
+			g.logger.WithString("op", op).
+				WithString("episode_uuid", episode.UUID).
+				WithInt("index", i).
+				WithString("entity_type", typeName).
+				Warn(excludedTypeSkipWarn)
 			continue
 		}
 		uuid, err := g.newUUID(op)
@@ -539,7 +572,7 @@ func truncateRunes(text string, limit int) string {
 // bounds. The extracted-nodes slice gains materialized endpoints (names
 // already resolve through the endpoint map); the return carries the ones
 // surviving the pruning pass.
-func (g *GraphMemory) extractEdges(ctx context.Context, episode models.EpisodicNode, extracted *[]models.EntityNode, prev []models.EpisodicNode) ([]models.EntityEdge, []models.EntityNode, error) {
+func (g *GraphMemory) extractEdges(ctx context.Context, episode models.EpisodicNode, extracted *[]models.EntityNode, prev []models.EpisodicNode, stats *extractionStats) ([]models.EntityEdge, []models.EntityNode, error) {
 	const op = "extract-edges"
 	initialUUIDs := make([]string, len(*extracted))
 	nameToNode := make(map[string]models.EntityNode, len(*extracted))
@@ -572,11 +605,17 @@ func (g *GraphMemory) extractEdges(ctx context.Context, episode models.EpisodicN
 		return nil, nil, err
 	}
 
+	stats.edgesParsed = len(parsed.Edges)
 	var kept []prompts.ExtractedEdge
-	for _, edgeData := range parsed.Edges {
+	for i, edgeData := range parsed.Edges {
 		sourceName := strings.TrimSpace(edgeData.SourceEntityName)
 		targetName := strings.TrimSpace(edgeData.TargetEntityName)
 		if sourceName == "" || targetName == "" || strings.TrimSpace(edgeData.Fact) == "" {
+			stats.edgesSkipped++
+			g.logger.WithString("op", op).
+				WithString("episode_uuid", episode.UUID).
+				WithInt("index", i).
+				Warn(blankEdgeSkipWarn)
 			continue
 		}
 		source, err := g.endpointNode(nameToNode, sourceName, episode.GroupID, extracted, op)

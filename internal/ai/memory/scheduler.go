@@ -632,11 +632,11 @@ func (s *scheduler) runJob(chatID int64, job jobRef) {
 	}
 	done := claim.TrackCallback()
 	jobCtx, cancel := context.WithTimeout(s.shutdownCtx, s.cfg.JobTimeout)
-	_, engineErr := s.engine.AddEpisode(jobCtx, req)
+	result, engineErr := s.engine.AddEpisode(jobCtx, req)
 	cancel()
 	done()
 	freshRow, rowErr := s.store.GetJournalRow(chatID, job.UUID)
-	s.applyOutcome(chatID, job, engineErr, freshRow, rowErr, time.Now().UTC())
+	s.applyOutcome(chatID, job, result, engineErr, freshRow, rowErr, time.Now().UTC())
 	// Release strictly after the engine call returned and the transition
 	// committed: a delete queued on the same chat's token must never
 	// observe a partially applied episode.
@@ -672,8 +672,9 @@ func (s *scheduler) refuseGateAdmission(chatID int64, job jobRef, gateErr error,
 // applyOutcome maps (engine result, fresh reread) onto the retry decision
 // table. Marker truth from the reread overrides everything; the error
 // kind is consulted only when the reread proves an explicitly false
-// marker.
-func (s *scheduler) applyOutcome(chatID int64, job jobRef, engineErr error, row bboltstor.JournalRow, rowErr error, now time.Time) {
+// marker. result is the engine's AddEpisodeResult, consumed only for the
+// completion log's extraction counts; it is nil on any engine error.
+func (s *scheduler) applyOutcome(chatID int64, job jobRef, result *graphmemory.AddEpisodeResult, engineErr error, row bboltstor.JournalRow, rowErr error, now time.Time) {
 	log := s.log.WithInt64("chat_id", chatID).
 		WithString("uuid", job.UUID).
 		WithAny("sequence", job.Sequence).
@@ -704,8 +705,17 @@ func (s *scheduler) applyOutcome(chatID int64, job jobRef, engineErr error, row 
 			s.blockChat(chatID)
 			return
 		}
-		log.WithString("state", bboltstor.JournalStateCompletedCleanup).
-			Info("journal job completed and its row cleaned up")
+		completed := log.WithString("state", bboltstor.JournalStateCompletedCleanup)
+		if result != nil {
+			completed = completed.
+				WithInt("nodes", len(result.Nodes)).
+				WithInt("entity_edges", len(result.Edges))
+			if len(result.Nodes) == 0 && len(result.Edges) == 0 {
+				completed.Warn("journal job completed with empty extraction and its row cleaned up")
+				return
+			}
+		}
+		completed.Info("journal job completed and its row cleaned up")
 		return
 	case engineErr != nil && markerFalse(row):
 		s.applyFalseMarkerOutcome(chatID, job, engineErr, row, kind, msg, now)
