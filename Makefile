@@ -1,7 +1,7 @@
 # OpenAI Telegram Bot Makefile
 # Includes comprehensive test targets for core business logic
 
-.PHONY: help build test test-unit test-integration test-concurrent test-all test-race test-benchmark fuzz coverage clean lint run graphmemory-acceptance graphmemory-acceptance-falkordb graphmemory-acceptance-falkordb-shared graphmemory-acceptance-memgraph graphmemory-acceptance-memgraph-shared graphmemory-acceptance-neo4j graphmemory-acceptance-neo4j-shared
+.PHONY: help build test test-unit test-integration test-concurrent test-all test-race test-benchmark fuzz coverage clean lint run graphmemory-acceptance graphmemory-acceptance-falkordb graphmemory-acceptance-falkordb-shared graphmemory-acceptance-memgraph graphmemory-acceptance-memgraph-shared graphmemory-acceptance-neo4j graphmemory-acceptance-neo4j-shared graphtools-e2e
 
 # Pinned server image digests, copied verbatim from
 # features/graphmemory-db-backends/evidence/pins.md. A server cannot report
@@ -15,7 +15,7 @@ GRAPHMEMORY_NEO4J_DIGEST ?= sha256:7dbd307cc8f35d6a061cf71659d3d8f783c3db9e8c2f5
 help: ## Show this help message
 	@echo "OpenAI Telegram Bot - Development Commands"
 	@echo ""
-	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-20s\033[0m %s\n", $$1, $$2}'
+	@grep -E '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-20s\033[0m %s\n", $$1, $$2}'
 
 # Build targets
 build: ## Build the application
@@ -196,6 +196,23 @@ graphmemory-acceptance-neo4j-shared: ## Run the shared stage against Neo4j only
 	GRAPHMEMORY_NEO4J_DIGEST=$(GRAPHMEMORY_NEO4J_DIGEST) \
 	GRAPHMEMORY_EVIDENCE_DIR=$(CURDIR)/features/graphmemory-db-backends/evidence/live-matrix/stage2 \
 	go test -v -count=1 -timeout 60m ./internal/ai/graphwire/conformance/
+
+# graphtools end-to-end verification. Two deliberate differences from the
+# graphmemory-acceptance orchestrator above: this target pre-cleans the
+# memgraph profile (down -v BEFORE up -d) so a leftover container from a
+# crashed run is never reused, and it propagates the command's true exit
+# status (capture, tear down, exit) instead of ignoring recipe failures and
+# deriving status from an evidence grep.
+GRAPHTOOLS_E2E_ARGS ?=
+
+graphtools-e2e: ## Run the graphtools live e2e verification on a fresh pre-cleaned Memgraph
+	docker compose -f features/graphmemory-db-backends/servers/compose.yaml --profile memgraph down -v
+	docker compose -f features/graphmemory-db-backends/servers/compose.yaml --profile memgraph up -d
+	@status=0; \
+	GRAPHMEMORY_MEMGRAPH_DIGEST=$(GRAPHMEMORY_MEMGRAPH_DIGEST) \
+	go run ./tests/graphtools-e2e/ $(GRAPHTOOLS_E2E_ARGS) || status=$$?; \
+	docker compose -f features/graphmemory-db-backends/servers/compose.yaml --profile memgraph down -v; \
+	exit $$status
 
 # Coverage targets
 coverage: ## Generate comprehensive coverage report

@@ -1,0 +1,7 @@
+{
+  "results": [
+    {"uuid": "node-1", "name": "Maintenance tracker", "type": "Entity", "summary": "seasonal service records"},
+    {"uuid": "node-2", "name": "Feeding log", "type": "Entity", "summary": "morning tank routine"}
+  ],
+  "truncated": false
+}

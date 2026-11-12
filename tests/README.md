@@ -344,3 +344,19 @@ For questions about the test suite:
 4. Check the project issue tracker for known issues
 
 This comprehensive test suite provides a solid foundation for ensuring the reliability and correctness of the OpenAI Telegram Bot's core business logic handlers.
+
+## Standalone live verification: graphtools-e2e
+
+`tests/graphtools-e2e/` is a standalone Go command (`package main`), not a test
+suite: `go test ./...` never runs it. It drives all nine graphtools tools
+through their real `Call` entry point against a fresh Memgraph container and
+the real model, embedder, and reranker, and writes a committed evidence record
+per run under `features/graphtools-testsuite/evidence/`.
+
+Run it through the Makefile target that owns the container lifecycle:
+
+    make graphtools-e2e
+
+The full runbook (prerequisites, options, artifact layout, verdict tiers,
+wall-time budget, stale-container recovery) is `tests/graphtools-e2e/README.md`.
+Its offline glue unit tests run with `go test -race -count=1 ./tests/graphtools-e2e/`.

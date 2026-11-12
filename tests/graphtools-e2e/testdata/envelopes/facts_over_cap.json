@@ -1,0 +1,6 @@
+{"results": [
+  {"uuid": "fact-a", "text": "First note", "source": {"uuid": "node-s"}, "target": {"uuid": "node-t"}},
+  {"uuid": "fact-b", "text": "Second note", "source": {"uuid": "node-s"}, "target": {"uuid": "node-t"}},
+  {"uuid": "fact-c", "text": "Third note", "source": {"uuid": "node-s"}, "target": {"uuid": "node-t"}},
+  {"uuid": "fact-d", "text": "Fourth note", "source": {"uuid": "node-s"}, "target": {"uuid": "node-t"}}
+], "candidate_limit": 6, "scan_limited": true, "truncated": true}

@@ -1,0 +1,1 @@
+{"results": [{"uuid": "fact-10", "text": "The password policy requires quarterly rotation", "source": {"uuid": "node-20", "name": "Policy board"}, "target": {"uuid": "node-21", "name": "Rotation calendar"}}], "candidate_limit": 6, "scan_limited": false, "truncated": false}

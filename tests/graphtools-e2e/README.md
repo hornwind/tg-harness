@@ -1,0 +1,433 @@
+# graphtools-e2e runbook
+
+## What this is
+
+`tests/graphtools-e2e/` is a standalone verification command (`package main`),
+not a test suite. It drives all nine graphtools tools through their real `Call`
+entry point against a fresh Memgraph container and the real model, embedder, and
+reranker, then writes a committed evidence record for the run.
+
+`go test ./...` runs this package's offline glue unit tests and never executes
+the command's `main`.
+
+This is a deliberate deviation from every other live-verification target in the
+`Makefile`, all of which are `go test`-based. The verification needs ordered
+scenarios, process-global registries, and a per-run evidence directory, so it is
+a command rather than a test binary.
+
+## Prerequisites
+
+- The deployed `bin/config-agent.yaml`. It is gitignored and secret-bearing. The
+  command opens it read-only and never writes it; the override set is applied in
+  memory only. Point `--config-path` (or `GRAPHTEST_CONFIG`) at it.
+- `docker` with the `compose` plugin. The Makefile target owns the container
+  lifecycle.
+- A reachable embedder endpoint and, when `graphmemory.reranker_name` is set, a
+  reachable reranker endpoint, both as configured in the deployed file.
+- Loopback port `7687` free. A deployed Memgraph already listening there makes
+  `docker compose up` fail loudly and the run never begins.
+- The Go toolchain the repository declares (`go.mod`).
+
+## Commands
+
+Run from the repository root.
+
+### The Makefile target (recommended)
+
+    make graphtools-e2e
+
+The target owns the whole lifecycle, in this order:
+
+1. `docker compose ... --profile memgraph down -v` (pre-clean, every invocation)
+2. `docker compose ... --profile memgraph up -d`
+3. `go run ./tests/graphtools-e2e/` with the pinned image digest exported
+4. `docker compose ... --profile memgraph down -v` (teardown, always)
+5. `exit` with the command's captured exit status
+
+The pre-clean is load-bearing: a leftover container from a crashed run is
+destroyed before the new one starts, so the run never reuses stale data. The
+captured status is load-bearing too: a failing run still tears the container
+down and still exits nonzero. A failing teardown does not mask the command's
+status, and the next invocation's pre-clean recovers.
+
+The target is deliberately not part of any build or test target. It starts
+containers and spends real model cost, so nothing runs it implicitly.
+
+### Bare `go run` with a manual container lifecycle
+
+For operators who want the command without the Makefile:
+
+    docker compose -f features/graphmemory-db-backends/servers/compose.yaml --profile memgraph down -v
+    docker compose -f features/graphmemory-db-backends/servers/compose.yaml --profile memgraph up -d
+    GRAPHMEMORY_MEMGRAPH_DIGEST=<digest from the Makefile> go run ./tests/graphtools-e2e/
+    docker compose -f features/graphmemory-db-backends/servers/compose.yaml --profile memgraph down -v
+
+Use `go run`. Never build the command to a binary at the repository root.
+
+`GRAPHMEMORY_MEMGRAPH_DIGEST` is optional. When it is unset, `provenance.json`
+records `not captured: invoke via make graphtools-e2e` for the container image
+digest. Copy the pinned value from the `GRAPHMEMORY_MEMGRAPH_DIGEST` variable in
+the `Makefile`, which is sourced from
+`features/graphmemory-db-backends/evidence/pins.md`.
+
+For discoverability: `go run ./tests/graphtools-e2e/ --help` prints the option
+list and exits zero.
+
+### Options
+
+Seven knobs. Precedence is: an explicitly passed flag, then a non-empty
+environment variable, then the default. An environment variable set to an empty
+string counts as unset.
+
+| Flag | Environment variable | Type | Default |
+|---|---|---|---|
+| `--config-path` | `GRAPHTEST_CONFIG` | string | `bin/config-agent.yaml` |
+| `--evidence-dir` | `GRAPHTEST_EVIDENCE_DIR` | string | `features/graphtools-testsuite/evidence` |
+| `--strict-relevance` | `GRAPHTEST_STRICT_RELEVANCE` | boolean | `false` |
+| `--scenarios` | `GRAPHTEST_SCENARIOS` | comma-separated list of scenario names | empty (run all) |
+| `--inject-failure` | `GRAPHTEST_INJECT_FAILURE` | one fixture query ID | empty (inject nothing) |
+| `--chat` | `GRAPHTEST_CHAT` | `primary` or `secondary` | `primary` |
+| `--bolt-uri` | `GRAPHTEST_BOLT_URI` | string | `bolt://127.0.0.1:7687` |
+
+Notes on individual knobs:
+
+- `--config-path` is not `--config`. The production configuration loader already
+  owns the name `--config`.
+- `--strict-relevance` is a boolean flag: pass `--strict-relevance` or
+  `--strict-relevance=true`.
+- `--scenarios` filters the ordered roster. A filter that matches no name aborts
+  nonzero before any setup, naming the available scenario names, so a mistyped
+  filter can never produce a vacuous green run.
+- `--inject-failure` takes exactly one fixture query ID with no whitespace. It
+  forces that query's search to fail so the relevance path can be demonstrated.
+- `--chat` selects which fixture chat the run drives.
+- `--bolt-uri` points the verification connection at a specific target.
+  `preflight` refuses a target that is not empty.
+
+### Passing options through the Makefile target
+
+`GRAPHTOOLS_E2E_ARGS` is appended to the `go run` line, and `GRAPHTEST_*`
+variables are inherited by `make` and reach the command unchanged.
+
+    make graphtools-e2e GRAPHTOOLS_E2E_ARGS="--strict-relevance"
+    make graphtools-e2e GRAPHTOOLS_E2E_ARGS="--evidence-dir /tmp/graphtools-runs"
+    make graphtools-e2e GRAPHTOOLS_E2E_ARGS="--config-path /path/to/config-agent.yaml"
+    GRAPHTEST_STRICT_RELEVANCE=true make graphtools-e2e
+    GRAPHTEST_CONFIG=/path/to/config-agent.yaml make graphtools-e2e
+
+`GRAPHTOOLS_E2E_ARGS` is expanded unquoted, so several space-separated flags
+split naturally. For values that need complex quoting, use the `GRAPHTEST_*`
+environment route instead. A flag in `GRAPHTOOLS_E2E_ARGS` beats the matching
+environment variable.
+
+## Artifact layout
+
+Every run writes one directory under the evidence root, named by the UTC start
+time with the layout `20060102T150405Z`:
+
+    features/graphtools-testsuite/evidence/<UTC timestamp>/
+    ├── record.md                        canonical human-readable record
+    ├── stdout.txt                       verbatim captured stdout
+    ├── results.json                     machine-readable summary
+    ├── provenance.json                  commit, config fingerprint, image digest
+    ├── envelopes/<seq>-<tool>.json      one file per recorded tool Call
+    ├── traffic/chat.jsonl               model traffic
+    ├── traffic/reranker.jsonl           reranker traffic
+    ├── pools/<query-id>-nodes.json      retained node pool per query
+    ├── pools/<query-id>-facts.json      retained fact pool per query
+    └── scores.jsonl                     captured pre-fusion channel scores
+
+The subdirectories are created even when they stay empty. An unresolved
+reranker leaves an empty `traffic/reranker.jsonl`, never a missing file.
+
+`record.md` carries this fixed heading sequence, so the record is greppable:
+
+1. `# Evidence: graphtools-e2e — memgraph — <run-id>`, then `Date (ISO 8601)` and `Environment`
+2. `## Command`
+3. `## Exit status and skips`
+4. `## Provenance`
+5. `## Verdict table`
+6. `## Extraction gate`
+7. `## Raw output`
+8. `## Per-query pools`
+9. `## Score observations`
+10. `## Findings`
+11. `## Failed paths`
+12. `## Sanitization`
+13. `## Artifact inventory`
+
+`## Extraction gate` and `## Per-query pools` are always present, even when no
+episode or query is missing, so an empty report is never silent. They are
+reported separately and are never folded into the aggregate
+`not_applicable` count.
+
+`results.json` carries `run_dir`, `outcome`, `exit_code`, `abort`, `summary`
+(`total`, `contract_failed`, `relevance_flagged`, `not_applicable`),
+`observations`, `extraction_gate`, `query_empty_classes`, and `note`.
+
+Sanitization guarantee: every written artifact, plus the complete `stdout.txt`
+record, is scanned against the deployed secrets captured before the override set
+is applied. A hit removes the offending artifact from the tracked tree (a copy
+is quarantined outside the repository), records the needle class label only, and
+turns the run into `outcome=security-failure` with exit 1. No needle value is
+ever written to an artifact. The one limit the scan cannot remove is text
+already echoed to the terminal before a late hit, which is why a late stdout hit
+forces exit 1 and prints `FAIL security-scan` on stderr.
+
+A run that aborts a preflight still writes a record: the run directory is
+created before `preflight`. A run that aborts on a missing configuration file
+writes no evidence directory, because that check happens first.
+
+## Verdict tiers and RESULT triage labels
+
+Two tiers, with different exit semantics.
+
+- **Contract tier.** A failure is a `FAIL` and always affects the exit code. It
+  means the tool surface, the envelope contract, the database state, or an
+  invariant broke.
+- **Relevance tier.** A failed expectation is `FLAG`, never `FAIL`. It is
+  recorded and counted in `relevance_flagged` and affects the exit code only
+  under `--strict-relevance`. A relevance finding describes retrieval quality,
+  not a contract regression.
+
+Per-scenario stdout prefixes are `PASS`, `FAIL`, `FLAG`, `SKIP`, and `OBS`.
+`SKIP` is a `not-applicable` verdict and never gates the exit, even under
+strict.
+
+The final line is always
+
+    RESULT outcome=<label> failed=<n> total=<n> contract_failed=<n> relevance_flagged=<n> not_applicable=<n>
+
+`failed=` counts exit-affecting failures: `contract_failed`, plus
+`relevance_flagged` only under strict.
+
+Six outcome labels, highest precedence first, and how to triage each:
+
+| Label | Triage |
+|---|---|
+| `security-failure` | A deployed secret matched content in an artifact or in stdout. The offending artifact was removed. Rotate anything possibly exposed before committing evidence. |
+| `preflight-abort` | An environment or dependency gate failed: configuration, database reachability or emptiness, embedder, reranker, or tier configuration. Fix the environment; the tool surface was never exercised. |
+| `ingestion-insufficient` | The extraction gate breaker fired: too many episodes produced no nodes and no facts. The retrieval round could not be measured. Fix the corpus or the ingestion configuration, not the tools. |
+| `contract-failure` | A tool, envelope, database, or invariant check failed. This is the tool-regression signal. |
+| `relevance-failure` | Relevance verdicts were flagged and `--strict-relevance` was set. Triage as retrieval quality, distinct from a tool regression. |
+| `passed` | No exit-affecting verdict. |
+
+Exit code 0 only for `passed`. Every other label exits 1.
+
+`ingestion-insufficient` outranks `contract-failure` so a breaker abort keeps its
+distinct label. On the same line, `contract_failed=` disambiguates whether
+contract checks also failed.
+
+## Rerun rule
+
+Any later change of a relevant pin, a relevant profile, or a relevant semantic
+decision reruns the affected evidence. Recorded evidence is only as current as
+the inputs it names. This rule is carried forward from the canonical evidence
+policy in `features/graphmemory-db-backends/evidence/README.md`.
+
+## Expected wall time
+
+Budget roughly 75 minutes for a worst-case run:
+
+- Up to 65 minutes for the ingestion round. All six episodes use one chat
+  identifier, and the scheduler admits at most one in-flight job per chat, so
+  the six episodes run strictly sequentially. The worst case per episode is the
+  five-minute job timeout times two attempts, which is ten minutes.
+- About 4 minutes for the 32 search calls: 16 queries through both search tools.
+- A few minutes for the mutation scenarios.
+
+A typical run is far shorter, because the worst case requires every episode to
+exhaust both attempts at the full ceiling. Lowering the attempt count or the job
+ceiling shrinks the bound proportionally. Do not abandon a run that looks slow
+while it is still inside this budget.
+
+## Artifact size
+
+<!-- TASK-020: record the measured run-directory size here -->
+
+The size of a run directory is measured by the first live run and recorded at
+the marker above. No number is stated until it is measured.
+
+## Stable-versus-volatile stdout split
+
+Committed stdout is meant to be diffable across runs.
+
+- **Stable:** scenario names, their order, the verdict keys (`PASS`, `FAIL`,
+  `FLAG`, `SKIP`, `OBS`), and the `RESULT` line format.
+- **Volatile:** durations, episode UUIDs, counts, cluster labels, and margins.
+  These appear only on `OBS` lines, whose values are single tokens in
+  lexicographic key order.
+
+So a diff of committed stdout is read through this split: a changed stable key is
+a behaviour change, and a changed `OBS` value is a measurement.
+
+Library logging goes to stderr and is not silenced.
+
+The verbatim stdout record also captures the production configuration loader's
+own stdout output, because the command tees stdout through an `os.Pipe`. The
+command stats the configuration path itself before loading, because the loader
+swallows file-not-found and would otherwise fall back to defaults silently.
+
+## Stale-container recovery
+
+If a run aborted before its teardown wipe, the next `preflight` fails on the
+emptiness predicate: the target must report zero nodes of any label and none of
+the four graph-memory text indexes (`ent_ft`, `epi_ft`, `com_ft`, `fact_ft`).
+That refusal is intentional. It is not a tool regression.
+
+Recovery is exactly what the Makefile target does on every invocation: destroy
+the throwaway container and its anonymous volume, then start fresh.
+
+    docker compose -f features/graphmemory-db-backends/servers/compose.yaml --profile memgraph down -v
+    docker compose -f features/graphmemory-db-backends/servers/compose.yaml --profile memgraph up -d
+
+Never wipe a deployed base to satisfy the predicate. Zero nodes with surviving
+text indexes is the signature of an emptied deployed base, whose schema survives
+a data drop, and preflight refuses it with that diagnosis.
+
+## Sequential-scenario constraint
+
+One container, one process, sequential scenarios. Process-global registries make
+parallel scenarios unsafe. Do not run two copies of the command against the same
+container, and do not add parallelism to the scenario table.
+
+## Mandatory offline gates
+
+These run without a container, credentials, or a model, and they are the
+coverage for this package: the whole `tests/` tree is lint-excluded, so the
+compiler and the vet pass are the static gates.
+
+    gofmt -l tests/graphtools-e2e/
+    go build ./...
+    go vet ./...
+    go test -race -count=1 ./tests/graphtools-e2e/
+
+`gofmt -l` must print nothing. The other three must exit zero. The test command
+runs only the offline glue tests; confirm the expected `PASS` lines are listed,
+because a `-run` pattern that matches zero tests exits zero without testing
+anything.
+
+## Recording-reranker deviation
+
+The recording reranker client is built by the command with an injected
+transport, rather than taken from the reranker registry. The registry's own
+client is constructed with no transport seam, so its traffic cannot be captured.
+
+The transport is the only difference. The endpoint base URL, API key, model, and
+protocol are copied from the resolved registry entry, and the timeout is copied
+too. The injected client still applies that timeout as a per-call deadline, so
+recording does not bypass it.
+
+Embedder traffic is not recorded, because the embedder registry has no injection
+point either.
+
+## Scenario roster
+
+<!-- The independent committed literal the roster pin parses. Authored by hand
+     from the integrated scenario table; NEVER generated from the printing
+     slice. One row per scenario, in table order, including roster-pin itself. -->
+
+| # | Scenario | Purpose |
+|---|----------|---------|
+| 1 | contract-scope-guard | scope guard matrix (009) |
+| 2 | contract-arg-validation | malformed/oversized argument rejection (009) |
+| 3 | contract-schema-presence | OpenAI schema presence (009) |
+| 4 | contract-no-model-call | zero chat traffic observable (009) |
+| 5 | ingest-submit | six-episode acceptance (010) |
+| 6 | ingest-drain | enumeration drain to terminal (010) |
+| 7 | ingest-extraction-gate | per-episode gate + breaker (010) |
+| 8 | ingest-episodes-listing | get_episodes newest-first (010) |
+| 9 | ingest-db-verify | group-scoped DB verification (011) |
+| 10 | ingest-cross-scope | second chat sees nothing (011) |
+| 11 | search-retrieval | 16-query round, both tools (013) |
+| 12 | search-non-emptiness | per-tool + union invariants (013) |
+| 13 | search-query-divergence | differing-cluster pair differs (013) |
+| 14 | mutate-triplet | triplet add + retained-UUID stability (016) |
+| 15 | mutate-edge-delete | edge delete idempotency + cross-scope (016) |
+| 16 | mutate-node-delete | node refusals + permitted delete (016) |
+| 17 | mutate-episode-delete | refresh states + provenance removal (016) |
+| 18 | mutate-episode-limits | listing limit contract (016) |
+| 19 | mutate-post-delete-search | deleted-UUID absence (016) |
+| 20 | roster-pin | independent roster comparison (019) |
+
+The `roster-pin` scenario reads this table at runtime and compares it, name by
+name and in order, against the full scenario table that drives printing. A
+missing, extra, or reordered name is a contract failure.
+
+On a filtered run (`--scenarios`) the pin performs no comparison at all: it
+records not-applicable, because the pin applies to unfiltered runs only. When it
+does compare, the observed side is always the full table, never the selected
+subset.
+
+The same literal-versus-table comparison also runs offline in
+`TestParseRunbookRoster` on every `go test`, so roster drift fails without a live
+run.
+
+Adding, renaming, or removing a scenario therefore requires updating this table
+in the same change. That is the point of the pin: a roster that silently drifts
+away from the runbook cannot ship green.
+
+## Liveness demonstrations
+
+<!-- Copy-pasteable from the repository root. Filter names are the final committed
+     roster names above. The injection EXAMPLE is q01, a non-exempt topical query.
+     Eligible targets are topical q01..q12 EXCEPT q05/q11 when the chain-wear anchor
+     is absent (their active exemption skips them, so injecting yields no Flagged
+     row - a vacuous demo). c1/c2 (NONE off-topic) and p1/p2 (probes) are unsuitable.
+     Each command states its expected RESULT and cost. -->
+
+The checks are proven non-vacuous by making the command go red on demand. Each
+demonstration below states its expected RESULT line and its cost.
+
+### Relevance tier, default exit
+
+Expect exit 0, `RESULT outcome=passed`, one injected relevance failure recorded
+and `relevance_flagged` incremented. The filter includes the ingestion chain
+(submit + drain + gate) so ingestion completes and the extraction gate runs and
+does not abort, plus the retrieval round. Cost: a full live ingestion at real
+model cost.
+
+    make graphtools-e2e GRAPHTOOLS_E2E_ARGS="--scenarios ingest-submit,ingest-drain,ingest-extraction-gate,search-retrieval --inject-failure q01"
+
+### Strict option
+
+Expect exit nonzero, `RESULT outcome=relevance-failure`. Same ingestion cost as
+the default-exit demonstration; the injected relevance observation is the only
+failure in the run.
+
+    make graphtools-e2e GRAPHTOOLS_E2E_ARGS="--scenarios ingest-submit,ingest-drain,ingest-extraction-gate,search-retrieval --inject-failure q01 --strict-relevance"
+
+### Contract tier (secondary chat)
+
+Expect exit 1 with `RESULT outcome=contract-failure`. The three non-emptiness
+invariants are the sole exit cause. They are recorded as three contract
+failures, and the scenario-level FAIL record the loop adds for the failing
+scenario is counted in the same counter, so the RESULT line reports
+`contract_failed=4`.
+
+What each selected scenario does under `--chat secondary`:
+
+- `ingest-extraction-gate` records not-applicable through the secondary-chat
+  skip guard: nothing was submitted, so there is nothing to gate. It makes no
+  model call and costs nothing.
+- `search-retrieval` runs the round against a group that was never populated.
+  Every envelope is empty by the group-scoping contract, so the round itself
+  passes; it records non-gating relevance FLAGs, because an empty pool cannot
+  satisfy a top-rank or cross-language rescue expectation.
+- `search-non-emptiness` supplies the three contract failures: the nodes, facts,
+  and union invariants.
+- `search-query-divergence` records not-applicable: with every row-UUID set
+  empty there is no qualifying differing-cluster pair (empty-vs-empty pairs are
+  excluded), so the round carries no divergence evidence.
+
+Cost: bounded to the retrieval round's embedder and reranker calls; search makes
+no model call and ingestion is skipped.
+
+    make graphtools-e2e GRAPHTOOLS_E2E_ARGS="--scenarios ingest-extraction-gate,search-retrieval,search-non-emptiness,search-query-divergence --chat secondary"
+
+### Extraction-breaker deferral
+
+If the extraction breaker fires on the re-authored corpus (more than two of the
+six episodes extraction-missing), the relevance and strict demonstrations are
+deferred until ingestion succeeds: revise the corpus and repeat the run. The
+contract demonstration is unaffected because it skips ingestion entirely.

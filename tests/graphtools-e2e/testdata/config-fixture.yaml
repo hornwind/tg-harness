@@ -1,0 +1,55 @@
+# Synthetic configuration for config_test.go only. Every credential below is a
+# planted fixture literal, not a real secret. Never point a test at the deployed
+# agent file: it is gitignored, secret-bearing, and absent in a fresh clone.
+characterName: "fixture"
+logLevel: "error"
+tgToken: "fixture-bot-token-0000000000"
+openAIApiKey: "fixture-openai-key-6666666666"
+dbPath: "."
+models:
+  - name: "fixture-graph"
+    url: "http://127.0.0.1:9/v1"
+    apiKey: "fixture-model-key-1111111111"
+    model: "fixture-model-id"
+    purpose: "chat"
+    temperature: 0
+    topP: 1.0
+    maxTokens: 4096
+    requestTimeout: "30s"
+    contextLength: 100000
+    thinkingMode: "medium"
+embedders:
+  - name: "fixture-embedder"
+    url: "http://127.0.0.1:9/v1"
+    apiKey: "fixture-embedder-key-2222222222"
+    model: "fixture-embed-model"
+    dimensions: 8
+    requestTimeout: "30s"
+rerankers:
+  - name: "fixture-reranker"
+    url: "http://127.0.0.1:9"
+    apiKey: "fixture-reranker-key-3333333333"
+    model: "fixture-rerank-model"
+    protocol: "llamacpp"
+    requestTimeout: "30s"
+graphmemory:
+  enabled: true
+  database_backend: "memgraph"
+  # FalkorDB credentials: unused while the provider is memgraph, but present so
+  # the E18 needle class is exercised. Both set together to keep the pair valid.
+  username: "fixture-falkor-user"
+  password: "fixture-falkor-password-5555555555"
+  bolt:
+    database: "memgraph"
+    # Deliberately NOT the default target: the deployed URI must differ from the
+    # override value, or override row 1 is a no-op and the exact-changed-set
+    # assertion sees only seven fields instead of eight.
+    uri: "bolt://127.0.0.1:17687"
+    username: "fixture-user"
+    password: "fixture-bolt-password-4444444444"
+  vector_dimension: 8
+  embedder_name: "fixture-embedder"
+  reranker_name: "fixture-reranker"
+  backends:
+    default: "fixture-graph"
+    small: "fixture-graph"

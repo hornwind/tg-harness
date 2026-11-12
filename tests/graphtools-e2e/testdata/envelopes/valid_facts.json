@@ -1,0 +1,21 @@
+{
+  "results": [
+    {
+      "uuid": "fact-1",
+      "text": "Replaced the rear wheel last spring",
+      "source": {"uuid": "node-1", "name": "Maintenance log"},
+      "target": {"uuid": "node-2", "name": "Wheel"},
+      "episodes": ["ep-uuid-1"]
+    },
+    {
+      "uuid": "fact-2",
+      "text": "Feeds the fish every morning",
+      "source": {"uuid": "node-3", "name": "Tank"},
+      "target": {"uuid": "node-4", "name": "Schedule"},
+      "episodes": ["ep-uuid-2"]
+    }
+  ],
+  "candidate_limit": 6,
+  "scan_limited": false,
+  "truncated": false
+}
