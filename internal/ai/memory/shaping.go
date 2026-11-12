@@ -23,13 +23,14 @@ type ScoreRecorder func(tool, group string, observation search.ScoreObservation)
 
 // SearchShaper shapes the three graph read tools' results. It rides the
 // engine port (no second search seam), clones the engine's default hybrid
-// RRF recipes per call (the only recipe family the port can reach; the
-// cross-encoder is never wired here), captures exactly one UTC clock
-// reading per request, filters ranked facts with the half-open valid-time
-// predicate, hydrates endpoint names inside the one trusted group only,
-// and encodes every complete envelope under the configured encoded-byte
-// budget. Its three public methods match the tool layer's read seams one
-// for one, so a single shaper value binds as all three.
+// RRF recipes per call (the only recipe family the port can reach), swaps
+// the clone's reranker to the cross-encoder when the derived enablement
+// carrier is set, captures exactly one UTC clock reading per request,
+// filters ranked facts with the half-open valid-time predicate, hydrates
+// endpoint names inside the one trusted group only, and encodes every
+// complete envelope under the configured encoded-byte budget. Its three
+// public methods match the tool layer's read seams one for one, so a
+// single shaper value binds as all three.
 type SearchShaper struct {
 	port   EnginePort
 	cfg    config.GraphMemorySearchConfig
@@ -111,6 +112,22 @@ func (s *SearchShaper) observerFor(tool, group string) search.ScoreObserver {
 	}
 }
 
+// applyReranker swaps a cloned recipe's reranker to the cross-encoder
+// when the derived enablement carrier is set, mapping the configured
+// sigmoid-probability floor (omitted means zero, no floor). The floor
+// comparator is INCLUSIVE (score >= floor), unlike the strict cosine and
+// BM25 admission floors. Methods, limits, and those admission floors are
+// untouched; with the carrier unset the recipe is unchanged.
+func (s *SearchShaper) applyReranker(recipe *search.Recipe) {
+	if !s.cfg.RerankerEnabled {
+		return
+	}
+	recipe.Reranker = search.RerankerCrossEncoder
+	if s.cfg.RerankerMinScore != nil {
+		recipe.RerankerMinScore = *s.cfg.RerankerMinScore
+	}
+}
+
 // factCurrentAsOf reports whether a fact is current at asOf under the
 // half-open valid-time rule: it must have begun (valid_at unset or at or
 // before asOf) and not yet ended (invalid_at unset or strictly after
@@ -138,6 +155,7 @@ func (s *SearchShaper) SearchNodes(ctx context.Context, group, query string) (st
 		recipe.MinScore = (1 + *s.cfg.NodeMinCosineScore) / 2
 	}
 	recipe.BM25MinScore = s.cfg.NodeMinBM25Score
+	s.applyReranker(recipe)
 	res, err := s.port.Search(ctx, search.SearchInput{
 		Query:    query,
 		GroupIDs: []string{group},
@@ -172,7 +190,9 @@ func (s *SearchShaper) SearchNodes(ctx context.Context, group, query string) (st
 // hydration through one group-scoped node lookup, and honest sample
 // metadata. The factor-window sample is bounded: it is never an
 // exhaustive current-fact retrieval and never a top-K guarantee, and
-// scan_limited says so whenever the ranked window was full.
+// scan_limited says so whenever the ranked window was full - or, under
+// the cross-encoder, whenever the engine reports the rerank window was
+// truncated by its budget, cap, or floor.
 func (s *SearchShaper) SearchMemoryFacts(ctx context.Context, group, query string) (string, error) {
 	candidateLimit := s.cfg.FactsCap * s.cfg.OverfetchFactor
 	recipe := search.EdgeHybridRRF.Clone()
@@ -181,6 +201,7 @@ func (s *SearchShaper) SearchMemoryFacts(ctx context.Context, group, query strin
 		recipe.MinScore = (1 + *s.cfg.FactsMinCosineScore) / 2
 	}
 	recipe.BM25MinScore = s.cfg.FactsMinBM25Score
+	s.applyReranker(recipe)
 	res, err := s.port.Search(ctx, search.SearchInput{
 		Query:    query,
 		GroupIDs: []string{group},
@@ -194,8 +215,14 @@ func (s *SearchShaper) SearchMemoryFacts(ctx context.Context, group, query strin
 	}
 	// scan_limited is decided on the full ranked window, before
 	// filtering: a full window with zero survivors is still an honest
-	// "sample filled, nothing current" answer.
+	// "sample filled, nothing current" answer. Under the cross-encoder
+	// the dynamic rerank window makes the count comparison meaningless,
+	// so the engine-set truncation flag decides instead; the disabled
+	// path keeps the legacy count comparison unchanged.
 	scanLimited := len(res.Edges) == candidateLimit
+	if s.cfg.RerankerEnabled {
+		scanLimited = res.RerankTruncated
+	}
 	asOf := s.now().UTC()
 	env := envelope.FactEnvelope{
 		Results:        make([]envelope.FactResult, 0, min(s.cfg.FactsCap, len(res.Edges))),

@@ -178,6 +178,7 @@ The example overrides two journal keys and one entity-type group; every other se
 | `graphmemory.backends.small` | string | none | Small-tier backend name; required when enabled |
 | `graphmemory.language_instruction` | string | empty | Optional instruction appended to the extraction prompt; empty appends nothing |
 | `graphmemory.embedder_name` | string | none | Embedder reference; required when enabled, must match an `embedders` entry |
+| `graphmemory.reranker_name` | string | empty | Optional cross-encoder reranker reference; must match a `rerankers` entry when set; empty disables reranking |
 
 Backend tier values must name a `models[].name` entry or the implicit `default` alias (which aliases the first configured model).
 
@@ -270,6 +271,7 @@ Only direct `bolt://`, `bolt+s://`, and `bolt+ssc://` addresses are accepted. `n
 | `graphmemory.search.facts_min_cosine_score` | optional float | inherited raw cosine `0.2` | `search_memory_facts` cosine floor in `[-1, 1]` |
 | `graphmemory.search.node_min_bm25_score` | float | `0` | `search_nodes` lexical floor in the selected provider's score units |
 | `graphmemory.search.facts_min_bm25_score` | float | `0` | `search_memory_facts` lexical floor in the selected provider's score units |
+| `graphmemory.search.reranker_min_score` | optional float | none (no floor) | Cross-encoder reranker floor in sigmoid probability units `[0, 1]`; applied only while a reranker is enabled |
 
 Cosine settings use raw cosine and convert to the engine's normalized scale `(1 + raw) / 2`. Omission inherits the existing recipe floor. Explicit cosine `0` requires raw cosine strictly above zero. A BM25 value of `0` disables the lexical floor, and positive values require a score strictly above the floor. All four settings must be finite, and BM25 values must be nonnegative.
 
@@ -288,9 +290,44 @@ graphmemory:
 
 Environment overrides use `TG_BOT_GRAPHMEMORY_SEARCH_NODE_MIN_COSINE_SCORE`, `TG_BOT_GRAPHMEMORY_SEARCH_FACTS_MIN_COSINE_SCORE`, `TG_BOT_GRAPHMEMORY_SEARCH_NODE_MIN_BM25_SCORE`, and `TG_BOT_GRAPHMEMORY_SEARCH_FACTS_MIN_BM25_SCORE`. For example, `export TG_BOT_GRAPHMEMORY_SEARCH_NODE_MIN_COSINE_SCORE=0.6` sets the node cosine floor.
 
+### Cross-encoder reranker (`rerankers`)
+
+The optional `rerankers` root section lists cross-encoder reranker providers, configured exactly like `embedders`. When `graphmemory.reranker_name` names an entry, `search_nodes` and `search_memory_facts` rerank their candidate windows through that provider; when the name is empty or omitted, behavior is unchanged and nothing is constructed.
+
+| Key | Type | Default | Meaning |
+|-----|------|---------|---------|
+| `rerankers[].name` | string | none | Unique registry key referenced by `graphmemory.reranker_name` |
+| `rerankers[].url` | string | none | Absolute reranker base URL; the request goes to `<url>/rerank` |
+| `rerankers[].apiKey` | string | empty | Bearer token; empty sends no auth header; never logged |
+| `rerankers[].model` | string | none | Model id sent to the endpoint, e.g. `bge-reranker-v2-m3-q8_0` |
+| `rerankers[].protocol` | string | `tei` | Wire protocol: exactly `tei` or `llamacpp`; omitted or empty means `tei` |
+| `rerankers[].requestTimeout` | duration | none | Positive bound for one whole rerank round trip, e.g. `30s` |
+
+```yaml
+rerankers:
+  - name: bge-m3-reranker
+    url: "http://192.168.66.77:8181"
+    apiKey: reranker
+    model: "bge-reranker-v2-m3-q8_0"
+    protocol: llamacpp
+    requestTimeout: "30s"
+graphmemory:
+  reranker_name: bge-m3-reranker
+  search:
+    reranker_min_score: 0.001
+```
+
+Score units and the floor. Both protocols deliver scores on one shared unit: the TEI adapter passes endpoint scores through, and the llama.cpp adapter sigmoid-normalizes its raw logits in the client, so `reranker_min_score` is always a probability in `[0, 1]`. The floor comparator is INCLUSIVE: a candidate survives when its score is greater than or equal to the floor. This differs from the cosine and BM25 admission floors, which require a score strictly above the floor. Omitting `reranker_min_score` (or setting it explicitly to `0`) applies no floor. The floor applies only to reranker scores after reranking; it never filters the reciprocal-rank-fusion seed pool. Setting `reranker_min_score` while `graphmemory.reranker_name` is empty logs a startup warning and the value is ignored.
+
+Provisional trial floor. `0.001` (approximately raw logit `-6.9` on the deployed bge-reranker-v2-m3) is a PROVISIONAL, UNCALIBRATED trial value: live probes observed irrelevant pairs near logit `-11` and relevant pairs between `-6.5` and `+2.9`, but no labeled evaluation has calibrated this threshold yet. Treat it as a starting point for the floor-recalibration work, not a tuned setting.
+
+Rerank window. The rerank call admits candidates in fused seed order under a rune budget (3500 document runes plus the query once) with a hard cap of 30 documents; the top candidate is always admitted even when it alone exceeds the budget. With long summaries fewer candidates are reranked. Under the reranker, `scan_limited` in the `search_memory_facts` envelope reports the engine's rerank-window truncation (budget, cap, or floor dropped candidates) instead of the legacy full-window count comparison.
+
+Environment overrides. The two scalar keys bind explicitly: `TG_BOT_GRAPHMEMORY_RERANKER_NAME` and `TG_BOT_GRAPHMEMORY_SEARCH_RERANKER_MIN_SCORE`. The `rerankers` list entries are file-only, exactly like `embedders`; they have no environment override. A `reranker_enabled` key in YAML is deliberately ignored: enablement is derived at startup from the resolved reranker, never decoded from configuration.
+
 ### Validation
 
-Validation runs in two tiers. On every load, disabled or not: duration strings must parse; integer settings must be non-negative; `graphmemory.journal.retry_cap` must be at least `graphmemory.journal.retry_base`; `graphmemory.search.episodes_default_limit` must not exceed `graphmemory.search.episodes_max_limit`; `graphmemory.search.facts_cap` times `graphmemory.search.overfetch_factor` must stay inside the candidate-limit bound; `database_backend` must be empty or one of the three provider names; `bolt.password` requires `bolt.username`; a nonempty `bolt.uri` must be a direct, credential-free Bolt address; and a nonempty `bolt.database` must contain no control characters. These checks perform no I/O, so a malformed section fails the load even while disabled. When the section is enabled, durations and integers must additionally be positive, the required references must resolve (the selected provider's endpoint, both backend tiers, embedder), and `graphmemory.search.result_budget_bytes` must at least hold the minimal empty result envelope.
+Validation runs in two tiers. On every load, disabled or not: duration strings must parse; integer settings must be non-negative; `graphmemory.journal.retry_cap` must be at least `graphmemory.journal.retry_base`; `graphmemory.search.episodes_default_limit` must not exceed `graphmemory.search.episodes_max_limit`; `graphmemory.search.facts_cap` times `graphmemory.search.overfetch_factor` must stay inside the candidate-limit bound; `database_backend` must be empty or one of the three provider names; `bolt.password` requires `bolt.username`; a nonempty `bolt.uri` must be a direct, credential-free Bolt address; a nonempty `bolt.database` must contain no control characters; `rerankers` entries must be structurally valid with unique names, an absolute URL, a nonempty model, a positive duration, and a protocol of `tei` or `llamacpp`; and `graphmemory.search.reranker_min_score` must be a finite probability in `[0, 1]`. These checks perform no I/O, so a malformed section fails the load even while disabled. When the section is enabled, durations and integers must additionally be positive, the required references must resolve (the selected provider's endpoint, both backend tiers, embedder, and a nonempty `reranker_name` against the `rerankers` list), and `graphmemory.search.result_budget_bytes` must at least hold the minimal empty result envelope.
 
 Semantic entity-type checks (safe labels, unique names, the reserved built-in `Entity` label, byte caps, known exclusions) run at engine construction, not at configuration validation: a bad entity-type list fails service startup with a validation error, not config load.
 

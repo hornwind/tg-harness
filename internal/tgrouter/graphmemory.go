@@ -1,6 +1,7 @@
 package tgrouter
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,8 +11,10 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/embedders"
 	"github.com/hornwind/tg-harness/internal/ai/graphwire"
 	"github.com/hornwind/tg-harness/internal/ai/memory"
+	"github.com/hornwind/tg-harness/internal/ai/rerankers"
 	"github.com/hornwind/tg-harness/internal/ai/tools"
 	"github.com/hornwind/tg-harness/internal/ai/tools/graphtools"
+	"github.com/hornwind/tg-harness/internal/graphmemory/crossencoder"
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/hornwind/tg-harness/pkg/agentpool"
 	"github.com/hornwind/tg-harness/pkg/config"
@@ -202,6 +205,17 @@ func graphMemoryProductionDeps(cfg *config.Config, registry *core.BackendRegistr
 			if err != nil {
 				return nil, err
 			}
+			// Step 1b: the reranker registry mirrors the embedder one.
+			// The resolved client (nil when disabled) is injected through
+			// graphwire params; an unknown reference fails construction.
+			rerankerRegistry, err := rerankers.InitFromConfig(cfg.Rerankers)
+			if err != nil {
+				return nil, err
+			}
+			reranker, err := resolveReranker(g, rerankerRegistry, componentLog)
+			if err != nil {
+				return nil, err
+			}
 			// Step 2: graphwire closes the storage backend it constructed
 			// on internal failure, so a BuildGraphMemory error never leaks
 			// one here. The target identity is consumed by the durable
@@ -211,6 +225,7 @@ func graphMemoryProductionDeps(cfg *config.Config, registry *core.BackendRegistr
 				Registry:  registry,
 				Pool:      pool,
 				Embedders: embedderRegistry,
+				Reranker:  reranker,
 				Logger:    componentLog,
 			})
 			if err != nil {
@@ -258,9 +273,14 @@ func graphMemoryProductionDeps(cfg *config.Config, registry *core.BackendRegistr
 			}
 			// One shaper value binds as all three read seams; the budget
 			// and caps come straight from the validated config section.
-			// Measurement rides the search call: the observer is built
-			// here, where the constructed backend's provider name is known.
-			shaper = memory.NewSearchShaper(enginePort, g.Search, nil, memory.NewScoreLogObserver(target.Provider))
+			// The derived enablement carrier is set here only, and only
+			// when a reranker actually resolved - config decoding can
+			// never set it. Measurement rides the search call: the
+			// observer is built here, where the constructed backend's
+			// provider name is known.
+			searchCfg := g.Search
+			searchCfg.RerankerEnabled = reranker != nil
+			shaper = memory.NewSearchShaper(enginePort, searchCfg, nil, memory.NewScoreLogObserver(target.Provider))
 			componentLog.WithString("stage", "service-built").Info("graph memory service constructed")
 			return svc, nil
 		},
@@ -302,6 +322,30 @@ func graphMemoryProductionDeps(cfg *config.Config, registry *core.BackendRegistr
 			)
 		},
 	}
+}
+
+// resolveReranker resolves the optional cross-encoder reference against
+// the initialized reranker registry. An empty name returns a nil client
+// (today's disabled behavior) and warns when a reranker floor is
+// configured without a reranker to apply it. A nonempty name must
+// resolve; the failure is a startup construction error. Enablement is
+// recorded once with identity fields only - never content.
+func resolveReranker(g *config.GraphMemoryConfig, registry *rerankers.Registry, log *logging.Logger) (crossencoder.CrossEncoder, error) {
+	if g.RerankerName == "" {
+		if g.Search.RerankerMinScore != nil {
+			log.WithFloat64("reranker_min_score", *g.Search.RerankerMinScore).
+				Warn("graphmemory.search.reranker_min_score is set but graphmemory.reranker_name is empty; the floor is ignored")
+		}
+		return nil, nil //nolint:nilnil // a nil client with a nil error is the disabled reranker's contract
+	}
+	registered, err := registry.Get(g.RerankerName)
+	if err != nil {
+		return nil, fmt.Errorf("graph memory reranker resolution failed: %w", err)
+	}
+	log.WithString("reranker", g.RerankerName).
+		WithString("protocol", cmp.Or(registered.Entry.Protocol, config.RerankerProtocolTEI)).
+		Info("graph memory cross-encoder reranker enabled")
+	return registered.Client, nil
 }
 
 // journalTiming carries the journal duration settings parsed from their

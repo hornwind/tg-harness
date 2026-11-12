@@ -307,22 +307,22 @@ func scopeTasks(deps Deps, bound ScopeSearcherSet, scopes []Recipe, q Query, in 
 				return nil, missingSeam("an edge-scope searcher", r.Name)
 			}
 			tasks = append(tasks, func(ctx context.Context) (Results, error) {
-				edges, scores, err := runEdges(ctx, deps, bound.Edge, r, q, in.EdgeFilter, in.CenterNodeUUID)
+				edges, scores, rerankTruncated, err := runEdges(ctx, deps, bound.Edge, r, q, in.EdgeFilter, in.CenterNodeUUID)
 				if err != nil {
 					return Results{}, err
 				}
-				return Results{Edges: edges, EdgeScores: scores}, nil
+				return Results{Edges: edges, EdgeScores: scores, RerankTruncated: rerankTruncated}, nil
 			})
 		case ScopeNode:
 			if bound.Node == nil {
 				return nil, missingSeam("a node-scope searcher", r.Name)
 			}
 			tasks = append(tasks, func(ctx context.Context) (Results, error) {
-				nodes, scores, err := runNodes(ctx, deps, bound.Node, r, q, nodeFilter, in.CenterNodeUUID)
+				nodes, scores, rerankTruncated, err := runNodes(ctx, deps, bound.Node, r, q, nodeFilter, in.CenterNodeUUID)
 				if err != nil {
 					return Results{}, err
 				}
-				return Results{Nodes: nodes, NodeScores: scores}, nil
+				return Results{Nodes: nodes, NodeScores: scores, RerankTruncated: rerankTruncated}, nil
 			})
 		case ScopeEpisode:
 			if bound.Episode == nil {

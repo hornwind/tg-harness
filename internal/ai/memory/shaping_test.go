@@ -70,6 +70,7 @@ type fakeSearchPort struct {
 	episodes        []models.EpisodicNode
 	nodesByUUIDs    map[string]models.EntityNode
 	episodeContents graphmemory.EpisodeContents
+	rerankTruncated bool
 
 	searchErr          error
 	hydrationErr       error
@@ -88,7 +89,7 @@ func (f *fakeSearchPort) Search(_ context.Context, in search.SearchInput) (searc
 	if f.searchErr != nil {
 		return search.Results{}, f.searchErr
 	}
-	return search.Results{Nodes: f.nodes, Edges: f.edges}, nil
+	return search.Results{Nodes: f.nodes, Edges: f.edges, RerankTruncated: f.rerankTruncated}, nil
 }
 
 func (f *fakeSearchPort) RetrieveEpisodes(_ context.Context, filter graphmemory.EpisodeFilter) ([]models.EpisodicNode, error) {

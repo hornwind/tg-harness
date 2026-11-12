@@ -85,6 +85,15 @@ type GraphMemorySearchConfig struct {
 	// BM25 floors use provider score units. Zero disables lexical filtering.
 	NodeMinBM25Score  float64 `yaml:"node_min_bm25_score" mapstructure:"node_min_bm25_score"`
 	FactsMinBM25Score float64 `yaml:"facts_min_bm25_score" mapstructure:"facts_min_bm25_score"`
+	// RerankerMinScore is the cross-encoder reranker floor in sigmoid
+	// probability units [0,1], applied INCLUSIVE (score >= floor) after
+	// reranking. Nil or explicit zero means no floor. It is ignored while
+	// no reranker is enabled.
+	RerankerMinScore *float64 `yaml:"reranker_min_score" mapstructure:"reranker_min_score"`
+	// RerankerEnabled is a DERIVED carrier set at wiring time only when a
+	// reranker resolved; it is deliberately not decodable from file or
+	// env, so a stray reranker_enabled key can never enable the path.
+	RerankerEnabled bool `yaml:"-" mapstructure:"-"`
 }
 
 // GraphMemoryBoltConfig is the connection surface for the Bolt-protocol
@@ -149,6 +158,9 @@ type GraphMemoryConfig struct {
 	LanguageInstruction string `yaml:"language_instruction" mapstructure:"language_instruction"`
 	// EmbedderName references an embedders entry; required only when enabled.
 	EmbedderName string `yaml:"embedder_name" mapstructure:"embedder_name"`
+	// RerankerName references a rerankers entry; optional. Empty or
+	// omitted disables cross-encoder reranking entirely.
+	RerankerName string `yaml:"reranker_name" mapstructure:"reranker_name"`
 	// Journal scheduler, retry, and admission caps for durable memory writes.
 	Journal GraphMemoryJournalConfig `yaml:"journal" mapstructure:"journal"`
 	// Tool-side input byte caps.
@@ -257,6 +269,9 @@ func (c *Config) validateGraphMemory() error {
 			return fmt.Errorf("graphmemory.search.%s must be a finite nonnegative provider score, with zero disabling the BM25 floor", floor.field)
 		}
 	}
+	if floor := g.Search.RerankerMinScore; floor != nil && (math.IsNaN(*floor) || math.IsInf(*floor, 0) || *floor < 0 || *floor > 1) {
+		return fmt.Errorf("graphmemory.search.reranker_min_score must be a finite sigmoid probability between 0 and 1, with zero disabling the reranker floor")
+	}
 
 	// Timeout value types are checked on every section, disabled or not.
 	// Positivity is required only when enabled: the driver errors on zero
@@ -346,6 +361,18 @@ func (c *Config) validateGraphMemory() error {
 	}
 	if !slices.Contains(embedderNames, g.EmbedderName) {
 		return fmt.Errorf("graphmemory.embedder_name %q does not match any embedders entry; add an embedders entry with this name or fix graphmemory.embedder_name", g.EmbedderName)
+	}
+
+	// The reranker reference is optional: empty disables reranking. A
+	// nonempty name must resolve against the rerankers list.
+	if g.RerankerName != "" {
+		rerankerNames := make([]string, len(c.Rerankers))
+		for i := range c.Rerankers {
+			rerankerNames[i] = c.Rerankers[i].Name
+		}
+		if !slices.Contains(rerankerNames, g.RerankerName) {
+			return fmt.Errorf("graphmemory.reranker_name %q does not match any rerankers entry; add a rerankers entry with this name or fix graphmemory.reranker_name", g.RerankerName)
+		}
 	}
 
 	return nil
