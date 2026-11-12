@@ -133,7 +133,10 @@ func (g *GraphMemory) AddEpisode(ctx context.Context, req AddEpisodeRequest) (*A
 	}
 
 	// Steps 7-8: extract nodes, then resolve them against store candidates.
-	extracted, nodeEpisodeIdx, err := g.extractNodes(ctx, episode, prev)
+	// The stats accumulator is observability only: it counts parsed and
+	// skipped extraction items for the empty-extraction warn below.
+	var stats extractionStats
+	extracted, nodeEpisodeIdx, err := g.extractNodes(ctx, episode, prev, &stats)
 	if err != nil {
 		return nil, err
 	}
@@ -145,7 +148,7 @@ func (g *GraphMemory) AddEpisode(ctx context.Context, req AddEpisodeRequest) (*A
 	// Step 9: extract edges over the extracted nodes, fold materialized
 	// endpoints into the resolved set, drop the new self-loops, then
 	// resolve against the existing graph.
-	resolvedEdges, invalidatedEdges, newEdges, nodes, err := g.extractAndResolveEdges(ctx, bound, episode, prev, &extracted, nodes, uuidMap)
+	resolvedEdges, invalidatedEdges, newEdges, nodes, err := g.extractAndResolveEdges(ctx, bound, episode, prev, &extracted, nodes, uuidMap, &stats)
 	if err != nil {
 		return nil, err
 	}
@@ -156,6 +159,21 @@ func (g *GraphMemory) AddEpisode(ctx context.Context, req AddEpisodeRequest) (*A
 	hydrated, err := g.extractNodeAttributes(ctx, nodes, episode, prev, newEdges)
 	if err != nil {
 		return nil, err
+	}
+
+	// An empty extraction is a valid success, but it must be visible:
+	// the episode persists without graph content and the caller's journal
+	// would otherwise report a plain completion. The content length is
+	// read here, before step 11 can blank the stored content.
+	if len(hydrated) == 0 && len(entityEdges) == 0 {
+		g.logger.WithString("op", opAddEpisode).
+			WithString("episode_uuid", episode.UUID).
+			WithInt("content_length", len(episode.Content)).
+			WithInt("nodes_parsed", stats.nodesParsed).
+			WithInt("nodes_skipped", stats.nodesSkipped).
+			WithInt("edges_parsed", stats.edgesParsed).
+			WithInt("edges_skipped", stats.edgesSkipped).
+			Warn(emptyExtractionWarn)
 	}
 
 	// Step 11: MENTIONS, raw-content blanking and the four persistence
@@ -261,8 +279,8 @@ func (g *GraphMemory) getOrCreateEpisode(ctx context.Context, bound boundStorage
 // extractAndResolveEdges is pipeline step 9: edge extraction over the
 // extracted nodes, materialized-endpoint folding, pointer resolution with
 // the self-loop rule, then resolution against the store's existing edges.
-func (g *GraphMemory) extractAndResolveEdges(ctx context.Context, bound boundStorage, episode models.EpisodicNode, prev []models.EpisodicNode, extracted *[]models.EntityNode, nodes []models.EntityNode, uuidMap map[string]string) (resolved, invalidated, newEdges []models.EntityEdge, folded []models.EntityNode, err error) {
-	edges, materialized, err := g.extractEdges(ctx, episode, extracted, prev)
+func (g *GraphMemory) extractAndResolveEdges(ctx context.Context, bound boundStorage, episode models.EpisodicNode, prev []models.EpisodicNode, extracted *[]models.EntityNode, nodes []models.EntityNode, uuidMap map[string]string, stats *extractionStats) (resolved, invalidated, newEdges []models.EntityEdge, folded []models.EntityNode, err error) {
+	edges, materialized, err := g.extractEdges(ctx, episode, extracted, prev, stats)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}

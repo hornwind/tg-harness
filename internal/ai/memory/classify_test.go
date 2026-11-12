@@ -39,7 +39,7 @@ func TestRetryDecisionTable(t *testing.T) {
 	}
 	apply := func(env *schedEnv, chat int64, uuid string, engineErr error, now time.Time) {
 		row := env.row(chat, uuid)
-		env.sched.applyOutcome(chat, jobRef{UUID: uuid, Sequence: row.Sequence}, engineErr, row, nil, now)
+		env.sched.applyOutcome(chat, jobRef{UUID: uuid, Sequence: row.Sequence}, nil, engineErr, row, nil, now)
 	}
 
 	t.Run("validation_terminal", func(t *testing.T) {
@@ -134,7 +134,7 @@ func TestRetryDecisionTable(t *testing.T) {
 		writeRawJournalRow(t, env.repo, chat, "ep-nil", raw)
 		require.Nil(t, env.row(chat, "ep-nil").MutationStarted)
 
-		env.sched.applyOutcome(chat, jobRef{UUID: "ep-nil", Sequence: 1}, transportErr, env.row(chat, "ep-nil"), nil, fixedNow)
+		env.sched.applyOutcome(chat, jobRef{UUID: "ep-nil", Sequence: 1}, nil, transportErr, env.row(chat, "ep-nil"), nil, fixedNow)
 		// The codec refuses to re-encode a marker-less row, so the
 		// durable quarantine write rolls back; the chat still blocks
 		// locally and the ambiguous row is preserved byte-for-byte.
@@ -246,7 +246,7 @@ func TestRetryRoutingInvariantForRetryableKinds(t *testing.T) {
 				r.MutationStarted = new(false)
 			})
 			row := env.row(chat, uuid)
-			env.sched.applyOutcome(chat, jobRef{UUID: uuid, Sequence: row.Sequence}, k.err, row, nil, fixedNow)
+			env.sched.applyOutcome(chat, jobRef{UUID: uuid, Sequence: row.Sequence}, nil, k.err, row, nil, fixedNow)
 			got := env.row(chat, uuid)
 			out = append(out, outcome{
 				state:       got.State,

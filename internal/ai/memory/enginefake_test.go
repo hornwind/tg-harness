@@ -42,13 +42,16 @@ const (
 )
 
 // fakeScript is one episode's scripted behavior. `then` replaces the
-// script after its first use, scripting per-attempt sequences.
+// script after its first use, scripting per-attempt sequences. result
+// scripts the successful AddEpisodeResult; nil keeps the default empty
+// result.
 type fakeScript struct {
 	outcome    fakeOutcome
 	kind       grapherr.Kind
 	release    chan struct{}
 	then       *fakeScript
 	duringCall func(chatID int64, uuid string) error
+	result     *graphmemory.AddEpisodeResult
 }
 
 func successScript() *fakeScript { return &fakeScript{outcome: fakeSuccess} }
@@ -194,6 +197,9 @@ func (f *fakeEngine) AddEpisode(ctx context.Context, req graphmemory.AddEpisodeR
 	f.mu.Unlock()
 	if err != nil {
 		return nil, err
+	}
+	if sc.result != nil {
+		return sc.result, nil
 	}
 	return &graphmemory.AddEpisodeResult{}, nil
 }
