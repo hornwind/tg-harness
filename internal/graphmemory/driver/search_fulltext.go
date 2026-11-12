@@ -6,6 +6,7 @@ package driver
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/hornwind/tg-harness/internal/graphmemory/search"
@@ -19,9 +20,9 @@ const maxQueryTokens = 128
 // text into tokens; each is replaced by whitespace before splitting.
 const fulltextSeparators = ",.<>{}[]\"':;!@#$%^&*()-+=~?|/\\`"
 
-// Stopwords is the pinned 33-word stopword list removed from every
+// Stopwords is the pinned 33-word English stopword list removed from every
 // fulltext query (graphiti_core/driver/falkordb/__init__.py, STOPWORDS).
-// Membership is checked case-insensitively.
+// Membership is checked through stopwordKey.
 var Stopwords = []string{
 	"a", "is", "the", "an", "and", "are", "as", "at", "be", "but", "by",
 	"for", "if", "in", "into", "it", "no", "not", "of", "on", "or",
@@ -29,18 +30,57 @@ var Stopwords = []string{
 	"to", "was", "will", "with",
 }
 
+// russianStopwords is the conservative Russian function-word companion
+// list: prepositions, conjunctions and particles, pronouns, question and
+// function adverbs, modals and copula forms only. Content words stay out —
+// including frequency adverbs such as всегда and никогда, which carry
+// meaning in a memory domain — so the list is deliberately much shorter
+// than a full Snowball stoplist. Entries are spelled with е; membership
+// folds ё to е. The other adapter carries an identical copy, held together
+// by the parity test.
+var russianStopwords = []string{
+	// Prepositions.
+	"в", "во", "на", "с", "со", "к", "ко", "у", "о", "об", "обо",
+	"от", "до", "по", "под", "над", "за", "из", "без", "для", "при",
+	"про", "через", "между", "перед",
+	// Conjunctions and particles.
+	"и", "а", "но", "или", "ни", "да", "же", "бы", "ли", "то", "не",
+	"только", "лишь", "вот", "ну", "вдруг", "даже", "почти", "совсем",
+	// Pronouns.
+	"я", "мы", "ты", "вы", "он", "она", "оно", "они", "меня", "мне",
+	"тебя", "тебе", "его", "ее", "их", "него", "нее", "ему", "ней",
+	"им", "ним", "нами", "вами", "ними", "себя", "мой", "моя", "мое",
+	"твой", "ваш", "наш", "этот", "эта", "это", "эти", "тот", "та",
+	"те", "весь", "вся", "все", "сам", "что",
+	// Question and function adverbs.
+	"где", "куда", "откуда", "зачем", "когда", "как", "сколько",
+	"тогда", "теперь", "тут", "здесь", "потом", "уже", "еще", "опять",
+	// Modals and copula forms.
+	"можно", "надо", "нужно", "быть", "был", "была", "было", "были",
+	"будет", "есть", "нет",
+}
+
 var stopwordSet = func() map[string]struct{} {
-	set := make(map[string]struct{}, len(Stopwords))
-	for _, word := range Stopwords {
+	words := slices.Concat(Stopwords, russianStopwords)
+	set := make(map[string]struct{}, len(words))
+	for _, word := range words {
 		set[word] = struct{}{}
 	}
 	return set
 }()
 
+// stopwordKey normalizes a word for stopword membership only: lowercase
+// with ё folded to е, so «Её» and «ее» are one stopword. Emitted tokens
+// never pass through it.
+func stopwordKey(word string) string {
+	return strings.ReplaceAll(strings.ToLower(word), "ё", "е")
+}
+
 // SanitizeFulltext strips separator characters, drops the pinned
-// stopwords (case-insensitively, keeping the original casing of
-// surviving words) and joins the remaining tokens with the OR separator
-// " | ". It returns the empty string when no token survives.
+// stopwords (case-insensitively with ё folded to е, keeping the original
+// casing and spelling of surviving words) and joins the remaining tokens
+// with the OR separator " | ". It returns the empty string when no token
+// survives.
 func SanitizeFulltext(query string) string {
 	return strings.Join(stopwordFreeTokens(query), " | ")
 }
@@ -76,7 +116,7 @@ func stopwordFreeTokens(query string) []string {
 	}, query)
 	var words []string
 	for _, word := range strings.Fields(spaced) {
-		if _, stopword := stopwordSet[strings.ToLower(word)]; !stopword {
+		if _, stopword := stopwordSet[stopwordKey(word)]; !stopword {
 			words = append(words, word)
 		}
 	}

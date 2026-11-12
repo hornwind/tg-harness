@@ -15,7 +15,9 @@ import (
 
 // parityCorpus is the fixture corpus both implementations are driven over:
 // boundary budgets, stopword-only input, operator words as data,
-// separator-heavy stored values and mixed casing.
+// separator-heavy stored values, mixed casing and Russian function words
+// (including the full policy list, so a word present in one production
+// list alone fails the comparison).
 func parityCorpus() []string {
 	return []string{
 		"",
@@ -32,6 +34,14 @@ func parityCorpus() []string {
 		"foo_bar baz",
 		`back\slash and "quotes" plus a-b + c=d`,
 		"Mixed CASE Words WITH stopwords",
+		"что смотрю в телескоп",
+		"где я",
+		"что fox и телескоп the",
+		"В Её НА ВОЛК закваска",
+		"ЕЩЁ ещё Её неё моё",
+		"всегда никогда часто редко",
+		"сказал лучше",
+		strings.Join(russianPolicyWords, " "),
 		numberedWords(62),
 		numberedWords(63),
 		numberedWords(64),
