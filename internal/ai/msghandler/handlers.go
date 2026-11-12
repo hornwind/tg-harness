@@ -391,7 +391,7 @@ func (mh *MessageHandler) toolCallHandler(ctx context.Context, chatID int64, bac
 	// historyptr = updateMessageHistory(historyptr, firstResp)
 	updateMessageHistoryPtr(true, historyptr, firstResp)
 	debugMsg := (*historyptr)[len(*historyptr)-1]
-	log.WithString("ToolCalls", fmt.Sprintf("%v", firstResp.Choices[0].ToolCalls)).
+	log.WithInt64("chatID", chatID).
 		Debug("Reasoning in last message in history: ", debugMsg.ReasoningContent)
 	// llms.ShowMessageContents(log, (*historyptr)[len(*historyptr)-1:])
 
