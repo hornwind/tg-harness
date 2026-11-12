@@ -300,7 +300,9 @@ func TestGenerateNativeAndFallbackWire(t *testing.T) {
 				ResponseFormat json.RawMessage `json:"response_format"`
 			}
 			require.NoError(t, json.Unmarshal(captured.get(), &req))
-			assert.Equal(t, generationTemperature, req.Temperature)
+			// The backend is registered without a temperature, so the
+			// request carries the zero value unchanged.
+			assert.Equal(t, 0.0, req.Temperature)
 
 			serialized, err := testSchema().Serialize()
 			require.NoError(t, err)
