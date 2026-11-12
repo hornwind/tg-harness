@@ -26,11 +26,6 @@ const (
 	opAdapterNew = "llm-new"
 	opGenerate   = "llm-generate"
 
-	// generationTemperature is always requested (FR-8 parity with the
-	// pinned reference client); the in-tree client omits the field itself
-	// for its reasoning-model families.
-	generationTemperature = 1.0
-
 	// maxAttempts is the total attempt budget: one initial try plus three
 	// retries, shared by every retryable class - HTTP status, empty or
 	// undecodable content, and response bodies that decode but violate
@@ -424,7 +419,7 @@ func (a *LLMAdapter) attemptOnce(ctx context.Context, backend *core.Backend, pre
 		Agent:   &attemptShim{backend: backend, prepared: prepared},
 		History: &history,
 		LLMOptions: []llms.CallOption{
-			llms.WithTemperature(generationTemperature),
+			llms.WithTemperature(float64(backend.GetTemperature())),
 			llms.WithThinkingMode(backend.GetThinkingMode()),
 			openai.WithRawResponseFormat(payload),
 		},
