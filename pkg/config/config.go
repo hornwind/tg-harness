@@ -336,6 +336,9 @@ type Config struct {
 	// Embedders configuration: one entry per embedding provider
 	Embedders []EmbedderConfig `yaml:"embedders" mapstructure:"embedders"`
 
+	// Rerankers configuration: one entry per cross-encoder reranker provider
+	Rerankers []RerankerConfig `yaml:"rerankers" mapstructure:"rerankers"`
+
 	// GraphMemory configuration (optional; disabled by default)
 	GraphMemory GraphMemoryConfig `yaml:"graphmemory" mapstructure:"graphmemory"`
 
@@ -407,6 +410,7 @@ var (
 		CronTasks:    DefaultCronTasksConfig(),
 		ChatWiki:     DefaultChatWikiConfig(),
 		Embedders:    []EmbedderConfig{},
+		Rerankers:    []RerankerConfig{},
 		GraphMemory:  DefaultGraphMemoryConfig(),
 		Orchestrator: DefaultOrchestratorConfig(),
 		DelegateTask: DefaultDelegateTaskConfig(),
@@ -616,6 +620,9 @@ func setDefaults(v *viper.Viper) {
 	// Embedders defaults
 	v.SetDefault("embedders", defaultConfig.Embedders)
 
+	// Rerankers defaults
+	v.SetDefault("rerankers", defaultConfig.Rerankers)
+
 	// GraphMemory defaults
 	v.SetDefault("graphmemory.enabled", defaultConfig.GraphMemory.Enabled)
 	v.SetDefault("graphmemory.database_backend", defaultConfig.GraphMemory.DatabaseBackend)
@@ -752,6 +759,8 @@ func bindEnvironment(v *viper.Viper) error {
 		{"graphmemory.search.facts_min_cosine_score", "TG_BOT_GRAPHMEMORY_SEARCH_FACTS_MIN_COSINE_SCORE"},
 		{"graphmemory.search.node_min_bm25_score", "TG_BOT_GRAPHMEMORY_SEARCH_NODE_MIN_BM25_SCORE"},
 		{"graphmemory.search.facts_min_bm25_score", "TG_BOT_GRAPHMEMORY_SEARCH_FACTS_MIN_BM25_SCORE"},
+		{"graphmemory.reranker_name", "TG_BOT_GRAPHMEMORY_RERANKER_NAME"},
+		{"graphmemory.search.reranker_min_score", "TG_BOT_GRAPHMEMORY_SEARCH_RERANKER_MIN_SCORE"},
 	} {
 		if err := v.BindEnv(binding.key, binding.env); err != nil {
 			return fmt.Errorf("failed to bind %s: %w", binding.env, err)
@@ -885,6 +894,11 @@ func loadFromViper(v *viper.Viper, cfg *Config) error {
 	// Embedders configuration
 	if err := v.UnmarshalKey("embedders", &cfg.Embedders); err != nil {
 		return fmt.Errorf("failed to unmarshal embedders: %w", err)
+	}
+
+	// Rerankers configuration
+	if err := v.UnmarshalKey("rerankers", &cfg.Rerankers); err != nil {
+		return fmt.Errorf("failed to unmarshal rerankers: %w", err)
 	}
 
 	// GraphMemory configuration
@@ -1063,6 +1077,21 @@ func (c *Config) validate() error {
 			return fmt.Errorf("embedders configuration error (entry %d): duplicate embedder name %q; embedder names must be unique across entries", i, e.Name)
 		}
 		seenEmbedders[e.Name] = struct{}{}
+	}
+
+	// Reranker entries follow the same rule as embedders: structural
+	// validation whenever present, duplicate names rejected as registry
+	// key collisions.
+	seenRerankers := make(map[string]struct{})
+	for i := range len(c.Rerankers) {
+		r := c.Rerankers[i]
+		if err := r.Validate(); err != nil {
+			return fmt.Errorf("rerankers configuration error (entry %d): %w", i, err)
+		}
+		if _, dup := seenRerankers[r.Name]; dup {
+			return fmt.Errorf("rerankers configuration error (entry %d): duplicate reranker name %q; reranker names must be unique across entries", i, r.Name)
+		}
+		seenRerankers[r.Name] = struct{}{}
 	}
 
 	// GraphMemory section: own value types always, model/embedder

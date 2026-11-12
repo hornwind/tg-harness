@@ -91,4 +91,5 @@ func (r *Results) extend(other Results) {
 	r.EpisodeScores = append(r.EpisodeScores, other.EpisodeScores...)
 	r.Communities = append(r.Communities, other.Communities...)
 	r.CommunityScores = append(r.CommunityScores, other.CommunityScores...)
+	r.RerankTruncated = r.RerankTruncated || other.RerankTruncated
 }

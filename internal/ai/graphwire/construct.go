@@ -9,6 +9,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/embedders"
 	"github.com/hornwind/tg-harness/internal/graphmemory"
 	"github.com/hornwind/tg-harness/internal/graphmemory/bolt"
+	"github.com/hornwind/tg-harness/internal/graphmemory/crossencoder"
 	"github.com/hornwind/tg-harness/internal/graphmemory/driver"
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
 	"github.com/hornwind/tg-harness/internal/graphmemory/llm"
@@ -95,11 +96,12 @@ var (
 
 // ConstructParams are the borrowed dependencies plus loaded config.
 type ConstructParams struct {
-	Config    *config.Config        // GraphMemory + Embedders + Models sections used
-	Registry  *core.BackendRegistry // actual runtime registry (read-only)
-	Pool      *agentpool.AgentPool  // existing pool (borrowed, never stopped)
-	Embedders *embedders.Registry   // explicitly initialized registry
-	Logger    *logging.Logger       // passed through to graphmemory.Config.Logger; nil resolves to logging.GetLogger() inside graphmemory.New
+	Config    *config.Config            // GraphMemory + Embedders + Models sections used
+	Registry  *core.BackendRegistry     // actual runtime registry (read-only)
+	Pool      *agentpool.AgentPool      // existing pool (borrowed, never stopped)
+	Embedders *embedders.Registry       // explicitly initialized registry
+	Reranker  crossencoder.CrossEncoder // resolved reranker client (borrowed, never closed); nil disables cross-encoder reranking
+	Logger    *logging.Logger           // passed through to graphmemory.Config.Logger; nil resolves to logging.GetLogger() inside graphmemory.New
 }
 
 // BuildGraphMemory assembles a fully-injected GraphMemory over the storage
@@ -226,10 +228,11 @@ func BuildGraphMemory(p ConstructParams) (*graphmemory.GraphMemory, StorageTarge
 	// Step 7: pure construction; this variant cannot fail.
 	embClient := NewEmbedderAdapter(registered, WithEmbedderLogger(p.Logger))
 
-	// Step 8: final assembly with a nil cross-encoder (Decision 7); the
-	// logger passes straight through and nil resolves inside graphmemory.New.
-	// Configured entity types carry empty attribute sets and their
-	// descriptions ride a separate map the extraction prompt renders.
+	// Step 8: final assembly with the resolved cross-encoder (nil when
+	// reranking is disabled); the logger passes straight through and nil
+	// resolves inside graphmemory.New. Configured entity types carry empty
+	// attribute sets and their descriptions ride a separate map the
+	// extraction prompt renders.
 	customTypes := make(map[string][]models.FieldDescriptor, len(g.EntityTypes.Custom))
 	customDescriptions := make(map[string]string, len(g.EntityTypes.Custom))
 	for _, entry := range g.EntityTypes.Custom {
@@ -253,7 +256,7 @@ func BuildGraphMemory(p ConstructParams) (*graphmemory.GraphMemory, StorageTarge
 	// rebuildable only after its episodes are re-created. Reverting this
 	// setting stops new raw writes but does not erase bodies already
 	// stored, so a rollback leaves the stored episode text in place.
-	gm, err := newGraphMemory(backend, llmClient, embClient, nil, graphmemory.Config{
+	gm, err := newGraphMemory(backend, llmClient, embClient, p.Reranker, graphmemory.Config{
 		Logger:                       p.Logger,
 		StoreRawEpisodeContent:       true,
 		ExcludedEntityTypes:          g.EntityTypes.Excluded,

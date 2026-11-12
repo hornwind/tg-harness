@@ -47,7 +47,11 @@ func NodeType(labels []string) string {
 // FactEnvelope is the search_memory_facts output contract. candidate_limit
 // and scan_limited are mandatory metadata: they report the size and
 // fullness of the ranked sample window and are never omitted, even when
-// empty.
+// empty. Without the cross-encoder, scan_limited means the ranked window
+// filled to candidate_limit; with the cross-encoder, it carries the
+// engine's rerank-window truncation report (budget, cap, or floor dropped
+// candidates), because the dynamic rerank window decouples the result
+// count from the candidate window.
 type FactEnvelope struct {
 	Results        []FactResult `json:"results"`
 	CandidateLimit int          `json:"candidate_limit"`

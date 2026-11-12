@@ -11,6 +11,8 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/hornwind/tg-harness/internal/graphmemory/crossencoder"
 	"github.com/hornwind/tg-harness/internal/graphmemory/embedder"
@@ -21,6 +23,16 @@ import (
 )
 
 const opScopeSearch = "scope-search"
+
+// The cross-encoder rerank window is bounded by latency, not by a fixed
+// document count: maxRerankRunes caps the cumulative document runes (plus
+// the query once) admitted to one rerank call, and maxRerankDocuments is
+// the hard document ceiling. The top candidate is always admitted even
+// when it alone exceeds the budget.
+const (
+	maxRerankRunes     = 3500
+	maxRerankDocuments = 30
+)
 
 // NodeSearcher retrieves node-scope candidates for one retrieval method.
 // The contract mirrors the edge seam: limit is the per-method candidate
@@ -148,6 +160,12 @@ type Results struct {
 	EpisodeScores   []float64
 	Communities     []models.CommunityNode
 	CommunityScores []float64
+	// RerankTruncated is engine-set on the cross-encoder paths: true when
+	// budget or cap admission dropped candidates, or when the reranker
+	// floor filtered a fully admitted window; false when every candidate
+	// fit and survived. Consumers use it instead of a result-count
+	// comparison, which a dynamic rerank window makes meaningless.
+	RerankTruncated bool
 }
 
 // fusedScored fuses per-method rank lists and drops entries below the
@@ -196,6 +214,43 @@ func dedupByPortion[T any](items []T, uuidOf func(T) string, portionOf func(T) s
 		byPortion[portion] = uuidOf(item)
 	}
 	return order, byPortion
+}
+
+// admitRerankDocuments admits deduplicated documents in seed order while
+// the cumulative document runes, plus the query counted once, stay within
+// maxRerankRunes, stopping at the maxRerankDocuments hard cap. Admission
+// is PREFIX-STOP: the first document that would exceed the budget ends
+// the window; later smaller documents never skip ahead. The top document
+// is ALWAYS admitted, even when it alone exceeds the budget. The boolean
+// reports whether any candidate was dropped by the budget or the cap.
+func admitRerankDocuments(query string, documents []string) ([]string, bool) {
+	remaining := maxRerankRunes - utf8.RuneCountInString(query)
+	admitted := make([]string, 0, min(len(documents), maxRerankDocuments))
+	used := 0
+	for _, document := range documents {
+		if len(admitted) == maxRerankDocuments {
+			return admitted, true
+		}
+		runes := utf8.RuneCountInString(document)
+		if len(admitted) > 0 && used+runes > remaining {
+			return admitted, true
+		}
+		admitted = append(admitted, document)
+		used += runes
+	}
+	return admitted, false
+}
+
+// nodeDocument composes the node cross-encoder passage: a nonblank
+// summary joins the name through the single-item preparation (newlines
+// become spaces); a blank summary reranks the name alone. The composition
+// lives here because the ingestion-side helper is unexported in package
+// graphmemory, which imports this package.
+func nodeDocument(n models.EntityNode) string {
+	if strings.TrimSpace(n.Summary) == "" {
+		return n.Name
+	}
+	return embedder.PrepareSingle(fmt.Sprintf("%s\n%s", n.Name, n.Summary))
 }
 
 // crossEncoderRank ranks passages and returns the survivors at or above
@@ -355,15 +410,15 @@ func missingCenter(r Recipe) error {
 // doubled budget, the breadth-first expansion when the recipe carries the
 // method and the caller supplied no origins, then the recipe's reranker
 // stage over the deduplicated candidate union (search.py:259-470).
-func runEdges(ctx context.Context, d Deps, s Searcher, r Recipe, q Query, filter *EdgeSearchFilter, centerNodeUUID *string) ([]models.EntityEdge, []float64, error) {
+func runEdges(ctx context.Context, d Deps, s Searcher, r Recipe, q Query, filter *EdgeSearchFilter, centerNodeUUID *string) ([]models.EntityEdge, []float64, bool, error) {
 	if err := filter.Validate(); err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	// The center node is a hard input contract of the node-distance
 	// reranker, checked before anything runs so a misconfigured call
 	// fails before touching the graph.
 	if r.Reranker == RerankerNodeDistance && centerNodeUUID == nil {
-		return nil, nil, missingCenter(r)
+		return nil, nil, false, missingCenter(r)
 	}
 	budget := 2 * r.Limit
 	results, err := fanout.RunBounded(ctx, d.coroutines(), len(r.Methods), func(ctx context.Context, i int) ([]Candidate, error) {
@@ -371,7 +426,7 @@ func runEdges(ctx context.Context, d Deps, s Searcher, r Recipe, q Query, filter
 		return s.EdgeCandidates(ctx, method, q, budget, methodMinScore(r, method), filter)
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	// Breadth-first expansion: with the method configured but no
 	// caller-supplied origins, every source endpoint gathered so far
@@ -382,7 +437,7 @@ func runEdges(ctx context.Context, d Deps, s Searcher, r Recipe, q Query, filter
 		if len(results) > 0 {
 			edges, err := lookupEdges(ctx, d, firstSeenUUIDs(results))
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, false, err
 			}
 			for _, candidates := range results {
 				for _, candidate := range candidates {
@@ -394,7 +449,7 @@ func runEdges(ctx context.Context, d Deps, s Searcher, r Recipe, q Query, filter
 		}
 		expanded, err := s.EdgeCandidates(ctx, MethodBFS, Query{BFSOriginNodeUUIDs: sources}, budget, 0, filter)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, false, err
 		}
 		results = append(results, expanded)
 	}
@@ -402,16 +457,17 @@ func runEdges(ctx context.Context, d Deps, s Searcher, r Recipe, q Query, filter
 	filterBM25Candidates(r, results)
 	uuidOrder := firstSeenUUIDs(results)
 	if len(uuidOrder) == 0 {
-		return nil, nil, nil
+		return nil, nil, false, nil
 	}
 	edges, err := lookupEdges(ctx, d, uuidOrder)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	rankLists := rankListsFrom(results)
 
 	var uuids []string
 	var scores []float64
+	var rerankTruncated bool
 	switch r.Reranker {
 	case RerankerRRF, RerankerEpisodeMentions:
 		// Episode-mentions ranks over the RRF-fused order, so the fusion
@@ -420,45 +476,45 @@ func runEdges(ctx context.Context, d Deps, s Searcher, r Recipe, q Query, filter
 		uuids, scores = uuidsAndScores(fusedScored(rankLists, r.RerankerMinScore))
 	case RerankerMMR:
 		if d.Embeddings == nil {
-			return nil, nil, missingSeam("an embedding reader for the stored fact vectors", r.Name)
+			return nil, nil, false, missingSeam("an embedding reader for the stored fact vectors", r.Name)
 		}
 		vectors, err := d.Embeddings.EdgeEmbeddingsByUUIDs(ctx, uuidOrder)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, false, err
 		}
 		uuids, scores, err = mmrOrder(q.Embedding, d.EmbeddingDimension, uuidOrder, vectors, mmrLambda(r), r.RerankerMinScore)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, false, err
 		}
 	case RerankerCrossEncoder:
-		// The edge shape seeds with RRF, truncates to the doubled budget,
-		// then reranks the surviving FACT texts with duplicates collapsed
-		// by text (search.py:404-420).
+		// The edge shape seeds with RRF at a ZERO minimum - the reranker
+		// floor belongs to reranker scores only, never to the 0..2 RRF
+		// scale - collapses duplicate FACT texts, then admits a rune-
+		// bounded prefix of the deduplicated seed order to the reranker.
 		if d.Reranker == nil {
-			return nil, nil, missingSeam("a cross-encoder reranker", r.Name)
+			return nil, nil, false, missingSeam("a cross-encoder reranker", r.Name)
 		}
-		seeded := fusedScored(rankLists, r.RerankerMinScore)
-		var top []models.EntityEdge
+		seeded := fusedScored(rankLists, 0)
+		top := make([]models.EntityEdge, 0, len(seeded))
 		for _, scored := range seeded {
-			if len(top) == budget {
-				break
-			}
 			if edge, ok := edges[scored.ID]; ok {
 				top = append(top, edge)
 			}
 		}
 		facts, factToUUID := dedupByPortion(top, func(e models.EntityEdge) string { return e.UUID }, func(e models.EntityEdge) string { return e.Fact })
-		factKeys, factScores, err := crossEncoderRank(ctx, d, q.Text, facts, r.RerankerMinScore)
+		admitted, dropped := admitRerankDocuments(q.Text, facts)
+		factKeys, factScores, err := crossEncoderRank(ctx, d, q.Text, admitted, r.RerankerMinScore)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, false, err
 		}
 		for _, fact := range factKeys {
 			uuids = append(uuids, factToUUID[fact])
 		}
 		scores = factScores
+		rerankTruncated = dropped || len(factKeys) < len(admitted)
 	case RerankerNodeDistance:
 		if d.Distances == nil {
-			return nil, nil, missingSeam("a node-distance ranker", r.Name)
+			return nil, nil, false, missingSeam("a node-distance ranker", r.Name)
 		}
 		seeded := fusedScored(rankLists, r.RerankerMinScore)
 		// Group the fused edges under their source endpoints, preserving
@@ -478,7 +534,7 @@ func runEdges(ctx context.Context, d Deps, s Searcher, r Recipe, q Query, filter
 		}
 		ranked, err := d.Distances.RankByDistance(ctx, groupOrder, *centerNodeUUID, r.RerankerMinScore)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, false, err
 		}
 		for _, node := range ranked {
 			uuids = append(uuids, groups[node.ID]...)
@@ -503,7 +559,7 @@ func runEdges(ctx context.Context, d Deps, s Searcher, r Recipe, q Query, filter
 		if len(out) > r.Limit {
 			out = out[:r.Limit]
 		}
-		return out, scores[:min(len(scores), r.Limit)], nil
+		return out, scores[:min(len(scores), r.Limit)], rerankTruncated, nil
 	}
 	out := make([]models.EntityEdge, 0, len(uuids))
 	survivingScores := make([]float64, 0, len(uuids))
@@ -527,18 +583,18 @@ func runEdges(ctx context.Context, d Deps, s Searcher, r Recipe, q Query, filter
 	if len(out) > r.Limit {
 		out = out[:r.Limit]
 	}
-	return out, survivingScores[:min(len(survivingScores), r.Limit)], nil
+	return out, survivingScores[:min(len(survivingScores), r.Limit)], rerankTruncated, nil
 }
 
 // runNodes executes one node-scope recipe (search.py:473-673): the same
 // method fan-out and breadth-first expansion as the edge scope (seeded
 // here by the gathered nodes themselves), then the node reranker stages.
-func runNodes(ctx context.Context, d Deps, s NodeSearcher, r Recipe, q Query, filter *NodeSearchFilter, centerNodeUUID *string) ([]models.EntityNode, []float64, error) {
+func runNodes(ctx context.Context, d Deps, s NodeSearcher, r Recipe, q Query, filter *NodeSearchFilter, centerNodeUUID *string) ([]models.EntityNode, []float64, bool, error) {
 	// The center node is a hard input contract of the node-distance
 	// reranker, checked before anything runs so a misconfigured call
 	// fails before touching the graph.
 	if r.Reranker == RerankerNodeDistance && centerNodeUUID == nil {
-		return nil, nil, missingCenter(r)
+		return nil, nil, false, missingCenter(r)
 	}
 	budget := 2 * r.Limit
 	results, err := fanout.RunBounded(ctx, d.coroutines(), len(r.Methods), func(ctx context.Context, i int) ([]Candidate, error) {
@@ -546,12 +602,12 @@ func runNodes(ctx context.Context, d Deps, s NodeSearcher, r Recipe, q Query, fi
 		return s.NodeCandidates(ctx, method, q, budget, methodMinScore(r, method), filter)
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	if slices.Contains(r.Methods, MethodBFS) && q.BFSOriginNodeUUIDs == nil {
 		expanded, err := s.NodeCandidates(ctx, MethodBFS, Query{BFSOriginNodeUUIDs: flattenedUUIDs(results)}, budget, 0, filter)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, false, err
 		}
 		results = append(results, expanded)
 	}
@@ -559,60 +615,65 @@ func runNodes(ctx context.Context, d Deps, s NodeSearcher, r Recipe, q Query, fi
 	filterBM25Candidates(r, results)
 	uuidOrder := firstSeenUUIDs(results)
 	if len(uuidOrder) == 0 {
-		return nil, nil, nil
+		return nil, nil, false, nil
 	}
 	nodes, err := lookupNodes(ctx, d, uuidOrder)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	rankLists := rankListsFrom(results)
 
 	var uuids []string
 	var scores []float64
+	var rerankTruncated bool
 	switch r.Reranker {
 	case RerankerRRF:
 		uuids, scores = uuidsAndScores(fusedScored(rankLists, r.RerankerMinScore))
 	case RerankerMMR:
 		if d.Embeddings == nil {
-			return nil, nil, missingSeam("an embedding reader for the stored name vectors", r.Name)
+			return nil, nil, false, missingSeam("an embedding reader for the stored name vectors", r.Name)
 		}
 		vectors, err := d.Embeddings.NodeEmbeddingsByUUIDs(ctx, uuidOrder)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, false, err
 		}
 		uuids, scores, err = mmrOrder(q.Embedding, d.EmbeddingDimension, uuidOrder, vectors, mmrLambda(r), r.RerankerMinScore)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, false, err
 		}
 	case RerankerCrossEncoder:
-		// The node shape reranks ALL candidate names with NO RRF seeding
-		// and no budget truncation, collapsing duplicates by name
-		// (search.py:611-629).
+		// The node shape seeds with RRF at a ZERO minimum, composes each
+		// document from name plus summary, collapses duplicates by
+		// document text, then admits a rune-bounded prefix of the
+		// deduplicated seed order to the reranker.
 		if d.Reranker == nil {
-			return nil, nil, missingSeam("a cross-encoder reranker", r.Name)
+			return nil, nil, false, missingSeam("a cross-encoder reranker", r.Name)
 		}
-		ordered := make([]models.EntityNode, 0, len(uuidOrder))
-		for _, uuid := range uuidOrder {
-			if node, ok := nodes[uuid]; ok {
+		seeded := fusedScored(rankLists, 0)
+		ordered := make([]models.EntityNode, 0, len(seeded))
+		for _, scored := range seeded {
+			if node, ok := nodes[scored.ID]; ok {
 				ordered = append(ordered, node)
 			}
 		}
-		names, nameToUUID := dedupByPortion(ordered, func(n models.EntityNode) string { return n.UUID }, func(n models.EntityNode) string { return n.Name })
-		nameKeys, nameScores, err := crossEncoderRank(ctx, d, q.Text, names, r.RerankerMinScore)
+		documents, documentToUUID := dedupByPortion(ordered, func(n models.EntityNode) string { return n.UUID }, nodeDocument)
+		admitted, dropped := admitRerankDocuments(q.Text, documents)
+		documentKeys, documentScores, err := crossEncoderRank(ctx, d, q.Text, admitted, r.RerankerMinScore)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, false, err
 		}
-		for _, name := range nameKeys {
-			uuids = append(uuids, nameToUUID[name])
+		for _, document := range documentKeys {
+			uuids = append(uuids, documentToUUID[document])
 		}
-		scores = nameScores
+		scores = documentScores
+		rerankTruncated = dropped || len(documentKeys) < len(admitted)
 	case RerankerEpisodeMentions:
 		// RRF seeds the order, then episode mention counts re-sort it:
 		// descending, stable over the fused order, zero mentions flowing
 		// last. The returned score list carries the mention counts, not
 		// the fused scores (search_utils.py:1866-1909).
 		if d.Mentions == nil {
-			return nil, nil, missingSeam("a mention counter", r.Name)
+			return nil, nil, false, missingSeam("a mention counter", r.Name)
 		}
 		seeded := fusedScored(rankLists, 0)
 		var seededUUIDs []string
@@ -621,7 +682,7 @@ func runNodes(ctx context.Context, d Deps, s NodeSearcher, r Recipe, q Query, fi
 		}
 		counts, err := d.Mentions.MentionCounts(ctx, seededUUIDs)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, false, err
 		}
 		type mentionScored struct {
 			uuid  string
@@ -643,13 +704,13 @@ func runNodes(ctx context.Context, d Deps, s NodeSearcher, r Recipe, q Query, fi
 		}
 	case RerankerNodeDistance:
 		if d.Distances == nil {
-			return nil, nil, missingSeam("a node-distance ranker", r.Name)
+			return nil, nil, false, missingSeam("a node-distance ranker", r.Name)
 		}
 		seeded := fusedScored(rankLists, r.RerankerMinScore)
 		seededUUIDs, _ := uuidsAndScores(seeded)
 		ranked, err := d.Distances.RankByDistance(ctx, seededUUIDs, *centerNodeUUID, r.RerankerMinScore)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, false, err
 		}
 		uuids, scores = uuidsAndScores(ranked)
 	}
@@ -666,7 +727,7 @@ func runNodes(ctx context.Context, d Deps, s NodeSearcher, r Recipe, q Query, fi
 	if len(out) > r.Limit {
 		out = out[:r.Limit]
 	}
-	return out, survivingScores[:min(len(survivingScores), r.Limit)], nil
+	return out, survivingScores[:min(len(survivingScores), r.Limit)], rerankTruncated, nil
 }
 
 // runEpisodes executes one episode-scope recipe (search.py:676-775):
