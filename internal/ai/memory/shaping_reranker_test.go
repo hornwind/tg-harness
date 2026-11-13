@@ -56,7 +56,7 @@ func TestSearchNodesRerankerRecipeSwap(t *testing.T) {
 		// Methods, limit, and the cosine/BM25 floors are untouched.
 		assert.Equal(t, []search.Method{search.MethodBM25, search.MethodCosineSimilarity}, recipe.Methods)
 		assert.Equal(t, cfg.NodeCap, recipe.Limit)
-		assert.Equal(t, 0.8, recipe.MinScore)
+		assert.Equal(t, 0.6, recipe.MinScore)
 		assert.Equal(t, 1.0, recipe.BM25MinScore)
 		// The package builtins stay unmodified.
 		assert.Equal(t, search.RerankerRRF, search.NodeHybridRRF.Reranker)
@@ -107,7 +107,7 @@ func TestSearchFactsRerankerRecipeSwap(t *testing.T) {
 		assert.Equal(t, 0.25, recipe.RerankerMinScore)
 		assert.Equal(t, []search.Method{search.MethodBM25, search.MethodCosineSimilarity}, recipe.Methods)
 		assert.Equal(t, cfg.FactsCap*cfg.OverfetchFactor, recipe.Limit)
-		assert.Equal(t, 0.8, recipe.MinScore)
+		assert.Equal(t, 0.6, recipe.MinScore)
 		assert.Equal(t, 1.0, recipe.BM25MinScore)
 	})
 
@@ -120,6 +120,54 @@ func TestSearchFactsRerankerRecipeSwap(t *testing.T) {
 		require.Len(t, port.searchInputs, 1)
 		assert.Equal(t, search.RerankerRRF, port.searchInputs[0].Recipe.Reranker)
 		assert.Equal(t, float64(0), port.searchInputs[0].Recipe.RerankerMinScore)
+	})
+}
+
+// TestSearchDisabledRerankerPathMatchesDefaultRecipe pins the disabled path
+// at the composition seam: with the derived carrier unset, a configured
+// reranker floor is ignored and each tool's recipe is the corresponding
+// builtin RRF clone, differing only in the per-tool limit and any explicitly
+// configured admission floors. Rerank composition stays inert; what still
+// changes on this path (embedding document composition) is not observable in
+// the search input.
+func TestSearchDisabledRerankerPathMatchesDefaultRecipe(t *testing.T) {
+	clock := shapingClock()
+	cfg := shapingTestConfig()
+	cfg.RerankerMinScore = new(0.001) // set but ignored while the carrier is unset
+	wantMethods := []search.Method{search.MethodBM25, search.MethodCosineSimilarity}
+
+	t.Run("node search", func(t *testing.T) {
+		port := &fakeSearchPort{}
+		shaper := NewSearchShaper(port, cfg, func() time.Time { return clock }, nil)
+
+		_, err := shaper.SearchNodes(t.Context(), "42", "q")
+		require.NoError(t, err)
+		require.Len(t, port.searchInputs, 1)
+		recipe := port.searchInputs[0].Recipe
+		require.NotNil(t, recipe)
+		assert.Equal(t, "node-hybrid-search-rrf", recipe.Name)
+		assert.Equal(t, search.ScopeNode, recipe.Scope)
+		assert.Equal(t, wantMethods, recipe.Methods)
+		assert.Equal(t, search.RerankerRRF, recipe.Reranker)
+		assert.Equal(t, float64(0), recipe.RerankerMinScore)
+		assert.Equal(t, cfg.NodeCap, recipe.Limit)
+	})
+
+	t.Run("fact search", func(t *testing.T) {
+		port := &fakeSearchPort{}
+		shaper := NewSearchShaper(port, cfg, func() time.Time { return clock }, nil)
+
+		_, err := shaper.SearchMemoryFacts(t.Context(), "42", "q")
+		require.NoError(t, err)
+		require.Len(t, port.searchInputs, 1)
+		recipe := port.searchInputs[0].Recipe
+		require.NotNil(t, recipe)
+		assert.Equal(t, "edge-hybrid-search-rrf", recipe.Name)
+		assert.Equal(t, search.ScopeEdge, recipe.Scope)
+		assert.Equal(t, wantMethods, recipe.Methods)
+		assert.Equal(t, search.RerankerRRF, recipe.Reranker)
+		assert.Equal(t, float64(0), recipe.RerankerMinScore)
+		assert.Equal(t, cfg.FactsCap*cfg.OverfetchFactor, recipe.Limit)
 	})
 }
 

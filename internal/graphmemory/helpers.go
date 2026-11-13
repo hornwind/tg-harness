@@ -286,7 +286,6 @@ func (g *GraphMemory) rebuildSummary(ctx context.Context, bound boundStorage, no
 	// refresh, never as unchanged storage.
 	stored := *node
 	stored.Summary = candidate
-	stored.NameEmbedding = nil
 	batch := []models.EntityNode{stored}
 	if err := g.ensureNodeEmbeddings(ctx, op, batch); err != nil {
 		return summaryOutcomeIncomplete, err
@@ -667,10 +666,10 @@ func (g *GraphMemory) AddTriplet(ctx context.Context, source, target models.Enti
 		return AddTripletResult{}, err
 	}
 	// Resolution and payload merging can replace a summary while retaining a
-	// non-nil vector. Generate endpoint vectors from their final descriptions.
-	for i := range nodes {
-		nodes[i].NameEmbedding = nil
-	}
+	// vector; that vector is already the name-only document's embedding, so it
+	// stays. Endpoint vectors missing because a store load carried none are
+	// generated from their final names; a name change during adoption is
+	// caught inside the identity guard.
 	if err := g.ensureNodeEmbeddings(ctx, op, nodes); err != nil {
 		return AddTripletResult{}, err
 	}

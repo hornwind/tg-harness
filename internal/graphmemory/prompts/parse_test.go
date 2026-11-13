@@ -14,6 +14,9 @@ import (
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
 	"github.com/hornwind/tg-harness/internal/graphmemory/models"
 	"github.com/hornwind/tg-harness/pkg/logging"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 func TestParseSkipsMalformedReferencesWithWarn(t *testing.T) {
@@ -1198,4 +1201,189 @@ func TestBoundaryUnclaimed(t *testing.T) {
 			t.Errorf("x = %#v, want the float64 9.3e18", merged["x"])
 		}
 	})
+}
+
+// newObservedLogger returns a logger whose records a test can inspect.
+func newObservedLogger() (*logging.Logger, *observer.ObservedLogs) {
+	core, logs := observer.New(zapcore.DebugLevel)
+	return &logging.Logger{SugaredLogger: zap.New(core).Sugar()}, logs
+}
+
+// edgePropertyDescription returns one edge schema property's description.
+func edgePropertyDescription(t *testing.T, name string) string {
+	t.Helper()
+	for _, property := range ExtractedEdgesSchema().Defs[0].Properties {
+		if property.Name == name {
+			return property.Description
+		}
+	}
+	t.Fatalf("the edge schema has no %q property", name)
+	return ""
+}
+
+// entityPropertyDescription returns one entity schema property's description.
+func entityPropertyDescription(t *testing.T, name string) string {
+	t.Helper()
+	for _, property := range ExtractedEntitiesSchema().Defs[0].Properties {
+		if property.Name == name {
+			return property.Description
+		}
+	}
+	t.Fatalf("the entity schema has no %q property", name)
+	return ""
+}
+
+func TestParseExtractEdgesClassifiesDescriptionEcho(t *testing.T) {
+	t.Parallel()
+	log, logs := newObservedLogger()
+	echoed := edgePropertyDescription(t, "fact")
+	raw := fmt.Sprintf(`{"edges":[
+		{"source_entity_name":"Alice","target_entity_name":"Bob","relation_type":"CONGRATULATED","fact":"Alice congratulated Bob","episode_indices":[0]},
+		{"source_entity_name":"Alice","target_entity_name":"Carol","relation_type":"VISITED","fact":%q,"episode_indices":[0]}
+	]}`, echoed)
+	out, err := ParseExtractEdges(raw, log)
+	if err != nil {
+		t.Fatalf("ParseExtractEdges failed: %v", err)
+	}
+	if len(out.Edges) != 1 || out.Edges[0].Fact != "Alice congratulated Bob" {
+		t.Errorf("the one non-echo edge must survive, got %+v", out.Edges)
+	}
+	if out.Skipped != 1 {
+		t.Errorf("Skipped = %d, want 1", out.Skipped)
+	}
+	entries := logs.FilterMessage(echoDropLogMsg).All()
+	if len(entries) != 1 {
+		t.Fatalf("echo classification records = %d, want 1", len(entries))
+	}
+	fields := entries[0].ContextMap()
+	if fields["op"] != opParseEdges {
+		t.Errorf("op = %v, want %q", fields["op"], opParseEdges)
+	}
+	if fields["index"] != int64(1) {
+		t.Errorf("index = %v, want 1", fields["index"])
+	}
+	if fields["field"] != "fact" {
+		t.Errorf("field = %v, want fact", fields["field"])
+	}
+	if _, present := fields["name"]; present {
+		t.Errorf("the echo classification must not log a name field, got %v", fields)
+	}
+}
+
+func TestParseExtractNodesClassifiesDescriptionEcho(t *testing.T) {
+	t.Parallel()
+	log, logs := newObservedLogger()
+	echoed := entityPropertyDescription(t, "name")
+	raw := fmt.Sprintf(`{"extracted_entities":[
+		{"name":"Alice","entity_type_id":0},
+		{"name":%q,"entity_type_id":1}
+	]}`, echoed)
+	out, err := ParseExtractNodes(raw, log)
+	if err != nil {
+		t.Fatalf("ParseExtractNodes failed: %v", err)
+	}
+	if len(out.Nodes) != 1 || out.Nodes[0].Name != "Alice" {
+		t.Errorf("the one non-echo node must survive, got %+v", out.Nodes)
+	}
+	if out.Skipped != 1 {
+		t.Errorf("Skipped = %d, want 1", out.Skipped)
+	}
+	entries := logs.FilterMessage(echoDropLogMsg).All()
+	if len(entries) != 1 {
+		t.Fatalf("echo classification records = %d, want 1", len(entries))
+	}
+	fields := entries[0].ContextMap()
+	if fields["op"] != opParseNodes {
+		t.Errorf("op = %v, want %q", fields["op"], opParseNodes)
+	}
+	if fields["index"] != int64(1) {
+		t.Errorf("index = %v, want 1", fields["index"])
+	}
+	if fields["field"] != "name" {
+		t.Errorf("field = %v, want name", fields["field"])
+	}
+	if _, present := fields["name"]; present {
+		t.Errorf("the echo classification must not log a name field, got %v", fields)
+	}
+}
+
+func TestEchoClassificationLoggingContract(t *testing.T) {
+	t.Parallel()
+	log, logs := newObservedLogger()
+	echoed := entityPropertyDescription(t, "name")
+	raw := fmt.Sprintf(`{"extracted_entities":[{"name":%q,"entity_type_id":0}]}`, echoed)
+	if _, err := ParseExtractNodes(raw, log); err != nil {
+		t.Fatalf("ParseExtractNodes failed: %v", err)
+	}
+	entries := logs.FilterMessage(echoDropLogMsg).All()
+	if len(entries) != 1 {
+		t.Fatalf("echo classification records = %d, want 1", len(entries))
+	}
+	fields := entries[0].ContextMap()
+	if len(fields) != 4 {
+		t.Errorf("the record carries %d fields, want exactly op/index/field/echo_count: %v", len(fields), fields)
+	}
+	for _, key := range []string{"op", "index", "field", "echo_count"} {
+		if _, present := fields[key]; !present {
+			t.Errorf("the record is missing the %q field: %v", key, fields)
+		}
+	}
+	if _, present := fields["name"]; present {
+		t.Errorf("the record must not carry a name field: %v", fields)
+	}
+	for key, value := range fields {
+		if text, ok := value.(string); ok && text == echoed {
+			t.Errorf("field %q carries the echoed description text; only identities and counts may be logged", key)
+		}
+	}
+	if _, ok := fields["echo_count"].(int64); !ok {
+		t.Errorf("echo_count = %v (%T), want an integer count", fields["echo_count"], fields["echo_count"])
+	}
+}
+
+func TestParseExtractNodesKeepsNonEchoValues(t *testing.T) {
+	t.Parallel()
+	log, logs := newObservedLogger()
+	raw := `{"extracted_entities":[{"name":"Alice","entity_type_id":0}]}`
+	out, err := ParseExtractNodes(raw, log)
+	if err != nil {
+		t.Fatalf("ParseExtractNodes failed: %v", err)
+	}
+	if len(out.Nodes) != 1 || out.Nodes[0].Name != "Alice" {
+		t.Errorf("a legitimate name must survive, got %+v", out.Nodes)
+	}
+	if out.Skipped != 0 {
+		t.Errorf("Skipped = %d, want 0", out.Skipped)
+	}
+	if got := len(logs.FilterMessage(echoDropLogMsg).All()); got != 0 {
+		t.Errorf("echo classification records = %d, want 0", got)
+	}
+}
+
+func TestParseExtractEdgesMalformedItemStillUsesSkipItem(t *testing.T) {
+	t.Parallel()
+	log, logs := newObservedLogger()
+	raw := `{"edges":[{"source_entity_name":"Alice","target_entity_name":"Bob","relation_type":"VISITED"}]}`
+	out, err := ParseExtractEdges(raw, log)
+	if err != nil {
+		t.Fatalf("ParseExtractEdges failed: %v", err)
+	}
+	if len(out.Edges) != 0 || out.Skipped != 1 {
+		t.Errorf("Edges = %+v, Skipped = %d; want no edge and one skip", out.Edges, out.Skipped)
+	}
+	if got := len(logs.FilterMessage(echoDropLogMsg).All()); got != 0 {
+		t.Errorf("a malformed non-echo item must not be classified as an echo, got %d records", got)
+	}
+	var skipEntries []observer.LoggedEntry
+	for _, entry := range logs.All() {
+		if strings.HasPrefix(entry.Message, "skipping malformed response item") {
+			skipEntries = append(skipEntries, entry)
+		}
+	}
+	if len(skipEntries) != 1 {
+		t.Fatalf("skipItem records = %d, want 1", len(skipEntries))
+	}
+	if skipEntries[0].ContextMap()["name"] != "Alice" {
+		t.Errorf("the pre-existing skip path keeps its behavior; got %v", skipEntries[0].ContextMap())
+	}
 }

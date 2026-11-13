@@ -30,7 +30,11 @@ const opPublicSearch = "public-search"
 // returned for the method, before rank reduction and fusion. Min and Max
 // are meaningful only when Count is greater than zero; both are already on
 // the reported scale, which CosineConverted names. HasThreshold reports
-// whether the provider applied a score threshold to this channel; the
+// whether an effective score floor applies to this channel: the cosine
+// floor always applies because the provider receives it unconditionally
+// and admission is strictly-greater (an omitted config floor inherits the
+// builtin 0.6, and an explicit zero still filters the boundary score),
+// while the BM25 floor is an engine-side filter that zero disables. The
 // threshold value is deliberately not carried.
 type ScoreObservation struct {
 	Method          Method
@@ -38,7 +42,30 @@ type ScoreObservation struct {
 	Min             float64
 	Max             float64
 	CosineConverted bool // Min and Max were converted from the provider's normalized scale to raw cosine
-	HasThreshold    bool // the provider applied a score threshold to this channel
+	HasThreshold    bool // an effective score floor applies to this channel
+
+	// Candidates lists every candidate of this channel's provider window,
+	// in window order; Count equals len(Candidates). Identity, method,
+	// scores, and the admission verdict ride here - never names, facts,
+	// summaries, query text, or vector content. Cosine rejects are not
+	// observable at this boundary: the provider-side floor censored them
+	// before the window was returned.
+	Candidates []CandidateObservation
+}
+
+// CandidateObservation is one scored candidate's pre-fusion measurement,
+// emitted at the provider-window boundary. For the cosine method every
+// observed candidate already passed the provider-side floor (rejects are
+// censored there, so they are not observable - a documented limit); BM25
+// candidates are observed before the engine-side floor, so rejected
+// candidates appear with Admitted false. UUID is an identity only; no
+// content travels.
+type CandidateObservation struct {
+	Method    Method
+	UUID      string
+	Score     float64 // as the channel carried it: cosine on the provider's (1+cos)/2 scale; BM25 in provider units
+	CosineRaw float64 // 2*Score-1; meaningful only when Method is cosine similarity
+	Admitted  bool
 }
 
 // ScoreObserver receives one ScoreObservation per scoring channel of one

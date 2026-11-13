@@ -156,13 +156,16 @@ reranker leaves an empty `traffic/reranker.jsonl`, never a missing file.
 4. `## Provenance`
 5. `## Verdict table`
 6. `## Extraction gate`
-7. `## Raw output`
-8. `## Per-query pools`
-9. `## Score observations`
-10. `## Findings`
-11. `## Failed paths`
-12. `## Sanitization`
-13. `## Artifact inventory`
+7. `## Recall and compliance`
+8. `## Floor sweep`
+9. `## Framing comparison`
+10. `## Raw output`
+11. `## Per-query pools`
+12. `## Score observations`
+13. `## Findings`
+14. `## Failed paths`
+15. `## Sanitization`
+16. `## Artifact inventory`
 
 `## Extraction gate` and `## Per-query pools` are always present, even when no
 episode or query is missing, so an empty report is never silent. They are
@@ -171,7 +174,8 @@ reported separately and are never folded into the aggregate
 
 `results.json` carries `run_dir`, `outcome`, `exit_code`, `abort`, `summary`
 (`total`, `contract_failed`, `relevance_flagged`, `not_applicable`),
-`observations`, `extraction_gate`, `query_empty_classes`, and `note`.
+`observations`, `extraction_gate`, `query_empty_classes`,
+`recall_compliance`, `floor_sweep`, `framing_comparison`, and `note`.
 
 Sanitization guarantee: every written artifact, plus the complete `stdout.txt`
 record, is scanned against the deployed secrets captured before the override set
@@ -218,7 +222,7 @@ Six outcome labels, highest precedence first, and how to triage each:
 | `ingestion-insufficient` | The extraction gate breaker fired: too many episodes produced no nodes and no facts. The retrieval round could not be measured. Fix the corpus or the ingestion configuration, not the tools. |
 | `contract-failure` | A tool, envelope, database, or invariant check failed. This is the tool-regression signal. |
 | `relevance-failure` | Relevance verdicts were flagged and `--strict-relevance` was set. Triage as retrieval quality, distinct from a tool regression. |
-| `passed` | No exit-affecting verdict. |
+| `passed` | No exit-affecting verdict. Exit 0 is not acceptance; see the English acceptance gate. |
 
 Exit code 0 only for `passed`. Every other label exits 1.
 
@@ -332,6 +336,145 @@ recording does not bypass it.
 
 Embedder traffic is not recorded, because the embedder registry has no injection
 point either.
+
+## English acceptance gate
+
+The acceptance run measures English extraction on the authored English corpus.
+It is opt-in and operator-run: it contacts live models, a live embedder, and a
+live Memgraph, none of which the offline suite touches.
+
+### Invocation
+
+    make graphtools-e2e GRAPHTOOLS_E2E_ARGS="--corpus english --chat primary --strict-relevance"
+
+`--corpus english` selects the English fixture and its validation profile; the
+`GRAPHTEST_CORPUS` environment variable provides the same selection when the flag
+is omitted. `--chat primary` is the canary chat; the secondary cross-scope chat
+is not part of the acceptance run. `--strict-relevance` makes relevance FLAGs
+affect the exit code. The selected corpus is recorded in `provenance.json`
+(`corpus_sha256` is the hash of the loaded file) and in the reproduction command
+(`--corpus <selection>` is always appended).
+
+Run both recipe variants and keep both records:
+
+1. RRF default (no reranker configured).
+2. Cross-encoder variant (`graphmemory.reranker_name` set), same corpus and
+   flags.
+
+### Bars and stop rules
+
+Two measurements are rendered in the record's `## Recall and compliance`
+section and in `results.json` under `recall_compliance`.
+
+- **Recall** is a count-ratio. Per episode, stored facts over the
+  corpus-declared `expected_statements`; the aggregate is
+  `sum(stored facts) / sum(expected)` (micro-average). The bar is aggregate
+  recall **≥ 0.85**. A truncated `get_episode_entities` read invalidates that
+  episode's numerator: the row is rejected and excluded from both sums, and the
+  report states `covered N of M episodes (K truncated)`. Ratios above 1 are
+  surfaced as over-extraction, never capped.
+- **Compliance** is a gate-side Unicode-range heuristic, not a production
+  language detector. The item population is every extracted entity name, edge
+  fact text, summary, and attribute value. An item is non-English when it
+  contains any non-Latin-script character other than Common/Inherited scripts
+  (digits, punctuation, symbols, combining marks) after removing verbatim,
+  case-sensitive occurrences of the episode's declared `proper_names`. The bar
+  is the **pooled** ratio of English items to total items across evaluated
+  episodes, **≥ 0.95**. A declared proper name absent from that episode's items
+  is a per-episode hard-fail, independent of the pooled ratio; a zero-item
+  episode is excluded from the pooled sums but its declared anchors still
+  hard-fail its row.
+
+`RESULT outcome=passed` / exit 0 reflects scenario contracts and the relevance
+policy, not acceptance; acceptance additionally requires recall PASS, compliance
+PASS, a framing comparison that is not BELOW-TARGET, and the recorded spot-check
+verdict.
+
+Stop rules are rendered as outcomes; the harness never auto-passes or auto-acts.
+
+- Recall below bar: `acceptance withheld`; investigate name-only embeddings
+  (B3) as a hypothesis; the further extraction lever (the combined-extraction
+  experiment or prompt tuning) returns to the user with this evidence.
+- Compliance below bar or any missing declared name: investigate instruction
+  placement/wording (A9).
+- An original-corpus run declares no expected statements, so both bars render
+  `NOT-EVALUABLE` rather than a verdict. The bars are evaluated on the English
+  fixture only.
+
+### Manual spot-check
+
+The recall ratio is a quantity proxy: wrong statements can inflate it. After the
+run, use the record's `### Manual spot-check` section: it lists the sampled
+episode UUIDs and a verdict field. Read the sampled episodes' extracted facts
+and confirm the RIGHT statements survive, then fill in the verdict by hand and
+keep it with the gate record. The verdict field is empty in an automated run by
+design.
+
+### Gate configuration expectations
+
+Prepare the deployed configuration before the run. The file is user-operated and
+contains secrets, so this runbook names its path and keys only, never its
+contents.
+
+- Cosine floors use the normalized scale; omit them to inherit the builtin 0.6,
+  or set them explicitly. BM25 floors default to 0. The reranker floor is 0
+  unless fixture evidence says otherwise.
+- Extraction temperature is 0 for a repeatable measurement.
+- Native structured output is enabled per model with
+  `models[].jsonSchemaResponseFormat: true` on the extraction backend. When it
+  is false or omitted, the byte-stable schema-as-prompt fallback is used. The
+  capability is per model, so it can be flipped later without a code change.
+- The deployed gate config is `bin/config-agent.yaml` (the harness's
+  `defaultConfigPath`); its capability keys are present but commented. Enable
+  the key on the extraction model entry before the gate run.
+
+The harness records each model's framing mode (`native-json-schema` or
+`schema-as-prompt`) in the per-model provenance rows; the framing comparison
+reuses the provenance's default-tier row to join measured recall to the framing
+that produced it. This is the D3-first evidence for whether the native framing
+closes the recall gap.
+
+### Floor sweep
+
+Floor calibration is a separate, operator-run sequence of 4-5 gate runs. Each
+value is one config copy passed with `--config-path` in which only the cosine
+floor lines change; the make target wipes and re-ingests the corpus per run. The
+BM25 floor stays 0, the reranker floor stays 0, and the RRF recipe stays the
+default. The copies are runtime counterfactuals and are never committed.
+
+Every copy sets BOTH cosine floors explicitly (`node_min_cosine_score` and
+`facts_min_cosine_score`), including a 0.6 copy to represent the default; a run
+with omitted floors does not participate in the sweep (it records no floor and
+is ignored as a sibling). The aggregate comparison and the recall-first chosen
+policy are rendered in the record's `## Floor sweep` section and in
+`results.json` under `floor_sweep`.
+
+### Wipe and re-ingest
+
+The gate starts from an empty graph and expects English-only storage.
+
+- **Harness base:** the `make graphtools-e2e` target already pre-cleans and tears
+  down Memgraph with `docker compose ... down -v`; no manual step is needed.
+- **Bot base:** clear the deployed graph directly on Memgraph with `mgconsole`
+  (`MATCH (n) DETACH DELETE n;`), then re-ingest the episodes under the English
+  extraction configuration. No migration code ships.
+
+Safety premise and authority: this is safe because no production graph data
+exists (user-confirmed); it was user-authorized on 2026-11-13. The earlier
+"existing group purge" phrasing was imprecise: `DeleteGroup` is an uncalled
+storage API, not an operator command. No production code, no `DeleteGroup` CLI,
+and no migration code were added.
+
+### Reading the two emptiness reports
+
+`## Extraction gate` classifies an episode as `EXTRACTION-MISSING` when the
+episode has zero associated nodes AND zero associated facts. `## Per-query
+pools` classifies each query's pool separately and is pool-aware: a pool with
+stored content that returns no rows is `RETRIEVAL-EMPTY`, while a pool with no
+stored content is `EXTRACTION-MISSING`; the chain-wear exemption applies there.
+The two sections measure different layers (storage content versus retrieval
+outcome) and are never folded into one another or into the aggregate
+`not_applicable` count.
 
 ## Scenario roster
 

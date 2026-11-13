@@ -23,6 +23,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/agentpool"
 	"github.com/hornwind/tg-harness/pkg/config"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms/openai"
 	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/stretchr/testify/assert"
@@ -326,13 +327,14 @@ func TestGenerateNativeAndFallbackWire(t *testing.T) {
 				assert.Equal(t, direct, inner["schema"])
 				assert.Equal(t, "user input", req.Messages[1].Content)
 				assert.NotContains(t, req.Messages[1].Content, "Respond with a JSON object")
+				assert.NotContains(t, req.Messages[1].Content, schemaAntiEchoPreamble)
 			} else {
 				var fmtMap map[string]any
 				require.NoError(t, json.Unmarshal(req.ResponseFormat, &fmtMap))
 				assert.Len(t, fmtMap, 1)
 				assert.Equal(t, "json_object", fmtMap["type"])
 				assert.Equal(t,
-					fmt.Sprintf("user input%s", fmt.Sprintf(schemaAppendFormat, serialized)),
+					fmt.Sprintf("user input%s%s", fmt.Sprintf(schemaAppendFormat, serialized), schemaAntiEchoPreamble),
 					req.Messages[1].Content)
 			}
 
@@ -343,6 +345,467 @@ func TestGenerateNativeAndFallbackWire(t *testing.T) {
 			assert.Empty(t, *tasks[0].History)
 		})
 	}
+}
+
+// messageText extracts the single text part prepMessages produces.
+func messageText(t *testing.T, m llms.MessageContent) string {
+	t.Helper()
+	require.Len(t, m.Parts, 1)
+	text, ok := m.Parts[0].(llms.TextContent)
+	require.True(t, ok, "the message part is not text")
+	return text.Text
+}
+
+// attributeFieldSet is the minimal dynamic descriptor the attribute
+// extraction call kinds serialize.
+func attributeFieldSet(typeName string) gmodels.FieldSet {
+	return gmodels.FieldSet{
+		Type: typeName,
+		Fields: []gmodels.FieldDescriptor{
+			{Name: "role", Type: gmodels.FieldString, Description: "The role described in the source text"},
+		},
+	}
+}
+
+// TestLanguageInstructionPlacementPerCallKind pins the append order for
+// every live call kind: the effective instruction lands at the end of the
+// system message and the schema framing at the end of the user message, for
+// both the built-in default and an operator override. Each row serializes
+// its own schema, so a kind whose preparation path diverges fails here.
+func TestLanguageInstructionPlacementPerCallKind(t *testing.T) {
+	kinds := []struct {
+		name   string
+		schema *llm.Schema
+	}{
+		{"extract-nodes", prompts.ExtractedEntitiesSchema()},
+		{"dedupe-nodes", prompts.NodeResolutionsSchema()},
+		{"extract-edges", prompts.ExtractedEdgesSchema()},
+		{"dedupe-edges", prompts.EdgeDuplicateSchema()},
+		{"edge-attributes", prompts.FieldSetSchema(attributeFieldSet("Company"), "Company attributes")},
+		{"edge-timestamps", prompts.EdgeTimestampsSchema()},
+		{"node-attributes", prompts.FieldSetSchema(attributeFieldSet("Person"), "")},
+		{"summarize-nodes", prompts.SummarizedEntitiesSchema()},
+		{"community-summary", prompts.SummarySchema()},
+		{"summary-description", prompts.SummaryDescriptionSchema()},
+		{"bulk-combined-extraction", prompts.CombinedExtractionSchema()},
+		{"bulk-edge-timestamps", prompts.BatchEdgeTimestampsSchema()},
+		{"bulk-dedupe-edges", prompts.EdgeDuplicateSchema()},
+	}
+	variants := []struct {
+		name        string
+		instruction string
+	}{
+		{"default", config.DefaultLanguageInstruction},
+		{"override", "\n\nRespond in the language of the source."},
+	}
+	for _, kind := range kinds {
+		t.Run(kind.name, func(t *testing.T) {
+			serialized, err := kind.schema.Serialize()
+			require.NoError(t, err)
+			require.NotEmpty(t, serialized)
+			framing := fmt.Sprintf(schemaAppendFormat, serialized)
+			for _, variant := range variants {
+				t.Run(variant.name, func(t *testing.T) {
+					require.NotEmpty(t, variant.instruction, "a placement pin needs a non-empty instruction")
+					prepared := prepMessages(baseMessages(), framing, variant.instruction)
+					require.Len(t, prepared, 2)
+					assert.Equal(t, llms.ChatMessageTypeSystem, prepared[0].Role)
+					assert.Equal(t, llms.ChatMessageTypeHuman, prepared[1].Role)
+					system := messageText(t, prepared[0])
+					user := messageText(t, prepared[1])
+					assert.True(t, strings.HasSuffix(system, variant.instruction),
+						"the system message must end with the effective instruction")
+					assert.True(t, strings.HasSuffix(user, framing),
+						"the user message must end with the schema framing")
+					assert.NotContains(t, system, "Respond with a JSON object",
+						"the schema framing must not interleave into the system message")
+					// Non-vacuity: this row's own serialized schema bytes
+					// drive the framing the user message carries.
+					assert.Contains(t, framing, serialized)
+					assert.Contains(t, user, serialized)
+				})
+			}
+		})
+	}
+}
+
+// TestLanguageInstructionWirePerVariant traces the effective instruction to
+// the wire: for the built-in default and an override, the recorded system
+// message ends with that instruction, and the override request carries none
+// of the default text.
+func TestLanguageInstructionWirePerVariant(t *testing.T) {
+	variants := []struct {
+		name        string
+		instruction string
+	}{
+		{"default", config.DefaultLanguageInstruction},
+		{"override", "\n\nRespond in the language of the source."},
+	}
+	for _, variant := range variants {
+		t.Run(variant.name, func(t *testing.T) {
+			srv, _, log := newCapturingServer(t, []scriptedResp{{status: http.StatusOK, content: `{"answer": "ok"}`}})
+			backendName := "graphwire-language-" + variant.name
+			registerBackend(t, backendName, false, srv.URL)
+
+			adapter, err := NewLLMAdapter(LLMAdapterConfig{
+				Registry:            core.GetBackendRegistry(),
+				Pool:                &fakePool{},
+				Backends:            map[llm.Tier]string{llm.TierDefault: backendName, llm.TierSmall: backendName},
+				LanguageInstruction: variant.instruction,
+				Wait:                func(context.Context, time.Duration) error { return nil },
+				Rand:                func() float64 { return 0 },
+			})
+			require.NoError(t, err)
+			_, err = adapter.Generate(t.Context(), llm.TierDefault, baseMessages(), testSchema())
+			require.NoError(t, err)
+
+			messages := messagesAt(t, log, 0)
+			require.Len(t, messages, 2)
+			assert.Equal(t, "system", messages[0].Role)
+			assert.True(t, strings.HasSuffix(messages[0].Content, variant.instruction),
+				"the wire system message must end with the effective instruction")
+			if variant.name == "override" {
+				assert.NotContains(t, messages[0].Content, "Write ALL extracted information",
+					"the override wire must not carry the default text")
+				assert.NotContains(t, string(log.all()[0]), "Write ALL extracted information")
+			} else {
+				assert.Contains(t, messages[0].Content, config.DefaultLanguageInstruction)
+			}
+		})
+	}
+}
+
+// TestLanguageInstructionKeepsEnglishRelationTypes pins the edge schema's
+// relation-type rule: relation types stay English SCREAMING_SNAKE_CASE with
+// the documented examples, independent of the language instruction.
+func TestLanguageInstructionKeepsEnglishRelationTypes(t *testing.T) {
+	serialized, err := prompts.ExtractedEdgesSchema().Serialize()
+	require.NoError(t, err)
+	var doc map[string]any
+	require.NoError(t, json.Unmarshal([]byte(serialized), &doc))
+	defs, ok := doc["$defs"].(map[string]any)
+	require.True(t, ok, "the edge schema carries $defs")
+	edge, ok := defs["Edge"].(map[string]any)
+	require.True(t, ok, "the edge schema definition is Edge")
+	properties, ok := edge["properties"].(map[string]any)
+	require.True(t, ok)
+	relationType, ok := properties["relation_type"].(map[string]any)
+	require.True(t, ok)
+	description, ok := relationType["description"].(string)
+	require.True(t, ok)
+	assert.Contains(t, description, "SCREAMING_SNAKE_CASE")
+	assert.Contains(t, description, "WORKS_AT")
+	assert.Contains(t, description, "LIVES_IN")
+	assert.Contains(t, description, "IS_FRIENDS_WITH")
+}
+
+// echoAnswerSchema is the smallest schema whose description a response
+// can copy at the top level.
+func echoAnswerSchema() *llm.Schema {
+	return &llm.Schema{
+		Name: "echo-guard-answer",
+		Properties: []llm.Property{
+			{Name: "answer", Type: "string", Required: true, Description: "The answer text"},
+		},
+	}
+}
+
+// edgeFactDescription returns the pinned description of the edge fact
+// field, which is the real text a schema-echo failure reproduces.
+func edgeFactDescription(t *testing.T) string {
+	t.Helper()
+	for _, property := range prompts.ExtractedEdgesSchema().Defs[0].Properties {
+		if property.Name == "fact" {
+			require.NotEmpty(t, property.Description, "the edge fact description must exist")
+			return property.Description
+		}
+	}
+	t.Fatal("the edge schema has no fact property")
+	return ""
+}
+
+// noDelayWait skips the retry backoff so retry-path tests finish at once.
+func noDelayWait(context.Context, time.Duration) error { return nil }
+
+func TestEchoGuardItemEchoRetriesThenRecovers(t *testing.T) {
+	echoed := fmt.Sprintf(
+		`{"edges":[{"source_entity_name":"Alice","target_entity_name":"Bob","relation_type":"CONGRATULATED","fact":%q,"episode_indices":[0]}]}`,
+		edgeFactDescription(t))
+	valid := `{"edges":[{"source_entity_name":"Alice","target_entity_name":"Bob","relation_type":"CONGRATULATED","fact":"Alice congratulated Bob","episode_indices":[0]}]}`
+	srv, calls, log := newCapturingServer(t, []scriptedResp{
+		{status: http.StatusOK, content: echoed},
+		{status: http.StatusOK, content: valid},
+	})
+	const backend = "graphwire-echo-item"
+	registerBackend(t, backend, false, srv.URL)
+	adapter := newTestAdapter(t, &fakePool{}, backend, backend, noDelayWait, func() float64 { return 0 })
+
+	raw, err := adapter.Generate(t.Context(), llm.TierDefault, baseMessages(), prompts.ExtractedEdgesSchema())
+	require.NoError(t, err)
+	assert.Equal(t, valid, raw)
+	assert.EqualValues(t, 2, calls.Load(), "one echo attempt plus one recovery")
+
+	messages := messagesAt(t, log, 1)
+	require.Len(t, messages, 3, "the retry appends exactly one correction message")
+	assert.Equal(t, "user", messages[2].Role)
+	assert.Contains(t, messages[2].Content, rejectionPhrase)
+	assert.Contains(t, messages[2].Content, "fact")
+}
+
+func TestEchoGuardTopLevelEchoRetries(t *testing.T) {
+	srv, calls, log := newCapturingServer(t, []scriptedResp{
+		{status: http.StatusOK, content: `{"answer":"The answer text"}`},
+		{status: http.StatusOK, content: `{"answer":"ok"}`},
+	})
+	const backend = "graphwire-echo-top"
+	registerBackend(t, backend, false, srv.URL)
+	adapter := newTestAdapter(t, &fakePool{}, backend, backend, noDelayWait, func() float64 { return 0 })
+
+	raw, err := adapter.Generate(t.Context(), llm.TierDefault, baseMessages(), echoAnswerSchema())
+	require.NoError(t, err)
+	assert.Equal(t, `{"answer":"ok"}`, raw)
+	assert.EqualValues(t, 2, calls.Load())
+
+	messages := messagesAt(t, log, 1)
+	require.Len(t, messages, 3)
+	assert.Contains(t, messages[2].Content, rejectionPhrase)
+	assert.Contains(t, messages[2].Content, "answer")
+}
+
+// TestEchoGuardNoFalsePositive pins the highest-risk boundary: content
+// that resembles schema vocabulary without reproducing description text
+// must pass on the first attempt.
+func TestEchoGuardNoFalsePositive(t *testing.T) {
+	t.Run("sub-threshold description fragment", func(t *testing.T) {
+		const body = `{"short":"a short value mentioning Name in passing","long":"Alice visited the museum","other":"works_at"}`
+		srv, calls, log := newCapturingServer(t, []scriptedResp{{status: http.StatusOK, content: body}})
+		const backend = "graphwire-echo-fp-short"
+		registerBackend(t, backend, false, srv.URL)
+		adapter := newTestAdapter(t, &fakePool{}, backend, backend, noDelayWait, func() float64 { return 0 })
+
+		schema := &llm.Schema{
+			Name: "echo-guard-fp",
+			Properties: []llm.Property{
+				{Name: "short", Type: "string", Required: true, Description: "Name"},
+				{Name: "long", Type: "string", Required: true, Description: "A natural language description of the relationship between the entities, paraphrased from the source text"},
+				{Name: "other", Type: "string", Required: true},
+			},
+		}
+		raw, err := adapter.Generate(t.Context(), llm.TierDefault, baseMessages(), schema)
+		require.NoError(t, err)
+		assert.Equal(t, body, raw)
+		assert.EqualValues(t, 1, calls.Load(), "valid content must pass on the first attempt")
+		assert.Len(t, messagesAt(t, log, 0), 2, "no correction message is appended")
+	})
+
+	t.Run("schema-shaped edge values", func(t *testing.T) {
+		const body = `{"edges":[{"source_entity_name":"Alice","target_entity_name":"Bob","relation_type":"VISITED","fact":"Alice visited Bob at the museum","episode_indices":[0]}]}`
+		srv, calls, log := newCapturingServer(t, []scriptedResp{{status: http.StatusOK, content: body}})
+		const backend = "graphwire-echo-fp-edge"
+		registerBackend(t, backend, false, srv.URL)
+		adapter := newTestAdapter(t, &fakePool{}, backend, backend, noDelayWait, func() float64 { return 0 })
+
+		raw, err := adapter.Generate(t.Context(), llm.TierDefault, baseMessages(), prompts.ExtractedEdgesSchema())
+		require.NoError(t, err)
+		assert.Equal(t, body, raw)
+		assert.EqualValues(t, 1, calls.Load())
+		assert.Len(t, messagesAt(t, log, 0), 2)
+	})
+}
+
+func TestEchoGuardExhaustion(t *testing.T) {
+	srv, calls := newScriptedServer(t, []scriptedResp{
+		{status: http.StatusOK, content: `{"answer":"The answer text"}`},
+	})
+	const backend = "graphwire-echo-exhaustion"
+	registerBackend(t, backend, false, srv.URL)
+	adapter := newTestAdapter(t, &fakePool{}, backend, backend, noDelayWait, func() float64 { return 0 })
+
+	raw, err := adapter.Generate(t.Context(), llm.TierDefault, baseMessages(), echoAnswerSchema())
+	require.Error(t, err)
+	assert.Empty(t, raw)
+	assert.ErrorIs(t, err, errShapeViolation)
+	assert.Contains(t, err.Error(), "generation failed after 4 attempts")
+	assert.EqualValues(t, 4, calls.Load(), "the existing four-attempt budget bounds the retries")
+}
+
+// TestEchoGuardVocabularyOnly pins that echo reasons carry schema
+// vocabulary only: the offending field name and the word description,
+// never another property's model-supplied value.
+func TestEchoGuardVocabularyOnly(t *testing.T) {
+	const sentinel = "SENTINEL-MODEL-VALUE-x7q"
+	srv, calls, log := newCapturingServer(t, []scriptedResp{
+		{status: http.StatusOK, content: `{"echoed":"The answer text","other":"SENTINEL-MODEL-VALUE-x7q"}`},
+		{status: http.StatusOK, content: `{"echoed":"fine","other":"done"}`},
+	})
+	const backend = "graphwire-echo-vocab"
+	registerBackend(t, backend, false, srv.URL)
+	obsCore, obs := observer.New(zapcore.DebugLevel)
+	logger := &logging.Logger{SugaredLogger: zap.New(obsCore).Sugar()}
+	adapter := newTestAdapterLogged(t, &fakePool{}, backend, backend, noDelayWait, func() float64 { return 0 }, logger)
+
+	schema := &llm.Schema{
+		Name: "echo-guard-vocab",
+		Properties: []llm.Property{
+			{Name: "echoed", Type: "string", Required: true, Description: "The answer text"},
+			{Name: "other", Type: "string", Required: true},
+		},
+	}
+	_, err := adapter.Generate(t.Context(), llm.TierDefault, baseMessages(), schema)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, calls.Load())
+
+	messages := messagesAt(t, log, 1)
+	require.Len(t, messages, 3)
+	correction := messages[2].Content
+	assert.Contains(t, correction, "echoed")
+	assert.Contains(t, correction, "description")
+	assert.NotContains(t, correction, sentinel)
+
+	entries := obs.FilterMessage(schemaViolationLogMsg).All()
+	require.Len(t, entries, 1)
+	record := fmt.Sprintf("%v", entries[0].ContextMap())
+	assert.Contains(t, record, "echoed")
+	assert.Contains(t, record, "description")
+	assert.NotContains(t, record, sentinel)
+}
+
+func TestAntiEchoPreambleWording(t *testing.T) {
+	const want = "\n\nThe field descriptions in the schema describe what a value looks like; they are never themselves valid values. If you cannot produce a valid value for a required item, omit the item or return an empty list. Never copy description text into a value. Never emit null for a field unless the schema explicitly allows null."
+	assert.Equal(t, want, schemaAntiEchoPreamble)
+}
+
+// TestFramingPreferenceAndFallbackStability pins the framing decision on
+// the wire: a model whose config enables native json_schema carries the
+// schema in the response payload and appends nothing to the messages, while
+// a model without the capability uses the fixed schema-as-prompt framing,
+// which must be byte-identical across calls for the same schema.
+func TestFramingPreferenceAndFallbackStability(t *testing.T) {
+	t.Run("native embeds the schema verbatim without message framing", func(t *testing.T) {
+		srv, calls, log := newCapturingServer(t, []scriptedResp{{status: http.StatusOK, content: `{"edges": []}`}})
+		const backend = "graphwire-framing-native"
+		registerBackend(t, backend, true, srv.URL)
+		adapter := newTestAdapter(t, &fakePool{}, backend, backend, noDelayWait, func() float64 { return 0 })
+
+		schema := prompts.ExtractedEdgesSchema()
+		serialized, err := schema.Serialize()
+		require.NoError(t, err)
+		_, err = adapter.Generate(t.Context(), llm.TierDefault, baseMessages(), schema)
+		require.NoError(t, err)
+		assert.EqualValues(t, 1, calls.Load())
+
+		bodies := log.all()
+		require.Len(t, bodies, 1)
+		var req struct {
+			Messages       []wireMessage   `json:"messages"`
+			ResponseFormat json.RawMessage `json:"response_format"`
+		}
+		require.NoError(t, json.Unmarshal(bodies[0], &req))
+		var format struct {
+			Type       string `json:"type"`
+			JSONSchema struct {
+				Name   string          `json:"name"`
+				Strict bool            `json:"strict"`
+				Schema json.RawMessage `json:"schema"`
+			} `json:"json_schema"`
+		}
+		require.NoError(t, json.Unmarshal(req.ResponseFormat, &format))
+		assert.Equal(t, "json_schema", format.Type)
+		assert.Equal(t, schema.Name, format.JSONSchema.Name)
+		assert.False(t, format.JSONSchema.Strict)
+		assert.JSONEq(t, serialized, string(format.JSONSchema.Schema), "the embedded schema must equal the direct serialization")
+		require.Len(t, req.Messages, 2)
+		assert.Equal(t, "user input", req.Messages[1].Content, "the native framing appends nothing to the messages")
+		for _, message := range req.Messages {
+			assert.NotContains(t, message.Content, "Respond with a JSON object")
+			assert.NotContains(t, message.Content, schemaAntiEchoPreamble)
+		}
+	})
+
+	fallbackCases := []struct {
+		name   string
+		schema *llm.Schema
+		body   string
+	}{
+		{"entities", prompts.ExtractedEntitiesSchema(), `{"extracted_entities": []}`},
+		{"edges", prompts.ExtractedEdgesSchema(), `{"edges": []}`},
+	}
+	for _, tc := range fallbackCases {
+		t.Run("fallback framing is byte-stable/"+tc.name, func(t *testing.T) {
+			srv, calls, log := newCapturingServer(t, []scriptedResp{{status: http.StatusOK, content: tc.body}})
+			backend := "graphwire-framing-fallback-" + tc.name
+			registerBackend(t, backend, false, srv.URL)
+			adapter := newTestAdapter(t, &fakePool{}, backend, backend, noDelayWait, func() float64 { return 0 })
+
+			serialized, err := tc.schema.Serialize()
+			require.NoError(t, err)
+			wantFraming := fmt.Sprintf(schemaAppendFormat, serialized) + schemaAntiEchoPreamble
+
+			for range 2 {
+				_, err := adapter.Generate(t.Context(), llm.TierDefault, baseMessages(), tc.schema)
+				require.NoError(t, err)
+			}
+			assert.EqualValues(t, 2, calls.Load())
+
+			first := messagesAt(t, log, 0)
+			second := messagesAt(t, log, 1)
+			require.Len(t, first, 2)
+			require.Len(t, second, 2)
+			assert.Equal(t, "user input"+wantFraming, first[1].Content)
+			assert.Equal(t, first[1].Content, second[1].Content,
+				"the fallback framing must not vary across calls for the same schema")
+		})
+	}
+
+	t.Run("per-model flag selects the framing in both directions", func(t *testing.T) {
+		srv, _, log := newCapturingServer(t, []scriptedResp{{status: http.StatusOK, content: `{"answer":"ok"}`}})
+		const nativeBackend = "graphwire-framing-optout-native"
+		const fallbackBackend = "graphwire-framing-optout-fallback"
+		registerBackend(t, nativeBackend, true, srv.URL)
+		registerBackend(t, fallbackBackend, false, srv.URL)
+		nativeAdapter := newTestAdapter(t, &fakePool{}, nativeBackend, nativeBackend, noDelayWait, func() float64 { return 0 })
+		fallbackAdapter := newTestAdapter(t, &fakePool{}, fallbackBackend, fallbackBackend, noDelayWait, func() float64 { return 0 })
+
+		schema := testSchema()
+		serialized, err := schema.Serialize()
+		require.NoError(t, err)
+		_, err = nativeAdapter.Generate(t.Context(), llm.TierDefault, baseMessages(), schema)
+		require.NoError(t, err)
+		_, err = fallbackAdapter.Generate(t.Context(), llm.TierDefault, baseMessages(), schema)
+		require.NoError(t, err)
+
+		nativeMessages := messagesAt(t, log, 0)
+		fallbackMessages := messagesAt(t, log, 1)
+		require.Len(t, nativeMessages, 2)
+		require.Len(t, fallbackMessages, 2)
+		assert.Equal(t, "user input", nativeMessages[1].Content)
+		assert.Equal(t, "user input"+fmt.Sprintf(schemaAppendFormat, serialized)+schemaAntiEchoPreamble, fallbackMessages[1].Content)
+
+		bodies := log.all()
+		require.Len(t, bodies, 2)
+		var nativePayload struct {
+			ResponseFormat map[string]any `json:"response_format"`
+		}
+		require.NoError(t, json.Unmarshal(bodies[0], &nativePayload))
+		assert.Equal(t, "json_schema", nativePayload.ResponseFormat["type"])
+		var fallbackPayload struct {
+			ResponseFormat map[string]any `json:"response_format"`
+		}
+		require.NoError(t, json.Unmarshal(bodies[1], &fallbackPayload))
+		assert.Equal(t, "json_object", fallbackPayload.ResponseFormat["type"])
+	})
+
+	t.Run("zero-value model config leaves the capability off", func(t *testing.T) {
+		var modelConfig config.ModelConfig
+		assert.False(t, modelConfig.JSONSchemaResponseFormat, "the per-model capability defaults off")
+
+		srv, _, _ := newCapturingServer(t, []scriptedResp{{status: http.StatusOK, content: `{"answer":"ok"}`}})
+		const backend = "graphwire-framing-zero-value"
+		registerBackend(t, backend, false, srv.URL)
+		registered, err := core.GetBackendRegistry().GetBackend(backend)
+		require.NoError(t, err)
+		assert.False(t, registered.SupportsJSONSchemaResponseFormat())
+	})
 }
 
 func TestSchemaSerializationParity(t *testing.T) {

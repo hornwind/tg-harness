@@ -6,21 +6,31 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 )
 
 // The unit tests load the package-relative fixture path: go test runs with the
-// package directory as the working directory. The runtime command uses the
-// repo-root-relative corpusFixturePath instead; neither file uses the other's
-// path.
+// package directory as the working directory. The runtime command resolves the
+// selection registry's repo-root-relative paths instead; neither set of loaders
+// uses the other's path.
 
 func loadTestCorpus(t *testing.T) *fixture {
 	t.Helper()
-	f, err := loadCorpus("testdata/corpus.yaml")
+	f, err := loadCorpus("testdata/corpus.yaml", originalProfile())
 	if err != nil {
 		t.Fatalf("loadCorpus failed: %v", err)
+	}
+	return f
+}
+
+func loadTestEnglishCorpus(t *testing.T) *fixture {
+	t.Helper()
+	f, err := loadCorpus("testdata/corpus-en.yaml", englishProfile())
+	if err != nil {
+		t.Fatalf("loadCorpus failed for the English corpus: %v", err)
 	}
 	return f
 }
@@ -44,9 +54,24 @@ func TestLoadCorpusFixture(t *testing.T) {
 	}
 	if corpusFixturePath != "tests/graphtools-e2e/testdata/corpus.yaml" {
 		t.Errorf(
-			"corpusFixturePath = %q; TASK-007 consumes the repo-root-relative runtime path",
+			"corpusFixturePath = %q; the command resolves the original corpus from this repo-root-relative runtime path",
 			corpusFixturePath,
 		)
+	}
+	// The default selection must resolve to the original file and profile, so
+	// removing all selection usage returns today's corpus.
+	sel, err := resolveCorpus("original")
+	if err != nil {
+		t.Fatalf("resolveCorpus(original) failed: %v", err)
+	}
+	if sel.path != corpusFixturePath {
+		t.Errorf(
+			"resolveCorpus(original).path = %q, want %q; the default selection must load the original corpus",
+			sel.path, corpusFixturePath,
+		)
+	}
+	if sel.profile == nil {
+		t.Error("resolveCorpus(original) returned a nil profile; the default selection must carry the original validation rules")
 	}
 }
 
@@ -420,9 +445,444 @@ func TestLoaderRejectsMalformedFixtures(t *testing.T) {
 			if err := os.WriteFile(path, []byte(tt.yaml), 0o600); err != nil {
 				t.Fatalf("cannot stage the fixture variant: %v", err)
 			}
-			if _, err := loadCorpus(path); err == nil {
+			if _, err := loadCorpus(path, originalProfile()); err == nil {
 				t.Errorf("loadCorpus accepted a fixture with %s; want a loader error", tt.name)
 			}
+		})
+	}
+}
+
+// originalCorpusSHA256 is the committed original corpus's exact byte hash, so
+// any edit to the file, including whitespace, fails a test.
+const originalCorpusSHA256 = "b696d1cf678dd9515b9e7e995359f39965c22569a39a039fe03a611d1a37d4c8"
+
+func TestOriginalCorpusBytesUnchanged(t *testing.T) {
+	raw, err := os.ReadFile("testdata/corpus.yaml")
+	if err != nil {
+		t.Fatalf("cannot read the committed original corpus: %v", err)
+	}
+	sum := sha256.Sum256(raw)
+	if got := hex.EncodeToString(sum[:]); got != originalCorpusSHA256 {
+		t.Errorf(
+			"original corpus SHA-256 = %s, want the frozen %s; restore the committed file byte for byte",
+			got, originalCorpusSHA256,
+		)
+	}
+}
+
+// TestOriginalProfileDeclaresEveryPin compares the profile against literals
+// written here, not against the package variables the profile references, so a
+// drifted variable cannot make the comparison pass against itself.
+func TestOriginalProfileDeclaresEveryPin(t *testing.T) {
+	p := originalProfile()
+
+	wantTopics := []string{"passwords", "aquarium", "bike", "sourdough", "telescope", "chess"}
+	if !slices.Equal(p.topics, wantTopics) {
+		t.Errorf("profile topics = %v, want the frozen order %v", p.topics, wantTopics)
+	}
+	if p.episodeCount != 6 {
+		t.Errorf("profile episodeCount = %d, want 6", p.episodeCount)
+	}
+	wantMix := map[string]int{"ru": 3, "en": 3}
+	if !reflect.DeepEqual(p.languageMix, wantMix) {
+		t.Errorf("profile languageMix = %v, want %v", p.languageMix, wantMix)
+	}
+	if p.queryCount != 16 {
+		t.Errorf("profile queryCount = %d, want 16", p.queryCount)
+	}
+	if p.noneMin != 2 || p.noneMax != 2 {
+		t.Errorf("profile NONE bounds = [%d, %d], want exactly 2", p.noneMin, p.noneMax)
+	}
+	wantProbes := []probePin{
+		{id: "p1", topic: "telescope"},
+		{id: "p2", topic: "passwords"},
+	}
+	if !reflect.DeepEqual(p.probes, wantProbes) {
+		t.Errorf("profile probes = %v, want %v", p.probes, wantProbes)
+	}
+
+	wantPopulations := map[string][]string{
+		"cross_language":    {"q01", "q03", "q04", "q06", "q07"},
+		"protocol_a1":       {"q01", "q03", "q04", "q06", "q07", "q08", "q09", "q10", "q12"},
+		"chain_wear_exempt": {"q05", "q11"},
+	}
+	if len(p.populations) != len(wantPopulations) {
+		t.Fatalf("profile declares %d populations, want %d", len(p.populations), len(wantPopulations))
+	}
+	for _, pin := range p.populations {
+		ids, ok := wantPopulations[pin.name]
+		if !ok {
+			t.Errorf("profile declares unexpected population %q", pin.name)
+			continue
+		}
+		if !sameIDSet(pin.ids, ids) {
+			t.Errorf("%s population = %v, want the frozen set %v", pin.name, pin.ids, ids)
+		}
+	}
+
+	if p.chainWear == nil {
+		t.Fatal("profile declares no chain-wear rules; the original corpus needs the exemption")
+	}
+	if p.chainWear.topic != "bike" {
+		t.Errorf("chain-wear topic = %q, want bike", p.chainWear.topic)
+	}
+	if p.englishAnnotations {
+		t.Error("original profile enables the English annotations; the original corpus carries none")
+	}
+}
+
+func TestLoadCorpusMissingFileFailsFast(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "absent.yaml")
+	if _, err := loadCorpus(path, originalProfile()); err == nil {
+		t.Fatal("loadCorpus returned no error for a missing file; the load must fail fast")
+	} else {
+		for _, want := range []string{"cannot read fixture", "absent.yaml"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q does not name %q", err.Error(), want)
+			}
+		}
+	}
+}
+
+func TestEnglishCorpusLoadsAndValidates(t *testing.T) {
+	f := loadTestEnglishCorpus(t)
+	p := englishProfile()
+
+	if len(f.Episodes) != p.episodeCount {
+		t.Errorf("episodes = %d, want %d", len(f.Episodes), p.episodeCount)
+	}
+	topics := make([]string, 0, len(f.Episodes))
+	withProperNames := 0
+	for _, e := range f.Episodes {
+		topics = append(topics, e.Topic)
+		if e.Lang != "en" {
+			t.Errorf("episode %q lang = %q, want en", e.Topic, e.Lang)
+		}
+		if e.ExpectedStatements < 1 || e.ExpectedStatements > maxExpectedStatements {
+			t.Errorf("episode %q expected_statements = %d, want 1..%d", e.Topic, e.ExpectedStatements, maxExpectedStatements)
+		}
+		if e.ExpectedEntities < 1 || e.ExpectedEntities > maxExpectedEntities {
+			t.Errorf("episode %q expected_entities = %d, want 1..%d", e.Topic, e.ExpectedEntities, maxExpectedEntities)
+		}
+		if len(e.ProperNames) > 0 {
+			withProperNames++
+			if !outsideLatinScripts(e.Body) {
+				t.Errorf("episode %q declares proper names but its body needs no exemption", e.Topic)
+			}
+		}
+	}
+	if !sameIDSet(topics, p.topics) {
+		t.Errorf("episode topics = %v, want exactly %v", topics, p.topics)
+	}
+	if withProperNames < 2 {
+		t.Errorf("%d episodes declare non-Latin proper names, want at least 2 so the exemption is exercised", withProperNames)
+	}
+
+	semantic, none, singleToken := 0, 0, 0
+	for _, q := range f.Queries {
+		if q.SemanticSummary {
+			semantic++
+		}
+		if q.Expect == clusterNone {
+			none++
+		}
+		if q.Expect != clusterNone && len(strings.Fields(q.Text)) == 1 {
+			singleToken++
+		}
+	}
+	if semantic < p.semanticSummaryMin {
+		t.Errorf("semantic_summary rows = %d, want at least %d", semantic, p.semanticSummaryMin)
+	}
+	if none < p.noneMin {
+		t.Errorf("NONE rows = %d, want at least %d", none, p.noneMin)
+	}
+	if singleToken < p.singleTokenProbeMin {
+		t.Errorf("single-token on-topic rows = %d, want at least %d", singleToken, p.singleTokenProbeMin)
+	}
+	for _, topic := range p.topics {
+		keyed := 0
+		for _, q := range f.Queries {
+			if q.Expect == topic && containsAnchor(q.Text, f.Anchors[topic]) {
+				keyed++
+			}
+		}
+		if keyed < p.anchorKeyedMinPerTopic {
+			t.Errorf("topic %q has %d anchor-keyed rows, want at least %d", topic, keyed, p.anchorKeyedMinPerTopic)
+		}
+	}
+}
+
+// TestEnglishQueryIDs pins the authored roster order because the report joins
+// on these IDs; a rename or reorder would otherwise pass validation.
+func TestEnglishQueryIDs(t *testing.T) {
+	f := loadTestEnglishCorpus(t)
+	want := []string{
+		"a01", "a02", "a03", "a04", "a05", "a06", "a07",
+		"s1", "s2", "s3", "s4",
+		"c1", "c2", "p1", "p2",
+	}
+	if len(f.Queries) != len(want) {
+		t.Fatalf("English queries: got %d rows, want %d", len(f.Queries), len(want))
+	}
+	for i, q := range f.Queries {
+		if q.ID != want[i] {
+			t.Errorf(
+				"English queries[%d].ID = %q, want %q; reports join on these IDs, so the authored roster order is pinned",
+				i, q.ID, want[i],
+			)
+		}
+	}
+}
+
+// englishCorpusYAML reads the authored English corpus for variant staging.
+func englishCorpusYAML(t *testing.T) string {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/corpus-en.yaml")
+	if err != nil {
+		t.Fatalf("cannot read the English corpus: %v", err)
+	}
+	return string(raw)
+}
+
+// episodeBlock finds the line range of the episode carrying the given topic.
+func episodeBlock(t *testing.T, lines []string, topic string) (int, int) {
+	t.Helper()
+	start := -1
+	for i, line := range lines {
+		if strings.TrimSpace(line) == "- topic: "+topic {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		t.Fatalf("episode %q is missing from the English corpus", topic)
+	}
+	for i := start + 1; i < len(lines); i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		if strings.HasPrefix(trimmed, "- topic: ") || trimmed == "queries:" {
+			return start, i
+		}
+	}
+	return start, len(lines)
+}
+
+// mutateEpisodeField rewrites one episode key to the given value.
+func mutateEpisodeField(t *testing.T, yamlText, topic, key, value string) string {
+	t.Helper()
+	lines := strings.Split(yamlText, "\n")
+	start, end := episodeBlock(t, lines, topic)
+	for i := start + 1; i < end; i++ {
+		if strings.HasPrefix(strings.TrimSpace(lines[i]), key+":") {
+			indent := lines[i][:len(lines[i])-len(strings.TrimLeft(lines[i], " "))]
+			lines[i] = indent + key + ": " + value
+			return strings.Join(lines, "\n")
+		}
+	}
+	t.Fatalf("episode %q has no %q line", topic, key)
+	return yamlText
+}
+
+// dropEpisodeField removes one episode key line.
+func dropEpisodeField(t *testing.T, yamlText, topic, key string) string {
+	t.Helper()
+	lines := strings.Split(yamlText, "\n")
+	start, end := episodeBlock(t, lines, topic)
+	for i := start + 1; i < end; i++ {
+		if strings.HasPrefix(strings.TrimSpace(lines[i]), key+":") {
+			return strings.Join(append(lines[:i], lines[i+1:]...), "\n")
+		}
+	}
+	t.Fatalf("episode %q has no %q line", topic, key)
+	return yamlText
+}
+
+// mutateQueryText rewrites the text line of the named query row.
+func mutateQueryText(t *testing.T, yamlText, id, text string) string {
+	t.Helper()
+	lines := strings.Split(yamlText, "\n")
+	start := -1
+	for i, line := range lines {
+		if strings.TrimSpace(line) == "- id: "+id {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		t.Fatalf("query %q is missing from the English corpus", id)
+	}
+	for i := start + 1; i < len(lines); i++ {
+		if strings.HasPrefix(strings.TrimSpace(lines[i]), "- id: ") {
+			break
+		}
+		if strings.HasPrefix(strings.TrimSpace(lines[i]), "text:") {
+			indent := lines[i][:len(lines[i])-len(strings.TrimLeft(lines[i], " "))]
+			lines[i] = indent + "text: " + text
+			return strings.Join(lines, "\n")
+		}
+	}
+	t.Fatalf("query %q has no text line", id)
+	return yamlText
+}
+
+// requireEnglishVariantError stages a mutated corpus and expects a load error
+// containing every wanted substring.
+func requireEnglishVariantError(t *testing.T, yamlText string, wants ...string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "corpus-en.yaml")
+	if err := os.WriteFile(path, []byte(yamlText), 0o600); err != nil {
+		t.Fatalf("cannot stage the English variant: %v", err)
+	}
+	_, err := loadCorpus(path, englishProfile())
+	if err == nil {
+		t.Fatalf("loadCorpus accepted the variant; want an error containing %v", wants)
+	}
+	for _, want := range wants {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not contain %q", err.Error(), want)
+		}
+	}
+}
+
+func TestEnglishEpisodeAnnotations(t *testing.T) {
+	base := englishCorpusYAML(t)
+	t.Run("missing expected_statements", func(t *testing.T) {
+		requireEnglishVariantError(t,
+			dropEpisodeField(t, base, "apiary", "expected_statements"),
+			"row 2", "expected_statements",
+		)
+	})
+	t.Run("missing expected_entities", func(t *testing.T) {
+		requireEnglishVariantError(t,
+			dropEpisodeField(t, base, "climbing", "expected_entities"),
+			"row 3", "expected_entities",
+		)
+	})
+	t.Run("missing proper_names when the body needs them", func(t *testing.T) {
+		requireEnglishVariantError(t,
+			dropEpisodeField(t, base, "pottery", "proper_names"),
+			"row 1", "proper_names", "Гжель",
+		)
+	})
+	t.Run("absent proper_names when the body needs none", func(t *testing.T) {
+		variant := strings.Replace(
+			base,
+			"    name: e2e-en-03-climbing\n",
+			"    name: e2e-en-03-climbing\n    proper_names: []\n",
+			1,
+		)
+		path := filepath.Join(t.TempDir(), "corpus-en.yaml")
+		if err := os.WriteFile(path, []byte(variant), 0o600); err != nil {
+			t.Fatalf("cannot stage the English variant: %v", err)
+		}
+		if _, err := loadCorpus(path, englishProfile()); err != nil {
+			t.Errorf("loadCorpus rejected an episode whose Latin-only body correctly declares no proper names: %v", err)
+		}
+	})
+}
+
+func TestEnglishProperNamesExhaustive(t *testing.T) {
+	base := englishCorpusYAML(t)
+	t.Run("undeclared Cyrillic token", func(t *testing.T) {
+		requireEnglishVariantError(t,
+			strings.Replace(base, "limestone crag", "limestone crag near Любляна", 1),
+			"row 3", "Любляна",
+		)
+	})
+	t.Run("declared name absent from the body", func(t *testing.T) {
+		requireEnglishVariantError(t,
+			mutateEpisodeField(t, base, "pottery", "proper_names", "[Москва]"),
+			"row 1", "Москва", "does not occur verbatim",
+		)
+	})
+	t.Run("strict prefix leaves a fragment", func(t *testing.T) {
+		variant := strings.Replace(base, "Гжель-inspired", "Москва-inspired", 1)
+		variant = mutateEpisodeField(t, variant, "pottery", "proper_names", "[Моск]")
+		requireEnglishVariantError(t, variant, "row 1", "Моск", "ва")
+	})
+}
+
+func TestEnglishSemanticCasesDeclared(t *testing.T) {
+	base := englishCorpusYAML(t)
+	t.Run("query shares an anchor token", func(t *testing.T) {
+		requireEnglishVariantError(t,
+			mutateQueryText(t, base, "s1", "which glaze do I fire the pieces"),
+			"s1", "glaze",
+		)
+	})
+	t.Run("query contains a name token", func(t *testing.T) {
+		requireEnglishVariantError(t,
+			mutateQueryText(t, base, "s2", "when do the apiary frames leave"),
+			"s2", "apiary", "name token",
+		)
+	})
+	t.Run("query shares no body token", func(t *testing.T) {
+		requireEnglishVariantError(t,
+			mutateQueryText(t, base, "s3", "why is sky blue"),
+			"s3", "content token",
+		)
+	})
+	t.Run("count below the declared minimum", func(t *testing.T) {
+		requireEnglishVariantError(t,
+			strings.ReplaceAll(base, "semantic_summary: true", "semantic_summary: false"),
+			"semantic_summary", "at least 2",
+		)
+	})
+	t.Run("telescope-shaped name token is rejected", func(t *testing.T) {
+		ep := episode{
+			Topic: "telescope",
+			Name:  "e2e-en-01-telescope",
+			Body:  "I look through the eyepiece of a dobson reflector.",
+		}
+		q := queryRow{
+			ID:              "sX",
+			Text:            "which eyepiece do I use on the telescope",
+			Expect:          "telescope",
+			SemanticSummary: true,
+		}
+		anchors := map[string][]string{"telescope": {"dobson", "reflector"}}
+		err := semanticSummaryDefect(q, ep, anchors, []string{"telescope"})
+		if err == nil {
+			t.Fatal("semanticSummaryDefect accepted the telescope counterexample; the name token makes the case vacuous")
+		}
+		for _, want := range []string{"sX", "telescope", "name token"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q does not contain %q", err.Error(), want)
+			}
+		}
+	})
+}
+
+func TestEnglishCountBounds(t *testing.T) {
+	base := englishCorpusYAML(t)
+	tests := []struct {
+		name  string
+		yaml  string
+		wants []string
+	}{
+		{
+			name:  "zero statements is absent",
+			yaml:  mutateEpisodeField(t, base, "apiary", "expected_statements", "0"),
+			wants: []string{"row 2", "expected_statements"},
+		},
+		{
+			name:  "statements above the bound",
+			yaml:  mutateEpisodeField(t, base, "apiary", "expected_statements", "20"),
+			wants: []string{"row 2", "expected_statements", "1..19"},
+		},
+		{
+			name:  "zero entities is absent",
+			yaml:  mutateEpisodeField(t, base, "climbing", "expected_entities", "0"),
+			wants: []string{"row 3", "expected_entities"},
+		},
+		{
+			name:  "entities above the bound",
+			yaml:  mutateEpisodeField(t, base, "climbing", "expected_entities", "10"),
+			wants: []string{"row 3", "expected_entities", "1..9"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			requireEnglishVariantError(t, tt.yaml, tt.wants...)
 		})
 	}
 }

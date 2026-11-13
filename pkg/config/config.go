@@ -83,9 +83,15 @@ type ModelConfig struct {
 	// Dynamically adjusts parameters based on context utilization
 	Scaling *ScalingConfig `yaml:"scaling,omitempty"`
 
-	// JSONSchemaResponseFormat opts this model into native json_schema
-	// per-call response formats for structured graphmemory generation.
-	// Default false: ordinary chat behavior is unchanged.
+	// JSONSchemaResponseFormat is the per-model capability flag for native
+	// json_schema response formats. When true, graphmemory structured calls
+	// to this model send the serialized schema verbatim in the per-call
+	// json_schema response format and append no schema framing to the
+	// messages; when false or omitted, they use the byte-stable
+	// schema-as-prompt fallback (fixed framing plus anti-echo preamble).
+	// Default false keeps ordinary chat behavior unchanged. Flipping this
+	// field per model is the no-code rollback lever when a backend honors
+	// native json_schema poorly.
 	JSONSchemaResponseFormat bool `yaml:"jsonSchemaResponseFormat,omitempty"`
 }
 
@@ -633,6 +639,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("graphmemory.query_timeout", defaultConfig.GraphMemory.QueryTimeout)
 	v.SetDefault("graphmemory.vector_dimension", defaultConfig.GraphMemory.VectorDimension)
 	v.SetDefault("graphmemory.metric", defaultConfig.GraphMemory.Metric)
+	v.SetDefault("graphmemory.language_instruction", defaultConfig.GraphMemory.LanguageInstruction)
 	v.SetDefault("graphmemory.journal.worker_concurrency", defaultConfig.GraphMemory.Journal.WorkerConcurrency)
 	v.SetDefault("graphmemory.journal.retry_base", defaultConfig.GraphMemory.Journal.RetryBase)
 	v.SetDefault("graphmemory.journal.retry_cap", defaultConfig.GraphMemory.Journal.RetryCap)

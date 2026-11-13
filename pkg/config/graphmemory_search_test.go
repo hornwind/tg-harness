@@ -8,30 +8,63 @@ import (
 )
 
 func TestGraphMemorySearchScoreValidationYAML(t *testing.T) {
-	for _, field := range []string{"node_min_cosine_score", "facts_min_cosine_score", "node_min_bm25_score", "facts_min_bm25_score"} {
-		for _, value := range []string{".nan", ".inf", "-.inf", "invalid"} {
-			t.Run(field+"/"+value, func(t *testing.T) {
-				cfg, err := loadGraphMemoryYAML(t, fmt.Sprintf("graphmemory:\n  search:\n    %s: %s\n", field, value))
-				if err == nil {
-					err = cfg.validateGraphMemory()
-				}
-				require.Error(t, err)
-			})
-		}
+	type scoreCase struct {
+		value string
+		valid bool
 	}
-	for _, input := range []string{
-		"node_min_cosine_score: -1.01",
-		"node_min_cosine_score: 1.01",
-		"facts_min_cosine_score: -1.01",
-		"facts_min_cosine_score: 1.01",
-		"node_min_bm25_score: -0.01",
-		"facts_min_bm25_score: -0.01",
+	cosineCases := []scoreCase{
+		{value: "0", valid: true},
+		{value: "1", valid: true},
+		{value: "0.6", valid: true},
+		{value: "-0.01", valid: false},
+		{value: "-1", valid: false},
+		{value: "1.01", valid: false},
+		{value: ".nan", valid: false},
+		{value: ".inf", valid: false},
+		{value: "-.inf", valid: false},
+		{value: "invalid", valid: false},
+	}
+	bm25Cases := []scoreCase{
+		{value: "0", valid: true},
+		{value: "1.5", valid: true},
+		{value: "-0.01", valid: false},
+		{value: ".nan", valid: false},
+		{value: ".inf", valid: false},
+		{value: "-.inf", valid: false},
+		{value: "invalid", valid: false},
+	}
+	rerankerCases := []scoreCase{
+		{value: "0", valid: true},
+		{value: "1", valid: true},
+		{value: "0.5", valid: true},
+		{value: "-0.01", valid: false},
+		{value: "1.01", valid: false},
+		{value: ".nan", valid: false},
+	}
+
+	for _, group := range []struct {
+		fields []string
+		cases  []scoreCase
+	}{
+		{fields: []string{"node_min_cosine_score", "facts_min_cosine_score"}, cases: cosineCases},
+		{fields: []string{"node_min_bm25_score", "facts_min_bm25_score"}, cases: bm25Cases},
+		{fields: []string{"reranker_min_score"}, cases: rerankerCases},
 	} {
-		t.Run(input, func(t *testing.T) {
-			cfg, err := loadGraphMemoryYAML(t, "graphmemory:\n  search:\n    "+input+"\n")
-			require.NoError(t, err)
-			require.Error(t, cfg.validateGraphMemory())
-		})
+		for _, field := range group.fields {
+			for _, tc := range group.cases {
+				t.Run(field+"/"+tc.value, func(t *testing.T) {
+					cfg, err := loadGraphMemoryYAML(t, fmt.Sprintf("graphmemory:\n  search:\n    %s: %s\n", field, tc.value))
+					if err == nil {
+						err = cfg.validateGraphMemory()
+					}
+					if tc.valid {
+						require.NoError(t, err)
+					} else {
+						require.Error(t, err)
+					}
+				})
+			}
+		}
 	}
 }
 
@@ -45,7 +78,6 @@ func TestGraphMemorySearchScoreDecode(t *testing.T) {
 		{name: "omitted"},
 		{name: "explicit zero", input: "node_min_cosine_score: 0\n    facts_min_cosine_score: 0", want: new(float64)},
 		{name: "configured", input: "node_min_cosine_score: 0.6\n    facts_min_cosine_score: 0.6\n    node_min_bm25_score: 1.5\n    facts_min_bm25_score: 1.5", want: scorePointer(0.6), bm25: 1.5},
-		{name: "minimum cosine", input: "node_min_cosine_score: -1\n    facts_min_cosine_score: -1", want: scorePointer(-1)},
 		{name: "maximum cosine", input: "node_min_cosine_score: 1\n    facts_min_cosine_score: 1", want: scorePointer(1)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

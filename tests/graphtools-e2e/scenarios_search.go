@@ -108,10 +108,10 @@ type pooledRow struct {
 // output (INDEX R1). It is derived ONCE per round so a nil or filtered
 // ingestion state is never mistaken for "every topic extraction-missing".
 type ingestionView struct {
-	provenance       map[string]string // episode UUID -> topic, the fact keying oracle
-	topicExtracted   map[string]bool   // topic -> ANY episode produced nodes or facts
-	gateRan          bool              // an extraction map exists at all
-	chainWearPresent bool              // the bike fact text carried a chain-wear anchor
+	provenance       map[string]string     // episode UUID -> topic, the fact keying oracle
+	topicStored      map[string]PoolStored // topic -> summed stored nodes and facts
+	gateRan          bool                  // an extraction map exists at all
+	chainWearPresent bool                  // the bike fact text carried a chain-wear anchor
 }
 
 // scenarioSearchRetrieval runs all 16 query rows through both search tools.
@@ -250,16 +250,16 @@ func resolveRoundQuery(r *run, q queryRow) (queryRow, error) {
 	return out, nil
 }
 
-// newIngestionView derives the round's projections of TASK-010's gate output.
-// provenance maps an episode UUID to its topic; topicExtracted is true when ANY
-// episode of that topic produced nodes or facts (Missing is the gate's
-// zero-nodes-zero-facts classification, so counts alone answer it); gateRan
-// distinguishes "the gate ran and found nothing" from "the gate never ran",
-// which an empty extraction map cannot.
+// newIngestionView derives the round's projections of the extraction gate's
+// output. provenance maps an episode UUID to its topic; topicStored sums each
+// topic's per-episode stored node and fact counts, so emptiness can be
+// classified against the kind a pool actually reads (a Missing episode
+// contributes zero counts); gateRan distinguishes "the gate ran and found
+// nothing" from "the gate never ran", which an empty extraction map cannot.
 func newIngestionView(ingest *ingestionState) ingestionView {
 	view := ingestionView{
-		provenance:     make(map[string]string),
-		topicExtracted: make(map[string]bool),
+		provenance:  make(map[string]string),
+		topicStored: make(map[string]PoolStored),
 	}
 	if ingest == nil {
 		return view
@@ -268,8 +268,11 @@ func newIngestionView(ingest *ingestionState) ingestionView {
 	view.chainWearPresent = ingest.bikeChainWearPresent
 	for uuid, ref := range ingest.episodes {
 		view.provenance[uuid] = ref.Topic
-		if counts, known := ingest.extraction[uuid]; known && !counts.Missing {
-			view.topicExtracted[ref.Topic] = true
+		if counts, known := ingest.extraction[uuid]; known {
+			stored := view.topicStored[ref.Topic]
+			stored.Nodes += counts.Nodes
+			stored.Facts += counts.Facts
+			view.topicStored[ref.Topic] = stored
 		}
 	}
 	return view
@@ -521,6 +524,17 @@ func observeOffTopicQuery(r *run, q queryRow, pools queryPools) {
 	addRoundObservation(r, obs)
 }
 
+// emptinessPoolKind names the pool whose stored content an empty envelope
+// must be classified against. The retrieval round only builds pools from the
+// two search tools, so anything other than the nodes tool reads the facts
+// pool.
+func emptinessPoolKind(tool string) PoolKind {
+	if tool == graphtools.ToolNameSearchNodes {
+		return PoolNodes
+	}
+	return PoolFacts
+}
+
 // observeEmptiness disambiguates an empty pool for a topical query. The
 // empty_class value is the per-query trace of the extraction-loss trail (E28):
 // extraction loss must never be visible only as a not-applicable count.
@@ -532,24 +546,18 @@ func observeEmptiness(r *run, q queryRow, pool *poolResult, view ingestionView) 
 		obs.Reason = fmt.Sprintf(
 			"the %s pool returned no row for query %s (expected cluster %q), and the extraction gate never ran in this invocation, so the empty answer cannot be disambiguated; no empty_class is recorded without extraction evidence",
 			pool.Tool, q.ID, q.Expect)
-	case q.ChainWearExempt && !view.chainWearPresent:
+	case ClassifyEmptiness(emptinessPoolKind(pool.Tool), view.topicStored[q.Expect]) == EmptinessExtractionMissing:
 		obs.Verdict = VerdictNotApplicable
 		obs.Values["empty_class"] = "EXTRACTION-MISSING"
 		obs.Reason = fmt.Sprintf(
-			"query %s carries the chain-wear exemption and the %q chain-wear fact was absent at the gate: the empty %s pool is EXTRACTION-MISSING and excluded from retrieval-failure scoring",
-			q.ID, bikeTopic, pool.Tool)
-	case ClassifyEmptiness(q.Expect, view.topicExtracted) == EmptinessExtractionMissing:
-		obs.Verdict = VerdictNotApplicable
-		obs.Values["empty_class"] = "EXTRACTION-MISSING"
-		obs.Reason = fmt.Sprintf(
-			"the %q episode produced no nodes and no facts at the extraction gate, so the empty %s pool for query %s is EXTRACTION-MISSING and excluded from relevance scoring; it is reported separately here and in the gate record",
-			q.Expect, pool.Tool, q.ID)
+			"cluster %q stored no content of the kind the %s pool reads at the extraction gate, so the empty %s pool for query %s is EXTRACTION-MISSING and excluded from relevance scoring; it is reported separately here and in the gate record",
+			q.Expect, pool.Tool, pool.Tool, q.ID)
 	default:
 		obs.Verdict = VerdictFlagged
 		obs.Values["empty_class"] = "RETRIEVAL-EMPTY"
 		obs.Reason = fmt.Sprintf(
-			"content exists for cluster %q, but the %s pool returned nothing for query %s: this is a failed relevance expectation, not an extraction loss",
-			q.Expect, pool.Tool, q.ID)
+			"the %s pool has stored content of the kind it reads for cluster %q but returned nothing for query %s: this is a failed relevance expectation. LIMIT: partial extraction loss still classifies here - some cluster content of that kind is stored while the queried item may be among what was lost, so this proves only that the pool's kind stored something",
+			pool.Tool, q.Expect, q.ID)
 	}
 	addRoundObservation(r, obs)
 }

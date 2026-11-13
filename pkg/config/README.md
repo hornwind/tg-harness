@@ -176,11 +176,23 @@ The example overrides two journal keys and one entity-type group; every other se
 | `graphmemory.metric` | string | `cosine` | Vector metric; only `cosine` or empty is supported |
 | `graphmemory.backends.default` | string | none | Default-tier backend name; required when enabled |
 | `graphmemory.backends.small` | string | none | Small-tier backend name; required when enabled |
-| `graphmemory.language_instruction` | string | empty | Optional instruction appended to the extraction prompt; empty appends nothing |
+| `graphmemory.language_instruction` | string | built-in English instruction | Instruction appended to the end of the system message of every live extraction call; a configured non-empty value replaces the built-in default wholesale, and explicit empty appends nothing |
 | `graphmemory.embedder_name` | string | none | Embedder reference; required when enabled, must match an `embedders` entry |
 | `graphmemory.reranker_name` | string | empty | Optional cross-encoder reranker reference; must match a `rerankers` entry when set; empty disables reranking |
 
 Backend tier values must name a `models[].name` entry or the implicit `default` alias (which aliases the first configured model).
+
+The built-in `graphmemory.language_instruction` asks the model to write all extracted information - entity names, facts, summaries, and attribute values - in English, keeping proper names, product names, and identifiers exactly as written. A non-empty configured value replaces that default wholesale; the two texts are never concatenated. Configuring a source-language-preserving instruction is the supported way to neutralize the English default without a code change. An explicit `language_instruction: ""` loads as empty and appends nothing, leaving the system message unchanged.
+
+### Model capability: native json_schema (`models[].jsonSchemaResponseFormat`)
+
+`models[].jsonSchemaResponseFormat` is a per-model capability flag, default `false`. When it is `true`, graphmemory structured calls routed to that model use the native `json_schema` per-call response format: the serialized schema rides the request's `response_format` payload verbatim and no schema framing is appended to the messages. When it is `false` or omitted, the adapter uses the schema-as-prompt fallback: the serialized schema is appended to the final message, wrapped by the fixed "Respond with a JSON object" format plus the fixed anti-echo preamble. The fallback composition is deterministic for a given schema, and that byte stability is the contract the gate's framing comparison relies on.
+
+The capability is per model, so moving one model entry between the two framings requires no code change. Disabling it on a model that honors native `json_schema` poorly is the rollback lever; the existing correction retry covers transient malformed responses in either framing.
+
+The live gate's deployed config is `bin/config-agent.yaml`, loaded by the harness through `defaultConfigPath` in `tests/graphtools-e2e/main.go`. That file carries `jsonSchemaResponseFormat` keys for its model entries but leaves them commented out; enabling the capability for the extraction model means the operator uncomments or sets the key on that entry before the gate run. The file contains secrets, so this documentation refers to the path and key only and never reproduces its contents.
+
+The harness records the framing each configured model will use: per-model provenance rows derive the mode from the same `ModelConfig.JSONSchemaResponseFormat` flag and label it with the `schemaFramingNative` (native json_schema) or `schemaFramingPrompt` (schema-as-prompt) value. The gate's framing comparison reuses the provenance's default-tier row (derived from the same flag) to join measured recall to the framing that produced it.
 
 ### Provider selection
 
@@ -267,17 +279,19 @@ Only direct `bolt://`, `bolt+s://`, and `bolt+ssc://` addresses are accepted. `n
 | `graphmemory.search.episodes_default_limit` | int | `10` | `get_episodes` default limit |
 | `graphmemory.search.episodes_max_limit` | int | `50` | `get_episodes` hard cap; larger requests clamp and report truncation |
 | `graphmemory.search.result_budget_bytes` | int | `16384` | Encoded byte budget applied to complete search result envelopes |
-| `graphmemory.search.node_min_cosine_score` | optional float | inherited raw cosine `0.2` | `search_nodes` cosine floor in `[-1, 1]` |
-| `graphmemory.search.facts_min_cosine_score` | optional float | inherited raw cosine `0.2` | `search_memory_facts` cosine floor in `[-1, 1]` |
+| `graphmemory.search.node_min_cosine_score` | optional float | inherited normalized `0.6` | `search_nodes` cosine floor on the normalized `[0, 1]` scale |
+| `graphmemory.search.facts_min_cosine_score` | optional float | inherited normalized `0.6` | `search_memory_facts` cosine floor on the normalized `[0, 1]` scale |
 | `graphmemory.search.node_min_bm25_score` | float | `0` | `search_nodes` lexical floor in the selected provider's score units |
 | `graphmemory.search.facts_min_bm25_score` | float | `0` | `search_memory_facts` lexical floor in the selected provider's score units |
 | `graphmemory.search.reranker_min_score` | optional float | none (no floor) | Cross-encoder reranker floor in sigmoid probability units `[0, 1]`; applied only while a reranker is enabled |
 
-Cosine settings use raw cosine and convert to the engine's normalized scale `(1 + raw) / 2`. Omission inherits the existing recipe floor. Explicit cosine `0` requires raw cosine strictly above zero. A BM25 value of `0` disables the lexical floor, and positive values require a score strictly above the floor. All four settings must be finite, and BM25 values must be nonnegative.
+Cosine floors use the normalized cosine scale `(1 + raw cosine) / 2`, in `[0, 1]`. Omission inherits the builtin recipe floor, normalized `0.6`; an explicit `0` is a real floor that admits only candidates strictly above zero. Configured values reach the search engine unchanged. A BM25 value of `0` disables the lexical floor, and a positive value requires a score strictly above the floor in the selected provider's score units. The reranker floor is a sigmoid probability in `[0, 1]`, and a candidate survives only at or above it. Cosine and reranker values must be finite and within `[0, 1]`; BM25 values must be finite and nonnegative.
+
+Configuration files written for the earlier raw-cosine contract must be rewritten to normalized values. A raw value that already lies within `[0, 1]` is silently reinterpreted as normalized, so the change is not detectable at load time; rewriting deployed values is a documentation and release-note obligation, and no migration code runs. Keep the prior raw values with the release record: reverting to the earlier contract restores the deployed configuration to those prior values, and no load-time conversion performs that restore. The relevance-floors knowledge-base article records the normalized contract and marks the raw-unit guidance as superseded.
 
 Each channel applies its own admission rule before reciprocal rank fusion. A candidate qualifies through either passing channel, so tightening the cosine floor still permits passing lexical matches. BM25 scores depend on the provider and corpus. Provider-window score logs retain their existing meaning and can include lexical candidates removed by the configured floor. The existing bounded candidate windows remain in effect.
 
-The following is an explicit trial configuration to calibrate on the deployed provider and embedder. The values are provisional. Restart the bot after changing these settings.
+The following is an explicit trial configuration to calibrate on the deployed provider and embedder. The cosine values are normalized and the values are provisional. Restart the bot after changing these settings.
 
 ```yaml
 graphmemory:
@@ -288,7 +302,7 @@ graphmemory:
     facts_min_bm25_score: 1.0
 ```
 
-Environment overrides use `TG_BOT_GRAPHMEMORY_SEARCH_NODE_MIN_COSINE_SCORE`, `TG_BOT_GRAPHMEMORY_SEARCH_FACTS_MIN_COSINE_SCORE`, `TG_BOT_GRAPHMEMORY_SEARCH_NODE_MIN_BM25_SCORE`, and `TG_BOT_GRAPHMEMORY_SEARCH_FACTS_MIN_BM25_SCORE`. For example, `export TG_BOT_GRAPHMEMORY_SEARCH_NODE_MIN_COSINE_SCORE=0.6` sets the node cosine floor.
+Environment overrides use `TG_BOT_GRAPHMEMORY_SEARCH_NODE_MIN_COSINE_SCORE`, `TG_BOT_GRAPHMEMORY_SEARCH_FACTS_MIN_COSINE_SCORE`, `TG_BOT_GRAPHMEMORY_SEARCH_NODE_MIN_BM25_SCORE`, and `TG_BOT_GRAPHMEMORY_SEARCH_FACTS_MIN_BM25_SCORE`. For example, `export TG_BOT_GRAPHMEMORY_SEARCH_NODE_MIN_COSINE_SCORE=0.6` sets the node cosine floor on the normalized scale.
 
 ### Cross-encoder reranker (`rerankers`)
 

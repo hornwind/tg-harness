@@ -175,6 +175,40 @@ func TestRecipeTableMatchesFrozenFixtures(t *testing.T) {
 	}
 }
 
+// TestDefaultSearchRecipesAreRRFWithoutRerankerStage pins the permissive
+// defaults both search tools clone: BM25 plus cosine fused by RRF, no
+// cross-encoder stage, no reranker floor, and the normalized cosine default
+// 0.6. A stage addition or a default change fails this pin; the frozen
+// fixture table above checks the same values against the upstream snapshot.
+func TestDefaultSearchRecipesAreRRFWithoutRerankerStage(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		recipe Recipe
+	}{
+		{"node_hybrid_rrf", NodeHybridRRF},
+		{"edge_hybrid_rrf", EdgeHybridRRF},
+	}
+	wantMethods := []Method{MethodBM25, MethodCosineSimilarity}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if tc.recipe.Reranker != RerankerRRF {
+				t.Errorf("reranker = %v, want RerankerRRF (fusion only, no cross-encoder stage by default)", tc.recipe.Reranker)
+			}
+			if tc.recipe.RerankerMinScore != 0 {
+				t.Errorf("reranker min score = %v, want 0 (fusion threads no floor by default)", tc.recipe.RerankerMinScore)
+			}
+			if tc.recipe.MinScore != 0.6 {
+				t.Errorf("min score = %v, want the normalized default 0.6", tc.recipe.MinScore)
+			}
+			if !slices.Equal(tc.recipe.Methods, wantMethods) {
+				t.Errorf("methods = %v, want %v in order", tc.recipe.Methods, wantMethods)
+			}
+		})
+	}
+}
+
 // checkFlatRecipeScopes asserts the exactly-one-scope shape of a flat
 // recipe against the fixture's null pattern, then checks that one config.
 func checkFlatRecipeScopes(t *testing.T, recipe Recipe, fixture fixtureRecipe) {

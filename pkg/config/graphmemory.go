@@ -79,7 +79,9 @@ type GraphMemorySearchConfig struct {
 	EpisodesDefaultLimit int `yaml:"episodes_default_limit" mapstructure:"episodes_default_limit"`
 	EpisodesMaxLimit     int `yaml:"episodes_max_limit" mapstructure:"episodes_max_limit"`
 	ResultBudgetBytes    int `yaml:"result_budget_bytes" mapstructure:"result_budget_bytes"`
-	// Cosine floors use raw cosine. Nil inherits the builtin recipe floor.
+	// Cosine floors use the normalized cosine scale (one plus raw cosine,
+	// divided by two) in [0, 1]. Nil inherits the builtin recipe floor
+	// (normalized 0.6); an explicit zero is a real floor.
 	NodeMinCosineScore  *float64 `yaml:"node_min_cosine_score" mapstructure:"node_min_cosine_score"`
 	FactsMinCosineScore *float64 `yaml:"facts_min_cosine_score" mapstructure:"facts_min_cosine_score"`
 	// BM25 floors use provider score units. Zero disables lexical filtering.
@@ -118,6 +120,11 @@ type GraphMemoryBoltConfig struct {
 	Password string `yaml:"password" mapstructure:"password"`
 }
 
+// DefaultLanguageInstruction is appended to the end of the system
+// message of every live graphmemory extraction call unless the
+// operator configures a replacement.
+const DefaultLanguageInstruction = "\n\nWrite ALL extracted information - entity names, facts, summaries, and attribute values - in English. Keep proper names, product names, and identifiers exactly as written in the source text."
+
 // GraphMemoryConfig is the optional graphmemory section. Disabled or
 // omitted, it has no required references and constructs nothing.
 type GraphMemoryConfig struct {
@@ -154,7 +161,10 @@ type GraphMemoryConfig struct {
 	Metric string `yaml:"metric" mapstructure:"metric"`
 	// Backends names the tier -> backend-name resolution.
 	Backends GraphMemoryBackends `yaml:"backends" mapstructure:"backends"`
-	// LanguageInstruction is appended to message zero; optional; empty appends nothing.
+	// LanguageInstruction is appended to the end of message zero (the
+	// system message) of every live extraction call. It defaults to
+	// DefaultLanguageInstruction; a configured non-empty value replaces
+	// that default wholesale, and an explicit empty value appends nothing.
 	LanguageInstruction string `yaml:"language_instruction" mapstructure:"language_instruction"`
 	// EmbedderName references an embedders entry; required only when enabled.
 	EmbedderName string `yaml:"embedder_name" mapstructure:"embedder_name"`
@@ -177,15 +187,16 @@ type GraphMemoryConfig struct {
 // surface, and search shaping defaults.
 func DefaultGraphMemoryConfig() GraphMemoryConfig {
 	return GraphMemoryConfig{
-		Enabled:         false,
-		DatabaseBackend: GraphMemoryBackendFalkorDB,
-		Addr:            "localhost:6379",
-		ConnectTimeout:  "5s",
-		ReadTimeout:     "30s",
-		WriteTimeout:    "30s",
-		QueryTimeout:    "60s",
-		VectorDimension: 1024,
-		Metric:          "cosine",
+		Enabled:             false,
+		DatabaseBackend:     GraphMemoryBackendFalkorDB,
+		Addr:                "localhost:6379",
+		ConnectTimeout:      "5s",
+		ReadTimeout:         "30s",
+		WriteTimeout:        "30s",
+		QueryTimeout:        "60s",
+		VectorDimension:     1024,
+		Metric:              "cosine",
+		LanguageInstruction: DefaultLanguageInstruction,
 		Journal: GraphMemoryJournalConfig{
 			WorkerConcurrency: 4,
 			RetryBase:         "30s",
@@ -254,8 +265,8 @@ func (c *Config) validateGraphMemory() error {
 		{"node_min_cosine_score", g.Search.NodeMinCosineScore},
 		{"facts_min_cosine_score", g.Search.FactsMinCosineScore},
 	} {
-		if floor.value != nil && (math.IsNaN(*floor.value) || math.IsInf(*floor.value, 0) || *floor.value < -1 || *floor.value > 1) {
-			return fmt.Errorf("graphmemory.search.%s must be a finite raw cosine score between -1 and 1", floor.field)
+		if floor.value != nil && (math.IsNaN(*floor.value) || math.IsInf(*floor.value, 0) || *floor.value < 0 || *floor.value > 1) {
+			return fmt.Errorf("graphmemory.search.%s must be a finite normalized cosine score between 0 and 1", floor.field)
 		}
 	}
 	for _, floor := range []struct {

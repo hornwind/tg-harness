@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hornwind/tg-harness/internal/graphmemory/embedder"
 	"github.com/hornwind/tg-harness/internal/graphmemory/fanout"
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
 	"github.com/hornwind/tg-harness/internal/graphmemory/llm"
@@ -383,8 +384,8 @@ func (g *GraphMemory) collectNodeCandidates(ctx context.Context, bound boundStor
 		}
 	}
 
-	// Resolution uses the same document as stored entity vectors, with the
-	// summary included when it is available before resolution.
+	// Resolution queries use the same name-only document as stored entity
+	// vectors.
 	semantic := make([][]models.EntityNode, len(extracted))
 	queryIndices := make([]int, 0, len(extracted))
 	queries := make([]string, 0, len(extracted))
@@ -1094,8 +1095,9 @@ func (g *GraphMemory) hydrateEdgeCandidates(ctx context.Context, ops scopedStora
 }
 
 // embedEdgeFacts embeds the facts of every edge carrying one, in place, as
-// a single batch with the raw fact texts (no newline flattening on batch
-// inputs).
+// a single batch. Each fact receives the same newline flattening as the
+// single-create path, so both paths produce identical embedder inputs for
+// identical fact text.
 func (g *GraphMemory) embedEdgeFacts(ctx context.Context, op string, edges []models.EntityEdge) error {
 	indices := make([]int, 0, len(edges))
 	facts := make([]string, 0, len(edges))
@@ -1104,7 +1106,7 @@ func (g *GraphMemory) embedEdgeFacts(ctx context.Context, op string, edges []mod
 			continue
 		}
 		indices = append(indices, i)
-		facts = append(facts, edge.Fact)
+		facts = append(facts, embedder.PrepareSingle(edge.Fact))
 	}
 	if len(facts) == 0 {
 		return nil

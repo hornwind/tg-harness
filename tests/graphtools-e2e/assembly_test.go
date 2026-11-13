@@ -380,6 +380,53 @@ func TestScoreCaptureConcurrent(t *testing.T) {
 	}
 }
 
+func TestScoreCaptureCandidateRows(t *testing.T) {
+	c := &scoreCapture{}
+	c.record("nodes", "12345", search.ScoreObservation{
+		Method: search.MethodBM25,
+		Count:  2,
+		Min:    0.5,
+		Max:    1.25,
+		Candidates: []search.CandidateObservation{
+			{Method: search.MethodBM25, UUID: "cand-00", Score: 1.25, Admitted: true},
+			{Method: search.MethodBM25, UUID: "cand-01", Score: 0.5, Admitted: false},
+		},
+	})
+
+	rows := c.snapshot()
+	if len(rows) != 1 {
+		t.Fatalf("captured %d rows, want 1", len(rows))
+	}
+	row := rows[0]
+	if row.Tool != "nodes" || row.Group != "12345" {
+		t.Errorf("row identity = (%q, %q), want (nodes, 12345)", row.Tool, row.Group)
+	}
+	if len(row.Candidates) != 2 {
+		t.Fatalf("captured %d candidates, want 2", len(row.Candidates))
+	}
+	if row.Candidates[0].Method != search.MethodBM25.String() {
+		t.Errorf("first candidate method = %q, want %q", row.Candidates[0].Method, search.MethodBM25.String())
+	}
+	if row.Candidates[0].UUID != "cand-00" || !row.Candidates[0].Admitted {
+		t.Errorf("first candidate = %+v, want cand-00 admitted", row.Candidates[0])
+	}
+	if row.Candidates[1].UUID != "cand-01" || row.Candidates[1].Admitted {
+		t.Errorf("second candidate = %+v, want cand-01 rejected", row.Candidates[1])
+	}
+
+	// Deep-copy proof: a write through the held snapshot must not reach the
+	// capture's candidate slice either.
+	rows[0].Candidates[0].UUID = "mutated"
+	rows[0].Candidates[0].Admitted = false
+	held := c.snapshot()
+	if held[0].Candidates[0].UUID != "cand-00" {
+		t.Errorf("writing through the held snapshot changed the captured candidate UUID to %q, want the unchanged cand-00: snapshot must deep-copy candidates", held[0].Candidates[0].UUID)
+	}
+	if !held[0].Candidates[0].Admitted {
+		t.Error("writing through the held snapshot changed the captured candidate verdict, want the unchanged admitted=true")
+	}
+}
+
 func TestOpenJournalRepositoryPath(t *testing.T) {
 	dir := t.TempDir()
 	cfg := &config.Config{DbPath: dir}

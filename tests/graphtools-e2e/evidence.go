@@ -17,9 +17,8 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -30,10 +29,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/hornwind/tg-harness/internal/ai/rerankers"
 	"github.com/hornwind/tg-harness/internal/ai/tools/graphtools"
+	"github.com/hornwind/tg-harness/internal/graphmemory/search"
 )
 
 const (
@@ -49,17 +50,18 @@ const (
 	// them would quarantine every artifact that mentions them.
 	minNeedleLength = 12
 
-	evidenceRecordName   = "record.md"
-	stdoutArtifactName   = "stdout.txt"
-	resultsArtifactName  = "results.json"
-	provenanceArtifact   = "provenance.json"
-	scoresArtifactName   = "scores.jsonl"
-	envelopesDirName     = "envelopes"
-	trafficDirName       = "traffic"
-	poolsDirName         = "pools"
-	chatTrafficName      = "traffic/chat.jsonl"
-	rerankerTrafficName  = "traffic/reranker.jsonl"
-	evidenceProviderName = "memgraph"
+	evidenceRecordName     = "record.md"
+	stdoutArtifactName     = "stdout.txt"
+	resultsArtifactName    = "results.json"
+	provenanceArtifact     = "provenance.json"
+	scoresArtifactName     = "scores.jsonl"
+	candidatesArtifactName = "candidates.jsonl"
+	envelopesDirName       = "envelopes"
+	trafficDirName         = "traffic"
+	poolsDirName           = "pools"
+	chatTrafficName        = "traffic/chat.jsonl"
+	rerankerTrafficName    = "traffic/reranker.jsonl"
+	evidenceProviderName   = "memgraph"
 
 	// emptyClassExtractionMissing and emptyClassRetrievalEmpty mirror the two
 	// per-query emptiness classes TASK-013 records in Values["empty_class"].
@@ -123,6 +125,9 @@ type episodeGateRow struct {
 	Nodes       int    `json:"nodes"`
 	Facts       int    `json:"facts"`
 	Missing     bool   `json:"extraction_missing"`
+	// Truncated mirrors the get_episode_entities clamp. A truncated read
+	// undercounts facts, so the recall report rejects that numerator.
+	Truncated bool `json:"truncated"`
 }
 
 // queryEmptyClass is one query's emptiness disambiguation (TASK-013). Class is
@@ -178,15 +183,253 @@ type summaryRecord struct {
 // resultsRecord is results.json: observations, summary, outcome, exit code,
 // abort kind, and the two separately reported emptiness projections.
 type resultsRecord struct {
-	RunDir            string              `json:"run_dir"`
-	Outcome           string              `json:"outcome"`
-	ExitCode          int                 `json:"exit_code"`
-	Abort             string              `json:"abort"`
-	Summary           summaryRecord       `json:"summary"`
-	Observations      []observationRecord `json:"observations"`
-	ExtractionGate    []episodeGateRow    `json:"extraction_gate"`
-	QueryEmptyClasses []queryEmptyClass   `json:"query_empty_classes"`
-	Note              string              `json:"note,omitempty"`
+	RunDir            string                   `json:"run_dir"`
+	Outcome           string                   `json:"outcome"`
+	ExitCode          int                      `json:"exit_code"`
+	Abort             string                   `json:"abort"`
+	Summary           summaryRecord            `json:"summary"`
+	Observations      []observationRecord      `json:"observations"`
+	ExtractionGate    []episodeGateRow         `json:"extraction_gate"`
+	QueryEmptyClasses []queryEmptyClass        `json:"query_empty_classes"`
+	RecallCompliance  *recallComplianceReport  `json:"recall_compliance,omitempty"`
+	FloorSweep        *floorSweepReport        `json:"floor_sweep,omitempty"`
+	FramingComparison *framingComparisonReport `json:"framing_comparison,omitempty"`
+	Note              string                   `json:"note,omitempty"`
+}
+
+// recallRow is one episode's recall measurement: stored facts over the
+// corpus-declared expected atomic-statement count. Expected 0 means the
+// corpus declared none, so the row is not evaluated.
+type recallRow struct {
+	EpisodeUUID   string  `json:"episode_uuid"`
+	Topic         string  `json:"topic"`
+	StoredFacts   int     `json:"stored_facts"`
+	Expected      int     `json:"expected_statements"`
+	Ratio         float64 `json:"ratio"`
+	Truncated     bool    `json:"truncated"`
+	OverExtracted bool    `json:"over_extracted"`
+	Evaluated     bool    `json:"evaluated"`
+}
+
+// recallReport is the recall section: per-episode rows, the micro-average
+// aggregate over valid numerators, and the join mismatches. Mismatched
+// UUIDs have no fixture row; unmatched fixture episodes have no extracted
+// UUID.
+type recallReport struct {
+	Rows                     []recallRow `json:"rows"`
+	MismatchedUUIDs          []string    `json:"mismatched_uuids,omitempty"`
+	UnmatchedFixtureEpisodes []string    `json:"unmatched_fixture_episodes,omitempty"`
+	StoredFacts              int         `json:"stored_facts"`
+	Expected                 int         `json:"expected_statements"`
+	Aggregate                float64     `json:"aggregate"`
+	Evaluated                bool        `json:"evaluated"`
+	Passed                   bool        `json:"passed"`
+	Covered                  int         `json:"covered_episodes"`
+	TotalEpisodes            int         `json:"total_episodes"`
+	TruncatedRows            int         `json:"truncated_rows"`
+}
+
+// complianceRow is one episode's compliance classification: how many of
+// its extracted items are English, plus the declared-name anchors. Item
+// text is measured in memory and never stored.
+type complianceRow struct {
+	EpisodeUUID  string   `json:"episode_uuid"`
+	Topic        string   `json:"topic"`
+	Items        int      `json:"items"`
+	EnglishItems int      `json:"english_items"`
+	Ratio        float64  `json:"ratio"`
+	MissingNames []string `json:"missing_declared_names,omitempty"`
+	HardFailed   bool     `json:"hard_failed"`
+	ZeroItems    bool     `json:"zero_items"`
+}
+
+// complianceReport is the compliance section: per-episode rows and the
+// POOLED aggregate (English items over total items across evaluated
+// episodes). Any missing declared name hard-fails the episode and the gate
+// independent of the pooled ratio.
+type complianceReport struct {
+	Rows                     []complianceRow `json:"rows"`
+	MismatchedUUIDs          []string        `json:"mismatched_uuids,omitempty"`
+	UnmatchedFixtureEpisodes []string        `json:"unmatched_fixture_episodes,omitempty"`
+	EnglishItems             int             `json:"english_items"`
+	TotalItems               int             `json:"total_items"`
+	Aggregate                float64         `json:"aggregate"`
+	Evaluated                bool            `json:"evaluated"`
+	Passed                   bool            `json:"passed"`
+	HardFailed               bool            `json:"hard_failed"`
+	ZeroItemEpisodes         int             `json:"zero_item_episodes"`
+}
+
+// spotCheckRecord is the manual spot-check placeholder: the sampled
+// episode UUIDs and a verdict the operator fills at the live gate. The
+// recall ratio is a quantity proxy; the spot-check guards quality.
+type spotCheckRecord struct {
+	SampledEpisodes []string `json:"sampled_episodes"`
+	Verdict         string   `json:"verdict"`
+	Limit           string   `json:"limit"`
+}
+
+// recallComplianceReport joins the two acceptance measurements.
+type recallComplianceReport struct {
+	CorpusSelection string           `json:"corpus_selection,omitempty"`
+	Recall          recallReport     `json:"recall"`
+	Compliance      complianceReport `json:"compliance"`
+	SpotCheck       spotCheckRecord  `json:"spot_check"`
+}
+
+// recallInput is one joined episode offered to the recall builder.
+type recallInput struct {
+	EpisodeUUID string
+	Topic       string
+	StoredFacts int
+	Expected    int
+	Truncated   bool
+	Mismatch    bool
+}
+
+// complianceInput is one joined episode offered to the compliance builder.
+// Items are measured in memory only and never serialized.
+type complianceInput struct {
+	EpisodeUUID string
+	Topic       string
+	Items       []string
+	Declared    []string
+	Mismatch    bool
+}
+
+// sweepRow is one query's measurement under one swept normalized cosine
+// floor. Query identity and counts only: no row content, names, or query
+// text ever reaches this type.
+type sweepRow struct {
+	Floor            float64 `json:"floor"`             // normalized cosine floor of the counterfactual run
+	QueryID          string  `json:"query_id"`          // harness-assigned query identity
+	Returned         int     `json:"returned"`          // rows the tool returned under this floor
+	RelevantReturned int     `json:"relevant_returned"` // returned rows matching the query's expected cluster
+	RelevantSet      int     `json:"relevant_set"`      // stored rows of that cluster (the relevant set)
+}
+
+// sweepScoreSummary is the admitted cosine candidates' normalized-score
+// distribution for one floor. Statistics only; the scores are not retained.
+type sweepScoreSummary struct {
+	Count  int     `json:"count"`
+	Min    float64 `json:"min"`
+	Max    float64 `json:"max"`
+	Median float64 `json:"median"`
+}
+
+// sweepFloor is one floor's aggregate across every query and every admitted
+// sweep run. Precision is decidable only when rows were returned; recall is
+// decidable only when the stored cluster has rows. Rows holds the per-query
+// sums across runs.
+type sweepFloor struct {
+	Floor              float64           `json:"floor"`
+	Runs               int               `json:"runs"`
+	Returned           int               `json:"returned"`
+	RelevantReturned   int               `json:"relevant_returned"`
+	RelevantSet        int               `json:"relevant_set"`
+	Precision          float64           `json:"precision"`
+	Recall             float64           `json:"recall"`
+	PrecisionDecidable bool              `json:"precision_decidable"`
+	RecallDecidable    bool              `json:"recall_decidable"`
+	Scores             sweepScoreSummary `json:"admitted_cosine_scores"`
+	TruncatedEpisodes  int               `json:"truncated_episodes,omitempty"`
+	UnjoinedPools      int               `json:"unjoined_pools,omitempty"`
+	Rows               []sweepRow        `json:"per_query_rows"`
+}
+
+// sweepChosen is the chosen policy: the floor maximizing micro-averaged
+// recall, with the precision cost against the highest-precision alternative
+// floor recorded as the documented tradeoff.
+type sweepChosen struct {
+	Chosen               bool    `json:"chosen"`
+	Floor                float64 `json:"floor"`
+	Recall               float64 `json:"recall"`
+	Precision            float64 `json:"precision"`
+	AlternativeSet       bool    `json:"highest_precision_alternative_present"`
+	AlternativeFloor     float64 `json:"highest_precision_alternative_floor"`
+	AlternativePrecision float64 `json:"highest_precision_alternative_precision"`
+	PrecisionDelta       float64 `json:"precision_delta"`
+	Rationale            string  `json:"rationale"`
+}
+
+// sweepOwnRun is this run's own contribution, embedded in results.json so a
+// later sweep run can join it without re-deriving rows from the pools.
+type sweepOwnRun struct {
+	Floor             float64    `json:"floor"`
+	Rows              []sweepRow `json:"rows"`
+	TruncatedEpisodes int        `json:"truncated_episodes,omitempty"`
+	UnjoinedPools     int        `json:"unjoined_pools,omitempty"`
+}
+
+// floorSweepReport is the floor-sweep section: the current run's own rows,
+// the per-floor comparison across admitted sibling runs, and the chosen
+// policy. AdmittedSiblingsWithoutRows counts admitted runs whose own rows
+// were unreadable: their floor still appears, with zero measured rows. The
+// record is a recommendation only; no configuration default moves.
+type floorSweepReport struct {
+	CurrentFloor                float64      `json:"current_floor"`
+	Floors                      []sweepFloor `json:"floors"`
+	Chosen                      sweepChosen  `json:"chosen"`
+	AdmittedSiblings            int          `json:"admitted_siblings"`
+	IgnoredSiblings             int          `json:"ignored_siblings"`
+	AdmittedSiblingsWithoutRows int          `json:"admitted_siblings_without_rows,omitempty"`
+	Own                         sweepOwnRun  `json:"own"`
+	Note                        string       `json:"note,omitempty"`
+}
+
+// sweepRun is one run's in-memory contribution at one floor.
+type sweepRun struct {
+	RunDir            string
+	Floor             float64
+	Rows              []sweepRow
+	Scores            []float64 // admitted cosine candidates' normalized scores
+	TruncatedEpisodes int
+	UnjoinedPools     int
+}
+
+// framingRecall is one framing's measurement on the shared corpus. Rows are
+// the per-episode recall rows joined to that run's gate counts; Aggregate is
+// the sum(stored)/sum(expected) micro-average over the valid rows.
+type framingRecall struct {
+	Framing   string      `json:"framing"` // native-json-schema or schema-as-prompt
+	Rows      []recallRow `json:"rows"`
+	Aggregate float64     `json:"aggregate"`
+}
+
+// framingComparison is the before/after evidence and the stop-rule state.
+// BelowTarget is evaluated on the native framing aggregate, the intervention
+// under test; the prompt framing is the baseline evidence.
+type framingComparison struct {
+	Native          framingRecall `json:"native"`
+	Prompt          framingRecall `json:"prompt"`
+	BelowTarget     bool          `json:"below_target"`
+	EpisodeMismatch []string      `json:"episode_mismatch,omitempty"`
+}
+
+// framingComparisonReport adds evaluability and run provenance to the
+// comparison. Comparison is nil exactly when the pair could not be
+// established; NotEvaluable then states the named reason. The evaluated
+// flags carry the not-evaluable semantics into the machine record, so an
+// undecidable side's aggregate is never read as a ratio.
+type framingComparisonReport struct {
+	Comparison      *framingComparison `json:"comparison,omitempty"`
+	NotEvaluable    string             `json:"not_evaluable,omitempty"`
+	Rejected        []string           `json:"rejected_candidates,omitempty"`
+	NativeRun       string             `json:"native_run,omitempty"`
+	PromptRun       string             `json:"prompt_run,omitempty"`
+	Delta           *float64           `json:"delta,omitempty"`
+	JoinMismatches  []string           `json:"join_mismatches,omitempty"`
+	NativeEvaluated bool               `json:"native_evaluated"`
+	PromptEvaluated bool               `json:"prompt_evaluated"`
+}
+
+// framingPeer is one run's side before assembly: its framing, its joined
+// rows, and any gate-count join disagreements found while joining.
+type framingPeer struct {
+	RunDir         string
+	Framing        string
+	Rows           []recallRow
+	JoinMismatches []string
 }
 
 // envelopeArtifact is one envelopes/<seq>-<tool>.json file. Raw and Error are
@@ -210,6 +453,21 @@ type scoreArtifact struct {
 	Max             float64 `json:"max"`
 	CosineConverted bool    `json:"cosine_converted"`
 	HasThreshold    bool    `json:"has_threshold"`
+}
+
+// candidateArtifact is one candidates.jsonl line: a per-candidate pre-fusion
+// measurement. Query and tool join it to its pool; Seq joins it to
+// envelopes/<seq>-<tool>.json. CosineRaw appears on cosine legs only, and no
+// content fields exist.
+type candidateArtifact struct {
+	Query     string  `json:"query"`
+	Tool      string  `json:"tool"`
+	Seq       int     `json:"seq"`
+	Leg       string  `json:"leg"`
+	UUID      string  `json:"uuid"`
+	Score     float64 `json:"score"`
+	CosineRaw float64 `json:"cosine_raw,omitempty"`
+	Admitted  bool    `json:"admitted"`
 }
 
 // shortNeedle reports whether the scan skips a needle for length alone. Both
@@ -457,6 +715,9 @@ func writeEvidence(ctx context.Context, r *run) error {
 	if err := w.writeScores(r); err != nil {
 		return err
 	}
+	if err := w.writeCandidates(r); err != nil {
+		return err
+	}
 
 	// R1: a hit in any artifact above is a security abort BEFORE the machine
 	// record is built, so results.json states security-failure / exit 1.
@@ -526,7 +787,7 @@ func finalizeStdoutEvidence(ctx context.Context, r *run) error {
 		return err
 	}
 	record := renderRecord(buildProvenance(r), r.observations, summary, outcome, exitCode,
-		embedded, *out, inventory, episodeGateRows(r), queryEmptyClasses(r.observations))
+		embedded, *out, inventory, episodeGateRows(r), queryEmptyClasses(r.observations), buildRecallCompliance(r), buildFloorSweep(r), buildFramingComparison(r))
 	if err := w.writeFile(evidenceRecordName, []byte(record)); err != nil {
 		return err
 	}
@@ -596,6 +857,9 @@ func buildResultsRecord(r *run) resultsRecord {
 		Observations:      observations,
 		ExtractionGate:    episodeGateRows(r),
 		QueryEmptyClasses: queryEmptyClasses(r.observations),
+		RecallCompliance:  buildRecallCompliance(r),
+		FloorSweep:        buildFloorSweep(r),
+		FramingComparison: buildFramingComparison(r),
 	}
 }
 
@@ -630,9 +894,923 @@ func episodeGateRows(r *run) []episodeGateRow {
 			Nodes:       counts.Nodes,
 			Facts:       counts.Facts,
 			Missing:     counts.Missing,
+			Truncated:   counts.Truncated,
 		})
 	}
 	return rows
+}
+
+const (
+	// recallBar and complianceBar are the two acceptance targets. They are
+	// evaluated only when the corpus declares expectations; an original-corpus
+	// run renders NOT-EVALUABLE instead of a verdict.
+	recallBar     = 0.85
+	complianceBar = 0.95
+)
+
+// isEnglishItem reports whether item contains no non-Latin-script character
+// after removing verbatim, case-sensitive substring occurrences of each
+// declared proper name. Digits, punctuation, symbols, and combining marks
+// (Common/Inherited scripts) are exempt; unassigned and other-script runes
+// are non-English.
+func isEnglishItem(item string, declaredProperNames []string) bool {
+	remaining := item
+	for _, name := range declaredProperNames {
+		if name == "" {
+			continue
+		}
+		remaining = strings.ReplaceAll(remaining, name, "")
+	}
+	for _, r := range remaining {
+		if unicode.Is(unicode.Latin, r) || unicode.Is(unicode.Common, r) || unicode.Is(unicode.Inherited, r) {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// missingDeclaredNames returns the declared names that do not occur as
+// case-sensitive substrings of any item.
+func missingDeclaredNames(items []string, declared []string) []string {
+	missing := make([]string, 0, len(declared))
+	for _, name := range declared {
+		if name == "" {
+			continue
+		}
+		found := false
+		for _, item := range items {
+			if strings.Contains(item, name) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			missing = append(missing, name)
+		}
+	}
+	return missing
+}
+
+// buildRecallReport computes the per-episode ratios and the sum/sum
+// micro-average. Truncated rows and undeclared rows are excluded from both
+// sums; the aggregate is NOT-EVALUABLE (Evaluated false, Aggregate zero)
+// when the valid-row denominator is zero, so the 0/0 guard is structural.
+func buildRecallReport(inputs []recallInput) recallReport {
+	report := recallReport{Rows: make([]recallRow, 0, len(inputs))}
+	for _, in := range inputs {
+		if in.Mismatch {
+			report.MismatchedUUIDs = append(report.MismatchedUUIDs, in.EpisodeUUID)
+			continue
+		}
+		row := recallRow{
+			EpisodeUUID: in.EpisodeUUID,
+			Topic:       in.Topic,
+			StoredFacts: in.StoredFacts,
+			Expected:    in.Expected,
+			Truncated:   in.Truncated,
+		}
+		switch {
+		case in.Expected <= 0:
+			// No declared expectation: NOT-EVALUABLE, never Expected=0 math.
+		case in.Truncated:
+			// A clamped storage read undercounts the numerator: reject it.
+			report.TruncatedRows++
+		default:
+			row.Ratio = float64(in.StoredFacts) / float64(in.Expected)
+			row.Evaluated = true
+			row.OverExtracted = row.Ratio > 1
+			report.StoredFacts += in.StoredFacts
+			report.Expected += in.Expected
+			report.Covered++
+		}
+		report.Rows = append(report.Rows, row)
+	}
+	report.TotalEpisodes = len(inputs) - len(report.MismatchedUUIDs)
+	if report.Expected > 0 {
+		report.Evaluated = true
+		report.Aggregate = float64(report.StoredFacts) / float64(report.Expected)
+		report.Passed = report.Aggregate >= recallBar
+	}
+	return report
+}
+
+// buildComplianceReport computes per-episode classification and the POOLED
+// aggregate. Zero-item episodes render their own state and are excluded
+// from the pooled sums; a missing declared name hard-fails the episode (and
+// therefore the gate) independent of the pooled ratio. Evaluation is gated
+// twice: the corpus must declare English-gate expectations (mirroring
+// recall), and at least one item must be classified. A corpus without
+// declarations is NOT-EVALUABLE even when extraction produced items, and a
+// zero pooled total is NOT-EVALUABLE, never 0/0.
+func buildComplianceReport(inputs []complianceInput, corpusDeclaresExpectations bool) complianceReport {
+	report := complianceReport{Rows: make([]complianceRow, 0, len(inputs))}
+	for _, in := range inputs {
+		if in.Mismatch {
+			report.MismatchedUUIDs = append(report.MismatchedUUIDs, in.EpisodeUUID)
+			continue
+		}
+		missing := missingDeclaredNames(in.Items, in.Declared)
+		row := complianceRow{
+			EpisodeUUID:  in.EpisodeUUID,
+			Topic:        in.Topic,
+			Items:        len(in.Items),
+			MissingNames: missing,
+			HardFailed:   len(missing) > 0,
+		}
+		if row.Items == 0 {
+			row.ZeroItems = true
+			report.ZeroItemEpisodes++
+		} else {
+			for _, item := range in.Items {
+				if isEnglishItem(item, in.Declared) {
+					row.EnglishItems++
+				}
+			}
+			row.Ratio = float64(row.EnglishItems) / float64(row.Items)
+			report.EnglishItems += row.EnglishItems
+			report.TotalItems += row.Items
+		}
+		report.Rows = append(report.Rows, row)
+		if row.HardFailed {
+			report.HardFailed = true
+		}
+	}
+	if corpusDeclaresExpectations && report.TotalItems > 0 {
+		report.Evaluated = true
+		report.Aggregate = float64(report.EnglishItems) / float64(report.TotalItems)
+		report.Passed = report.Aggregate >= complianceBar && !report.HardFailed
+	}
+	return report
+}
+
+// collectEpisodeMeasurements joins the fixture's per-episode expectations to
+// the extracted state by fixture name. An ingested episode with no fixture
+// row is a mismatch carrying its UUID; a fixture episode with no ingested
+// UUID is reported by its fixture name (the only identifier it has).
+func collectEpisodeMeasurements(r *run) ([]recallInput, []complianceInput, []string) {
+	if r.fixture == nil || r.ingest == nil || len(r.ingest.extraction) == 0 {
+		return nil, nil, nil
+	}
+	byName := make(map[string]*episode, len(r.fixture.Episodes))
+	for i := range r.fixture.Episodes {
+		byName[r.fixture.Episodes[i].Name] = &r.fixture.Episodes[i]
+	}
+	matched := make(map[string]bool, len(r.fixture.Episodes))
+	recall := make([]recallInput, 0, len(r.ingest.order))
+	compliance := make([]complianceInput, 0, len(r.ingest.order))
+	for _, uuid := range r.ingest.order {
+		ref := r.ingest.episodes[uuid]
+		ep, ok := byName[ref.Name]
+		if !ok {
+			recall = append(recall, recallInput{EpisodeUUID: uuid, Topic: ref.Topic, Mismatch: true})
+			compliance = append(compliance, complianceInput{EpisodeUUID: uuid, Topic: ref.Topic, Mismatch: true})
+			continue
+		}
+		matched[ep.Name] = true
+		counts := r.ingest.extraction[uuid]
+		recall = append(recall, recallInput{
+			EpisodeUUID: uuid,
+			Topic:       ref.Topic,
+			StoredFacts: counts.Facts,
+			Expected:    ep.ExpectedStatements,
+			Truncated:   counts.Truncated,
+		})
+		compliance = append(compliance, complianceInput{
+			EpisodeUUID: uuid,
+			Topic:       ref.Topic,
+			Items:       r.ingest.items[uuid],
+			Declared:    ep.ProperNames,
+		})
+	}
+	var unmatched []string
+	for i := range r.fixture.Episodes {
+		if !matched[r.fixture.Episodes[i].Name] {
+			unmatched = append(unmatched, r.fixture.Episodes[i].Name)
+		}
+	}
+	return recall, compliance, unmatched
+}
+
+// buildSpotCheck records the manual spot-check placeholder for the sampled
+// episodes. The sample is UUIDs only; the verdict is the operator's field.
+func buildSpotCheck(recall []recallInput) spotCheckRecord {
+	sampled := make([]string, 0, len(recall))
+	for _, in := range recall {
+		if !in.Mismatch {
+			sampled = append(sampled, in.EpisodeUUID)
+		}
+	}
+	return spotCheckRecord{
+		SampledEpisodes: sampled,
+		Verdict:         "",
+		Limit:           "The recall count-ratio is a quantity proxy: a wrong statement can inflate it. Verify on the sampled episodes that the RIGHT statements survive, and record the verdict in this section at the live gate.",
+	}
+}
+
+// buildRecallCompliance assembles the acceptance report from the run state.
+func buildRecallCompliance(r *run) *recallComplianceReport {
+	recallInputs, complianceInputs, unmatchedFixture := collectEpisodeMeasurements(r)
+	recall := buildRecallReport(recallInputs)
+	recall.UnmatchedFixtureEpisodes = unmatchedFixture
+
+	// Both bars share one corpus-level evaluability switch: the corpus
+	// declares English-gate expectations when a joined episode carries a
+	// positive expected statement count. The original corpus declares none,
+	// so its run renders both bars NOT-EVALUABLE even though extraction
+	// produced items to classify.
+	declaresExpectations := false
+	for _, in := range recallInputs {
+		if !in.Mismatch && in.Expected > 0 {
+			declaresExpectations = true
+			break
+		}
+	}
+
+	compliance := buildComplianceReport(complianceInputs, declaresExpectations)
+	compliance.UnmatchedFixtureEpisodes = unmatchedFixture
+	return &recallComplianceReport{
+		CorpusSelection: r.opts.CorpusSelection,
+		Recall:          recall,
+		Compliance:      compliance,
+		SpotCheck:       buildSpotCheck(recallInputs),
+	}
+}
+
+// sweepPrecision is a row's precision. A zero denominator yields zero here;
+// the renderer states "no rows returned" instead of showing a ratio.
+func sweepPrecision(r sweepRow) float64 {
+	if r.Returned == 0 {
+		return 0
+	}
+	return float64(r.RelevantReturned) / float64(r.Returned)
+}
+
+// sweepRecall is a row's recall against the STORED cluster, never the
+// returned rows. A zero denominator yields zero here; the renderer states
+// "no stored cluster rows" instead of showing a ratio.
+func sweepRecall(r sweepRow) float64 {
+	if r.RelevantSet == 0 {
+		return 0
+	}
+	return float64(r.RelevantReturned) / float64(r.RelevantSet)
+}
+
+// scoreSummary reduces admitted cosine scores to count/min/max/median. An
+// empty input is all zeros, never NaN.
+func scoreSummary(scores []float64) sweepScoreSummary {
+	if len(scores) == 0 {
+		return sweepScoreSummary{}
+	}
+	ordered := slices.Clone(scores)
+	slices.Sort(ordered)
+	middle := len(ordered) / 2
+	median := ordered[middle]
+	if len(ordered)%2 == 0 {
+		median = (ordered[middle-1] + ordered[middle]) / 2
+	}
+	return sweepScoreSummary{
+		Count:  len(ordered),
+		Min:    ordered[0],
+		Max:    ordered[len(ordered)-1],
+		Median: median,
+	}
+}
+
+// aggregateSweepRuns groups runs by floor and micro-averages across queries
+// and runs: sums of returned rows, relevant returned rows, and stored
+// cluster rows. Per-query rows are summed across runs of the same floor.
+func aggregateSweepRuns(runs []sweepRun) []sweepFloor {
+	type accumulator struct {
+		returned         int
+		relevantReturned int
+		relevantSet      int
+		runs             int
+		scores           []float64
+		truncated        int
+		unjoined         int
+		rows             map[string]*sweepRow
+	}
+	byFloor := make(map[float64]*accumulator)
+	for _, run := range runs {
+		acc := byFloor[run.Floor]
+		if acc == nil {
+			acc = &accumulator{rows: make(map[string]*sweepRow)}
+			byFloor[run.Floor] = acc
+		}
+		acc.runs++
+		acc.truncated += run.TruncatedEpisodes
+		acc.unjoined += run.UnjoinedPools
+		acc.scores = append(acc.scores, run.Scores...)
+		for _, row := range run.Rows {
+			acc.returned += row.Returned
+			acc.relevantReturned += row.RelevantReturned
+			acc.relevantSet += row.RelevantSet
+			merged := acc.rows[row.QueryID]
+			if merged == nil {
+				merged = &sweepRow{Floor: run.Floor, QueryID: row.QueryID}
+				acc.rows[row.QueryID] = merged
+			}
+			merged.Returned += row.Returned
+			merged.RelevantReturned += row.RelevantReturned
+			merged.RelevantSet += row.RelevantSet
+		}
+	}
+
+	floors := make([]sweepFloor, 0, len(byFloor))
+	for floor, acc := range byFloor {
+		rows := make([]sweepRow, 0, len(acc.rows))
+		for _, row := range acc.rows {
+			rows = append(rows, *row)
+		}
+		slices.SortFunc(rows, func(a, b sweepRow) int { return strings.Compare(a.QueryID, b.QueryID) })
+		f := sweepFloor{
+			Floor:             floor,
+			Runs:              acc.runs,
+			Returned:          acc.returned,
+			RelevantReturned:  acc.relevantReturned,
+			RelevantSet:       acc.relevantSet,
+			Scores:            scoreSummary(acc.scores),
+			TruncatedEpisodes: acc.truncated,
+			UnjoinedPools:     acc.unjoined,
+			Rows:              rows,
+		}
+		f.PrecisionDecidable = f.Returned > 0
+		if f.PrecisionDecidable {
+			f.Precision = float64(f.RelevantReturned) / float64(f.Returned)
+		}
+		f.RecallDecidable = f.RelevantSet > 0
+		if f.RecallDecidable {
+			f.Recall = float64(f.RelevantReturned) / float64(f.RelevantSet)
+		}
+		floors = append(floors, f)
+	}
+	slices.SortFunc(floors, func(a, b sweepFloor) int { return cmp.Compare(a.Floor, b.Floor) })
+	return floors
+}
+
+// chooseFloorRecallFirst returns the floor maximizing micro-averaged recall;
+// ties prefer the LOWER floor (admit more; the result limits are the junk
+// control). ok is false when no floor has a decidable recall.
+func chooseFloorRecallFirst(rows []sweepRow) (floor float64, ok bool) {
+	type sums struct {
+		relevantReturned int
+		relevantSet      int
+	}
+	byFloor := make(map[float64]*sums)
+	for _, row := range rows {
+		s := byFloor[row.Floor]
+		if s == nil {
+			s = &sums{}
+			byFloor[row.Floor] = s
+		}
+		s.relevantReturned += row.RelevantReturned
+		s.relevantSet += row.RelevantSet
+	}
+	bestRecall := 0.0
+	for candidate, s := range byFloor {
+		if s.relevantSet == 0 {
+			continue
+		}
+		recall := float64(s.relevantReturned) / float64(s.relevantSet)
+		switch {
+		case !ok, recall > bestRecall, recall == bestRecall && candidate < floor:
+			floor, bestRecall, ok = candidate, recall, true
+		}
+	}
+	return floor, ok
+}
+
+// chooseSweepPolicy records the recall-first choice and the precision cost
+// against the highest-precision alternative floor. The record is evidence,
+// not a configuration change.
+func chooseSweepPolicy(floors []sweepFloor) sweepChosen {
+	rows := make([]sweepRow, 0)
+	for _, floor := range floors {
+		rows = append(rows, floor.Rows...)
+	}
+	chosenFloor, ok := chooseFloorRecallFirst(rows)
+	if !ok {
+		return sweepChosen{Rationale: "no floor has a decidable recall: the stored cluster holds no rows, so no policy is chosen"}
+	}
+	var chosen sweepFloor
+	for _, floor := range floors {
+		if floor.Floor == chosenFloor {
+			chosen = floor
+			break
+		}
+	}
+	var alternative sweepFloor
+	alternativeSet := false
+	for _, floor := range floors {
+		if floor.Floor == chosenFloor || !floor.PrecisionDecidable {
+			continue
+		}
+		switch {
+		case !alternativeSet, floor.Precision > alternative.Precision,
+			floor.Precision == alternative.Precision && floor.Floor < alternative.Floor:
+			alternative, alternativeSet = floor, true
+		}
+	}
+	delta := 0.0
+	if alternativeSet {
+		delta = chosen.Precision - alternative.Precision
+	}
+	return sweepChosen{
+		Chosen:               true,
+		Floor:                chosen.Floor,
+		Recall:               chosen.Recall,
+		Precision:            chosen.Precision,
+		AlternativeSet:       alternativeSet,
+		AlternativeFloor:     alternative.Floor,
+		AlternativePrecision: alternative.Precision,
+		PrecisionDelta:       delta,
+		Rationale: fmt.Sprintf(
+			"Recall-first: the chosen floor maximizes micro-averaged recall; ties prefer the lower floor because admitting more is preferred and the result limits are the junk control. The precision cost against the highest-precision alternative is %+.4f.",
+			delta),
+	}
+}
+
+// recordedFloor returns the run's swept normalized cosine floor. A sweep
+// holds both search floors at the same value, so the node floor is preferred
+// and the fact floor is the fallback.
+func recordedFloor(c configProvenance) (float64, bool) {
+	if c.NodeMinCosine != nil {
+		return *c.NodeMinCosine, true
+	}
+	if c.FactsMinCosine != nil {
+		return *c.FactsMinCosine, true
+	}
+	return 0, false
+}
+
+// currentSweepRun derives this run's sweep rows from returned-row verdicts
+// and the STORED-side inventory. The relevant set is the stored cluster's
+// rows, never the returned rows: deriving it from returns would make recall
+// floor-insensitive. A pool that failed its contract contributes no rows but
+// is counted, so an unjoinable pool is never a silent zero.
+func currentSweepRun(r *run, floor float64) sweepRun {
+	out := sweepRun{RunDir: r.runDir, Floor: floor}
+	if r.fixture == nil || r.searchRound == nil || r.ingest == nil || !r.searchRound.Ran {
+		return out
+	}
+	type tally struct {
+		returned int
+		relevant int
+	}
+	tallies := make(map[string]*tally)
+	for _, pool := range r.searchRound.Pools {
+		q, ok := r.fixture.queryByID(pool.QueryID)
+		if !ok || q.Expect == clusterNone {
+			continue
+		}
+		t := tallies[pool.QueryID]
+		if t == nil {
+			t = &tally{}
+			tallies[pool.QueryID] = t
+		}
+		t.returned += len(pool.RowVerdicts)
+		for _, verdict := range pool.RowVerdicts {
+			if verdict == RowExpected {
+				t.relevant++
+			}
+		}
+		if pool.ContractErr != nil {
+			out.UnjoinedPools++
+		}
+	}
+	stored := make(map[string]int)
+	truncated := make(map[string]int)
+	for _, uuid := range r.ingest.order {
+		ref := r.ingest.episodes[uuid]
+		counts := r.ingest.extraction[uuid]
+		stored[ref.Topic] += counts.Nodes + counts.Facts
+		if counts.Truncated {
+			truncated[ref.Topic]++
+		}
+	}
+	flaggedTopics := make(map[string]bool)
+	for _, q := range r.fixture.Queries {
+		if q.Expect == clusterNone {
+			continue
+		}
+		t := tallies[q.ID]
+		if t == nil {
+			t = &tally{}
+		}
+		out.Rows = append(out.Rows, sweepRow{
+			Floor:            floor,
+			QueryID:          q.ID,
+			Returned:         t.returned,
+			RelevantReturned: t.relevant,
+			RelevantSet:      stored[q.Expect],
+		})
+		// Several queries may target one topic; a truncated episode is
+		// flagged once for that cluster, not once per query.
+		if !flaggedTopics[q.Expect] {
+			out.TruncatedEpisodes += truncated[q.Expect]
+			flaggedTopics[q.Expect] = true
+		}
+	}
+	for _, pool := range r.searchRound.Pools {
+		for _, row := range pool.Scores {
+			for _, candidate := range row.Candidates {
+				if candidate.Method == search.MethodCosineSimilarity.String() && candidate.Admitted {
+					out.Scores = append(out.Scores, candidate.Score)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// discoverSweepRuns enumerates UTC-stamped sibling run directories and
+// admits the ones measured on the same corpus fixture at a different
+// recorded floor. Everything else is ignored and counted; a directory that
+// is not a run directory at all is not a sibling.
+func discoverSweepRuns(evidenceDir, currentRunDir, corpusHash string, currentFloor float64) ([]sweepRun, int) {
+	entries, err := os.ReadDir(evidenceDir)
+	if err != nil {
+		return nil, 0
+	}
+	ignored := 0
+	admitted := make([]sweepRun, 0)
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		if _, parseErr := time.Parse(runDirLayout, entry.Name()); parseErr != nil {
+			continue
+		}
+		dir := filepath.Join(evidenceDir, entry.Name())
+		if currentRunDir != "" && filepath.Clean(dir) == filepath.Clean(currentRunDir) {
+			continue
+		}
+		prov, ok := readSiblingProvenance(dir)
+		if !ok {
+			ignored++
+			continue
+		}
+		floor, ok := recordedFloor(prov.Config)
+		if !ok || prov.CorpusSHA256 != corpusHash || floor == currentFloor {
+			ignored++
+			continue
+		}
+		run := sweepRun{RunDir: dir, Floor: floor, Scores: readSiblingCandidateScores(dir)}
+		run.Rows, run.TruncatedEpisodes, run.UnjoinedPools = readSiblingOwnRows(dir, floor)
+		admitted = append(admitted, run)
+	}
+	slices.SortFunc(admitted, func(a, b sweepRun) int { return strings.Compare(a.RunDir, b.RunDir) })
+	return admitted, ignored
+}
+
+// readSiblingProvenance reads one sibling's provenance.json. An unreadable or
+// malformed file cannot confirm the corpus, so the sibling is ignored.
+func readSiblingProvenance(dir string) (provenance, bool) {
+	data, err := os.ReadFile(filepath.Join(dir, provenanceArtifact))
+	if err != nil {
+		return provenance{}, false
+	}
+	var p provenance
+	if err := json.Unmarshal(data, &p); err != nil {
+		return provenance{}, false
+	}
+	return p, true
+}
+
+// readSiblingOwnRows reads the sibling's own per-query rows from its
+// results.json. The aggregated floor table is deliberately not used: it may
+// already include other siblings, and re-reading it would double-count them.
+func readSiblingOwnRows(dir string, floor float64) ([]sweepRow, int, int) {
+	data, err := os.ReadFile(filepath.Join(dir, resultsArtifactName))
+	if err != nil {
+		return nil, 0, 0
+	}
+	var record struct {
+		FloorSweep *struct {
+			Own sweepOwnRun `json:"own"`
+		} `json:"floor_sweep"`
+	}
+	if err := json.Unmarshal(data, &record); err != nil || record.FloorSweep == nil {
+		return nil, 0, 0
+	}
+	own := record.FloorSweep.Own
+	if own.Floor != floor {
+		return nil, 0, 0
+	}
+	return own.Rows, own.TruncatedEpisodes, own.UnjoinedPools
+}
+
+// readSiblingCandidateScores collects one sibling's admitted cosine
+// candidates' normalized scores from its per-candidate traces. Only the
+// scores are used; the identity fields are discarded.
+func readSiblingCandidateScores(dir string) []float64 {
+	data, err := os.ReadFile(filepath.Join(dir, candidatesArtifactName))
+	if err != nil {
+		return nil
+	}
+	var scores []float64
+	for line := range bytes.SplitSeq(data, []byte("\n")) {
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var candidate candidateArtifact
+		if err := json.Unmarshal(line, &candidate); err != nil {
+			continue
+		}
+		if candidate.Leg == search.MethodCosineSimilarity.String() && candidate.Admitted {
+			scores = append(scores, candidate.Score)
+		}
+	}
+	return scores
+}
+
+// buildFloorSweep assembles the floor-sweep report from this run's own
+// measurements and the admitted sibling runs. A run without a recorded floor
+// is not a sweep run, so the report is absent.
+func buildFloorSweep(r *run) *floorSweepReport {
+	floor, ok := recordedFloor(r.provenance)
+	if !ok {
+		return nil
+	}
+	own := currentSweepRun(r, floor)
+	runs := []sweepRun{own}
+	siblings, ignored := discoverSweepRuns(r.opts.EvidenceDir, r.runDir, corpusHash(r), floor)
+	withoutRows := 0
+	for _, sibling := range siblings {
+		if len(sibling.Rows) == 0 {
+			withoutRows++
+		}
+	}
+	runs = append(runs, siblings...)
+	floors := aggregateSweepRuns(runs)
+	report := &floorSweepReport{
+		CurrentFloor:                floor,
+		Floors:                      floors,
+		Chosen:                      chooseSweepPolicy(floors),
+		AdmittedSiblings:            len(siblings),
+		IgnoredSiblings:             ignored,
+		AdmittedSiblingsWithoutRows: withoutRows,
+		Own: sweepOwnRun{
+			Floor:             floor,
+			Rows:              own.Rows,
+			TruncatedEpisodes: own.TruncatedEpisodes,
+			UnjoinedPools:     own.UnjoinedPools,
+		},
+	}
+	if r.searchRound == nil || !r.searchRound.Ran {
+		report.Note = "the retrieval round did not run, so this run contributed no sweep rows"
+	}
+	return report
+}
+
+// framingAggregate micro-averages recall over a side's valid rows. A row is
+// valid when it declares an expected count and its numerator was not
+// rejected by a truncated storage read. ok is false when the denominator
+// sums to zero, so no 0/0 ratio is ever produced.
+func framingAggregate(rows []recallRow) (float64, bool) {
+	stored, expected := 0, 0
+	for _, row := range rows {
+		if row.Expected <= 0 || row.Truncated {
+			continue
+		}
+		stored += row.StoredFacts
+		expected += row.Expected
+	}
+	if expected == 0 {
+		return 0, false
+	}
+	return float64(stored) / float64(expected), true
+}
+
+// joinGateCounts binds each recall row to the gate count recorded for the
+// same episode. The gate count is the scoring operand; a disagreement is
+// returned as a named flag rather than silently choosing one artifact's
+// value.
+func joinGateCounts(rows []recallRow, gate []episodeGateRow) ([]recallRow, []string) {
+	byUUID := make(map[string]episodeGateRow, len(gate))
+	for _, row := range gate {
+		byUUID[row.EpisodeUUID] = row
+	}
+	joined := make([]recallRow, 0, len(rows))
+	var mismatches []string
+	for _, row := range rows {
+		g, ok := byUUID[row.EpisodeUUID]
+		switch {
+		case !ok:
+			mismatches = append(mismatches, fmt.Sprintf("episode %s: no gate-count row", row.EpisodeUUID))
+		case g.Facts != row.StoredFacts:
+			mismatches = append(mismatches, fmt.Sprintf(
+				"episode %s: stored facts %d vs gate counts %d; the gate count is used",
+				row.EpisodeUUID, row.StoredFacts, g.Facts))
+			row.StoredFacts = g.Facts
+			if row.Expected > 0 {
+				row.Ratio = float64(row.StoredFacts) / float64(row.Expected)
+				row.OverExtracted = row.Ratio > 1
+			}
+		}
+		joined = append(joined, row)
+	}
+	return joined, mismatches
+}
+
+// defaultTierFraming reads the extraction backend's framing from the
+// default-tier provenance row. Model and other-tier rows are deliberately
+// not consulted: provenance is per model and per tier, and only the
+// default tier carried extraction.
+func defaultTierFraming(tiers []tierProvenance) (string, bool) {
+	for _, tier := range tiers {
+		if tier.Tier != "default" {
+			continue
+		}
+		if tier.JSONSchema {
+			return schemaFramingNative, true
+		}
+		return schemaFramingPrompt, true
+	}
+	return "", false
+}
+
+// episodeSetMismatch lists episode UUIDs present under one framing only,
+// sorted for a stable record. A mismatch is flagged, never silently dropped.
+func episodeSetMismatch(native, prompt []recallRow) []string {
+	inNative := make(map[string]bool, len(native))
+	for _, row := range native {
+		inNative[row.EpisodeUUID] = true
+	}
+	inPrompt := make(map[string]bool, len(prompt))
+	for _, row := range prompt {
+		inPrompt[row.EpisodeUUID] = true
+	}
+	var mismatch []string
+	for uuid := range inNative {
+		if !inPrompt[uuid] {
+			mismatch = append(mismatch, uuid)
+		}
+	}
+	for uuid := range inPrompt {
+		if !inNative[uuid] {
+			mismatch = append(mismatch, uuid)
+		}
+	}
+	slices.Sort(mismatch)
+	return mismatch
+}
+
+// assembleFramingComparison combines the two sides into the comparison and
+// the stop-rule state. The comparison is absent, with a named reason, when
+// the native aggregate has no valid denominator: the stop rule would
+// otherwise read an undecidable zero as below target.
+func assembleFramingComparison(native, prompt framingPeer, rejected []string) *framingComparisonReport {
+	report := &framingComparisonReport{
+		Rejected:       rejected,
+		NativeRun:      filepath.Base(native.RunDir),
+		PromptRun:      filepath.Base(prompt.RunDir),
+		JoinMismatches: prefixedJoinMismatches(native, prompt),
+	}
+	nativeAggregate, nativeDecidable := framingAggregate(native.Rows)
+	report.NativeEvaluated = nativeDecidable
+	if !nativeDecidable {
+		report.NotEvaluable = "the native framing aggregate is not decidable: no episode has both a declared expected count and a valid numerator"
+		return report
+	}
+	promptAggregate, promptDecidable := framingAggregate(prompt.Rows)
+	report.PromptEvaluated = promptDecidable
+	report.Comparison = &framingComparison{
+		Native:          framingRecall{Framing: native.Framing, Rows: native.Rows, Aggregate: nativeAggregate},
+		Prompt:          framingRecall{Framing: prompt.Framing, Rows: prompt.Rows, Aggregate: promptAggregate},
+		BelowTarget:     nativeAggregate < recallBar,
+		EpisodeMismatch: episodeSetMismatch(native.Rows, prompt.Rows),
+	}
+	if promptDecidable {
+		delta := nativeAggregate - promptAggregate
+		report.Delta = &delta
+	}
+	return report
+}
+
+// prefixedJoinMismatches labels each side's join disagreements with its
+// framing so a reader can tell which run carried the inconsistent artifact.
+func prefixedJoinMismatches(native, prompt framingPeer) []string {
+	var out []string
+	for _, peer := range []framingPeer{native, prompt} {
+		for _, mismatch := range peer.JoinMismatches {
+			out = append(out, peer.Framing+": "+mismatch)
+		}
+	}
+	return out
+}
+
+// currentFramingPeer derives this run's side from the recall report and the
+// extraction-gate rows.
+func currentFramingPeer(r *run, framing string) framingPeer {
+	recallInputs, _, _ := collectEpisodeMeasurements(r)
+	recall := buildRecallReport(recallInputs)
+	rows, mismatches := joinGateCounts(recall.Rows, episodeGateRows(r))
+	return framingPeer{RunDir: r.runDir, Framing: framing, Rows: rows, JoinMismatches: mismatches}
+}
+
+// readSiblingFramingResults reads a sibling's per-episode recall rows and
+// extraction-gate rows from its results.json. The recall_compliance section
+// is required for admission; a missing extraction_gate leaves the counts
+// unjoined, and the per-episode join then flags each such row by name rather
+// than silently absorbing a count.
+func readSiblingFramingResults(dir string) ([]recallRow, []episodeGateRow, bool) {
+	data, err := os.ReadFile(filepath.Join(dir, resultsArtifactName))
+	if err != nil {
+		return nil, nil, false
+	}
+	var record struct {
+		RecallCompliance *struct {
+			Recall struct {
+				Rows []recallRow `json:"rows"`
+			} `json:"recall"`
+		} `json:"recall_compliance"`
+		ExtractionGate []episodeGateRow `json:"extraction_gate"`
+	}
+	if err := json.Unmarshal(data, &record); err != nil || record.RecallCompliance == nil {
+		return nil, nil, false
+	}
+	return record.RecallCompliance.Recall.Rows, record.ExtractionGate, true
+}
+
+// discoverFramingPeer enumerates sibling run directories and admits the one
+// measured on the same corpus at the opposite framing on the default tier.
+// Every examined candidate that is not admitted contributes a named
+// rejection reason; rejected candidates never satisfy the pair.
+func discoverFramingPeer(evidenceDir, currentRunDir, corpusHash, currentFraming string) (framingPeer, []string, bool) {
+	entries, err := os.ReadDir(evidenceDir)
+	if err != nil {
+		return framingPeer{}, nil, false
+	}
+	var rejected []string
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		if _, parseErr := time.Parse(runDirLayout, entry.Name()); parseErr != nil {
+			continue
+		}
+		dir := filepath.Join(evidenceDir, entry.Name())
+		if currentRunDir != "" && filepath.Clean(dir) == filepath.Clean(currentRunDir) {
+			continue
+		}
+		prov, ok := readSiblingProvenance(dir)
+		if !ok {
+			rejected = append(rejected, entry.Name()+": unreadable provenance")
+			continue
+		}
+		framing, ok := defaultTierFraming(prov.Tiers)
+		if !ok {
+			rejected = append(rejected, entry.Name()+": no default-tier framing provenance")
+			continue
+		}
+		if prov.CorpusSHA256 != corpusHash {
+			rejected = append(rejected, entry.Name()+": different corpus fixture")
+			continue
+		}
+		if framing == currentFraming {
+			rejected = append(rejected, entry.Name()+": same framing on the default tier ("+framing+")")
+			continue
+		}
+		rows, gate, ok := readSiblingFramingResults(dir)
+		if !ok {
+			rejected = append(rejected, entry.Name()+": no readable recall report")
+			continue
+		}
+		joined, mismatches := joinGateCounts(rows, gate)
+		return framingPeer{RunDir: dir, Framing: framing, Rows: joined, JoinMismatches: mismatches}, rejected, true
+	}
+	return framingPeer{}, rejected, false
+}
+
+// buildFramingComparison pairs this run with the opposite-framing run on the
+// same corpus and assembles the before/after comparison. A run with no
+// default-tier framing provenance is pre-assembly: no comparison exists, so
+// the report is absent rather than not-evaluable.
+func buildFramingComparison(r *run) *framingComparisonReport {
+	var tiers []tierProvenance
+	if r.stack != nil {
+		tiers = r.stack.tiers
+	}
+	currentFraming, ok := defaultTierFraming(tiers)
+	if !ok {
+		return nil
+	}
+	hash := corpusHash(r)
+	peer, rejected, found := discoverFramingPeer(r.opts.EvidenceDir, r.runDir, hash, currentFraming)
+	if !found {
+		return &framingComparisonReport{
+			NotEvaluable: fmt.Sprintf("no opposite-framing run found for corpus %s", hash),
+			Rejected:     rejected,
+		}
+	}
+	own := currentFramingPeer(r, currentFraming)
+	native, prompt := own, peer
+	if currentFraming == schemaFramingPrompt {
+		native, prompt = peer, own
+	}
+	return assembleFramingComparison(native, prompt, rejected)
 }
 
 // queryEmptyClasses collects the per-query emptiness disambiguation TASK-013
@@ -804,6 +1982,38 @@ func (w *evidenceWriter) writeScores(r *run) error {
 	return w.writeFile(scoresArtifactName, buf.Bytes())
 }
 
+// writeCandidates writes one JSONL line per observed candidate, joined to
+// its pool by query and tool and to its envelope file by seq. An absent or
+// skipped retrieval round still leaves an empty file, never a missing one.
+func (w *evidenceWriter) writeCandidates(r *run) error {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	if r.searchRound != nil && r.searchRound.Ran {
+		for _, pool := range r.searchRound.Pools {
+			for _, row := range pool.Scores {
+				for _, candidate := range row.Candidates {
+					artifact := candidateArtifact{
+						Query:     pool.QueryID,
+						Tool:      pool.Tool,
+						Seq:       pool.SinkSeq,
+						Leg:       candidate.Method,
+						UUID:      candidate.UUID,
+						Score:     candidate.Score,
+						CosineRaw: candidate.CosineRaw,
+						Admitted:  candidate.Admitted,
+					}
+					if err := enc.Encode(artifact); err != nil {
+						return fmt.Errorf(
+							"write evidence: could not serialize a captured candidate row: %v; the candidate capture is in-memory and lossless, report this as a harness defect and rerun",
+							err)
+					}
+				}
+			}
+		}
+	}
+	return w.writeFile(candidatesArtifactName, buf.Bytes())
+}
+
 // buildProvenance assembles the runtime half of provenance.json. Every probe is
 // best-effort: missing git metadata or an absent docker daemon is recorded with
 // its cause and never aborts the record.
@@ -817,7 +2027,7 @@ func buildProvenance(r *run) provenance {
 		RunDir:          r.runDir,
 		Command:         evidenceCommandLine(r.opts),
 		ContainerDigest: containerDigest(),
-		CorpusSHA256:    corpusFingerprint(),
+		CorpusSHA256:    corpusHash(r),
 		Environment:     probeEnvironment(),
 	}
 	if r.stack != nil {
@@ -868,16 +2078,14 @@ func containerDigest() string {
 	return digestNotCaptured
 }
 
-// corpusFingerprint is the SHA-256 of the corpus fixture bytes. A read failure
-// is recorded with its cause; tests run from the package directory, where the
-// repository-root-relative path does not resolve.
-func corpusFingerprint() string {
-	data, err := os.ReadFile(corpusFixturePath)
-	if err != nil {
-		return fmt.Sprintf("not captured (%v)", err)
+// corpusHash records the hash of the corpus fixture the run actually loaded,
+// not a re-read of a constant path: a selected English run must record the
+// English file's bytes. A nil fixture means the preflight load never ran.
+func corpusHash(r *run) string {
+	if r.fixture == nil {
+		return "not captured: the corpus fixture was not loaded before this record was written"
 	}
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
+	return r.fixture.fingerprint()
 }
 
 // probeEnvironment renders the one-line environment facts. Docker probes are
@@ -920,6 +2128,7 @@ func evidenceCommandLine(o options) string {
 		"--config-path", o.ConfigPath,
 		"--evidence-dir", o.EvidenceDir,
 		"--chat", o.ChatSelection,
+		"--corpus", o.CorpusSelection,
 		"--bolt-uri", o.BoltURI)
 	if o.StrictRelevance {
 		args = append(args, "--strict-relevance")
@@ -977,7 +2186,7 @@ func buildInventory(runDir string) ([]artifactEntry, error) {
 // heading-presence test runs offline. The extraction gate and per-query
 // emptiness are passed explicitly so they render as DISTINCT sections, never
 // absorbed into the aggregate not_applicable count (spec FR-9/FR-13).
-func renderRecord(p provenance, obs []Observation, summary runSummary, outcome Outcome, exitCode int, stdout []byte, scan scanOutcome, inventory []artifactEntry, gate []episodeGateRow, emptyClasses []queryEmptyClass) string {
+func renderRecord(p provenance, obs []Observation, summary runSummary, outcome Outcome, exitCode int, stdout []byte, scan scanOutcome, inventory []artifactEntry, gate []episodeGateRow, emptyClasses []queryEmptyClass, report *recallComplianceReport, sweep *floorSweepReport, framing *framingComparisonReport) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Evidence: graphtools-e2e — %s — %s\n\n", evidenceProviderName, filepath.Base(p.RunDir))
 	fmt.Fprintf(&b, "- Date (ISO 8601): %s\n", p.Timestamp)
@@ -988,6 +2197,9 @@ func renderRecord(p provenance, obs []Observation, summary runSummary, outcome O
 	renderProvenance(&b, p)
 	renderVerdictTable(&b, obs)
 	renderExtractionGate(&b, gate)
+	renderRecallCompliance(&b, report)
+	renderFloorSweep(&b, sweep)
+	renderFramingComparison(&b, framing)
 	renderRawOutput(&b, stdout)
 	renderPerQueryPools(&b, emptyClasses)
 	renderScoreObservations(&b)
@@ -1016,6 +2228,12 @@ func renderSecurityReplacementRecord(p provenance, scan scanOutcome, inventory [
 	b.WriteString("## Verdict table\n\n")
 	b.WriteString("Omitted: the original record was removed by the credential scan.\n\n")
 	b.WriteString("## Extraction gate\n\n")
+	b.WriteString("Omitted: the original record was removed by the credential scan.\n\n")
+	b.WriteString("## Recall and compliance\n\n")
+	b.WriteString("Omitted: the original record was removed by the credential scan.\n\n")
+	b.WriteString("## Floor sweep\n\n")
+	b.WriteString("Omitted: the original record was removed by the credential scan.\n\n")
+	b.WriteString("## Framing comparison\n\n")
 	b.WriteString("Omitted: the original record was removed by the credential scan.\n\n")
 	b.WriteString("## Raw output\n\n")
 	b.WriteString("stdout.txt and the original record were removed by the credential scan; nothing is reproduced here.\n\n")
@@ -1196,6 +2414,9 @@ func renderExtractionGate(b *strings.Builder, gate []episodeGateRow) {
 			class = emptyClassExtractionMissing
 			missing++
 		}
+		if row.Truncated {
+			class += " (truncated)"
+		}
 		fmt.Fprintf(b, "| %s | %s | %d | %d | %s |\n",
 			mdCell(row.EpisodeUUID), mdCell(row.Topic), row.Nodes, row.Facts, class)
 	}
@@ -1205,6 +2426,356 @@ func renderExtractionGate(b *strings.Builder, gate []episodeGateRow) {
 	}
 	fmt.Fprintf(b, "\nBreaker outcome: %d of %d episode(s) are %s, threshold is more than %d; %s.\n\n",
 		missing, len(gate), emptyClassExtractionMissing, extractionMissingBreaker, breaker)
+}
+
+// renderRecallCompliance renders the two acceptance measurements and the
+// manual spot-check placeholder. It renders outcome states; it never
+// auto-passes or auto-acts on a miss.
+func renderRecallCompliance(b *strings.Builder, report *recallComplianceReport) {
+	b.WriteString("## Recall and compliance\n\n")
+	if report == nil {
+		b.WriteString("No recall or compliance report was computed for this run.\n\n")
+		return
+	}
+	b.WriteString("Both measurements are gate-side acceptance heuristics, not production features. Recall is a count-ratio over corpus-declared expected statement counts; compliance classifies extracted items by script with declared proper-name exemption. Extracted item text is measured in memory and never stored in this record.\n\n")
+	renderRecallReport(b, report.Recall)
+	renderComplianceReport(b, report.Compliance)
+	renderSpotCheck(b, report.SpotCheck)
+}
+
+func renderRecallReport(b *strings.Builder, report recallReport) {
+	b.WriteString("### Recall\n\n")
+	if len(report.Rows) == 0 && len(report.MismatchedUUIDs) == 0 && len(report.UnmatchedFixtureEpisodes) == 0 {
+		b.WriteString("recall: NOT-EVALUABLE (no episodes reached the recall join; the bars are evaluated on the English fixture only)\n\n")
+		return
+	}
+	b.WriteString("| episode | topic | stored facts | expected | ratio | state |\n")
+	b.WriteString("|---|---|---|---|---|---|\n")
+	for _, row := range report.Rows {
+		ratio := "-"
+		state := "evaluated"
+		switch {
+		case row.Truncated:
+			state = "REJECTED: numerator invalid (truncated storage read)"
+		case row.Expected == 0:
+			state = "NOT-EVALUABLE: no declared expected statements"
+		case row.OverExtracted:
+			ratio = fmt.Sprintf("%.4f", row.Ratio)
+			state = "evaluated: OVER-EXTRACTED (ratio not capped)"
+		default:
+			ratio = fmt.Sprintf("%.4f", row.Ratio)
+		}
+		fmt.Fprintf(b, "| %s | %s | %d | %d | %s | %s |\n",
+			mdCell(row.EpisodeUUID), mdCell(row.Topic), row.StoredFacts, row.Expected, ratio, state)
+	}
+	for _, uuid := range report.MismatchedUUIDs {
+		fmt.Fprintf(b, "| %s | - | - | - | - | MISMATCH: extracted UUID has no fixture episode row |\n", mdCell(uuid))
+	}
+	for _, name := range report.UnmatchedFixtureEpisodes {
+		fmt.Fprintf(b, "| - | %s | - | - | - | MISMATCH: fixture episode has no ingested UUID |\n", mdCell(name))
+	}
+	fmt.Fprintf(b, "\ncovered %d of %d episodes (%d truncated).\n\n", report.Covered, report.TotalEpisodes, report.TruncatedRows)
+	if report.Evaluated {
+		fmt.Fprintf(b, "- recall aggregate: %d/%d = %.4f; bar %.2f\n", report.StoredFacts, report.Expected, report.Aggregate, recallBar)
+	}
+	b.WriteString(recallVerdictLine(report))
+	b.WriteString("\n\n")
+}
+
+func recallVerdictLine(report recallReport) string {
+	if !report.Evaluated {
+		return "recall: NOT-EVALUABLE (corpus declares no expected statements; the bars are evaluated on the English fixture only)"
+	}
+	if report.Passed {
+		return fmt.Sprintf("recall: PASS (aggregate %.4f >= %.2f bar)", report.Aggregate, recallBar)
+	}
+	return fmt.Sprintf("recall: BELOW-TARGET (aggregate %.4f < %.2f bar) — acceptance withheld; investigate name-only embeddings (B3) as a hypothesis; the further extraction lever (C3 combined-extraction experiment or prompt tuning) returns to the user with this evidence", report.Aggregate, recallBar)
+}
+
+func renderComplianceReport(b *strings.Builder, report complianceReport) {
+	b.WriteString("### Compliance\n\n")
+	if len(report.Rows) == 0 && len(report.MismatchedUUIDs) == 0 && len(report.UnmatchedFixtureEpisodes) == 0 {
+		b.WriteString("compliance: NOT-EVALUABLE (no episodes reached the compliance join; the bars are evaluated on the English fixture only)\n\n")
+		return
+	}
+	b.WriteString("| episode | topic | items | english | ratio | anchors | state |\n")
+	b.WriteString("|---|---|---|---|---|---|---|\n")
+	for _, row := range report.Rows {
+		ratio := "-"
+		state := "evaluated"
+		switch {
+		case row.ZeroItems:
+			state = "ZERO-ITEMS: excluded from the pooled sums"
+		default:
+			ratio = fmt.Sprintf("%.4f", row.Ratio)
+			if row.HardFailed {
+				state = "evaluated: MISSING DECLARED NAME (hard fail)"
+			}
+		}
+		anchors := "ok"
+		if len(row.MissingNames) > 0 {
+			anchors = "missing: " + strings.Join(row.MissingNames, ", ")
+		}
+		fmt.Fprintf(b, "| %s | %s | %d | %d | %s | %s | %s |\n",
+			mdCell(row.EpisodeUUID), mdCell(row.Topic), row.Items, row.EnglishItems, ratio, mdCell(anchors), state)
+	}
+	for _, uuid := range report.MismatchedUUIDs {
+		fmt.Fprintf(b, "| %s | - | - | - | - | - | MISMATCH: extracted UUID has no fixture episode row |\n", mdCell(uuid))
+	}
+	for _, name := range report.UnmatchedFixtureEpisodes {
+		fmt.Fprintf(b, "| - | %s | - | - | - | - | MISMATCH: fixture episode has no ingested UUID |\n", mdCell(name))
+	}
+	b.WriteString("\n")
+	switch {
+	case report.Evaluated:
+		fmt.Fprintf(b, "- compliance pooled: %d/%d = %.4f; bar %.2f\n", report.EnglishItems, report.TotalItems, report.Aggregate, complianceBar)
+	case report.TotalItems > 0:
+		b.WriteString("- compliance pooled: NOT-EVALUABLE (corpus declares no expected statements)\n")
+	default:
+		b.WriteString("- compliance pooled: NOT-EVALUABLE (no classified items)\n")
+	}
+	fmt.Fprintf(b, "- zero-item episodes: %d\n", report.ZeroItemEpisodes)
+	b.WriteString(complianceVerdictLine(report))
+	b.WriteString("\n\n")
+}
+
+func complianceVerdictLine(report complianceReport) string {
+	if report.HardFailed {
+		return "compliance: BELOW-TARGET — investigate instruction placement/wording (A9)"
+	}
+	if !report.Evaluated {
+		if report.TotalItems > 0 {
+			return "compliance: NOT-EVALUABLE (corpus declares no expected statements; the bars are evaluated on the English fixture only)"
+		}
+		return "compliance: NOT-EVALUABLE (no extracted items to classify; the bars are evaluated on the English fixture only)"
+	}
+	if report.Passed {
+		return fmt.Sprintf("compliance: PASS (pooled %.4f >= %.2f bar; no missing declared names)", report.Aggregate, complianceBar)
+	}
+	return "compliance: BELOW-TARGET — investigate instruction placement/wording (A9)"
+}
+
+func renderSpotCheck(b *strings.Builder, s spotCheckRecord) {
+	b.WriteString("### Manual spot-check\n\n")
+	if s.Limit != "" {
+		b.WriteString(s.Limit)
+		b.WriteString("\n\n")
+	}
+	if len(s.SampledEpisodes) == 0 {
+		b.WriteString("No episodes were sampled for the spot-check.\n\n")
+		return
+	}
+	b.WriteString("Sampled episodes:\n\n")
+	for _, uuid := range s.SampledEpisodes {
+		fmt.Fprintf(b, "- %s\n", uuid)
+	}
+	if s.Verdict == "" {
+		b.WriteString("\n- verdict: <fill in at the live gate: do the RIGHT statements survive on these episodes?>\n\n")
+		return
+	}
+	fmt.Fprintf(b, "\n- verdict: %s\n\n", s.Verdict)
+}
+
+const (
+	floorSweepProcedure = "Procedure: run the English fixture at 4-5 normalized cosine floors. Each value is one run with a copied configuration passed with --config-path, with only the cosine floor lines changed; the harness wipes and re-ingests the corpus per run. The BM25 floor stays 0, the reranker floor stays 0, and the RRF recipe stays the default. The copies are runtime counterfactuals: never committed, never carrying secrets."
+	floorSweepCensored  = "Censored rejects: the cosine floor is applied provider-side, so rejected candidates are never observed. Reject-side score distributions are inferred from differences across swept floors, not observed directly; read the comparison as a bounded estimate."
+)
+
+// renderFloorSweep renders the floor-sweep comparison. Every measured row
+// prints; a zero denominator is stated in words rather than shown as a ratio.
+func renderFloorSweep(b *strings.Builder, report *floorSweepReport) {
+	b.WriteString("## Floor sweep\n\n")
+	b.WriteString("Scope: retrieval admission calibration only. Extraction recall is the count-ratio in the Recall section above; the two measurements answer different questions.\n\n")
+	b.WriteString(floorSweepProcedure)
+	b.WriteString("\n\n")
+	if report == nil {
+		b.WriteString("No normalized cosine floor was recorded for this run, so no floor-sweep comparison was computed. A sweep run sets the floor in a copied configuration passed with --config-path.\n\n")
+		return
+	}
+	if report.Note != "" {
+		b.WriteString(report.Note)
+		b.WriteString("\n\n")
+	}
+	if len(report.Floors) == 0 {
+		b.WriteString("No sweep rows were measured, so there is no floor comparison.\n\n")
+		return
+	}
+
+	b.WriteString("| floor | query | returned | relevant returned | relevant set | precision | recall | state |\n")
+	b.WriteString("|---|---|---|---|---|---|---|---|\n")
+	for _, floor := range report.Floors {
+		for _, row := range floor.Rows {
+			precision, recall := "-", "-"
+			if row.Returned > 0 {
+				precision = fmt.Sprintf("%.4f", sweepPrecision(row))
+			}
+			if row.RelevantSet > 0 {
+				recall = fmt.Sprintf("%.4f", sweepRecall(row))
+			}
+			state := "measured"
+			switch {
+			case row.Returned == 0:
+				state = "no rows returned"
+			case row.RelevantSet == 0:
+				state = "no stored cluster rows"
+			case row.RelevantReturned == 0:
+				state = "no relevant rows (unjoinable or wrong-cluster)"
+			}
+			fmt.Fprintf(b, "| %g | %s | %d | %d | %d | %s | %s | %s |\n",
+				row.Floor, mdCell(row.QueryID), row.Returned, row.RelevantReturned, row.RelevantSet, precision, recall, state)
+		}
+	}
+
+	b.WriteString("\n### Per-floor aggregate\n\n")
+	b.WriteString("| floor | runs | returned | relevant returned | relevant set | precision | recall | admitted cosine median (count) |\n")
+	b.WriteString("|---|---|---|---|---|---|---|---|\n")
+	for _, floor := range report.Floors {
+		precision, recall := "-", "-"
+		if floor.PrecisionDecidable {
+			precision = fmt.Sprintf("%.4f", floor.Precision)
+		}
+		if floor.RecallDecidable {
+			recall = fmt.Sprintf("%.4f", floor.Recall)
+		}
+		median := "-"
+		if floor.Scores.Count > 0 {
+			median = fmt.Sprintf("%.4f (n=%d)", floor.Scores.Median, floor.Scores.Count)
+		}
+		fmt.Fprintf(b, "| %g | %d | %d | %d | %d | %s | %s | %s |\n",
+			floor.Floor, floor.Runs, floor.Returned, floor.RelevantReturned, floor.RelevantSet, precision, recall, median)
+	}
+	b.WriteString("\n")
+	for _, floor := range report.Floors {
+		if floor.TruncatedEpisodes > 0 {
+			fmt.Fprintf(b, "- floor %g: stored inventory truncated for %d episode(s); those cluster counts are flagged, not trusted\n",
+				floor.Floor, floor.TruncatedEpisodes)
+		}
+		if floor.UnjoinedPools > 0 {
+			fmt.Fprintf(b, "- floor %g: %d pool(s) could not be joined to the expected clusters; their rows are absent from these counts\n",
+				floor.Floor, floor.UnjoinedPools)
+		}
+		if floor.Scores.Count > 0 {
+			fmt.Fprintf(b, "- floor %g: admitted cosine scores min %.4f, median %.4f, max %.4f (n=%d)\n",
+				floor.Floor, floor.Scores.Min, floor.Scores.Median, floor.Scores.Max, floor.Scores.Count)
+		}
+	}
+	fmt.Fprintf(b, "- sibling runs: %d admitted; %d sibling run(s) ignored (different corpus fixture or the same recorded floor)\n",
+		report.AdmittedSiblings, report.IgnoredSiblings)
+	if report.AdmittedSiblingsWithoutRows > 0 {
+		fmt.Fprintf(b, "- %d admitted sibling run(s) carried no readable floor rows; their floors appear with zero measured rows\n",
+			report.AdmittedSiblingsWithoutRows)
+	}
+	if report.Chosen.Chosen {
+		fmt.Fprintf(b, "- chosen floor: %g — recall %.4f, precision %.4f\n",
+			report.Chosen.Floor, report.Chosen.Recall, report.Chosen.Precision)
+		if report.Chosen.AlternativeSet {
+			fmt.Fprintf(b, "- precision delta versus the highest-precision alternative floor %g (precision %.4f): %+.4f\n",
+				report.Chosen.AlternativeFloor, report.Chosen.AlternativePrecision, report.Chosen.PrecisionDelta)
+		}
+		fmt.Fprintf(b, "- rationale: %s\n", report.Chosen.Rationale)
+	} else {
+		fmt.Fprintf(b, "- chosen floor: none — %s\n", report.Chosen.Rationale)
+	}
+	b.WriteString("- configuration: no default changed by this record; a chosen policy is evidence for a separate user-authorized change\n\n")
+	b.WriteString(floorSweepCensored)
+	b.WriteString("\n\n")
+}
+
+const framingBelowTargetLine = "framing comparison: BELOW-TARGET — acceptance withheld (EC-13). Investigate name-only embeddings (B3) as a hypothesis: read the semantic-match-in-summary fixture outcomes and BM25-rescue evidence from these runs. The further extraction lever — C3 combined-extraction experiment or prompt-effectiveness tuning — returns to the user with this measurement evidence. No lever is auto-selected."
+
+// renderFramingComparison renders the before/after evidence and the stop-rule
+// state. The verdict reads the native aggregate only; a missing pair renders
+// not-evaluable and never a one-sided pass.
+func renderFramingComparison(b *strings.Builder, report *framingComparisonReport) {
+	b.WriteString("## Framing comparison\n\n")
+	b.WriteString("Scope: the D3-first before/after evidence. Recall is measured under both framings on the same corpus, each side joined to its run's extraction gate. The stop rule is evaluated on the native framing aggregate (the intervention under test); schema-as-prompt is the baseline. A comparison PASS does not bypass the recall and compliance bars above: those gates must also pass for acceptance.\n\n")
+	if report == nil {
+		b.WriteString("No framing comparison was computed for this run: no default-tier framing provenance was recorded.\n\n")
+		return
+	}
+	if report.NotEvaluable != "" {
+		fmt.Fprintf(b, "comparison not evaluable: %s\n\n", report.NotEvaluable)
+		if len(report.Rejected) > 0 {
+			b.WriteString("Rejected candidate runs:\n\n")
+			for _, reason := range report.Rejected {
+				fmt.Fprintf(b, "- %s\n", reason)
+			}
+			b.WriteString("\n")
+		}
+		return
+	}
+	if report.Comparison == nil {
+		b.WriteString("comparison not evaluable: the comparison state is absent\n\n")
+		return
+	}
+
+	renderFramingRecall(b, report.Comparison.Native, report.NativeRun, "native")
+	renderFramingRecall(b, report.Comparison.Prompt, report.PromptRun, "prompt")
+	if len(report.JoinMismatches) > 0 {
+		b.WriteString("Gate-count join mismatches (the gate count is used where a gate row exists):\n\n")
+		for _, mismatch := range report.JoinMismatches {
+			fmt.Fprintf(b, "- %s\n", mismatch)
+		}
+		b.WriteString("\n")
+	}
+	if len(report.Comparison.EpisodeMismatch) > 0 {
+		b.WriteString("Flagged: episodes present under one framing only (not dropped):\n\n")
+		for _, uuid := range report.Comparison.EpisodeMismatch {
+			fmt.Fprintf(b, "- %s\n", uuid)
+		}
+		b.WriteString("\n")
+	}
+	switch {
+	case report.Delta != nil:
+		fmt.Fprintf(b, "- delta (native - prompt): %+.4f\n\n", *report.Delta)
+	case !report.PromptEvaluated:
+		b.WriteString("- delta (native - prompt): not evaluable (the prompt baseline has no decidable aggregate)\n\n")
+	}
+	if report.Comparison.BelowTarget {
+		b.WriteString(framingBelowTargetLine)
+		b.WriteString("\n\n")
+		return
+	}
+	if report.PromptEvaluated {
+		fmt.Fprintf(b, "framing comparison: PASS — native aggregate %.4f vs prompt baseline %.4f\n\n",
+			report.Comparison.Native.Aggregate, report.Comparison.Prompt.Aggregate)
+		return
+	}
+	fmt.Fprintf(b, "framing comparison: PASS — native aggregate %.4f; the prompt baseline is not evaluable\n\n",
+		report.Comparison.Native.Aggregate)
+}
+
+// renderFramingRecall renders one framing's per-episode rows and aggregate.
+func renderFramingRecall(b *strings.Builder, side framingRecall, runDir, role string) {
+	fmt.Fprintf(b, "### %s (%s framing; run %s)\n\n", side.Framing, role, runDir)
+	if len(side.Rows) == 0 {
+		b.WriteString("No episode reached the recall join for this framing.\n\n")
+		return
+	}
+	b.WriteString("| episode | topic | stored facts | expected | ratio | state |\n")
+	b.WriteString("|---|---|---|---|---|---|\n")
+	for _, row := range side.Rows {
+		ratio := "-"
+		state := "evaluated"
+		switch {
+		case row.Truncated:
+			state = "REJECTED: numerator invalid (truncated storage read)"
+		case row.Expected == 0:
+			state = "NOT-EVALUABLE: no declared expected statements"
+		case row.OverExtracted:
+			ratio = fmt.Sprintf("%.4f", row.Ratio)
+			state = "evaluated: OVER-EXTRACTED (ratio not capped)"
+		default:
+			ratio = fmt.Sprintf("%.4f", row.Ratio)
+		}
+		fmt.Fprintf(b, "| %s | %s | %d | %d | %s | %s |\n",
+			mdCell(row.EpisodeUUID), mdCell(row.Topic), row.StoredFacts, row.Expected, ratio, state)
+	}
+	if aggregate, ok := framingAggregate(side.Rows); ok {
+		fmt.Fprintf(b, "\n- %s aggregate: %.4f\n\n", side.Framing, aggregate)
+		return
+	}
+	fmt.Fprintf(b, "\n- %s aggregate: NOT-EVALUABLE (no valid expected-count denominator)\n\n", side.Framing)
 }
 
 func renderRawOutput(b *strings.Builder, stdout []byte) {
@@ -1257,6 +2828,7 @@ func renderPerQueryPools(b *strings.Builder, emptyClasses []queryEmptyClass) {
 func renderScoreObservations(b *strings.Builder) {
 	b.WriteString("## Score observations\n\n")
 	fmt.Fprintf(b, "Every captured pre-fusion channel measurement is in %s, one JSON object per row: tool, group, method, count, min, max, cosine_converted, has_threshold. The extrema are recorded per channel at capture time rather than re-aggregated here.\n\n", scoresArtifactName)
+	fmt.Fprintf(b, "Every captured per-candidate measurement is in %s, one JSON object per candidate: query, tool, seq, leg, uuid, score, cosine_raw, admitted. The query and tool fields join a line to its pool, and seq joins it to %s/<seq>-<tool>.json. cosine_raw appears on cosine legs only; no content fields exist.\n\n", candidatesArtifactName, envelopesDirName)
 }
 
 func renderFindings(b *strings.Builder, obs []Observation) {

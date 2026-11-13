@@ -42,6 +42,16 @@ const (
 // pinned reference client byte-for-byte (pkg/graphmemory/llm/adapter.go).
 const schemaAppendFormat = "\n\nRespond with a JSON object in the following format:\n\n%s"
 
+// schemaAntiEchoPreamble is appended after the serialized schema in the
+// fallback framing. Descriptions tell the model what a value looks like;
+// copying them into values is the failure class this preamble prevents.
+const schemaAntiEchoPreamble = "\n\nThe field descriptions in the schema describe what a value looks like; they are never themselves valid values. If you cannot produce a valid value for a required item, omit the item or return an empty list. Never copy description text into a value. Never emit null for a field unless the schema explicitly allows null."
+
+// echoMinDescriptionRunes bounds the substring arm of description-echo
+// detection: only a copied description of at least this many runes counts
+// as an echo, so a short generic description cannot false-positive.
+const echoMinDescriptionRunes = 24
+
 // errEmptyResponse and errJSONDecode are the content-level retryable
 // classes (FR-9): a valid 200 body can carry empty or unparseable
 // content. Typed, errors.Is-matched by the retry loop.
@@ -225,10 +235,18 @@ func (a *LLMAdapter) Generate(ctx context.Context, tier llm.Tier, messages []llm
 	}
 	framing := ""
 	if !backend.SupportsJSONSchemaResponseFormat() {
-		framing = fmt.Sprintf(schemaAppendFormat, serialized)
+		// Fallback framing: this model's config did not enable native
+		// json_schema, so the serialized schema rides the final message
+		// wrapped by the fixed format plus the fixed anti-echo preamble.
+		// Both parts are constants and the schema serializer is
+		// deterministic, so the composed bytes are identical for the same
+		// schema across calls; the harness framing provenance labels this
+		// mode schema-as-prompt and the gate comparison depends on that
+		// byte stability.
+		framing = fmt.Sprintf(schemaAppendFormat, serialized) + schemaAntiEchoPreamble
 	}
 	prepared := prepMessages(messages, framing, a.languageInstr)
-	raw, err := a.retryRun(ctx, backend, prepared, payload, schema.Validate)
+	raw, err := a.retryRun(ctx, backend, prepared, payload, echoGuard(schema))
 	if err != nil {
 		// Cancellation wins over the wrapped failure so callers see the
 		// ctx error, not a retryable transport error.
@@ -238,6 +256,113 @@ func (a *LLMAdapter) Generate(ctx context.Context, tier llm.Tier, messages []llm
 		return "", err
 	}
 	return raw, nil
+}
+
+// echoGuard wraps schema.Validate with description-echo detection: a
+// response that reproduces schema description text at the top level or
+// inside array items is rejected with a vocabulary-only reason, so the
+// existing correction retry asks the model for a fresh value. The reason
+// never quotes the response value.
+func echoGuard(schema *llm.Schema) func(string) error {
+	return func(raw string) error {
+		if err := schema.Validate(raw); err != nil {
+			return err
+		}
+		var top map[string]any
+		if err := json.Unmarshal([]byte(raw), &top); err != nil {
+			// Validate accepted the body, so it already decoded as a JSON
+			// object; treat an impossible second decode failure as no echo.
+			return nil
+		}
+		descriptions := schemaDescriptionTexts(schema)
+		for _, property := range schema.Properties {
+			value, present := top[property.Name]
+			if !present {
+				continue
+			}
+			if text, ok := value.(string); ok {
+				if reproducesDescription(descriptions, text) {
+					return grapherr.NewValidationError(opGenerate, fmt.Sprintf(
+						"property %q reproduces the schema description text; descriptions describe values and are never valid values", property.Name))
+				}
+				continue
+			}
+			items, ok := value.([]any)
+			if !ok {
+				continue
+			}
+			var itemProperties []llm.Property
+			if property.Items != nil && property.Items.Ref != "" {
+				for _, def := range schema.Defs {
+					if def.Name == property.Items.Ref {
+						itemProperties = def.Properties
+						break
+					}
+				}
+			}
+			for index, item := range items {
+				switch itemValue := item.(type) {
+				case string:
+					if reproducesDescription(descriptions, itemValue) {
+						return grapherr.NewValidationError(opGenerate, fmt.Sprintf(
+							"property %q item %d reproduces the description of %q; descriptions describe values and are never valid values", property.Name, index, property.Name))
+					}
+				case map[string]any:
+					for _, itemProperty := range itemProperties {
+						text, ok := itemValue[itemProperty.Name].(string)
+						if !ok {
+							continue
+						}
+						if reproducesDescription(descriptions, text) {
+							return grapherr.NewValidationError(opGenerate, fmt.Sprintf(
+								"property %q item %d reproduces the description of %q; descriptions describe values and are never valid values", property.Name, index, itemProperty.Name))
+						}
+					}
+				}
+			}
+		}
+		return nil
+	}
+}
+
+// schemaDescriptionTexts collects every non-empty description a schema
+// carries: the schema-level text, top-level property descriptions, and
+// each definition's own and property descriptions.
+func schemaDescriptionTexts(schema *llm.Schema) []string {
+	texts := make([]string, 0, len(schema.Properties)+len(schema.Defs))
+	appendDescription := func(description string) {
+		if description != "" {
+			texts = append(texts, description)
+		}
+	}
+	appendDescription(schema.Description)
+	for _, property := range schema.Properties {
+		appendDescription(property.Description)
+	}
+	for _, def := range schema.Defs {
+		appendDescription(def.Description)
+		for _, property := range def.Properties {
+			appendDescription(property.Description)
+		}
+	}
+	return texts
+}
+
+// reproducesDescription reports whether value equals a collected
+// description or contains a sufficiently long one as a substring.
+func reproducesDescription(descriptions []string, value string) bool {
+	if value == "" {
+		return false
+	}
+	for _, description := range descriptions {
+		if value == description {
+			return true
+		}
+		if utf8.RuneCountInString(description) >= echoMinDescriptionRunes && strings.Contains(value, description) {
+			return true
+		}
+	}
+	return false
 }
 
 // resolveBackend maps the tier to its configured backend name and then to
@@ -258,9 +383,14 @@ func (a *LLMAdapter) resolveBackend(tier llm.Tier) (*core.Backend, error) {
 }
 
 // formatPayload selects and builds the single per-call response-format
-// payload (FR-6): the native json_schema wrapper when the backend opted
-// in, otherwise the explicit json_object fallback. Built once per call,
-// so the retry loop reuses the same bytes.
+// payload: the native json_schema wrapper when the backend's model config
+// enabled the capability (the preferred framing), otherwise the explicit
+// json_object fallback. The framings are mutually exclusive per model:
+// capability-on carries the schema in response_format and appends no
+// message framing, while capability-off carries no schema payload and
+// appends the fixed schema-as-prompt framing to the messages. Built once
+// per call, so the retry loop reuses the same bytes. The harness records
+// the selected mode per model as framing provenance.
 func formatPayload(backend *core.Backend, schemaName, serialized string) (json.RawMessage, error) {
 	if backend.SupportsJSONSchemaResponseFormat() {
 		return nativeFormatPayload(schemaName, serialized)

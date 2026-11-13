@@ -387,6 +387,17 @@ type scoreRow struct {
 	Max             float64
 	CosineConverted bool
 	HasThreshold    bool
+	Candidates      []candidateRow
+}
+
+// candidateRow is one captured per-candidate measurement carried by a
+// score row. It holds identities, scores, and the admission verdict only.
+type candidateRow struct {
+	Method    string // the string form, taken at record time
+	UUID      string
+	Score     float64
+	CosineRaw float64
+	Admitted  bool
 }
 
 // scoreCapture collects score observations for the evidence record. It
@@ -401,7 +412,7 @@ type scoreCapture struct {
 func (c *scoreCapture) record(tool, group string, obs search.ScoreObservation) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.rows = append(c.rows, scoreRow{
+	row := scoreRow{
 		Tool:            tool,
 		Group:           group,
 		Method:          obs.Method.String(),
@@ -410,16 +421,29 @@ func (c *scoreCapture) record(tool, group string, obs search.ScoreObservation) {
 		Max:             obs.Max,
 		CosineConverted: obs.CosineConverted,
 		HasThreshold:    obs.HasThreshold,
-	})
+	}
+	for _, candidate := range obs.Candidates {
+		row.Candidates = append(row.Candidates, candidateRow{
+			Method:    candidate.Method.String(),
+			UUID:      candidate.UUID,
+			Score:     candidate.Score,
+			CosineRaw: candidate.CosineRaw,
+			Admitted:  candidate.Admitted,
+		})
+	}
+	c.rows = append(c.rows, row)
 }
 
-// snapshot returns a copy, so a later search cannot mutate the record a
-// consumer already took.
+// snapshot returns a deep copy, so a later search cannot mutate the record
+// a consumer already took.
 func (c *scoreCapture) snapshot() []scoreRow {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	out := make([]scoreRow, len(c.rows))
-	copy(out, c.rows)
+	for i, row := range c.rows {
+		row.Candidates = slices.Clone(row.Candidates)
+		out[i] = row
+	}
 	return out
 }
 

@@ -38,9 +38,9 @@ type Recipe struct {
 	Methods          []Method
 	Reranker         RerankerKind
 	Limit            int
-	MinScore         float64
+	MinScore         float64 // normalized cosine floor applied provider-side
 	BM25MinScore     float64 // provider score units, zero disables the lexical floor
-	RerankerMinScore float64
+	RerankerMinScore float64 // sigmoid probability floor, admitted at or above
 	MMRLambda        float64 // 0 means default 0.5; combined MMR recipes set 1
 }
 

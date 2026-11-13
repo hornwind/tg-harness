@@ -409,6 +409,98 @@ func TestRecipeMinScoreRouting(t *testing.T) {
 	}
 }
 
+// A positive BM25 floor admits candidates strictly above it, in provider
+// score units; a zero floor disables lexical filtering.
+func TestRecipeBM25FloorStrictlyGreater(t *testing.T) {
+	t.Parallel()
+	responses := func() map[Method][]Candidate {
+		return map[Method][]Candidate{
+			MethodBM25: {
+				{UUID: "at-floor", Score: 1.0},
+				{UUID: "above-floor", Score: 1.5},
+			},
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		floor float64
+		want  []string
+	}{
+		{name: "floor drops the candidate exactly at the floor", floor: 1.0, want: []string{"above-floor"}},
+		{name: "zero floor disables lexical filtering", floor: 0, want: []string{"at-floor", "above-floor"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			recipe := EdgeHybridRRF
+			recipe.BM25MinScore = tc.floor
+			fake := &fakeSearcher{responses: responses()}
+			got, err := Run(t.Context(), fake, recipe, Query{Text: "alice", Embedding: testVector(4)}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			uuids := make([]string, len(got))
+			for i, candidate := range got {
+				uuids[i] = candidate.UUID
+			}
+			if !slices.Equal(uuids, tc.want) {
+				t.Errorf("admitted UUIDs = %v, want %v", uuids, tc.want)
+			}
+		})
+	}
+}
+
+// The reranker floor is inclusive: a fused score exactly at the floor
+// survives, while a score just below it drops.
+func TestRecipeRerankerFloorInclusive(t *testing.T) {
+	t.Parallel()
+	responses := func() map[Method][]Candidate {
+		return map[Method][]Candidate{
+			MethodBM25: {
+				{UUID: "top", Score: 3.0},
+				{UUID: "at-half", Score: 2.0},
+			},
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		floor  float64
+		uuids  []string
+		scores []float64
+	}{
+		{
+			name:   "score exactly at the floor survives",
+			floor:  0.5,
+			uuids:  []string{"top", "at-half"},
+			scores: []float64{1, 0.5},
+		},
+		{
+			name:   "score just below the floor drops",
+			floor:  0.5000001,
+			uuids:  []string{"top"},
+			scores: []float64{1},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			recipe := EdgeHybridRRF
+			recipe.RerankerMinScore = tc.floor
+			fake := &fakeSearcher{responses: responses()}
+			got, err := Run(t.Context(), fake, recipe, Query{Text: "alice", Embedding: testVector(4)}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != len(tc.uuids) {
+				t.Fatalf("candidates = %v, want %v", got, tc.uuids)
+			}
+			for i, candidate := range got {
+				if candidate.UUID != tc.uuids[i] || candidate.Score != tc.scores[i] {
+					t.Errorf("candidate %d = {%s %v}, want {%s %v}", i, candidate.UUID, candidate.Score, tc.uuids[i], tc.scores[i])
+				}
+			}
+		})
+	}
+}
+
 // Scopes and rerankers beyond the edge + RRF path refuse to run with a
 // validation error naming what to pass instead.
 func TestRecipeUnsupportedScopeAndReranker(t *testing.T) {

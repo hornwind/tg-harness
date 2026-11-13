@@ -214,9 +214,8 @@ func TestEdgeCrossEncoderCountsRunesNotBytes(t *testing.T) {
 	assert.Len(t, res.Edges, 2)
 }
 
-// Node rerank documents compose name plus summary through the
-// single-item preparation (newlines become spaces); a blank summary
-// reranks the name alone.
+// Node rerank documents are the name alone: a summary, including a
+// whitespace-only one, never reaches the cross-encoder.
 func TestNodeCrossEncoderDocumentsNameSummary(t *testing.T) {
 	t.Parallel()
 	env := newSearchEnv(t, defaultEmbedder())
@@ -224,29 +223,30 @@ func TestNodeCrossEncoderDocumentsNameSummary(t *testing.T) {
 	env.reader.nodes["n-1"] = models.EntityNode{UUID: "n-1", Name: "Ada", Summary: "first entity"}
 	env.reader.nodes["n-2"] = models.EntityNode{UUID: "n-2", Name: "Belle"}
 	env.reader.nodes["n-3"] = models.EntityNode{UUID: "n-3", Name: "Cleo", Summary: "   "}
-	for _, text := range []string{"Ada first entity", "Belle", "Cleo"} {
-		env.reranker.scores[text] = 0.9
+	for _, name := range []string{"Ada", "Belle", "Cleo"} {
+		env.reranker.scores[name] = 0.9
 	}
 
 	res, err := Entry(t.Context(), env.deps, SearchInput{Query: "q", Recipe: nodeCERecipe(10, 0)})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"Ada first entity", "Belle", "Cleo"}, rerankedTexts(t, env))
+	assert.Equal(t, []string{"Ada", "Belle", "Cleo"}, rerankedTexts(t, env),
+		"the documents are names only, never names joined with summaries")
 	require.Len(t, res.Nodes, 3)
 }
 
-// Node documents dedup by the composed document text, keeping the last
-// UUID for a shared document.
+// Node documents dedup by the name alone, keeping the last UUID for a
+// shared name; differing summaries do not make distinct documents.
 func TestNodeCrossEncoderDedupByDocument(t *testing.T) {
 	t.Parallel()
 	env := newSearchEnv(t, defaultEmbedder())
 	env.node.responses[MethodBM25] = candidatesOf("n-1", "n-2")
 	env.reader.nodes["n-1"] = models.EntityNode{UUID: "n-1", Name: "Ada", Summary: "shared summary"}
-	env.reader.nodes["n-2"] = models.EntityNode{UUID: "n-2", Name: "Ada", Summary: "shared summary"}
-	env.reranker.scores["Ada shared summary"] = 0.9
+	env.reader.nodes["n-2"] = models.EntityNode{UUID: "n-2", Name: "Ada", Summary: "different summary"}
+	env.reranker.scores["Ada"] = 0.9
 
 	res, err := Entry(t.Context(), env.deps, SearchInput{Query: "q", Recipe: nodeCERecipe(10, 0)})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"Ada shared summary"}, rerankedTexts(t, env))
+	assert.Equal(t, []string{"Ada"}, rerankedTexts(t, env))
 	require.Len(t, res.Nodes, 1)
 	assert.Equal(t, "n-2", res.Nodes[0].UUID)
 }
@@ -274,7 +274,7 @@ func TestNodeCrossEncoderRRFSeeding(t *testing.T) {
 	assert.Equal(t, []string{"n-2", "n-1", "n-3"}, nodeUUIDs(res.Nodes))
 }
 
-// The node branch applies the same rune budget to name+summary documents.
+// The node branch applies the same rune budget to name-only documents.
 func TestNodeCrossEncoderRuneBudgetAdmission(t *testing.T) {
 	t.Parallel()
 	env := newSearchEnv(t, defaultEmbedder())
@@ -282,9 +282,10 @@ func TestNodeCrossEncoderRuneBudgetAdmission(t *testing.T) {
 	for i := range candidates {
 		id := fmt.Sprintf("n-%d", i)
 		candidates[i] = Candidate{UUID: id}
-		// name 4 runes + separator 1 + summary 995 = 1000 document runes.
-		env.reader.nodes[id] = models.EntityNode{UUID: id, Name: fmt.Sprintf("n%03d", i), Summary: strings.Repeat("s", 995)}
-		env.reranker.scores[fmt.Sprintf("n%03d %s", i, strings.Repeat("s", 995))] = 0.9
+		// A name-only document of 1000 runes.
+		name := fmt.Sprintf("n%03d%s", i, strings.Repeat("s", 996))
+		env.reader.nodes[id] = models.EntityNode{UUID: id, Name: name}
+		env.reranker.scores[name] = 0.9
 	}
 	env.node.responses[MethodBM25] = candidates
 
