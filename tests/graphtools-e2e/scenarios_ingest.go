@@ -652,10 +652,11 @@ func runIngestExtractionGate(ctx context.Context, r *run) error {
 	return nil
 }
 
-// runIngestEpisodesListing confirms the six episodes are present, newest
-// first, with bodies intact. The explicit limit 6 is config-independent
-// (6 <= EpisodesMaxLimit) and leaves the omitted-limit default coverage to
-// TASK-016.
+// runIngestEpisodesListing confirms every submitted episode is present,
+// newest first, with bodies intact. The explicit limit is the submitted
+// episode count, which stays within EpisodesMaxLimit for every corpus
+// profile; the omitted-limit default coverage belongs to the mutation-phase
+// limit checks.
 func runIngestEpisodesListing(ctx context.Context, r *run) error {
 	const scenario = "ingest-episodes-listing"
 	if skip, err := skipSecondaryChatIngestion(r, scenario); skip {
@@ -665,13 +666,14 @@ func runIngestEpisodesListing(ctx context.Context, r *run) error {
 		return noSubmittedEpisodesError(scenario)
 	}
 	sctx := scopeContext(ctx, r.fixture.RunChats.Primary)
-	out, err := callTool(sctx, r, graphtools.ToolNameGetEpisodes, `{"limit":6}`)
+	listArgs := fmt.Sprintf(`{"limit":%d}`, len(r.ingest.order))
+	out, err := callTool(sctx, r, graphtools.ToolNameGetEpisodes, listArgs)
 	if err != nil {
 		if classifyToolError(err) == "seam" {
 			observeSeamError(r, scenario, graphtools.ToolNameGetEpisodes, err)
 		}
 		return fmt.Errorf(
-			"ingest-episodes-listing: get_episodes failed: %v; the listing proves the six episodes are present with bodies intact, inspect the failure and rerun",
+			"ingest-episodes-listing: get_episodes failed: %v; the listing proves every submitted episode is present with bodies intact, inspect the failure and rerun",
 			err)
 	}
 	var view episodesView
