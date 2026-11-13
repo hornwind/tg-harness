@@ -409,3 +409,74 @@ func TestOpenJournalRepositoryPath(t *testing.T) {
 		t.Errorf("the returned path %q does not match the journal file's absolute path %q", abs, wantAbs)
 	}
 }
+
+// TestOpenJournalRepositoryRelativeDbPath covers the deployed dbPath shape: the
+// command overrides dbPath with a path relative to the working directory, so
+// the location guard must compare the joined and the absolute forms after both
+// are absolute. The relative path points into a temp directory, never into the
+// repository tree.
+func TestOpenJournalRepositoryRelativeDbPath(t *testing.T) {
+	dir := t.TempDir()
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("reading the working directory failed: %v", err)
+	}
+	rel, err := filepath.Rel(cwd, dir)
+	if err != nil {
+		t.Fatalf("deriving a relative dbPath for %q failed: %v", dir, err)
+	}
+	if filepath.IsAbs(rel) {
+		t.Fatalf("the derived dbPath %q is absolute, want the relative form this test covers", rel)
+	}
+
+	repo, abs, err := openJournalRepository(&config.Config{DbPath: rel})
+	if err != nil {
+		t.Fatalf("openJournalRepository failed for the relative dbPath %q: %v", rel, err)
+	}
+	t.Cleanup(repo.Close)
+
+	expected := filepath.Join(rel, journalFileName)
+	if _, err := os.Stat(expected); err != nil {
+		t.Fatalf("the journal file does not exist at the joined path %q: %v", expected, err)
+	}
+	wantAbs, err := filepath.Abs(expected)
+	if err != nil {
+		t.Fatalf("resolving the expected absolute path failed: %v", err)
+	}
+	if !filepath.IsAbs(abs) {
+		t.Errorf("the returned path %q is not absolute", abs)
+	}
+	if abs != wantAbs {
+		t.Errorf("the returned path %q does not match the journal file's absolute path %q", abs, wantAbs)
+	}
+
+	// The working directory itself may be reached through a symlink, in which
+	// case the logical absolute form keeps the symlink while symlink
+	// resolution yields the physical path. The location guard must compare two
+	// fully resolved forms and open the journal instead of falsely aborting.
+	t.Run("symlinked working directory", func(t *testing.T) {
+		base := t.TempDir()
+		physical := filepath.Join(base, "physical")
+		if err := os.MkdirAll(filepath.Join(physical, "sub"), 0o755); err != nil {
+			t.Fatalf("creating the physical working directory failed: %v", err)
+		}
+		linked := filepath.Join(base, "linked")
+		if err := os.Symlink(physical, linked); err != nil {
+			t.Fatalf("creating the symlink to the working directory failed: %v", err)
+		}
+		t.Chdir(linked)
+
+		repo, abs, err := openJournalRepository(&config.Config{DbPath: "sub"})
+		if err != nil {
+			t.Fatalf("openJournalRepository failed from a symlinked working directory: %v", err)
+		}
+		t.Cleanup(repo.Close)
+
+		if !filepath.IsAbs(abs) {
+			t.Errorf("the returned path %q is not absolute", abs)
+		}
+		if _, err := os.Stat(abs); err != nil {
+			t.Errorf("the returned path %q does not exist: %v", abs, err)
+		}
+	})
+}

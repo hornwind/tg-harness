@@ -712,6 +712,26 @@ func openJournalRepository(cfg *config.Config) (*bboltstor.Repository, string, e
 			"resolving symlinks on the journal repository path %q failed: %v; check the path and rerun",
 			expected, err)
 	}
+	// EvalSymlinks returns a relative input relatively, and the dbPath
+	// override may itself be relative, so make the resolved form absolute
+	// before comparing it against the absolute side.
+	joinedAbs, err := filepath.Abs(joined)
+	if err != nil {
+		repo.Close()
+		return nil, "", fmt.Errorf(
+			"resolving the absolute journal repository path for the symlink-resolved journal location %q failed: %v; check the working directory and rerun",
+			joined, err)
+	}
+	// The working directory may itself be reached through a symlink, and
+	// filepath.Abs preserves that logical prefix, so resolve the absolute
+	// joined form as well. Both sides are then physical absolute paths.
+	joinedResolved, err := filepath.EvalSymlinks(joinedAbs)
+	if err != nil {
+		repo.Close()
+		return nil, "", fmt.Errorf(
+			"resolving symlinks on the absolute journal repository path %q failed: %v; check the path and rerun",
+			joinedAbs, err)
+	}
 	resolved, err := filepath.EvalSymlinks(abs)
 	if err != nil {
 		repo.Close()
@@ -719,11 +739,11 @@ func openJournalRepository(cfg *config.Config) (*bboltstor.Repository, string, e
 			"resolving symlinks on the absolute journal repository path %q failed: %v; check the path and rerun",
 			abs, err)
 	}
-	if joined != resolved {
+	if joinedResolved != resolved {
 		repo.Close()
 		return nil, "", fmt.Errorf(
 			"the journal repository opened at %q resolves to %q, not %q; the journal must live at the joined path under the overridden dbPath, check for symlink interference and rerun",
-			expected, joined, resolved)
+			expected, joinedResolved, resolved)
 	}
 	return repo, abs, nil
 }
