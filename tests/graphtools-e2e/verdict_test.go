@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/hornwind/tg-harness/internal/ai/memory/envelope"
+	"github.com/hornwind/tg-harness/internal/ai/tools/graphtools"
 )
 
 // testCaps are synthetic, independent of deployed configuration. The fact
@@ -337,20 +338,102 @@ func TestClassifyRowAndEmptiness(t *testing.T) {
 	}
 
 	emptiness := []struct {
-		name           string
-		expected       string
-		topicExtracted map[string]bool
-		want           EmptinessClass
+		name   string
+		pool   PoolKind
+		stored PoolStored
+		want   EmptinessClass
 	}{
-		{name: "extracted topic with empty retrieval", expected: "bike", topicExtracted: map[string]bool{"bike": true}, want: EmptinessRetrievalEmpty},
-		{name: "topic extracted nothing", expected: "bike", topicExtracted: map[string]bool{"bike": false}, want: EmptinessExtractionMissing},
-		{name: "missing topic key counts as not extracted", expected: "bike", topicExtracted: map[string]bool{}, want: EmptinessExtractionMissing},
-		{name: "only other topics extracted", expected: "bike", topicExtracted: map[string]bool{"chess": true}, want: EmptinessExtractionMissing},
+		{name: "facts pool with zero cluster facts is extraction-missing", pool: PoolFacts, stored: PoolStored{Nodes: 3, Facts: 0}, want: EmptinessExtractionMissing},
+		{name: "nodes pool with zero cluster nodes is extraction-missing", pool: PoolNodes, stored: PoolStored{Nodes: 0, Facts: 4}, want: EmptinessExtractionMissing},
+		{name: "facts pool with stored facts and an empty return is retrieval-empty", pool: PoolFacts, stored: PoolStored{Nodes: 0, Facts: 2}, want: EmptinessRetrievalEmpty},
+		{name: "nodes pool with stored nodes and an empty return is retrieval-empty", pool: PoolNodes, stored: PoolStored{Nodes: 1, Facts: 0}, want: EmptinessRetrievalEmpty},
+		{name: "both kinds zero in the nodes pool is extraction-missing", pool: PoolNodes, stored: PoolStored{}, want: EmptinessExtractionMissing},
+		{name: "missing topic key reads as zero stored and is extraction-missing", pool: PoolFacts, stored: PoolStored{}, want: EmptinessExtractionMissing},
+		{name: "partial loss: queried fact absent while other facts are stored is retrieval-empty (documented limit)", pool: PoolFacts, stored: PoolStored{Nodes: 1, Facts: 3}, want: EmptinessRetrievalEmpty},
+		{name: "chain-wear equivalence: zero stored bike facts is extraction-missing", pool: PoolFacts, stored: PoolStored{Nodes: 2, Facts: 0}, want: EmptinessExtractionMissing},
 	}
 	for _, tt := range emptiness {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := ClassifyEmptiness(tt.expected, tt.topicExtracted); got != tt.want {
-				t.Fatalf("ClassifyEmptiness(%s) = %d, want %d", tt.name, got, tt.want)
+			if got := ClassifyEmptiness(tt.pool, tt.stored); got != tt.want {
+				t.Fatalf("ClassifyEmptiness(%d, %+v) = %d, want %d", tt.pool, tt.stored, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestNewIngestionViewStoredCounts(t *testing.T) {
+	t.Run("sums per-episode counts per topic", func(t *testing.T) {
+		ingest := &ingestionState{
+			episodes: map[string]episodeRef{
+				"ep-bike-1":  {Topic: "bike"},
+				"ep-bike-2":  {Topic: "bike"},
+				"ep-chess-1": {Topic: "chess"},
+				"ep-chess-2": {Topic: "chess"},
+			},
+			extraction: map[string]extractionCounts{
+				"ep-bike-1":  {Nodes: 2, Facts: 5},
+				"ep-bike-2":  {Missing: true},
+				"ep-chess-1": {Nodes: 3, Facts: 1},
+				"ep-chess-2": {Nodes: 4, Facts: 2},
+			},
+		}
+
+		view := newIngestionView(ingest)
+		if !view.gateRan {
+			t.Fatal("newIngestionView(...).gateRan = false, want true")
+		}
+		want := map[string]PoolStored{
+			"bike":  {Nodes: 2, Facts: 5},
+			"chess": {Nodes: 7, Facts: 3},
+		}
+		if len(view.topicStored) != len(want) {
+			t.Fatalf("newIngestionView(...).topicStored has %d topics, want %d: %+v", len(view.topicStored), len(want), view.topicStored)
+		}
+		for topic, wantStored := range want {
+			if got := view.topicStored[topic]; got != wantStored {
+				t.Fatalf("newIngestionView(...).topicStored[%q] = %+v, want %+v", topic, got, wantStored)
+			}
+		}
+	})
+
+	t.Run("nil ingest yields an empty stored map and no gate", func(t *testing.T) {
+		view := newIngestionView(nil)
+		if view.gateRan {
+			t.Fatal("newIngestionView(nil).gateRan = true, want false")
+		}
+		if len(view.topicStored) != 0 {
+			t.Fatalf("newIngestionView(nil).topicStored = %+v, want empty", view.topicStored)
+		}
+	})
+
+	t.Run("empty extraction map never claims the gate ran", func(t *testing.T) {
+		ingest := &ingestionState{
+			episodes:   map[string]episodeRef{"ep-bike-1": {Topic: "bike"}},
+			extraction: map[string]extractionCounts{},
+		}
+		view := newIngestionView(ingest)
+		if view.gateRan {
+			t.Fatal("newIngestionView(empty extraction).gateRan = true, want false")
+		}
+		if len(view.topicStored) != 0 {
+			t.Fatalf("newIngestionView(empty extraction).topicStored = %+v, want empty", view.topicStored)
+		}
+	})
+}
+
+func TestEmptinessPoolKind(t *testing.T) {
+	cases := []struct {
+		name string
+		tool string
+		want PoolKind
+	}{
+		{name: "nodes tool reads the nodes pool", tool: graphtools.ToolNameSearchNodes, want: PoolNodes},
+		{name: "facts tool reads the facts pool", tool: graphtools.ToolNameSearchMemoryFacts, want: PoolFacts},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := emptinessPoolKind(tt.tool); got != tt.want {
+				t.Fatalf("emptinessPoolKind(%q) = %d, want %d", tt.tool, got, tt.want)
 			}
 		})
 	}

@@ -70,8 +70,9 @@ func TestRerankTruncatedNodeBudgetDrop(t *testing.T) {
 	for i := range candidates {
 		id := string(rune('a' + i))
 		candidates[i] = Candidate{UUID: id}
-		env.reader.nodes[id] = models.EntityNode{UUID: id, Name: id, Summary: strings.Repeat("s", 1000)}
-		env.reranker.scores[id] = 0.9
+		name := id + strings.Repeat("s", 1000)
+		env.reader.nodes[id] = models.EntityNode{UUID: id, Name: name}
+		env.reranker.scores[name] = 0.9
 	}
 	env.node.responses[MethodBM25] = candidates
 

@@ -10,9 +10,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/hornwind/tg-harness/internal/graphmemory/codec"
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
+	"github.com/hornwind/tg-harness/internal/graphmemory/llm"
 	"github.com/hornwind/tg-harness/internal/graphmemory/models"
 	"github.com/hornwind/tg-harness/pkg/logging"
 )
@@ -34,6 +36,85 @@ const (
 	opParseSummaries  = "prompts-parse-summaries"
 	opParseAttributes = "prompts-parse-attributes"
 )
+
+// echoMinDescriptionRunes bounds the substring arm of parser-level
+// description-echo classification, matching the wire guard's threshold so
+// both layers draw the same line.
+const echoMinDescriptionRunes = 24
+
+// echoDropLogMsg is the fixed audit message for one dropped echo item.
+const echoDropLogMsg = "dropping response item that reproduces schema description text"
+
+// echoField is one parsed string field offered to echo classification.
+type echoField struct {
+	field string
+	value string
+}
+
+// descriptionTexts collects every non-empty description a response schema
+// carries: the schema-level text, top-level property descriptions, and
+// each definition's own and property descriptions.
+func descriptionTexts(schema *llm.Schema) []string {
+	texts := make([]string, 0, len(schema.Properties)+len(schema.Defs))
+	appendDescription := func(description string) {
+		if description != "" {
+			texts = append(texts, description)
+		}
+	}
+	appendDescription(schema.Description)
+	for _, property := range schema.Properties {
+		appendDescription(property.Description)
+	}
+	for _, def := range schema.Defs {
+		appendDescription(def.Description)
+		for _, property := range def.Properties {
+			appendDescription(property.Description)
+		}
+	}
+	return texts
+}
+
+// containsDescription reports whether value equals a collected
+// description or contains a sufficiently long one as a substring. The
+// length threshold keeps short generic descriptions from matching
+// legitimate values.
+func containsDescription(descriptions []string, value string) bool {
+	if value == "" {
+		return false
+	}
+	for _, description := range descriptions {
+		if value == description {
+			return true
+		}
+		if utf8.RuneCountInString(description) >= echoMinDescriptionRunes && strings.Contains(value, description) {
+			return true
+		}
+	}
+	return false
+}
+
+// firstEchoField returns the declaration-order field whose value
+// reproduces a schema description.
+func firstEchoField(descriptions []string, fields []echoField) (string, bool) {
+	for _, field := range fields {
+		if containsDescription(descriptions, field.value) {
+			return field.field, true
+		}
+	}
+	return "", false
+}
+
+// logEchoItem records one dropped description-echo item. The record
+// carries identities and counts only: operation, item index, field name,
+// and the running echo count. It never carries the echoed text or an
+// entity name.
+func logEchoItem(log *logging.Logger, op string, index int, field string, count int) {
+	log.WithString("op", op).
+		WithInt("index", index).
+		WithString("field", field).
+		WithInt("echo_count", count).
+		Warn(echoDropLogMsg)
+}
 
 // ExtractedNode is one validated entity of a node extraction response.
 type ExtractedNode struct {
@@ -60,6 +141,8 @@ func ParseExtractNodes(raw string, log *logging.Logger) (ExtractedNodes, error) 
 		return ExtractedNodes{}, err
 	}
 	out := ExtractedNodes{Nodes: make([]ExtractedNode, 0, len(list))}
+	descriptions := descriptionTexts(ExtractedEntitiesSchema())
+	echoes := 0
 	for i, item := range list {
 		obj, ok := item.(map[string]any)
 		if !ok {
@@ -87,6 +170,12 @@ func ParseExtractNodes(raw string, log *logging.Logger) (ExtractedNodes, error) 
 		}
 		if len(indices) == 0 {
 			indices = []int{0}
+		}
+		if field, ok := firstEchoField(descriptions, []echoField{{field: "name", value: name}}); ok {
+			echoes++
+			logEchoItem(log, opParseNodes, i, field, echoes)
+			out.Skipped++
+			continue
 		}
 		out.Nodes = append(out.Nodes, ExtractedNode{Name: name, EntityTypeID: typeID, EpisodeIndices: indices})
 	}
@@ -121,8 +210,10 @@ func ParseExtractEdges(raw string, log *logging.Logger) (ExtractedEdges, error) 
 		return ExtractedEdges{}, err
 	}
 	out := ExtractedEdges{Edges: make([]ExtractedEdge, 0, len(list))}
+	descriptions := descriptionTexts(ExtractedEdgesSchema())
+	echoes := 0
 	for i, item := range list {
-		edge, ok := parseEdgeItem(item, i, opParseEdges, log, &out.Skipped)
+		edge, ok := parseEdgeItem(item, i, opParseEdges, descriptions, log, &out.Skipped, &echoes)
 		if ok {
 			out.Edges = append(out.Edges, edge)
 		}
@@ -133,7 +224,7 @@ func ParseExtractEdges(raw string, log *logging.Logger) (ExtractedEdges, error) 
 // parseEdgeItem validates one fact object shared by the edge and
 // combined extraction shapes. It reports false after logging and
 // counting a skip.
-func parseEdgeItem(item any, index int, op string, log *logging.Logger, skipped *int) (ExtractedEdge, bool) {
+func parseEdgeItem(item any, index int, op string, descriptions []string, log *logging.Logger, skipped *int, echoes *int) (ExtractedEdge, bool) {
 	obj, ok := item.(map[string]any)
 	if !ok {
 		skipItem(log, op, index, "", "the item is not a JSON object")
@@ -172,6 +263,19 @@ func parseEdgeItem(item any, index int, op string, log *logging.Logger, skipped 
 		indices = []int{0}
 	}
 	e.EpisodeIndices = indices
+	if field, ok := firstEchoField(descriptions, []echoField{
+		{field: "source_entity_name", value: e.SourceEntityName},
+		{field: "target_entity_name", value: e.TargetEntityName},
+		{field: "relation_type", value: e.RelationType},
+		{field: "fact", value: e.Fact},
+		{field: "valid_at", value: e.ValidAt},
+		{field: "invalid_at", value: e.InvalidAt},
+	}); ok {
+		*echoes++
+		logEchoItem(log, op, index, field, *echoes)
+		*skipped++
+		return ExtractedEdge{}, false
+	}
 	return e, true
 }
 
@@ -193,6 +297,8 @@ func ParseCombined(raw string, log *logging.Logger) (CombinedExtraction, error) 
 		return CombinedExtraction{}, err
 	}
 	out := CombinedExtraction{}
+	descriptions := descriptionTexts(CombinedExtractionSchema())
+	echoes := 0
 	entityList, err := requiredList(top, "extracted_entities", opParseCombined)
 	if err != nil {
 		return CombinedExtraction{}, err
@@ -217,6 +323,12 @@ func ParseCombined(raw string, log *logging.Logger) (CombinedExtraction, error) 
 			out.Skipped++
 			continue
 		}
+		if field, ok := firstEchoField(descriptions, []echoField{{field: "name", value: name}}); ok {
+			echoes++
+			logEchoItem(log, opParseCombined, i, field, echoes)
+			out.Skipped++
+			continue
+		}
 		out.Nodes = append(out.Nodes, ExtractedNode{Name: name, EntityTypeID: typeID})
 	}
 	edgeList, err := requiredList(top, "edges", opParseCombined)
@@ -225,7 +337,7 @@ func ParseCombined(raw string, log *logging.Logger) (CombinedExtraction, error) 
 	}
 	out.Edges = make([]ExtractedEdge, 0, len(edgeList))
 	for i, item := range edgeList {
-		edge, ok := parseEdgeItem(item, i, opParseCombined, log, &out.Skipped)
+		edge, ok := parseEdgeItem(item, i, opParseCombined, descriptions, log, &out.Skipped, &echoes)
 		if ok {
 			out.Edges = append(out.Edges, edge)
 		}

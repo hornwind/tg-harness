@@ -37,10 +37,11 @@ func TestParseOptionsPrecedence(t *testing.T) {
 			args: nil,
 			env:  map[string]string{},
 			want: options{
-				ConfigPath:    defaultConfigPath,
-				EvidenceDir:   defaultEvidenceDir,
-				ChatSelection: "primary",
-				BoltURI:       defaultBoltURI,
+				ConfigPath:      defaultConfigPath,
+				EvidenceDir:     defaultEvidenceDir,
+				ChatSelection:   "primary",
+				CorpusSelection: "original",
+				BoltURI:         defaultBoltURI,
 			},
 		},
 		{
@@ -54,6 +55,7 @@ func TestParseOptionsPrecedence(t *testing.T) {
 				ScenarioFilter:  []string{"env-one", "env-two"},
 				InjectFailure:   "q99",
 				ChatSelection:   "secondary",
+				CorpusSelection: "original",
 				BoltURI:         "bolt://env:7687",
 			},
 		},
@@ -76,6 +78,7 @@ func TestParseOptionsPrecedence(t *testing.T) {
 				ScenarioFilter:  []string{"flag-one", "flag-two"},
 				InjectFailure:   "q01",
 				ChatSelection:   "primary",
+				CorpusSelection: "original",
 				BoltURI:         "bolt://flag:7687",
 			},
 		},
@@ -90,6 +93,7 @@ func TestParseOptionsPrecedence(t *testing.T) {
 				EvidenceDir:     defaultEvidenceDir,
 				StrictRelevance: true,
 				ChatSelection:   "primary",
+				CorpusSelection: "original",
 				BoltURI:         defaultBoltURI,
 			},
 		},
@@ -103,6 +107,126 @@ func TestParseOptionsPrecedence(t *testing.T) {
 			}
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("parseOptions(%v) = %+v, want %+v", tt.args, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestParseOptionsKeepDataPrecedence(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		env  map[string]string
+		want options
+	}{
+		{
+			// Discriminating: if the env value wins over the explicit flag,
+			// KeepData becomes true.
+			name: "flag false beats env true",
+			args: []string{"--keep-data=false"},
+			env:  map[string]string{"GRAPHTEST_KEEP_DATA": "true"},
+			want: options{
+				ConfigPath:      defaultConfigPath,
+				EvidenceDir:     defaultEvidenceDir,
+				ChatSelection:   "primary",
+				CorpusSelection: "original",
+				BoltURI:         defaultBoltURI,
+			},
+		},
+		{
+			// Discriminating: if the env value wins over the explicit flag,
+			// KeepData becomes false.
+			name: "flag true beats env false",
+			args: []string{"--keep-data"},
+			env:  map[string]string{"GRAPHTEST_KEEP_DATA": "false"},
+			want: options{
+				ConfigPath:      defaultConfigPath,
+				EvidenceDir:     defaultEvidenceDir,
+				KeepData:        true,
+				ChatSelection:   "primary",
+				CorpusSelection: "original",
+				BoltURI:         defaultBoltURI,
+			},
+		},
+		{
+			// Discriminating: if the env fallback is not read, KeepData
+			// stays false.
+			name: "env true beats default",
+			args: nil,
+			env:  map[string]string{"GRAPHTEST_KEEP_DATA": "true"},
+			want: options{
+				ConfigPath:      defaultConfigPath,
+				EvidenceDir:     defaultEvidenceDir,
+				KeepData:        true,
+				ChatSelection:   "primary",
+				CorpusSelection: "original",
+				BoltURI:         defaultBoltURI,
+			},
+		},
+		{
+			name: "default with neither",
+			args: nil,
+			env:  map[string]string{},
+			want: options{
+				ConfigPath:      defaultConfigPath,
+				EvidenceDir:     defaultEvidenceDir,
+				ChatSelection:   "primary",
+				CorpusSelection: "original",
+				BoltURI:         defaultBoltURI,
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			getenv := func(k string) string { return tt.env[k] }
+			got, err := parseOptions(tt.args, getenv)
+			if err != nil {
+				t.Fatalf("parseOptions(%v) returned an error: %v", tt.args, err)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("parseOptions(%v) = %+v, want %+v", tt.args, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestParseOptionsKeepDataRefusal(t *testing.T) {
+	tests := []struct {
+		name     string
+		envValue string
+		wantErr  bool
+		wantKeep bool
+	}{
+		{name: "yes is refused", envValue: "yes", wantErr: true},
+		{name: "maybe true is refused", envValue: "maybe true", wantErr: true},
+		{name: "false parses cleanly", envValue: "false", wantKeep: false},
+		{name: "true parses cleanly", envValue: "true", wantKeep: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			getenv := func(k string) string {
+				if k == "GRAPHTEST_KEEP_DATA" {
+					return tt.envValue
+				}
+				return ""
+			}
+			got, err := parseOptions(nil, getenv)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("parseOptions accepted GRAPHTEST_KEEP_DATA=%q; want a refusal error", tt.envValue)
+				}
+				for _, want := range []string{"GRAPHTEST_KEEP_DATA", fmt.Sprintf("%q", tt.envValue), "not a boolean"} {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("error %q does not contain %q", err.Error(), want)
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parseOptions rejected GRAPHTEST_KEEP_DATA=%q: %v", tt.envValue, err)
+			}
+			if got.KeepData != tt.wantKeep {
+				t.Errorf("KeepData = %t, want %t for env value %q", got.KeepData, tt.wantKeep, tt.envValue)
 			}
 		})
 	}
@@ -141,6 +265,112 @@ func TestParseOptionsRejectsUnknownChat(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestCorpusSelectionPrecedence(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		env  map[string]string
+		want string
+	}{
+		{
+			name: "defaults to original with no flag and no env",
+			args: nil,
+			env:  map[string]string{},
+			want: "original",
+		},
+		{
+			name: "env selects english when the flag is absent",
+			args: nil,
+			env:  map[string]string{"GRAPHTEST_CORPUS": "english"},
+			want: "english",
+		},
+		{
+			name: "flag original beats env english",
+			args: []string{"--corpus", "original"},
+			env:  map[string]string{"GRAPHTEST_CORPUS": "english"},
+			want: "original",
+		},
+		{
+			name: "flag english with env english",
+			args: []string{"--corpus", "english"},
+			env:  map[string]string{"GRAPHTEST_CORPUS": "english"},
+			want: "english",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			getenv := func(k string) string { return tt.env[k] }
+			got, err := parseOptions(tt.args, getenv)
+			if err != nil {
+				t.Fatalf("parseOptions(%v) returned an error: %v", tt.args, err)
+			}
+			if got.CorpusSelection != tt.want {
+				t.Errorf("CorpusSelection = %q, want %q", got.CorpusSelection, tt.want)
+			}
+		})
+	}
+
+	// The default selection resolves to the original file and profile, so a
+	// run that never passes the flag behaves exactly as before the split.
+	sel, err := resolveCorpus("original")
+	if err != nil {
+		t.Fatalf("resolveCorpus(original) failed: %v", err)
+	}
+	if sel.path != corpusFixturePath {
+		t.Errorf("resolveCorpus(original).path = %q, want %q", sel.path, corpusFixturePath)
+	}
+	if !reflect.DeepEqual(sel.profile, originalProfile()) {
+		t.Error("resolveCorpus(original).profile is not the original profile")
+	}
+}
+
+func TestParseOptionsRejectsUnknownCorpus(t *testing.T) {
+	tests := []struct {
+		name     string
+		args     []string
+		env      map[string]string
+		offender string
+	}{
+		{
+			name:     "offending flag value",
+			args:     []string{"--corpus", "bogus"},
+			env:      map[string]string{},
+			offender: "bogus",
+		},
+		{
+			name:     "offending env value",
+			args:     nil,
+			env:      map[string]string{"GRAPHTEST_CORPUS": "bogus"},
+			offender: "bogus",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			getenv := func(k string) string { return tt.env[k] }
+			_, err := parseOptions(tt.args, getenv)
+			if err == nil {
+				t.Fatalf("parseOptions(%v) accepted an invalid corpus selection; want a validation error", tt.args)
+			}
+			for _, want := range []string{"--corpus", tt.offender, "original", "english"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not name %q", err.Error(), want)
+				}
+			}
+		})
+	}
+
+	// The resolver refuses unknown names independently of the parser.
+	if _, err := resolveCorpus("bogus"); err == nil {
+		t.Error("resolveCorpus accepted an unknown corpus name; the resolver must refuse it too")
+	} else {
+		for _, want := range []string{"bogus", "original", "english"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("resolveCorpus error %q does not name %q", err.Error(), want)
+			}
+		}
 	}
 }
 

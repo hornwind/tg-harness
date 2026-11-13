@@ -11,7 +11,6 @@ import (
 	"math"
 	"slices"
 	"strconv"
-	"strings"
 	"unicode/utf8"
 
 	"github.com/hornwind/tg-harness/internal/graphmemory/crossencoder"
@@ -241,16 +240,15 @@ func admitRerankDocuments(query string, documents []string) ([]string, bool) {
 	return admitted, false
 }
 
-// nodeDocument composes the node cross-encoder passage: a nonblank
-// summary joins the name through the single-item preparation (newlines
-// become spaces); a blank summary reranks the name alone. The composition
-// lives here because the ingestion-side helper is unexported in package
-// graphmemory, which imports this package.
+// nodeDocument returns the node cross-encoder passage: the name alone.
+// Summary text dilutes cross-encoder scoring because the summary is not
+// the entity identity a query targets, so summaries never reach the
+// reranker; they stay lexically searchable through the BM25 name plus
+// summary index. The formatter lives in the search package because the
+// ingestion-side helper is unexported in package graphmemory, which
+// imports this package.
 func nodeDocument(n models.EntityNode) string {
-	if strings.TrimSpace(n.Summary) == "" {
-		return n.Name
-	}
-	return embedder.PrepareSingle(fmt.Sprintf("%s\n%s", n.Name, n.Summary))
+	return n.Name
 }
 
 // crossEncoderRank ranks passages and returns the survivors at or above
@@ -453,7 +451,7 @@ func runEdges(ctx context.Context, d Deps, s Searcher, r Recipe, q Query, filter
 		}
 		results = append(results, expanded)
 	}
-	observeCandidates(d.Observer, r.Methods, results)
+	observeCandidates(d.Observer, r, results)
 	filterBM25Candidates(r, results)
 	uuidOrder := firstSeenUUIDs(results)
 	if len(uuidOrder) == 0 {
@@ -611,7 +609,7 @@ func runNodes(ctx context.Context, d Deps, s NodeSearcher, r Recipe, q Query, fi
 		}
 		results = append(results, expanded)
 	}
-	observeCandidates(d.Observer, r.Methods, results)
+	observeCandidates(d.Observer, r, results)
 	filterBM25Candidates(r, results)
 	uuidOrder := firstSeenUUIDs(results)
 	if len(uuidOrder) == 0 {
@@ -642,10 +640,10 @@ func runNodes(ctx context.Context, d Deps, s NodeSearcher, r Recipe, q Query, fi
 			return nil, nil, false, err
 		}
 	case RerankerCrossEncoder:
-		// The node shape seeds with RRF at a ZERO minimum, composes each
-		// document from name plus summary, collapses duplicates by
-		// document text, then admits a rune-bounded prefix of the
-		// deduplicated seed order to the reranker.
+		// The node shape seeds with RRF at a ZERO minimum, uses each node
+		// name as its document, collapses duplicates by name, then admits
+		// a rune-bounded prefix of the deduplicated seed order to the
+		// reranker.
 		if d.Reranker == nil {
 			return nil, nil, false, missingSeam("a cross-encoder reranker", r.Name)
 		}
@@ -886,16 +884,17 @@ func flattenedUUIDs(results [][]Candidate) []string {
 }
 
 // observeCandidates delivers one measurement per scoring channel before
-// the caller reduces ranks. methods and results are positionally aligned:
-// results holds one candidate window per entry of methods, in submission
-// order. A breadth-first expansion window appended after them has no
-// method entry and is ignored. Breadth-first results carry order only, so
-// BFS is not a scoring channel and is never reported.
-func observeCandidates(observer ScoreObserver, methods []Method, results [][]Candidate) {
+// the caller reduces ranks. r.Methods and results are positionally
+// aligned: results holds one candidate window per entry of r.Methods, in
+// submission order. A breadth-first expansion window appended after them
+// has no method entry and is ignored. Breadth-first results carry order
+// only, so BFS is not a scoring channel and is never reported. The
+// measurement never mutates results.
+func observeCandidates(observer ScoreObserver, r Recipe, results [][]Candidate) {
 	if observer == nil {
 		return
 	}
-	for i, method := range methods {
+	for i, method := range r.Methods {
 		if !isScoringChannel(method) {
 			continue
 		}
@@ -904,7 +903,7 @@ func observeCandidates(observer ScoreObserver, methods []Method, results [][]Can
 			Method:          method,
 			Count:           len(candidates),
 			CosineConverted: method == MethodCosineSimilarity,
-			HasThreshold:    method == MethodCosineSimilarity,
+			HasThreshold:    methodHasEffectiveFloor(r, method),
 		}
 		if len(candidates) > 0 {
 			minScore, maxScore := candidates[0].Score, candidates[0].Score
@@ -920,7 +919,42 @@ func observeCandidates(observer ScoreObserver, methods []Method, results [][]Can
 			observation.Min = minScore
 			observation.Max = maxScore
 		}
+		for _, candidate := range candidates {
+			perCandidate := CandidateObservation{
+				Method: method,
+				UUID:   candidate.UUID,
+				Score:  candidate.Score,
+			}
+			switch method {
+			case MethodCosineSimilarity:
+				// The observed window is already the provider-admitted set.
+				perCandidate.CosineRaw = 2*candidate.Score - 1
+				perCandidate.Admitted = true
+			case MethodBM25:
+				// Mirror the engine-side floor exactly: it admits only
+				// candidates strictly above a positive threshold.
+				perCandidate.Admitted = r.BM25MinScore <= 0 || candidate.Score > r.BM25MinScore
+			}
+			observation.Candidates = append(observation.Candidates, perCandidate)
+		}
 		observer(observation)
+	}
+}
+
+// methodHasEffectiveFloor reports whether an effective admission floor
+// applies to this channel. Cosine floors always apply: the floor is
+// threaded into the provider query unconditionally and admission is
+// strictly-greater, so even an explicit zero filters the boundary score
+// (the builtin default 0.6 applies when the config omits one). The BM25
+// floor is an engine-side filter that zero disables outright.
+func methodHasEffectiveFloor(r Recipe, method Method) bool {
+	switch method {
+	case MethodCosineSimilarity:
+		return r.MinScore >= 0 // every config-reachable floor filters; a negative one admits everything and is unreachable under both config contracts
+	case MethodBM25:
+		return r.BM25MinScore > 0
+	default:
+		return false
 	}
 }
 

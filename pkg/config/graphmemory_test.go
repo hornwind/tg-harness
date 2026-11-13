@@ -61,6 +61,48 @@ func validEnabledGraphMemory() GraphMemoryConfig {
 	return g
 }
 
+// enabledGraphMemoryYAML renders a fully valid enabled section. A nil
+// instruction omits the language_instruction key entirely; a non-nil value
+// is written out as that explicit string (including the empty string), so
+// the same decode sequence covers the default and both override forms.
+func enabledGraphMemoryYAML(languageInstruction *string) string {
+	instructionLine := ""
+	if languageInstruction != nil {
+		instructionLine = fmt.Sprintf("  language_instruction: %q\n", *languageInstruction)
+	}
+	return fmt.Sprintf(`tgToken: "test-token"
+models:
+  - name: "main-model"
+    model: "m1"
+    url: "https://api.example.com/v1"
+    apiKey: "sk-test"
+  - name: "small-model"
+    model: "m2"
+    url: "https://api.example.com/v1"
+    apiKey: "sk-test"
+embedders:
+  - name: "main"
+    url: "https://api.example.com/v1"
+    apiKey: "sk-embed"
+    model: "text-embedding-3-small"
+    dimensions: 1536
+    requestTimeout: "30s"
+graphmemory:
+  enabled: true
+  addr: "falkor.example:6379"
+  connect_timeout: "4s"
+  read_timeout: "31s"
+  write_timeout: "32s"
+  query_timeout: "61s"
+  vector_dimension: 1536
+  metric: "cosine"
+  backends:
+    default: "main-model"
+    small: "small-model"
+%s  embedder_name: "main"
+`, instructionLine)
+}
+
 func TestGraphMemoryOmittedConfigUnchanged(t *testing.T) {
 	cfg, err := loadGraphMemoryYAML(t, `
 tgToken: "test-token"
@@ -88,6 +130,8 @@ chat_wiki:
 	// The omitted section loads disabled with defaults applied.
 	assert.False(t, cfg.GraphMemory.Enabled)
 	assert.Equal(t, DefaultGraphMemoryConfig(), cfg.GraphMemory)
+	assert.Equal(t, DefaultLanguageInstruction, cfg.GraphMemory.LanguageInstruction,
+		"the omitted section carries the built-in English instruction")
 
 	// A disabled section requires nothing: full validate passes.
 	assert.NoError(t, cfg.validate())
@@ -96,6 +140,34 @@ chat_wiki:
 	got := cfg.GetGraphMemoryConfig()
 	assert.False(t, got.Enabled)
 	assert.Equal(t, "localhost:6379", got.Addr)
+}
+
+func TestGraphMemoryLanguageInstruction(t *testing.T) {
+	override := "Respond in the language of the source."
+	empty := ""
+
+	t.Run("enabled section without the key keeps the default", func(t *testing.T) {
+		cfg, err := loadGraphMemoryYAML(t, enabledGraphMemoryYAML(nil))
+		require.NoError(t, err)
+		assert.Equal(t, DefaultLanguageInstruction, cfg.GraphMemory.LanguageInstruction)
+		assert.NoError(t, cfg.validate())
+	})
+
+	t.Run("configured override replaces the default wholesale", func(t *testing.T) {
+		cfg, err := loadGraphMemoryYAML(t, enabledGraphMemoryYAML(&override))
+		require.NoError(t, err)
+		assert.Equal(t, override, cfg.GraphMemory.LanguageInstruction)
+		assert.False(t, strings.Contains(cfg.GraphMemory.LanguageInstruction, "Write ALL extracted information"),
+			"a non-empty override must replace the default, never concatenate it")
+		assert.NoError(t, cfg.validate())
+	})
+
+	t.Run("explicit empty appends nothing", func(t *testing.T) {
+		cfg, err := loadGraphMemoryYAML(t, enabledGraphMemoryYAML(&empty))
+		require.NoError(t, err)
+		assert.Empty(t, cfg.GraphMemory.LanguageInstruction)
+		assert.NoError(t, cfg.validate())
+	})
 }
 
 func TestGraphMemoryDisabledRequiresNothing(t *testing.T) {

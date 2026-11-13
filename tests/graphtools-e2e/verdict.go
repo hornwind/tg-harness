@@ -354,21 +354,42 @@ func ClassifyRow(assignment ClusterAssignment, expectedTopic string) RowVerdict 
 type EmptinessClass int
 
 const (
-	EmptinessExtractionMissing EmptinessClass = iota // the expected topic produced no graph content
+	EmptinessExtractionMissing EmptinessClass = iota // the pool's kind stored no cluster content
 	EmptinessRetrievalEmpty                          // content exists but retrieval returned nothing
 )
 
-// ClassifyEmptiness consults the topic-level extraction view: topicExtracted
-// maps each topic key to whether ANY of its episodes produced nodes or facts
-// (TASK-013 derives it from the episode map plus the extraction map; this
-// layer does not read UUID-keyed counts). A missing topic key counts as not
-// extracted. Called only for topical queries; an empty NONE-labeled envelope
-// is the off-topic PASS outcome, not an emptiness to disambiguate.
-func ClassifyEmptiness(expectedTopic string, topicExtracted map[string]bool) EmptinessClass {
-	if topicExtracted[expectedTopic] {
-		return EmptinessRetrievalEmpty
+// PoolKind names which search pool an empty envelope came from; the two
+// pools read different node and fact populations.
+type PoolKind int
+
+const (
+	PoolFacts PoolKind = iota
+	PoolNodes
+)
+
+// PoolStored is the expected cluster's stored content, summed over the
+// cluster's episodes from the extraction gate's per-episode counts.
+type PoolStored struct {
+	Nodes int
+	Facts int
+}
+
+// ClassifyEmptiness is pool-aware: an empty pool whose OWN kind has zero
+// stored cluster content classifies extraction-missing; retrieval-empty
+// only when that pool's kind has stored content but returned nothing.
+// LIMIT: partial extraction loss - some cluster content stored, the
+// queried item missing - still classifies retrieval-empty; the oracle
+// resolves zero-content pools only. A topic absent from the stored view
+// reads as zero stored content. Keep it pure so verdict_test.go stays
+// table-driven.
+//
+// Called only for topical queries; an empty NONE-labeled envelope is the
+// off-topic PASS outcome, not an emptiness to disambiguate.
+func ClassifyEmptiness(pool PoolKind, stored PoolStored) EmptinessClass {
+	if (pool == PoolFacts && stored.Facts == 0) || (pool == PoolNodes && stored.Nodes == 0) {
+		return EmptinessExtractionMissing
 	}
-	return EmptinessExtractionMissing
+	return EmptinessRetrievalEmpty
 }
 
 // CheckKind enumerates the verdict-producing checks so tier policy lives in

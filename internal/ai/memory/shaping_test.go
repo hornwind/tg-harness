@@ -264,6 +264,64 @@ func TestSearchNodesClonesDefaultRRFRecipe(t *testing.T) {
 	})
 }
 
+// TestSearchShaperCosineFloorPassThrough pins the normalized contract at the
+// shaping seam: a configured floor reaches the recipe unchanged, an explicit
+// zero is a real floor, and omission leaves the builtin normalized floor.
+func TestSearchShaperCosineFloorPassThrough(t *testing.T) {
+	tests := []struct {
+		name       string
+		nodeFloor  *float64
+		factsFloor *float64
+		wantNode   float64
+		wantFacts  float64
+	}{
+		{name: "configured floors pass through", nodeFloor: new(0.6), factsFloor: new(0.8), wantNode: 0.6, wantFacts: 0.8},
+		{name: "explicit zero is a real floor", nodeFloor: new(float64(0)), factsFloor: new(float64(0)), wantNode: 0, wantFacts: 0},
+		{name: "omitted inherits the builtin normalized floor", wantNode: 0.6, wantFacts: 0.6},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := shapingTestConfig()
+			cfg.NodeMinCosineScore = tt.nodeFloor
+			cfg.FactsMinCosineScore = tt.factsFloor
+			port := &fakeSearchPort{}
+			shaper := NewSearchShaper(port, cfg, func() time.Time { return shapingClock() }, nil)
+
+			_, err := shaper.SearchNodes(t.Context(), "42", "node")
+			require.NoError(t, err)
+			_, err = shaper.SearchMemoryFacts(t.Context(), "42", "fact")
+			require.NoError(t, err)
+
+			require.Len(t, port.searchInputs, 2)
+			require.InDelta(t, tt.wantNode, port.searchInputs[0].Recipe.MinScore, 1e-12)
+			require.InDelta(t, tt.wantFacts, port.searchInputs[1].Recipe.MinScore, 1e-12)
+		})
+	}
+
+	t.Run("BM25 and reranker mappings stay unchanged", func(t *testing.T) {
+		cfg := shapingTestConfig()
+		cfg.NodeMinBM25Score = 1.5
+		cfg.FactsMinBM25Score = 2.5
+		cfg.RerankerEnabled = true
+		cfg.RerankerMinScore = new(0.25)
+		port := &fakeSearchPort{}
+		shaper := NewSearchShaper(port, cfg, func() time.Time { return shapingClock() }, nil)
+
+		_, err := shaper.SearchNodes(t.Context(), "42", "node")
+		require.NoError(t, err)
+		_, err = shaper.SearchMemoryFacts(t.Context(), "42", "fact")
+		require.NoError(t, err)
+
+		require.Len(t, port.searchInputs, 2)
+		assert.Equal(t, 1.5, port.searchInputs[0].Recipe.BM25MinScore)
+		assert.Equal(t, 2.5, port.searchInputs[1].Recipe.BM25MinScore)
+		for i, in := range port.searchInputs {
+			assert.Equal(t, search.RerankerCrossEncoder, in.Recipe.Reranker, "input %d", i)
+			assert.Equal(t, 0.25, in.Recipe.RerankerMinScore, "input %d", i)
+		}
+	})
+}
+
 func TestSearchNodesEngineErrorActionable(t *testing.T) {
 	port := &fakeSearchPort{searchErr: fmt.Errorf("falkordb connection refused")}
 	shaper := NewSearchShaper(port, shapingTestConfig(), func() time.Time { return shapingClock() }, nil)

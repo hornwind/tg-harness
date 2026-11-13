@@ -18,8 +18,8 @@ func TestSearchShaperConfiguredCosineFloors(t *testing.T) {
 	_, err = shaper.SearchMemoryFacts(t.Context(), "42", "fact")
 	require.NoError(t, err)
 	require.Len(t, port.searchInputs, 2)
-	require.InDelta(t, 0.8, port.searchInputs[0].Recipe.MinScore, 1e-12)
-	require.InDelta(t, 0.9, port.searchInputs[1].Recipe.MinScore, 1e-12)
+	require.InDelta(t, 0.6, port.searchInputs[0].Recipe.MinScore, 1e-12)
+	require.InDelta(t, 0.8, port.searchInputs[1].Recipe.MinScore, 1e-12)
 	require.Equal(t, 1.5, port.searchInputs[0].Recipe.BM25MinScore)
 	require.Equal(t, 2.5, port.searchInputs[1].Recipe.BM25MinScore)
 	require.Equal(t, 0.6, search.NodeHybridRRF.MinScore)
@@ -35,7 +35,7 @@ func TestSearchShaperCosineOmissionAndZero(t *testing.T) {
 		want  float64
 	}{
 		{name: "omitted", want: 0.6},
-		{name: "zero", input: "node_min_cosine_score: 0\nfacts_min_cosine_score: 0\n", want: 0.5},
+		{name: "zero", input: "node_min_cosine_score: 0\nfacts_min_cosine_score: 0\n", want: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := shapingTestConfig()

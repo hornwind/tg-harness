@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -32,7 +31,7 @@ func TestEntityDocumentEmbeddingWrites(t *testing.T) {
 			require.NotEmpty(t, nodes)
 			for _, node := range nodes {
 				require.NotEmpty(t, node.Summary)
-				expected := vectorFor(strings.ReplaceAll(node.Name+"\n"+node.Summary, "\n", " "))
+				expected := vectorFor(node.Name)
 				require.Equal(t, expected, node.NameEmbedding, "entity %s", node.Name)
 				stored, ok := helperStoredNode(env.store, node.UUID)
 				require.True(t, ok)
@@ -50,21 +49,24 @@ func TestEntityDocumentMissingVectorPreparation(t *testing.T) {
 		{Name: "Telescope", Summary: " \n "},
 	}
 	require.NoError(t, env.g.ensureNodeEmbeddings(t.Context(), "test-entity-document", nodes))
-	for i, text := range []string{"Aur elia server bot", "Saturn", "Telescope"} {
+	for i, text := range []string{"Aur elia", "Saturn", "Telescope"} {
 		require.Equal(t, vectorFor(text), nodes[i].NameEmbedding)
 	}
 }
 
 func TestEntityDocumentResolutionQuery(t *testing.T) {
-	for _, tc := range []struct{ summary, expected string }{
-		{summary: "server\nbot", expected: "Alias server bot"},
-		{expected: "Alias"},
+	for _, tc := range []struct {
+		name    string
+		summary string
+	}{
+		{name: "with summary", summary: "server\nbot"},
+		{name: "without summary"},
 	} {
-		t.Run(tc.expected, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			env := newScriptedEnv(t)
 			canonical := models.EntityNode{UUID: "canonical", Name: "Agent", Summary: "server bot"}
 			env.queries.similarity = func(vector []float32) []models.EntityNode {
-				if slices.Equal(vector, vectorFor(tc.expected)) {
+				if slices.Equal(vector, vectorFor("Alias")) {
 					return []models.EntityNode{canonical}
 				}
 				return nil
@@ -77,91 +79,164 @@ func TestEntityDocumentResolutionQuery(t *testing.T) {
 }
 
 func TestTripletEntityDocumentRefresh(t *testing.T) {
-	env := newHelpersEnv(t)
-	source := helperSeedNode(env.store, "source", "Agent", "old summary")
-	source.NameEmbedding = vectorFor("old vector")
-	env.store.entities[source.UUID] = source
-	source.Summary = "server\nbot"
-	target := models.EntityNode{UUID: "target", GroupID: testGroupID, Name: "Saturn", NameEmbedding: vectorFor("provided vector")}
-	edge := models.EntityEdge{UUID: "fact", GroupID: testGroupID, Name: "OBSERVES", Fact: "Agent observes Saturn"}
-	result, err := env.g.AddTriplet(t.Context(), source, target, edge, nil)
-	require.NoError(t, err)
-	require.Equal(t, vectorFor("Agent server bot"), result.Nodes[0].NameEmbedding)
-	require.Equal(t, vectorFor("Saturn"), result.Nodes[1].NameEmbedding)
-	require.Equal(t, vectorFor(edge.Fact), result.Edges[0].FactEmbedding)
-	stored, ok := helperStoredNode(env.store, "source")
-	require.True(t, ok)
-	require.Equal(t, result.Nodes[0].NameEmbedding, stored.NameEmbedding)
+	t.Run("summary-only change keeps the vector", func(t *testing.T) {
+		env := newHelpersEnv(t)
+		source := helperSeedNode(env.store, "source", "Agent", "old summary")
+		source.NameEmbedding = vectorFor("Agent")
+		env.store.mu.Lock()
+		env.store.entities[source.UUID] = source
+		env.store.mu.Unlock()
+		source.Summary = "new summary"
+		target := models.EntityNode{UUID: "target", GroupID: testGroupID, Name: "Saturn"}
+		edge := models.EntityEdge{UUID: "fact", GroupID: testGroupID, Name: "OBSERVES", Fact: "Agent observes Saturn"}
+		env.emb.(*fakeEmbedder).fail = func(texts []string) error {
+			for _, text := range texts {
+				if text == "Agent" {
+					return errors.New("a summary-only change must reuse the name document vector")
+				}
+			}
+			return nil
+		}
+		result, err := env.g.AddTriplet(t.Context(), source, target, edge, nil)
+		require.NoError(t, err)
+		require.Equal(t, vectorFor("Agent"), result.Nodes[0].NameEmbedding)
+		require.Equal(t, "new summary", result.Nodes[0].Summary)
+		stored, ok := helperStoredNode(env.store, "source")
+		require.True(t, ok)
+		require.Equal(t, vectorFor("Agent"), stored.NameEmbedding)
+		require.Equal(t, "new summary", stored.Summary)
+	})
+
+	t.Run("missing vector is generated from the name", func(t *testing.T) {
+		env := newHelpersEnv(t)
+		source := helperSeedNode(env.store, "source", "Agent", "summary")
+		target := models.EntityNode{UUID: "target", GroupID: testGroupID, Name: "Saturn"}
+		edge := models.EntityEdge{UUID: "fact", GroupID: testGroupID, Name: "OBSERVES", Fact: "Agent observes Saturn"}
+		result, err := env.g.AddTriplet(t.Context(), source, target, edge, nil)
+		require.NoError(t, err)
+		require.Equal(t, vectorFor("Agent"), result.Nodes[0].NameEmbedding)
+		require.Equal(t, vectorFor("Saturn"), result.Nodes[1].NameEmbedding)
+		require.Equal(t, vectorFor(edge.Fact), result.Edges[0].FactEmbedding)
+	})
 }
 
 func TestRebuiltSummaryEntityDocumentRefresh(t *testing.T) {
-	for _, fail := range []bool{false, true} {
-		name := "success"
-		if fail {
-			name = "embedding failure"
+	t.Run("valid name vector keeps the vector and skips the embedder", func(t *testing.T) {
+		env := newHelpersEnv(t)
+		node := seedRebuildSurvivor(env.store, "old summary", 1)
+		node.NameEmbedding = vectorFor(node.Name)
+		env.store.mu.Lock()
+		env.store.entities[node.UUID] = node
+		env.store.mu.Unlock()
+		env.llm.respond = (&summaryBatchResponder{name: node.Name, answer: func(int) string {
+			return `{"summaries":[{"name":"node-a","summary":"rebuilt summary"}]}`
+		}}).respond
+		env.emb.(*fakeEmbedder).fail = func([]string) error {
+			return errors.New("a summary-only rebuild must not embed the name document")
 		}
-		t.Run(name, func(t *testing.T) {
-			env := newHelpersEnv(t)
-			node := seedRebuildSurvivor(env.store, "old summary", 1)
-			node.NameEmbedding = vectorFor("old vector")
-			env.store.entities[node.UUID] = node
-			prior := node
-			env.llm.respond = (&summaryBatchResponder{name: node.Name, answer: func(int) string {
-				return `{"summaries":[{"name":"node-a","summary":"rebuilt summary"}]}`
-			}}).respond
-			if fail {
-				env.emb.(*fakeEmbedder).fail = func([]string) error { return errors.New("embedding failed") }
-			}
-			outcome, err := env.g.rebuildSummary(t.Context(), boundFor(t, env, testGroupID), &node, "removed")
-			stored, ok := helperStoredNode(env.store, node.UUID)
-			require.True(t, ok)
-			if fail {
-				require.Error(t, err)
-				require.Equal(t, summaryOutcomeIncomplete, outcome)
-				require.Equal(t, prior, node)
-				require.Equal(t, prior, stored)
-				require.Zero(t, entityWriteCount(env.store))
-				return
-			}
-			require.NoError(t, err)
-			require.Equal(t, summaryOutcomeComplete, outcome)
-			require.Equal(t, vectorFor("node-a rebuilt summary"), node.NameEmbedding)
-			require.Equal(t, node, stored)
-		})
-	}
+
+		outcome, err := env.g.rebuildSummary(t.Context(), boundFor(t, env, testGroupID), &node, "removed")
+		require.NoError(t, err)
+		require.Equal(t, summaryOutcomeComplete, outcome)
+		require.Equal(t, vectorFor("node-a"), node.NameEmbedding)
+		require.Equal(t, "rebuilt summary", node.Summary)
+		stored, ok := helperStoredNode(env.store, node.UUID)
+		require.True(t, ok)
+		require.Equal(t, node, stored)
+	})
+
+	t.Run("missing vector and embedder failure leave the node untouched", func(t *testing.T) {
+		env := newHelpersEnv(t)
+		node := seedRebuildSurvivor(env.store, "old summary", 1)
+		prior := node
+		env.llm.respond = (&summaryBatchResponder{name: node.Name, answer: func(int) string {
+			return `{"summaries":[{"name":"node-a","summary":"rebuilt summary"}]}`
+		}}).respond
+		env.emb.(*fakeEmbedder).fail = func([]string) error { return errors.New("embedding failed") }
+
+		outcome, err := env.g.rebuildSummary(t.Context(), boundFor(t, env, testGroupID), &node, "removed")
+		require.Error(t, err)
+		require.Equal(t, summaryOutcomeIncomplete, outcome)
+		require.Equal(t, prior, node)
+		stored, ok := helperStoredNode(env.store, node.UUID)
+		require.True(t, ok)
+		require.Equal(t, prior, stored)
+		require.Zero(t, entityWriteCount(env.store))
+	})
 }
 
 func TestIdentityAdoptionEntityDocument(t *testing.T) {
-	for _, tc := range []struct{ name, summary, expected string }{
-		{name: "agent", summary: "new summary", expected: "Agent new summary"},
-		{name: "Agent", expected: "Agent server bot"},
-		{name: "Agent", summary: "server bot", expected: "Agent server bot"},
-	} {
-		t.Run(tc.name+"/"+tc.summary, func(t *testing.T) {
-			env := newHelpersEnv(t)
-			canonical := helperSeedNode(env.store, "canonical", "Agent", "server bot")
-			env.queries.nameCandidates["agent"] = []models.EntityNode{canonical}
-			writer := models.EntityNode{UUID: "writer", GroupID: testGroupID, Name: tc.name, Summary: tc.summary}
-			writerText := tc.name
-			if tc.summary != "" {
-				writerText += " " + tc.summary
-			}
-			writer.NameEmbedding = vectorFor(writerText)
-			if writerText == tc.expected {
-				env.emb.(*fakeEmbedder).fail = func([]string) error { return errors.New("identical documents must reuse their vector") }
-			}
-			nodes := []models.EntityNode{writer}
-			bound := boundFor(t, env, testGroupID)
-			remap, release, err := env.g.adoptStoredIdentities(t.Context(), bound, nodes)
-			require.NoError(t, err)
-			defer release()
-			require.Equal(t, "canonical", remap["writer"])
-			require.NoError(t, bound.ops.entities.SaveBatch(t.Context(), nodes))
-			stored, ok := helperStoredNode(env.store, "canonical")
-			require.True(t, ok)
-			require.Equal(t, vectorFor(tc.expected), stored.NameEmbedding)
-		})
+	t.Run("summary difference reuses the name document vector", func(t *testing.T) {
+		env := newHelpersEnv(t)
+		canonical := helperSeedNode(env.store, "canonical", "Agent", "server bot")
+		env.queries.nameCandidates["agent"] = []models.EntityNode{canonical}
+		writer := models.EntityNode{
+			UUID: "writer", GroupID: testGroupID, Name: "Agent", Summary: "new summary",
+			NameEmbedding: vectorFor("Agent"),
+		}
+		env.emb.(*fakeEmbedder).fail = func([]string) error {
+			return errors.New("identical name documents must reuse their vector")
+		}
+
+		nodes := []models.EntityNode{writer}
+		bound := boundFor(t, env, testGroupID)
+		remap, release, err := env.g.adoptStoredIdentities(t.Context(), bound, nodes)
+		require.NoError(t, err)
+		defer release()
+		require.Equal(t, "canonical", remap["writer"])
+		require.NoError(t, bound.ops.entities.SaveBatch(t.Context(), nodes))
+		stored, ok := helperStoredNode(env.store, "canonical")
+		require.True(t, ok)
+		require.Equal(t, vectorFor("Agent"), stored.NameEmbedding)
+		require.Equal(t, "new summary", stored.Summary)
+	})
+
+	t.Run("case-different name invalidates and re-embeds", func(t *testing.T) {
+		env := newHelpersEnv(t)
+		canonical := helperSeedNode(env.store, "canonical", "Agent", "server bot")
+		env.queries.nameCandidates["agent"] = []models.EntityNode{canonical}
+		writer := models.EntityNode{
+			UUID: "writer", GroupID: testGroupID, Name: "agent", Summary: "new summary",
+			NameEmbedding: vectorFor("agent"),
+		}
+
+		nodes := []models.EntityNode{writer}
+		bound := boundFor(t, env, testGroupID)
+		remap, release, err := env.g.adoptStoredIdentities(t.Context(), bound, nodes)
+		require.NoError(t, err)
+		defer release()
+		require.Equal(t, "canonical", remap["writer"])
+		require.NoError(t, bound.ops.entities.SaveBatch(t.Context(), nodes))
+		stored, ok := helperStoredNode(env.store, "canonical")
+		require.True(t, ok)
+		require.Equal(t, vectorFor("Agent"), stored.NameEmbedding)
+	})
+}
+
+func TestFactEmbeddingFlatteningParity(t *testing.T) {
+	env := newHelpersEnv(t)
+	const fact = "line1\nline2"
+	single := []models.EntityEdge{{Fact: fact}}
+	require.NoError(t, env.g.ensureEdgeEmbeddings(t.Context(), "test-fact-parity", single))
+	batch := []models.EntityEdge{{Fact: fact}}
+	require.NoError(t, env.g.embedEdgeFacts(t.Context(), "test-fact-parity", batch))
+
+	want := vectorFor("line1 line2")
+	require.Equal(t, want, single[0].FactEmbedding)
+	require.Equal(t, want, batch[0].FactEmbedding)
+}
+
+func TestEntityDocumentBlankNameSkipsEmbedding(t *testing.T) {
+	env := newScriptedEnv(t)
+	env.emb.(*fakeEmbedder).fail = func([]string) error {
+		return errors.New("a blank-name node must not be embedded")
 	}
+
+	nodes := []models.EntityNode{{Summary: "a summary without a name"}}
+	result, err := env.g.extractNodeAttributes(t.Context(), nodes, models.EpisodicNode{}, nil, nil)
+	require.NoError(t, err)
+	require.Len(t, result, 1)
+	require.Nil(t, result[0].NameEmbedding)
 }
 
 func TestIdentityAdoptionEntityEmbeddingFailureReleasesGuard(t *testing.T) {

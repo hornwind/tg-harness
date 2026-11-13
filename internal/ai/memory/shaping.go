@@ -152,7 +152,7 @@ func (s *SearchShaper) SearchNodes(ctx context.Context, group, query string) (st
 	recipe := search.NodeHybridRRF.Clone()
 	recipe.Limit = s.cfg.NodeCap
 	if s.cfg.NodeMinCosineScore != nil {
-		recipe.MinScore = (1 + *s.cfg.NodeMinCosineScore) / 2
+		recipe.MinScore = *s.cfg.NodeMinCosineScore
 	}
 	recipe.BM25MinScore = s.cfg.NodeMinBM25Score
 	s.applyReranker(recipe)
@@ -198,7 +198,7 @@ func (s *SearchShaper) SearchMemoryFacts(ctx context.Context, group, query strin
 	recipe := search.EdgeHybridRRF.Clone()
 	recipe.Limit = candidateLimit
 	if s.cfg.FactsMinCosineScore != nil {
-		recipe.MinScore = (1 + *s.cfg.FactsMinCosineScore) / 2
+		recipe.MinScore = *s.cfg.FactsMinCosineScore
 	}
 	recipe.BM25MinScore = s.cfg.FactsMinBM25Score
 	s.applyReranker(recipe)

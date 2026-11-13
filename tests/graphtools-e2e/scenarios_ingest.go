@@ -80,9 +80,13 @@ type extractionCounts struct {
 // and order; TASK-013 reads episodes (cluster oracle), extraction (emptiness
 // disambiguation), and bikeChainWearPresent (queries 5/11 exemption).
 type ingestionState struct {
-	episodes             map[string]episodeRef // uuid -> ref
-	order                []string              // uuids in fixture order
-	extraction           map[string]extractionCounts
+	episodes   map[string]episodeRef // uuid -> ref
+	order      []string              // uuids in fixture order
+	extraction map[string]extractionCounts
+	// items is the per-episode compliance item population: entity names,
+	// summaries, edge fact texts, and attribute values. It is consumed in
+	// memory by the compliance heuristic and never serialized.
+	items                map[string][]string
 	bikeChainWearPresent bool
 	drain                []episodeDrainRecord
 }
@@ -369,7 +373,9 @@ type addMemoryAcceptance struct {
 type episodeEntitiesView struct {
 	RequestedEpisodes int `json:"requested_episodes"`
 	Nodes             []struct {
-		UUID string `json:"uuid"`
+		UUID    string `json:"uuid"`
+		Name    string `json:"name"`
+		Summary string `json:"summary"`
 	} `json:"nodes"`
 	Edges []struct {
 		UUID string `json:"uuid"`
@@ -429,6 +435,7 @@ func runIngestSubmit(ctx context.Context, r *run) error {
 	r.ingest = &ingestionState{
 		episodes:   make(map[string]episodeRef, len(r.fixture.Episodes)),
 		extraction: make(map[string]extractionCounts, len(r.fixture.Episodes)),
+		items:      make(map[string][]string, len(r.fixture.Episodes)),
 	}
 	for _, e := range r.fixture.Episodes {
 		args := fmt.Sprintf(`{"name":%q,"text":%q}`, e.Name, e.Body)
@@ -562,6 +569,25 @@ func runIngestExtractionGate(ctx context.Context, r *run) error {
 			Missing:   len(view.Nodes) == 0 && len(view.Edges) == 0,
 			Truncated: view.Truncated,
 		}
+		items := make([]string, 0, len(view.Nodes)+len(view.Edges))
+		for _, node := range view.Nodes {
+			if node.Name != "" {
+				items = append(items, node.Name)
+			}
+			if node.Summary != "" {
+				items = append(items, node.Summary)
+			}
+		}
+		for _, edge := range view.Edges {
+			if edge.Text != "" {
+				items = append(items, edge.Text)
+			}
+		}
+		attributeItems, aerr := episodeAttributeItems(sctx, r, uuid, groupKey(r.fixture.RunChats.Primary))
+		if aerr != nil {
+			return aerr
+		}
+		r.ingest.items[uuid] = append(items, attributeItems...)
 		r.ingest.extraction[uuid] = c
 		counts = append(counts, c)
 		// The chain-wear answer is CONTENT-conditional, never count-conditional:
@@ -731,7 +757,114 @@ RETURN count(r) AS n`
 WHERE n.group_id IS NOT NULL AND n.group_id <> $group RETURN count(n) AS n`
 
 	groupNodeCountCypher = `MATCH (n) WHERE n.group_id = $group RETURN count(n) AS n`
+
+	// Per-episode attribute reads for the compliance item population. Both
+	// are scoped by the run group and one episode UUID and return properties
+	// only; the compliance measurement keeps them in memory, never in a
+	// report artifact.
+	episodeNodeAttributesCypher = `MATCH (ep:Episodic)-[:MENTIONS]->(n:Entity)
+WHERE ep.group_id = $group AND ep.uuid = $uuid AND n.group_id = $group
+RETURN DISTINCT properties(n) AS attributes`
+
+	episodeEdgeAttributesCypher = `MATCH (ep:Episodic)
+WHERE ep.group_id = $group AND ep.uuid = $uuid
+UNWIND coalesce(ep.entity_edges, []) AS edge_uuid
+MATCH (a:Entity)-[e:RELATES_TO]-(b:Entity)
+WHERE e.uuid = edge_uuid AND e.group_id = $group
+RETURN DISTINCT properties(e) AS attributes`
 )
+
+// nodeBaseProperties and edgeBaseProperties mirror the store's base property
+// sets. Any other property is a custom attribute value; the compliance item
+// population reads those values and ignores embeddings and record metadata.
+var nodeBaseProperties = []string{"uuid", "name", "group_id", "name_embedding", "summary", "created_at", "labels"}
+
+var edgeBaseProperties = []string{"uuid", "source_node_uuid", "target_node_uuid", "fact", "fact_embedding", "name", "group_id", "episodes", "created_at", "expired_at", "valid_at", "invalid_at", "reference_time"}
+
+// recordProperties reads the properties() map column of an attribute read.
+func recordProperties(rec *neo4j.Record) (map[string]any, error) {
+	v, ok := rec.Get("attributes")
+	if !ok {
+		return nil, fmt.Errorf(
+			"the attribute read result is missing its %q column; the statement returns a different shape than the gate expects — inspect the statement and rerun", "attributes")
+	}
+	properties, ok := v.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf(
+			"the attribute read result's %q column holds a %T value, want a property map; the statement returns a different shape than the gate expects — inspect the statement and rerun", "attributes", v)
+	}
+	return properties, nil
+}
+
+// attributeStringValues returns the string-valued custom attributes of one
+// stored record, leaving out the base fields and non-string values.
+func attributeStringValues(properties map[string]any, baseKeys []string) []string {
+	base := make(map[string]struct{}, len(baseKeys))
+	for _, key := range baseKeys {
+		base[key] = struct{}{}
+	}
+	var values []string
+	for key, value := range properties {
+		if _, skip := base[key]; skip {
+			continue
+		}
+		switch v := value.(type) {
+		case string:
+			if v != "" {
+				values = append(values, v)
+			}
+		case []any:
+			for _, item := range v {
+				if text, ok := item.(string); ok && text != "" {
+					values = append(values, text)
+				}
+			}
+		case []string:
+			for _, text := range v {
+				if text != "" {
+					values = append(values, text)
+				}
+			}
+		}
+	}
+	return values
+}
+
+// episodeAttributeItems reads one episode's entity and edge attribute values
+// over the verification connection. A read failure fails the gate: a missing
+// operand would silently shrink the compliance population.
+func episodeAttributeItems(ctx context.Context, r *run, uuid, group string) ([]string, error) {
+	items := make([]string, 0)
+	nodeRecords, err := queryRecords(ctx, r.stack.verifyDriver, r.stack.verifyDatabase, episodeNodeAttributesCypher,
+		map[string]any{"group": group, "uuid": uuid})
+	if err != nil {
+		return nil, fmt.Errorf(
+			"the node attribute read for episode %s failed on the verification connection (database %q): %v; the compliance item population cannot be measured without reading the store — check the database container is up and rerun",
+			uuid, r.stack.verifyDatabase, err)
+	}
+	for _, rec := range nodeRecords {
+		properties, perr := recordProperties(rec)
+		if perr != nil {
+			return nil, perr
+		}
+		items = append(items, attributeStringValues(properties, nodeBaseProperties)...)
+	}
+	edgeRecords, err := queryRecords(ctx, r.stack.verifyDriver, r.stack.verifyDatabase, episodeEdgeAttributesCypher,
+		map[string]any{"group": group, "uuid": uuid})
+	if err != nil {
+		return nil, fmt.Errorf(
+			"the edge attribute read for episode %s failed on the verification connection (database %q): %v; the compliance item population cannot be measured without reading the store — check the database container is up and rerun",
+			uuid, r.stack.verifyDatabase, err)
+	}
+	for _, rec := range edgeRecords {
+		properties, perr := recordProperties(rec)
+		if perr != nil {
+			return nil, perr
+		}
+		items = append(items, attributeStringValues(properties, edgeBaseProperties)...)
+	}
+	return items, nil
+}
 
 // searchResultsView counts rows in a search envelope without decoding the
 // rows themselves; the verbatim envelope is already captured by callTool.

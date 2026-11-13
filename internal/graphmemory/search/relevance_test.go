@@ -53,7 +53,7 @@ func TestSearchBM25AdmissionBeforeFusion(t *testing.T) {
 				require.Len(t, observations, 2)
 				require.Equal(t, 4, observations[0].Count)
 				require.Equal(t, 0.25, observations[0].Min)
-				require.False(t, observations[0].HasThreshold)
+				require.Equal(t, tc.floor > 0, observations[0].HasThreshold)
 				require.Equal(t, lexical, env.node.responses[MethodBM25])
 				require.Equal(t, lexical, env.edge.responses[MethodBM25])
 				require.Zero(t, builtin.BM25MinScore)

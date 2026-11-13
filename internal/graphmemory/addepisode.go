@@ -332,7 +332,7 @@ func (g *GraphMemory) extractNodeAttributes(ctx context.Context, nodes []models.
 		return nil, err
 	}
 
-	// Embed the final name and summary together after summary generation.
+	// Embed the final names after summary generation.
 	documents := make([]string, 0, len(nodes))
 	indices := make([]int, 0, len(nodes))
 	for i, node := range nodes {
@@ -666,18 +666,16 @@ func buildMentionsEdges(nodes []models.EntityNode, episodeUUIDs []string, create
 	return edges
 }
 
-// nodeEmbeddingText is shared by stored entity vectors and resolution
-// queries, which can carry a summary when one is already available.
+// nodeEmbeddingText is the shared node document for stored entity vectors
+// and resolution queries: the entity's name alone. Summaries live only in
+// the BM25 index, so a summary-only change never alters this document.
 func nodeEmbeddingText(node models.EntityNode) string {
-	text := node.Name
-	if strings.TrimSpace(node.Summary) != "" {
-		text += "\n" + node.Summary
-	}
-	return embedder.PrepareSingle(text)
+	return embedder.PrepareSingle(node.Name)
 }
 
-// ensureNodeEmbeddings generates missing vectors from the current name and
-// summary. A caller replacing either field must invalidate the prior vector.
+// ensureNodeEmbeddings generates missing vectors from the current name. A
+// caller replacing the node's name must invalidate the prior vector;
+// replacing only the summary leaves the document unchanged.
 func (g *GraphMemory) ensureNodeEmbeddings(ctx context.Context, op string, nodes []models.EntityNode) error {
 	var missing []string
 	indices := make([]int, 0, len(nodes))

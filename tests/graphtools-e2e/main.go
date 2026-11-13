@@ -68,6 +68,7 @@ type options struct {
 	ScenarioFilter  []string
 	InjectFailure   string
 	ChatSelection   string
+	CorpusSelection string
 	BoltURI         string
 }
 
@@ -361,6 +362,7 @@ func parseOptions(args []string, getenv func(string) string) (options, error) {
 	scenarios := fs.String("scenarios", "", "comma-separated scenario names to run; empty runs all of them (env GRAPHTEST_SCENARIOS)")
 	injectFailure := fs.String("inject-failure", "", "fixture query ID whose search is forced to fail; empty injects none (env GRAPHTEST_INJECT_FAILURE)")
 	chat := fs.String("chat", "primary", "chat under test: primary or secondary (env GRAPHTEST_CHAT)")
+	corpus := fs.String("corpus", "original", "corpus under test: original or english (env GRAPHTEST_CORPUS)")
 	boltURI := fs.String("bolt-uri", defaultBoltURI, "bolt target for the verification run (env GRAPHTEST_BOLT_URI)")
 
 	if err := fs.Parse(args); err != nil {
@@ -420,6 +422,12 @@ func parseOptions(args []string, getenv func(string) string) (options, error) {
 			optChat = v
 		}
 	}
+	optCorpus := *corpus
+	if !set["corpus"] {
+		if v := getenv("GRAPHTEST_CORPUS"); v != "" {
+			optCorpus = v
+		}
+	}
 	optBoltURI := *boltURI
 	if !set["bolt-uri"] {
 		if v := getenv("GRAPHTEST_BOLT_URI"); v != "" {
@@ -429,6 +437,9 @@ func parseOptions(args []string, getenv func(string) string) (options, error) {
 
 	if optChat != "primary" && optChat != "secondary" {
 		return options{}, fmt.Errorf("validate chat selection: --chat (GRAPHTEST_CHAT) accepts only primary or secondary, got %q; pass --chat primary or --chat secondary and rerun", optChat)
+	}
+	if optCorpus != "original" && optCorpus != "english" {
+		return options{}, fmt.Errorf("validate corpus selection: --corpus (GRAPHTEST_CORPUS) accepts only original or english, got %q; pass --corpus original or --corpus english and rerun", optCorpus)
 	}
 
 	var filter []string
@@ -450,6 +461,7 @@ func parseOptions(args []string, getenv func(string) string) (options, error) {
 		ScenarioFilter:  filter,
 		InjectFailure:   optInject,
 		ChatSelection:   optChat,
+		CorpusSelection: optCorpus,
 		BoltURI:         optBoltURI,
 	}, nil
 }
@@ -816,12 +828,17 @@ func preflight(ctx context.Context, r *run) error {
 	r.chatTransport = newRecordingTransport(nil, r.trafficLog, directionChat)
 	r.rerankTransport = newRecordingTransport(nil, r.trafficLog, directionReranker)
 
-	// Step 0b: the ONE runtime corpus load. It is a local file read with
-	// strict validation, so it is the cheapest gate and aborts before any
-	// database, embedder, reranker, or model contact. TASK-003's constant is
-	// the repo-root-relative runtime path; the command runs from the
-	// repository root, go test does not.
-	f, err := loadCorpus(corpusFixturePath)
+	// Step 0b: the ONE runtime corpus load. The selection registry binds the
+	// chosen name to its data file and validation profile; the load is a local
+	// file read with strict validation, so it is the cheapest gate and aborts
+	// before any database, embedder, reranker, or model contact. The registry
+	// paths are repo-root-relative because the command runs from the repository
+	// root; go test resolves its own package-relative paths instead.
+	sel, err := resolveCorpus(r.opts.CorpusSelection)
+	if err != nil {
+		return err
+	}
+	f, err := loadCorpus(sel.path, sel.profile)
 	if err != nil {
 		return err
 	}
