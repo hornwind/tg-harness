@@ -480,3 +480,46 @@ func TestOpenJournalRepositoryRelativeDbPath(t *testing.T) {
 		}
 	})
 }
+
+// TestStackTeardownStepsKeepData proves the keep-data composition offline: a
+// zero-value stack is enough because teardownSteps only captures handles. The
+// default keeps the wipe and the post-wipe emptiness assertion; keep-data
+// drops BOTH together (the assertion would fail on preserved data) while every
+// close, starting with service-close, still runs.
+func TestStackTeardownStepsKeepData(t *testing.T) {
+	tests := []struct {
+		name     string
+		keepData bool
+		want     []string
+	}{
+		{
+			name:     "default wipes and asserts emptiness",
+			keepData: false,
+			want:     teardownOrder,
+		},
+		{
+			name:     "keep-data skips the wipe and the emptiness assertion",
+			keepData: true,
+			want: []string{
+				"service-close",
+				"verification-close",
+				"repository-close",
+				"tmpbolt-remove",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &stack{keepData: tt.keepData}
+			steps := s.teardownSteps(t.Context())
+
+			got := make([]string, 0, len(steps))
+			for _, step := range steps {
+				got = append(got, step.name)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Fatalf("teardown steps = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
