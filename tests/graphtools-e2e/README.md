@@ -40,15 +40,23 @@ The target owns the whole lifecycle, in this order:
 
 1. `docker compose ... --profile memgraph down -v` (pre-clean, every invocation)
 2. `docker compose ... --profile memgraph up -d`
-3. `go run ./tests/graphtools-e2e/` with the pinned image digest exported
-4. `docker compose ... --profile memgraph down -v` (teardown, always)
-5. `exit` with the command's captured exit status
+3. wait until the container answers a trivial `RETURN 1` query through
+   `mgconsole` (bounded, each probe under `timeout`)
+4. `go run ./tests/graphtools-e2e/` with the pinned image digest exported
+5. `docker compose ... --profile memgraph down -v` (teardown, always)
+6. `exit` with the command's captured exit status
 
 The pre-clean is load-bearing: a leftover container from a crashed run is
 destroyed before the new one starts, so the run never reuses stale data. The
 captured status is load-bearing too: a failing run still tears the container
 down and still exits nonzero. A failing teardown does not mask the command's
 status, and the next invocation's pre-clean recovers.
+
+The readiness wait is load-bearing as well. Memgraph binds port 7687 within
+milliseconds of start but resets Bolt connections for roughly half a second
+afterwards, so a warm build cache starts the command inside that window and it
+aborts as `preflight-abort`. A failed compose step aborts the run before any
+command starts, and the true exit status is preserved on every path.
 
 The target is deliberately not part of any build or test target. It starts
 containers and spends real model cost, so nothing runs it implicitly.
@@ -243,7 +251,11 @@ while it is still inside this budget.
 
 ## Artifact size
 
-<!-- TASK-020: record the measured run-directory size here -->
+Measured by the first live run (20261113T003011Z): 1372001 bytes, reported as
+2.2M by `du -sh` because about 260 small files each occupy a whole allocation
+block. The envelopes are the largest component (686491 bytes), followed by the
+traffic logs (367200 bytes); the traffic logs are plain text and compressible by
+git. Later runs compare against this baseline.
 
 The size of a run directory is measured by the first live run and recorded at
 the marker above. No number is stated until it is measured.

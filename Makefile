@@ -205,12 +205,48 @@ graphmemory-acceptance-neo4j-shared: ## Run the shared stage against Neo4j only
 # deriving status from an evidence grep.
 GRAPHTOOLS_E2E_ARGS ?=
 
+# Memgraph binds TCP port 7687 within milliseconds of start but resets Bolt
+# connections for roughly half a second afterwards, so a warm go build cache
+# can connect inside that window and abort the run. The wait below therefore
+# proves the endpoint answers a trivial query before the e2e command starts.
+# Each probe runs under `timeout` so a server that holds the socket without
+# answering cannot block the wait forever; that tool comes from GNU coreutils
+# (busybox also ships it) and is assumed present on the host.
+# The pre-clean runs first and, if it fails, `up -d` is skipped: starting a
+# container on unproven-clean state would only mask the original failure.
 graphtools-e2e: ## Run the graphtools live e2e verification on a fresh pre-cleaned Memgraph
-	docker compose -f features/graphmemory-db-backends/servers/compose.yaml --profile memgraph down -v
-	docker compose -f features/graphmemory-db-backends/servers/compose.yaml --profile memgraph up -d
 	@status=0; \
-	GRAPHMEMORY_MEMGRAPH_DIGEST=$(GRAPHMEMORY_MEMGRAPH_DIGEST) \
-	go run ./tests/graphtools-e2e/ $(GRAPHTOOLS_E2E_ARGS) || status=$$?; \
+	docker compose -f features/graphmemory-db-backends/servers/compose.yaml --profile memgraph down -v || { echo "graphtools-e2e: the pre-clean 'docker compose down -v' step failed, so the Memgraph state is not proven fresh and the run is aborted. Check 'docker info' and the compose file path, then rerun." >&2; status=1; }; \
+	if [ $$status -eq 0 ]; then \
+		docker compose -f features/graphmemory-db-backends/servers/compose.yaml --profile memgraph up -d || { echo "graphtools-e2e: the 'docker compose up -d' step failed, so Memgraph did not start and the run is aborted. Check 'docker compose --profile memgraph logs memgraph' and 'docker info', then rerun." >&2; status=1; }; \
+	fi; \
+	if [ $$status -eq 0 ]; then \
+		cid=$$(docker compose -f features/graphmemory-db-backends/servers/compose.yaml --profile memgraph ps -q memgraph); \
+		if [ -z "$$cid" ]; then \
+			echo "graphtools-e2e: no Memgraph container id after 'up -d', so the Bolt endpoint cannot be probed. Check the compose file path and 'docker compose --profile memgraph ps' output, then rerun." >&2; \
+			status=1; \
+		else \
+			echo "graphtools-e2e: waiting for Memgraph to answer a trivial query..."; \
+			ready=0; \
+			attempt=0; \
+			while [ $$attempt -lt 60 ]; do \
+				attempt=$$((attempt + 1)); \
+				if [ $$attempt -gt 1 ]; then sleep 1; fi; \
+				if timeout 5 docker exec "$$cid" sh -c 'echo "RETURN 1;" | mgconsole' >/dev/null 2>&1; then \
+					ready=1; \
+					break; \
+				fi; \
+			done; \
+			if [ $$ready -eq 0 ]; then \
+				echo "graphtools-e2e: Memgraph container $$cid did not answer the trivial query 'RETURN 1' within 60 attempts. The server opens port 7687 before it accepts Bolt traffic; check 'docker logs $$cid' and rerun." >&2; \
+				status=1; \
+			fi; \
+		fi; \
+	fi; \
+	if [ $$status -eq 0 ]; then \
+		GRAPHMEMORY_MEMGRAPH_DIGEST=$(GRAPHMEMORY_MEMGRAPH_DIGEST) \
+		go run ./tests/graphtools-e2e/ $(GRAPHTOOLS_E2E_ARGS) || status=$$?; \
+	fi; \
 	docker compose -f features/graphmemory-db-backends/servers/compose.yaml --profile memgraph down -v; \
 	exit $$status
 

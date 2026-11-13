@@ -30,6 +30,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/hornwind/tg-harness/internal/ai/rerankers"
 	"github.com/hornwind/tg-harness/internal/ai/tools/graphtools"
@@ -40,6 +41,13 @@ const (
 	// artifact. It is created with os.MkdirTemp, outside the repository by
 	// construction: a secret must never stay on a tracked path.
 	quarantinePrefix = "graphtools-e2e-quarantine-"
+
+	// minNeedleLength is the shortest needle VALUE the scan searches for.
+	// Deployed secrets are long; the only short values are placeholder words
+	// for internal services that require no auth, and those words also occur
+	// in ordinary safe text (model names, artifact names), so searching for
+	// them would quarantine every artifact that mentions them.
+	minNeedleLength = 12
 
 	evidenceRecordName   = "record.md"
 	stdoutArtifactName   = "stdout.txt"
@@ -92,6 +100,7 @@ type scanHit struct {
 type scanOutcome struct {
 	NeedlesChecked   int       `json:"needles_checked"`
 	EmptySkipped     int       `json:"empty_skipped"`
+	ShortSkipped     int       `json:"short_skipped"`
 	NeedleLabels     []string  `json:"needle_labels"`
 	ArtifactsScanned []string  `json:"artifacts_scanned"`
 	StdoutScanned    bool      `json:"stdout_scanned"`
@@ -203,15 +212,27 @@ type scoreArtifact struct {
 	HasThreshold    bool    `json:"has_threshold"`
 }
 
-// newScanOutcome classifies the needle set once: the count of non-empty
-// needles, the count of empty ones skipped, and the distinct label classes.
-// Labels are class names and safe to render; Values never are.
+// shortNeedle reports whether the scan skips a needle for length alone. Both
+// the outcome counters and the content scan ask this one predicate, so a needle
+// is never counted as checked while being skipped, or the reverse.
+func shortNeedle(n secretNeedle) bool {
+	return n.Value != "" && utf8.RuneCountInString(n.Value) < minNeedleLength
+}
+
+// newScanOutcome classifies the needle set once: the count of searched
+// needles, the counts of empty and short ones skipped, and the distinct label
+// classes of the searched needles. Labels are class names and safe to render;
+// Values never are.
 func newScanOutcome(needles []secretNeedle) *scanOutcome {
 	out := &scanOutcome{ConfigReadOnly: true}
 	seen := make(map[string]bool, len(needles))
 	for _, n := range needles {
 		if n.Value == "" {
 			out.EmptySkipped++
+			continue
+		}
+		if shortNeedle(n) {
+			out.ShortSkipped++
 			continue
 		}
 		out.NeedlesChecked++
@@ -224,14 +245,14 @@ func newScanOutcome(needles []secretNeedle) *scanOutcome {
 	return out
 }
 
-// scanContent reports every needle present in content. Empty-valued needles
-// are skipped: an empty needle matches every artifact and would abort every
-// run. Pure: no I/O, no printing. The Artifact field is filled by the caller
-// that knows the path.
+// scanContent reports every needle present in content. Empty-valued and short
+// needles are skipped: an empty needle matches every artifact, and a short one
+// matches ordinary safe text, so either would abort every run. Pure: no I/O, no
+// printing. The Artifact field is filled by the caller that knows the path.
 func scanContent(content []byte, needles []secretNeedle) []scanHit {
 	var hits []scanHit
 	for _, n := range needles {
-		if n.Value == "" {
+		if n.Value == "" || shortNeedle(n) {
 			continue
 		}
 		if bytes.Contains(content, []byte(n.Value)) {
@@ -1271,6 +1292,7 @@ func renderSanitization(b *strings.Builder, scan scanOutcome) {
 	fmt.Fprintf(b, "- needle classes checked: %d (%s)\n", len(scan.NeedleLabels), labels)
 	fmt.Fprintf(b, "- needles checked (non-empty): %d\n", scan.NeedlesChecked)
 	fmt.Fprintf(b, "- empty-valued needles skipped: %d\n", scan.EmptySkipped)
+	fmt.Fprintf(b, "- short-valued needles skipped (under %d characters): %d\n", minNeedleLength, scan.ShortSkipped)
 	fmt.Fprintf(b, "- artifacts scanned: %d\n", len(scan.ArtifactsScanned))
 	for _, artifact := range scan.ArtifactsScanned {
 		fmt.Fprintf(b, "  - %s\n", artifact)

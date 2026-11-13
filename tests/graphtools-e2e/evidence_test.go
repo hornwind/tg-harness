@@ -71,6 +71,72 @@ func TestScanSkipsEmptyNeedles(t *testing.T) {
 	}
 }
 
+// TestScanContentLengthFloor proves the scan's length floor: a needle one
+// character below it never matches even when it appears verbatim, a needle
+// exactly at it still matches, and a long secret still reports its label only.
+func TestScanContentLengthFloor(t *testing.T) {
+	belowFloor := strings.Repeat("k", minNeedleLength-1)
+	atFloor := strings.Repeat("f", minNeedleLength)
+	longSecret := "PLANTED-LONG-SECRET-2f19c7d4e8"
+	needles := []secretNeedle{
+		{Label: "below-floor", Value: belowFloor},
+		{Label: "at-floor", Value: atFloor},
+		{Label: "long-secret", Value: longSecret},
+	}
+
+	// A short needle embedded verbatim in ordinary safe text is not a hit.
+	shortContent := fmt.Appendf(nil, "the model bge-%s appears in a filename", belowFloor)
+	if hits := scanContent(shortContent, needles); len(hits) != 0 {
+		t.Fatalf("scanContent found %d hit(s) for a needle below the %d-character floor; a short placeholder must never quarantine safe text", len(hits), minNeedleLength)
+	}
+
+	// A needle exactly at the floor is searched normally.
+	floorHits := scanContent(fmt.Appendf(nil, "leak %s here", atFloor), needles)
+	if len(floorHits) != 1 || floorHits[0].NeedleLabel != "at-floor" {
+		t.Fatalf("hits = %+v, want exactly one at-floor hit for a needle at the floor length", floorHits)
+	}
+
+	// A long secret still matches and carries its label only.
+	longHits := scanContent(fmt.Appendf(nil, "raw field carried %s verbatim", longSecret), needles)
+	if len(longHits) != 1 || longHits[0].NeedleLabel != "long-secret" {
+		t.Fatalf("hits = %+v, want exactly one long-secret hit for a long planted secret", longHits)
+	}
+	if strings.Contains(longHits[0].NeedleLabel, longSecret) || strings.Contains(longHits[0].Artifact, longSecret) {
+		t.Error("the hit carries the planted value instead of its label")
+	}
+}
+
+// TestScanOutcomeLengthFloor proves the counters agree with the scan: short
+// needles are counted apart, never as checked and never as label classes.
+func TestScanOutcomeLengthFloor(t *testing.T) {
+	belowFloor := strings.Repeat("k", minNeedleLength-1)
+	needles := []secretNeedle{
+		{Label: "bot-token", Value: "PLANTED-TOKEN-9f3c"},
+		{Label: "short-placeholder", Value: belowFloor},
+		{Label: "empty-key", Value: ""},
+	}
+	out := newScanOutcome(needles)
+
+	if out.ShortSkipped != 1 {
+		t.Fatalf("ShortSkipped = %d, want 1", out.ShortSkipped)
+	}
+	if out.NeedlesChecked != 1 {
+		t.Fatalf("NeedlesChecked = %d, want 1: a skipped short needle must not count as checked", out.NeedlesChecked)
+	}
+	if out.EmptySkipped != 1 {
+		t.Fatalf("EmptySkipped = %d, want 1: the empty needle keeps its own counter", out.EmptySkipped)
+	}
+	if !reflect.DeepEqual(out.NeedleLabels, []string{"bot-token"}) {
+		t.Fatalf("NeedleLabels = %v, want only the searched class name", out.NeedleLabels)
+	}
+
+	rendered := renderScanOnly(out)
+	want := fmt.Sprintf("- short-valued needles skipped (under %d characters): 1\n", minNeedleLength)
+	if !strings.Contains(rendered, want) {
+		t.Fatalf("the Sanitization section does not state the length floor: want a line containing %q", want)
+	}
+}
+
 func TestScanNeverPrintsNeedle(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "envelopes", "1-search_nodes.json")
