@@ -64,6 +64,7 @@ type options struct {
 	ConfigPath      string
 	EvidenceDir     string
 	StrictRelevance bool
+	KeepData        bool
 	ScenarioFilter  []string
 	InjectFailure   string
 	ChatSelection   string
@@ -356,6 +357,7 @@ func parseOptions(args []string, getenv func(string) string) (options, error) {
 	configPath := fs.String("config-path", defaultConfigPath, "path to the deployed agent configuration file (env GRAPHTEST_CONFIG)")
 	evidenceDir := fs.String("evidence-dir", defaultEvidenceDir, "directory that receives one evidence record per run (env GRAPHTEST_EVIDENCE_DIR)")
 	strictRelevance := fs.Bool("strict-relevance", false, "exit nonzero when relevance verdicts are flagged (env GRAPHTEST_STRICT_RELEVANCE)")
+	keepData := fs.Bool("keep-data", false, "preserve the graph data and indexes after the run for inspection; skips the teardown wipe and emptiness assertion (env GRAPHTEST_KEEP_DATA)")
 	scenarios := fs.String("scenarios", "", "comma-separated scenario names to run; empty runs all of them (env GRAPHTEST_SCENARIOS)")
 	injectFailure := fs.String("inject-failure", "", "fixture query ID whose search is forced to fail; empty injects none (env GRAPHTEST_INJECT_FAILURE)")
 	chat := fs.String("chat", "primary", "chat under test: primary or secondary (env GRAPHTEST_CHAT)")
@@ -388,6 +390,16 @@ func parseOptions(args []string, getenv func(string) string) (options, error) {
 				return options{}, fmt.Errorf("parse options: GRAPHTEST_STRICT_RELEVANCE value %q is not a boolean; pass true or false and rerun", v)
 			}
 			optStrict = b
+		}
+	}
+	optKeepData := *keepData
+	if !set["keep-data"] {
+		if v := getenv("GRAPHTEST_KEEP_DATA"); v != "" {
+			b, err := strconv.ParseBool(v)
+			if err != nil {
+				return options{}, fmt.Errorf("parse options: GRAPHTEST_KEEP_DATA value %q is not a boolean; pass true or false and rerun", v)
+			}
+			optKeepData = b
 		}
 	}
 	optScenarios := *scenarios
@@ -434,6 +446,7 @@ func parseOptions(args []string, getenv func(string) string) (options, error) {
 		ConfigPath:      optConfigPath,
 		EvidenceDir:     optEvidenceDir,
 		StrictRelevance: optStrict,
+		KeepData:        optKeepData,
 		ScenarioFilter:  filter,
 		InjectFailure:   optInject,
 		ChatSelection:   optChat,
@@ -930,6 +943,7 @@ func preflight(ctx context.Context, r *run) error {
 	// stays open: teardown closes it (TASK-006 step 4).
 	assembled.verifyDriver = driver
 	assembled.verifyDatabase = verificationDatabaseName(g)
+	assembled.keepData = r.opts.KeepData
 	r.stack = assembled
 	stackStored = true
 	return nil

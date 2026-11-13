@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -477,6 +478,11 @@ type stack struct {
 	// must check emptiness BEFORE assembly writes anything.
 	verifyDriver   neo4j.DriverWithContext
 	verifyDatabase string // resolved database name every verification session targets
+
+	// keepData preserves the graph data and indexes for post-test inspection.
+	// Set from the run options after assembly; teardown then skips the wipe
+	// and the post-wipe emptiness assertion together. Every close still runs.
+	keepData bool
 }
 
 // journalDurations reproduces the unexported production journal timing
@@ -1112,11 +1118,12 @@ func wipeGraph(ctx context.Context, driver neo4j.DriverWithContext, database str
 	return nil
 }
 
-// teardownSteps builds the six steps in LIFO order. It only CAPTURES
+// teardownSteps builds the teardown steps in LIFO order. It only CAPTURES
 // handles inside closures; it never dereferences them at build time, so the
-// order is inspectable offline without a live stack.
+// order is inspectable offline without a live stack. With keep-data set, the
+// wipe and the post-wipe emptiness assertion are omitted together.
 func (s *stack) teardownSteps(ctx context.Context) []teardownStep {
-	return []teardownStep{
+	steps := []teardownStep{
 		// The service owns the engine: this close drains admitted callers and
 		// in-flight jobs within the drain grace, then closes the engine. No
 		// separate engine close exists or is permitted.
@@ -1150,6 +1157,16 @@ func (s *stack) teardownSteps(ctx context.Context) []teardownStep {
 			return os.RemoveAll(filepath.Dir(s.journalAbsPath))
 		}},
 	}
+	if s.keepData {
+		logging.GetLogger().WithString("component", "graphtools-e2e").
+			Info("keep-data is set: this run's graph data and indexes are preserved for inspection; the teardown wipe and emptiness assertion were skipped, so wipe the database manually before reusing it")
+		// The wipe and its emptiness assertion are skipped TOGETHER: the
+		// assertion would fail on the preserved data. Every close still runs.
+		steps = slices.DeleteFunc(steps, func(st teardownStep) bool {
+			return st.name == "graph-wipe" || st.name == "post-wipe-emptiness"
+		})
+	}
+	return steps
 }
 
 // installTeardown installs the LIFO teardown closure. assembleStack calls it
