@@ -384,3 +384,42 @@ func TestBuildEnablesRawEpisodeContentStorage(t *testing.T) {
 	assert.True(t, captured.StoreRawEpisodeContent,
 		"production construction must enable raw episode content storage: a summary rebuild reads stored episode bodies")
 }
+
+// TestBuildCarriesExtractionMode proves the effective host extraction mode
+// reaches the core Config through the host resolver: the fixture default
+// carries separate, and an explicit combined_english carries through.
+func TestBuildCarriesExtractionMode(t *testing.T) {
+	captureConfig := func(t *testing.T, mutateHost func(*config.GraphMemoryConfig)) graphmemory.Config {
+		t.Helper()
+		var captured graphmemory.Config
+		withGraphMemorySeam(t, func(orig graphMemoryCtor) graphMemoryCtor {
+			return func(backend graphmemory.Storage, gen llm.LLMClient, emb embedder.Embedder, ce crossencoder.CrossEncoder, cfg graphmemory.Config) (*graphmemory.GraphMemory, error) {
+				captured = cfg
+				return orig(backend, gen, emb, ce, cfg)
+			}
+		})
+		f := newBuildFixture(t)
+		if mutateHost != nil {
+			cfg := *f.params.Config
+			mutateHost(&cfg.GraphMemory)
+			f.params.Config = &cfg
+		}
+		gm, _, err := BuildGraphMemory(f.params)
+		require.NoError(t, err)
+		require.NotNil(t, gm)
+		t.Cleanup(func() { _ = gm.Close() })
+		return captured
+	}
+
+	t.Run("fixture config carries separate", func(t *testing.T) {
+		captured := captureConfig(t, nil)
+		assert.Equal(t, graphmemory.ExtractionModeSeparate, captured.SingleEpisodeExtraction)
+	})
+
+	t.Run("host combined_english carries through", func(t *testing.T) {
+		captured := captureConfig(t, func(g *config.GraphMemoryConfig) {
+			g.SingleEpisodeExtraction = config.GraphMemoryExtractionCombinedEnglish
+		})
+		assert.Equal(t, graphmemory.ExtractionModeCombinedEnglish, captured.SingleEpisodeExtraction)
+	})
+}

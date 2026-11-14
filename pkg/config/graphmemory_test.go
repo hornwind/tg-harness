@@ -481,6 +481,7 @@ func runGraphMemoryMutateCases(t *testing.T, cases []graphMemoryMutateCase) {
 func TestGraphMemoryNumericDefaults(t *testing.T) {
 	g := DefaultGraphMemoryConfig()
 	assert.Equal(t, GraphMemoryBackendFalkorDB, g.DatabaseBackend)
+	assert.Equal(t, GraphMemoryExtractionSeparate, g.SingleEpisodeExtraction)
 	assert.Equal(t, GraphMemoryBoltConfig{}, g.Bolt)
 	assert.Equal(t, 4, g.Journal.WorkerConcurrency)
 	assert.Equal(t, "30s", g.Journal.RetryBase)
@@ -545,6 +546,54 @@ graphmemory:
 		assert.Equal(t, GraphMemoryBackendFalkorDB, cfg.GraphMemory.DatabaseBackend)
 		assert.Equal(t, GraphMemoryBoltConfig{}, cfg.GraphMemory.Bolt)
 		assert.NoError(t, cfg.validate())
+	})
+
+	t.Run("minimal section decodes extraction mode to separate", func(t *testing.T) {
+		cfg, err := loadGraphMemoryYAML(t, `
+tgToken: "test-token"
+graphmemory:
+  enabled: false
+`)
+		require.NoError(t, err)
+		assert.Equal(t, GraphMemoryExtractionSeparate, cfg.GraphMemory.SingleEpisodeExtraction)
+		assert.NoError(t, cfg.validate())
+	})
+
+	t.Run("sibling override leaves extraction mode at separate", func(t *testing.T) {
+		cfg, err := loadGraphMemoryYAML(t, `
+tgToken: "test-token"
+graphmemory:
+  enabled: false
+  journal:
+    retry_base: "45s"
+`)
+		require.NoError(t, err)
+		assert.Equal(t, GraphMemoryExtractionSeparate, cfg.GraphMemory.SingleEpisodeExtraction)
+	})
+
+	t.Run("explicit combined_english decodes", func(t *testing.T) {
+		cfg, err := loadGraphMemoryYAML(t, `
+tgToken: "test-token"
+graphmemory:
+  enabled: false
+  single_episode_extraction: combined_english
+`)
+		require.NoError(t, err)
+		assert.Equal(t, GraphMemoryExtractionCombinedEnglish, cfg.GraphMemory.SingleEpisodeExtraction)
+		assert.NoError(t, cfg.validate())
+	})
+
+	t.Run("unknown extraction mode in yaml fails validate", func(t *testing.T) {
+		cfg, err := loadGraphMemoryYAML(t, `
+tgToken: "test-token"
+graphmemory:
+  enabled: false
+  single_episode_extraction: unified
+`)
+		require.NoError(t, err)
+		err = cfg.validate()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "graphmemory.single_episode_extraction")
 	})
 }
 
@@ -816,6 +865,53 @@ func TestGraphMemoryBackendSelection(t *testing.T) {
 			name:    "enabled weakly typed numeric provider rejected",
 			mutate:  func(g *GraphMemoryConfig) { g.DatabaseBackend = "123" },
 			wantErr: "graphmemory.database_backend",
+		},
+	})
+}
+
+// TestGraphMemoryExtractionModeSelection covers the extraction-mode
+// enumeration across the enabled gate: both mode constants are accepted on
+// an enabled section, empty stays the legacy default, and every malformed
+// nonempty value fails on every section, disabled or not.
+func TestGraphMemoryExtractionModeSelection(t *testing.T) {
+	runGraphMemoryMutateCases(t, []graphMemoryMutateCase{
+		{
+			name:   "enabled explicit separate accepted",
+			mutate: func(g *GraphMemoryConfig) { g.SingleEpisodeExtraction = GraphMemoryExtractionSeparate },
+		},
+		{
+			name:   "enabled combined_english accepted",
+			mutate: func(g *GraphMemoryConfig) { g.SingleEpisodeExtraction = GraphMemoryExtractionCombinedEnglish },
+		},
+		{
+			name:   "enabled empty extraction accepted",
+			mutate: func(g *GraphMemoryConfig) { g.SingleEpisodeExtraction = "" },
+		},
+		{
+			name:    "enabled unknown mode rejected",
+			mutate:  func(g *GraphMemoryConfig) { g.SingleEpisodeExtraction = "combined" },
+			wantErr: `use exactly "separate" or "combined_english"`,
+		},
+		{
+			name:    "enabled wrong case mode rejected",
+			mutate:  func(g *GraphMemoryConfig) { g.SingleEpisodeExtraction = "Separate" },
+			wantErr: "graphmemory.single_episode_extraction",
+		},
+		{
+			name:    "enabled uppercase mode rejected",
+			mutate:  func(g *GraphMemoryConfig) { g.SingleEpisodeExtraction = "COMBINED_ENGLISH" },
+			wantErr: "graphmemory.single_episode_extraction",
+		},
+		{
+			name:    "enabled padded mode rejected without trimming",
+			mutate:  func(g *GraphMemoryConfig) { g.SingleEpisodeExtraction = " separate" },
+			wantErr: "graphmemory.single_episode_extraction",
+		},
+		{
+			name:     "disabled unknown mode still rejected",
+			disabled: true,
+			mutate:   func(g *GraphMemoryConfig) { g.SingleEpisodeExtraction = "combined" },
+			wantErr:  "graphmemory.single_episode_extraction",
 		},
 	})
 }
@@ -1121,6 +1217,27 @@ func TestResolvedDatabaseBackend(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			g := GraphMemoryConfig{DatabaseBackend: tt.configured}
 			assert.Equal(t, tt.want, g.ResolvedDatabaseBackend())
+		})
+	}
+}
+
+// TestResolvedSingleEpisodeExtraction pins the single resolution point: an
+// empty value is the legacy default, every mode constant passes through.
+func TestResolvedSingleEpisodeExtraction(t *testing.T) {
+	cases := []struct {
+		name       string
+		configured string
+		want       string
+	}{
+		{name: "empty resolves to separate", configured: "", want: GraphMemoryExtractionSeparate},
+		{name: "separate passes through", configured: GraphMemoryExtractionSeparate, want: GraphMemoryExtractionSeparate},
+		{name: "combined_english passes through", configured: GraphMemoryExtractionCombinedEnglish, want: GraphMemoryExtractionCombinedEnglish},
+		{name: "unknown passes through for validation to reject", configured: "bogus", want: "bogus"},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			g := GraphMemoryConfig{SingleEpisodeExtraction: tt.configured}
+			assert.Equal(t, tt.want, g.ResolvedSingleEpisodeExtraction())
 		})
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
 	"github.com/hornwind/tg-harness/internal/graphmemory/llm"
 	"github.com/hornwind/tg-harness/internal/graphmemory/models"
+	"go.uber.org/zap/zapcore"
 )
 
 // Bulk scenario tests over the scripted environment: one combined
@@ -1180,4 +1181,302 @@ func TestBulkDeterministicOrdering(t *testing.T) {
 	if first != second {
 		t.Fatalf("two identical scripted runs diverged:\n%s\n%s", first, second)
 	}
+}
+
+// excludedEdgeSkipWarnMsg pins the excluded-endpoint skip message of the
+// shared combined conversion (the fourth per-skip warn; the other three
+// are pinned in addepisode_empty_extraction_test.go).
+const excludedEdgeSkipWarnMsg = "extracted edge names an excluded endpoint; the item is skipped"
+
+// withPersonType retains one custom Person type beside the built-in Entity.
+func withPersonType(c *Config) {
+	c.CustomEntityTypes = map[string][]models.FieldDescriptor{"Person": {}}
+}
+
+// excludeEntity retains the custom Person type and excludes the built-in
+// Entity, so an out-of-range entity_type_id falls back to the excluded
+// Entity and hits the exclusion skip.
+func excludeEntity(c *Config) {
+	withPersonType(c)
+	c.ExcludedEntityTypes = []string{"Entity"}
+}
+
+func TestCombinedExtractionHelperStatsAndInstructions(t *testing.T) {
+	t.Parallel()
+
+	// One blank-name node, one out-of-range type id falling back to the
+	// retained built-in Entity, one Person-typed node, one blank-target
+	// edge, one valid edge joining the two surviving nodes.
+	const fixture = `{"extracted_entities":[
+		{"name":"   ","entity_type_id":0},
+		{"name":"Fallback Entity","entity_type_id":7},
+		{"name":"Lin Zhao","entity_type_id":1}],
+		"edges":[
+		{"source_entity_name":"Lin Zhao","target_entity_name":"   ","relation_type":"PARKED_AT","fact":"a fact with a blank target","episode_indices":[0]},
+		{"source_entity_name":"Lin Zhao","target_entity_name":"Fallback Entity","relation_type":"KNOWS","fact":"Lin Zhao knows Fallback Entity","episode_indices":[0]}]}`
+	episode := models.EpisodicNode{
+		UUID:    "helper-episode-uuid",
+		GroupID: testGroupID,
+		ValidAt: time.Date(2026, 1, 15, 10, 0, 0, 0, time.UTC),
+	}
+
+	t.Run("empty instructions render no section", func(t *testing.T) {
+		t.Parallel()
+		env := newScriptedEnv(t, withConfig(withPersonType))
+		env.llm.responses["CombinedExtraction"] = fixture
+		stats := extractionStats{}
+		out, err := env.g.combinedExtraction(t.Context(), episode, nil, "", &stats)
+		requireNoError(t, err)
+		if len(out.nodes) != 2 || len(out.edges) != 1 {
+			t.Fatalf("helper extraction = %d nodes / %d edges, want the Person node, the Entity-fallback node and the valid edge", len(out.nodes), len(out.edges))
+		}
+		fallback, ok := namedNode(out.nodes, "Fallback Entity")
+		if !ok {
+			t.Fatal("the Entity-fallback node is missing from the helper result")
+		}
+		if !slices.Equal(fallback.Labels, []string{"Entity"}) {
+			t.Fatalf("fallback labels = %v, want the bare built-in Entity fallback", fallback.Labels)
+		}
+		if stats.nodesParsed != 3 || stats.edgesParsed != 2 ||
+			stats.nodesSkipped != 1 || stats.edgesSkipped != 1 {
+			t.Fatalf("stats = parsed %d/%d skipped %d/%d, want 3/2 parsed and 1/1 skipped",
+				stats.nodesParsed, stats.edgesParsed, stats.nodesSkipped, stats.edgesSkipped)
+		}
+		calls := env.llm.callList()
+		if len(calls) != 1 || calls[0].Schema != "CombinedExtraction" {
+			t.Fatalf("llm calls = %v, want the single combined extraction call", calls)
+		}
+		if strings.Contains(calls[0].User, "<CUSTOM INSTRUCTIONS>") {
+			t.Fatal("empty custom instructions must render no custom-instructions section")
+		}
+	})
+
+	t.Run("marker instructions appear verbatim inside the section", func(t *testing.T) {
+		t.Parallel()
+		env := newScriptedEnv(t, withConfig(withPersonType))
+		env.llm.responses["CombinedExtraction"] = fixture
+		stats := extractionStats{}
+		_, err := env.g.combinedExtraction(t.Context(), episode, nil, "MARKER custom instruction text", &stats)
+		requireNoError(t, err)
+		calls := env.llm.callList()
+		if len(calls) != 1 || calls[0].Schema != "CombinedExtraction" {
+			t.Fatalf("llm calls = %v, want the single combined extraction call", calls)
+		}
+		if !strings.Contains(calls[0].User, "<CUSTOM INSTRUCTIONS>") ||
+			!strings.Contains(calls[0].User, "MARKER custom instruction text") {
+			t.Fatal("custom instructions must appear verbatim inside the rendered custom-instructions section")
+		}
+	})
+}
+
+func TestBulkCombinedConversionSkipsAreWarned(t *testing.T) {
+	t.Parallel()
+	env, obs := observedEnv(t, excludeEntity)
+	env.llm.responses["CombinedExtraction"] = `{"extracted_entities":[
+		{"name":"   ","entity_type_id":0},
+		{"name":"Fallback Entity","entity_type_id":7},
+		{"name":"Lin Zhao","entity_type_id":0}],
+		"edges":[
+		{"source_entity_name":"Lin Zhao","target_entity_name":"Vondelpark","relation_type":"PARKED_AT","fact":"   ","episode_indices":[0]},
+		{"source_entity_name":"Lin Zhao","target_entity_name":"Fallback Entity","relation_type":"KNOWS","fact":"Lin Zhao knows Fallback Entity","episode_indices":[0]}]}`
+	env.llm.responses["SummarizedEntities"] = `{"summaries":[]}`
+
+	res, err := env.g.BulkAddEpisodes(t.Context(), nil, bulkInputs("one episode"))
+	requireNoError(t, err)
+
+	episodeUUID := res.Episodes[0].UUID
+	blankName := obs.FilterMessage(blankNameSkipWarnMsg).All()
+	if len(blankName) != 1 {
+		t.Fatalf("blank-name warn count = %d, want 1", len(blankName))
+	}
+	fields := blankName[0].ContextMap()
+	if blankName[0].Level != zapcore.WarnLevel {
+		t.Fatalf("blank-name level = %v, want warn", blankName[0].Level)
+	}
+	if fields["op"] != "extract-combined" || fields["episode_uuid"] != episodeUUID || fields["index"] != int64(0) {
+		t.Fatalf("blank-name fields = %v, want typed op/episode_uuid/index", fields)
+	}
+
+	excludedType := obs.FilterMessage(excludedTypeSkipWarnMsg).All()
+	if len(excludedType) != 1 {
+		t.Fatalf("excluded-type warn count = %d, want 1", len(excludedType))
+	}
+	fields = excludedType[0].ContextMap()
+	if fields["op"] != "extract-combined" || fields["episode_uuid"] != episodeUUID ||
+		fields["index"] != int64(1) || fields["entity_type"] != "Entity" {
+		t.Fatalf("excluded-type fields = %v, want typed op/episode_uuid/index and the excluded fallback type Entity", fields)
+	}
+
+	blankEdge := obs.FilterMessage(blankEdgeSkipWarnMsg).All()
+	if len(blankEdge) != 1 {
+		t.Fatalf("blank-edge warn count = %d, want 1", len(blankEdge))
+	}
+	fields = blankEdge[0].ContextMap()
+	if fields["op"] != "extract-combined" || fields["episode_uuid"] != episodeUUID || fields["index"] != int64(0) {
+		t.Fatalf("blank-edge fields = %v, want typed op/episode_uuid/index", fields)
+	}
+
+	excludedEdge := obs.FilterMessage(excludedEdgeSkipWarnMsg).All()
+	if len(excludedEdge) != 1 {
+		t.Fatalf("excluded-endpoint warn count = %d, want 1", len(excludedEdge))
+	}
+	fields = excludedEdge[0].ContextMap()
+	if fields["op"] != "extract-combined" || fields["episode_uuid"] != episodeUUID || fields["index"] != int64(1) {
+		t.Fatalf("excluded-endpoint fields = %v, want typed op/episode_uuid/index", fields)
+	}
+
+	// Privacy: none of the skip warns carries names or fact text.
+	for _, entry := range slices.Concat(blankName, excludedType, blankEdge, excludedEdge) {
+		requireNoContentLeak(t, entry, "Fallback Entity", "Lin Zhao", "Vondelpark", "Lin Zhao knows Fallback Entity")
+	}
+
+	// The valid remainder persists and no graph content is written: the
+	// surviving node is removed by the orphan drop because no kept edge
+	// references it.
+	if len(res.Nodes) != 0 || len(res.Edges) != 0 {
+		t.Fatalf("all-edge-skip bulk produced nodes=%d edges=%d, want 0/0 after the orphan drop", len(res.Nodes), len(res.Edges))
+	}
+	for _, kind := range env.store.writeOrder() {
+		if kind != "episode" {
+			t.Fatalf("write order = %v, want episode batches only", env.store.writeOrder())
+		}
+	}
+	if !helperStoredEpisode(env.store, episodeUUID) {
+		t.Fatal("the episode itself must persist at persistence point 1")
+	}
+}
+
+func TestBulkCombinedExclusionsBeforeMaterialization(t *testing.T) {
+	t.Parallel()
+	env, obs := observedEnv(t, excludeEntity)
+	// The dropped node is an out-of-range-type-id node falling back to
+	// the excluded Entity; the edge names it, so a materialization-first
+	// order would resurrect the name as a generic endpoint.
+	env.llm.responses["CombinedExtraction"] = `{"extracted_entities":[
+		{"name":"Fallback Entity","entity_type_id":7},
+		{"name":"Lin Zhao","entity_type_id":0}],
+		"edges":[
+		{"source_entity_name":"Lin Zhao","target_entity_name":"Fallback Entity","relation_type":"KNOWS","fact":"Lin Zhao knows Fallback Entity","episode_indices":[0]}]}`
+	env.llm.responses["SummarizedEntities"] = `{"summaries":[]}`
+
+	res, err := env.g.BulkAddEpisodes(t.Context(), nil, bulkInputs("one episode"))
+	requireNoError(t, err)
+
+	if len(res.Edges) != 0 {
+		t.Fatalf("edges = %d, want the excluded-endpoint edge dropped", len(res.Edges))
+	}
+	if _, ok := namedNode(res.Nodes, "Fallback Entity"); ok {
+		t.Fatal("the excluded name reappeared as a result node")
+	}
+	if _, stored := storedEntityByName(env.store)["Fallback Entity"]; stored {
+		t.Fatal("the excluded name reappeared as a stored or materialized endpoint node")
+	}
+	if got := obs.FilterMessage(excludedEdgeSkipWarnMsg).Len(); got != 1 {
+		t.Fatalf("excluded-endpoint warn count = %d, want the dropped edge counted and warned once", got)
+	}
+}
+
+func TestBulkCombinedExactCollapseAndProvenanceFallback(t *testing.T) {
+	t.Parallel()
+	env := newScriptedEnv(t, withConfig(withPersonType))
+	// Two same-name nodes of different type specificity, plus one edge
+	// whose episode index is out of range.
+	env.llm.responses["CombinedExtraction"] = `{"extracted_entities":[
+		{"name":"Lin Zhao","entity_type_id":1},
+		{"name":"Lin Zhao","entity_type_id":0}],
+		"edges":[
+		{"source_entity_name":"Lin Zhao","target_entity_name":"Vondelpark","relation_type":"PARKED_AT","fact":"Lin Zhao parked her bicycle at Vondelpark","episode_indices":[9]}]}`
+	env.llm.responses["BatchEdgeTimestamps"] = bulkTimestamps(1)
+	env.llm.responses["SummarizedEntities"] = `{"summaries":[]}`
+
+	res, err := env.g.BulkAddEpisodes(t.Context(), nil, bulkInputs("one episode"))
+	requireNoError(t, err)
+
+	lin, ok := namedNode(res.Nodes, "Lin Zhao")
+	if !ok {
+		t.Fatal("the collapsed Lin Zhao node is missing from the result")
+	}
+	if !slices.Equal(lin.Labels, []string{"Entity", "Person"}) {
+		t.Fatalf("collapsed labels = %v, want the more specific Entity+Person set kept", lin.Labels)
+	}
+	if len(res.Nodes) != 2 {
+		t.Fatalf("nodes = %d, want the collapsed node plus the materialized endpoint", len(res.Nodes))
+	}
+	if len(res.Edges) != 1 {
+		t.Fatalf("edges = %d, want the single surviving fact", len(res.Edges))
+	}
+	edge := res.Edges[0]
+	if !slices.Equal(edge.Episodes, []string{res.Episodes[0].UUID}) {
+		t.Fatalf("edge episodes = %v, want the out-of-range index resolved to the current episode", edge.Episodes)
+	}
+	if edge.ReferenceTime == nil || !edge.ReferenceTime.Equal(res.Episodes[0].ValidAt) {
+		t.Fatalf("edge reference time = %v, want the episode's valid_at %v", edge.ReferenceTime, res.Episodes[0].ValidAt)
+	}
+}
+
+func TestBulkCombinedEmptyTypesContextEarlyReturn(t *testing.T) {
+	t.Parallel()
+	// Excluding the built-in Entity with no custom types empties the
+	// type context; no combined response is scripted, so any LLM call
+	// would fail the scenario outright.
+	env := newScriptedEnv(t, withConfig(func(c *Config) {
+		c.ExcludedEntityTypes = []string{"Entity"}
+	}))
+	res, err := env.g.BulkAddEpisodes(t.Context(), nil, bulkInputs("one episode"))
+	requireNoError(t, err)
+	if calls := env.llm.callList(); len(calls) != 0 {
+		t.Fatalf("empty type context reached the LLM: %v", calls)
+	}
+	if len(res.Nodes) != 0 || len(res.Edges) != 0 {
+		t.Fatalf("empty type context produced nodes=%d edges=%d, want 0/0", len(res.Nodes), len(res.Edges))
+	}
+	if stored := storedEpisodes(env.store); len(stored) != 1 {
+		t.Fatalf("persisted episodes = %d, want the persistence-point-1 episode", len(stored))
+	}
+}
+
+func TestBulkCombinedMalformedTopLevelFails(t *testing.T) {
+	t.Parallel()
+
+	t.Run("missing top-level edges list fails the bulk", func(t *testing.T) {
+		t.Parallel()
+		env := newScriptedEnv(t)
+		env.llm.responses["CombinedExtraction"] = `{"extracted_entities":[]}`
+		_, err := env.g.BulkAddEpisodes(t.Context(), nil, bulkInputs("one episode"))
+		if err == nil {
+			t.Fatal("a response missing the top-level edges list must fail the bulk")
+		}
+		if !strings.Contains(err.Error(), `"edges"`) {
+			t.Fatalf("error = %v, want the missing edges list named", err)
+		}
+		if order := env.store.writeOrder(); !slices.Equal(order, []string{"episode"}) {
+			t.Fatalf("write order = %v, want only the persistence-point-1 episode batch", order)
+		}
+	})
+
+	t.Run("individually malformed items keep parser warnings visible", func(t *testing.T) {
+		t.Parallel()
+		env, obs := observedEnv(t, nil)
+		env.llm.responses["CombinedExtraction"] = `{"extracted_entities":[
+			{"entity_type_id":0},
+			"not an object"],
+			"edges":[
+			{"source_entity_name":"Lin Zhao"}]}`
+		env.llm.responses["SummarizedEntities"] = `{"summaries":[]}`
+
+		res, err := env.g.BulkAddEpisodes(t.Context(), nil, bulkInputs("one episode"))
+		requireNoError(t, err)
+		if len(res.Nodes) != 0 || len(res.Edges) != 0 {
+			t.Fatalf("malformed-item bulk produced nodes=%d edges=%d, want 0/0", len(res.Nodes), len(res.Edges))
+		}
+		parserWarns := obs.FilterMessageSnippet("skipping malformed response item").All()
+		if len(parserWarns) != 3 {
+			t.Fatalf("parser per-item warns = %d, want one per malformed item", len(parserWarns))
+		}
+		for _, entry := range parserWarns {
+			if got := entry.ContextMap()["op"]; got != "prompts-parse-combined" {
+				t.Fatalf("parser warn op = %v, want the combined parse operation", got)
+			}
+		}
+	})
 }

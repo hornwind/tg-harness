@@ -527,123 +527,20 @@ type bulkExtraction struct {
 	edges []models.EntityEdge
 }
 
-// extractCombined runs the pinned combined node/edge extraction for one
-// episode: a single default-tier LLM call, node conversion with exact-
-// duplicate collapse, edge conversion with dangling-endpoint
-// materialization, batch timestamp extraction for the facts, then the
-// orphan drop - nodes no kept edge references are dropped, because they
-// have no retrievable facts.
+// extractCombined is the bulk wrapper around the shared combined
+// extraction seam: the conversion helper runs with empty custom
+// instructions, the batch timestamp prompt dates the facts, then the
+// orphan drop removes nodes no kept edge references, because they have
+// no retrievable facts.
 func (g *GraphMemory) extractCombined(ctx context.Context, episode models.EpisodicNode, prev []models.EpisodicNode) (bulkExtraction, error) {
 	const op = "extract-combined"
-	out := bulkExtraction{}
-	typesContext := g.entityTypesContext()
-	if len(typesContext) == 0 {
-		return out, nil
-	}
-	edgeTypes := g.promptEdgeTypes()
-	system, user, err := prompts.RenderCombinedExtract(prompts.CombinedExtractInput{
-		EntityTypes:      typesContext,
-		EdgeTypes:        edgeTypes,
-		PreviousEpisodes: episodeRefs(prev),
-		EpisodeContent:   episode.Content,
-	})
-	if err != nil {
-		return out, grapherr.QueryError(op, err)
-	}
-	raw, err := g.generate(ctx, op, llm.TierDefault, system, user, prompts.CombinedExtractionSchema())
+	// The accumulator is written by the helper and read by no one here;
+	// the helper's per-skip warnings are this path's skip observability.
+	stats := extractionStats{}
+	out, err := g.combinedExtraction(ctx, episode, prev, "", &stats)
 	if err != nil {
 		return out, err
 	}
-	parsed, err := prompts.ParseCombined(raw, g.logger)
-	if err != nil {
-		return out, err
-	}
-
-	// Nodes: blank names drop, out-of-range type ids fall back to the
-	// built-in type, and excluded types drop with their normalized names
-	// remembered so edges naming them drop too.
-	var excludedNames []string
-	for _, extracted := range parsed.Nodes {
-		if strings.TrimSpace(extracted.Name) == "" {
-			continue
-		}
-		typeName := "Entity"
-		if extracted.EntityTypeID >= 0 && int(extracted.EntityTypeID) < len(typesContext) {
-			typeName = typesContext[extracted.EntityTypeID].Name
-		}
-		if _, excluded := g.excluded[typeName]; excluded {
-			excludedNames = append(excludedNames, normalizeNameExact(extracted.Name))
-			continue
-		}
-		uuid, err := g.newUUID(op)
-		if err != nil {
-			return out, err
-		}
-		labels := []string{"Entity"}
-		if typeName != "Entity" {
-			labels = append(labels, typeName)
-		}
-		out.nodes = append(out.nodes, models.EntityNode{
-			UUID:      uuid,
-			GroupID:   episode.GroupID,
-			Name:      extracted.Name,
-			Labels:    labels,
-			CreatedAt: g.clock.Now().UTC(),
-		})
-	}
-	// Same-message duplicates collapse here; the attribution map is
-	// discarded because combined-path attribution is derived from the
-	// edges below.
-	out.nodes = collapseExactDuplicateNodes(out.nodes, map[string][]int{})
-
-	nameToNode := make(map[string]models.EntityNode, len(out.nodes))
-	for _, node := range out.nodes {
-		nameToNode[normalizeNameExact(node.Name)] = node
-	}
-	episodes := []models.EpisodicNode{episode}
-	for _, edgeData := range parsed.Edges {
-		if strings.TrimSpace(edgeData.Fact) == "" {
-			continue
-		}
-		sourceName := strings.TrimSpace(edgeData.SourceEntityName)
-		targetName := strings.TrimSpace(edgeData.TargetEntityName)
-		if sourceName == "" || targetName == "" {
-			continue
-		}
-		if slices.Contains(excludedNames, normalizeNameExact(sourceName)) ||
-			slices.Contains(excludedNames, normalizeNameExact(targetName)) {
-			continue
-		}
-		source, err := g.bulkEndpointNode(&out, nameToNode, sourceName, episode, op)
-		if err != nil {
-			return out, err
-		}
-		target, err := g.bulkEndpointNode(&out, nameToNode, targetName, episode, op)
-		if err != nil {
-			return out, err
-		}
-		reference := edgeReferenceTime(episodes, edgeData.EpisodeIndices)
-		var referencePtr *time.Time
-		if !reference.IsZero() {
-			referencePtr = &reference
-		}
-		uuid, err := g.newUUID(op)
-		if err != nil {
-			return out, err
-		}
-		out.edges = append(out.edges, models.EntityEdge{
-			UUID:           uuid,
-			GroupID:        episode.GroupID,
-			SourceNodeUUID: source.UUID,
-			TargetNodeUUID: target.UUID,
-			Name:           edgeData.RelationType,
-			Fact:           edgeData.Fact,
-			Episodes:       prompts.EpisodeUUIDs(edgeData.EpisodeIndices, []string{episode.UUID}),
-			CreatedAt:      g.clock.Now().UTC(),
-			ReferenceTime:  referencePtr,
-		})
-	}
-
 	if err := g.extractCombinedTimestamps(ctx, op, &out); err != nil {
 		return out, err
 	}
