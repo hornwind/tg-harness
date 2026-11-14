@@ -161,6 +161,7 @@ The example overrides two journal keys and one entity-type group; every other se
 |-----|------|---------|---------|
 | `graphmemory.enabled` | bool | `false` | Master switch; when false nothing is constructed or scanned |
 | `graphmemory.database_backend` | string | `falkordb` | Storage provider: exactly `falkordb`, `memgraph`, or `neo4j` (case-sensitive); empty means the legacy default `falkordb` |
+| `graphmemory.single_episode_extraction` | string | `separate` | Single-episode extraction mode: exactly `separate` or `combined_english` (case-sensitive); empty resolves to `separate`. Experimental — see the extraction-mode note below. |
 | `graphmemory.addr` | string | `localhost:6379` | FalkorDB address; used only by the `falkordb` provider |
 | `graphmemory.username` | string | empty | Optional FalkorDB username; used only by the `falkordb` provider |
 | `graphmemory.password` | string | empty | Optional FalkorDB password; used only by the `falkordb` provider |
@@ -184,13 +185,19 @@ Backend tier values must name a `models[].name` entry or the implicit `default` 
 
 The built-in `graphmemory.language_instruction` asks the model to write all extracted information - entity names, facts, summaries, and attribute values - in English, keeping proper names, product names, and identifiers exactly as written. A non-empty configured value replaces that default wholesale; the two texts are never concatenated. Configuring a source-language-preserving instruction is the supported way to neutralize the English default without a code change. An explicit `language_instruction: ""` loads as empty and appends nothing, leaving the system message unchanged.
 
+### Extraction mode (`graphmemory.single_episode_extraction`)
+
+Experimental; validated only for English-source episodes via the dedicated gate. Do not enable for mixed-language bot traffic — custom instructions win on conflict and would force non-English episodes to English.
+
+When set to `combined_english`, single-episode extraction for text episodes replaces the two separate entity and edge extraction calls with one combined call. The mode is validated only through the dedicated English gate (`tests/graphtools-e2e`), not for general traffic. Inside the combined call, the fixed English custom instructions take priority over the preceding template rules on conflict, which is why enabling the mode for non-English episodes would force their extracted facts to English. Behavioral rollback is `single_episode_extraction: separate` or removing the key; no code change is needed.
+
 ### Model capability: native json_schema (`models[].jsonSchemaResponseFormat`)
 
 `models[].jsonSchemaResponseFormat` is a per-model capability flag, default `false`. When it is `true`, graphmemory structured calls routed to that model use the native `json_schema` per-call response format: the serialized schema rides the request's `response_format` payload verbatim and no schema framing is appended to the messages. When it is `false` or omitted, the adapter uses the schema-as-prompt fallback: the serialized schema is appended to the final message, wrapped by the fixed "Respond with a JSON object" format plus the fixed anti-echo preamble. The fallback composition is deterministic for a given schema, and that byte stability is the contract the gate's framing comparison relies on.
 
 The capability is per model, so moving one model entry between the two framings requires no code change. Disabling it on a model that honors native `json_schema` poorly is the rollback lever; the existing correction retry covers transient malformed responses in either framing.
 
-The live gate's deployed config is `bin/config-agent.yaml`, loaded by the harness through `defaultConfigPath` in `tests/graphtools-e2e/main.go`. That file carries `jsonSchemaResponseFormat` keys for its model entries but leaves them commented out; enabling the capability for the extraction model means the operator uncomments or sets the key on that entry before the gate run. The file contains secrets, so this documentation refers to the path and key only and never reproduces its contents.
+The live gate's deployed config is `bin/config-agent.yaml`, loaded by the harness through `defaultConfigPath` in `tests/graphtools-e2e/main.go`. That file's entire `ds-flash-graph` model entry is commented out and both graph-memory tiers bind `glm-flash`; enabling the capability for the extraction model means the operator uncomments that entry and sets `jsonSchemaResponseFormat` on it before the gate run. The file contains secrets, so this documentation refers to the path and key only and never reproduces its contents.
 
 The harness records the framing each configured model will use: per-model provenance rows derive the mode from the same `ModelConfig.JSONSchemaResponseFormat` flag and label it with the `schemaFramingNative` (native json_schema) or `schemaFramingPrompt` (schema-as-prompt) value. The gate's framing comparison reuses the provenance's default-tier row (derived from the same flag) to join measured recall to the framing that produced it.
 

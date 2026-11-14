@@ -1664,3 +1664,498 @@ func TestAddEpisodeTimestampCallFailureWarnsAndSkips(t *testing.T) {
 		t.Fatal("a failed timestamp call must leave the edge undated")
 	}
 }
+
+// countCalls returns how many recorded LLM calls carried the schema name.
+func countCalls(calls []llmCall, schema string) int {
+	count := 0
+	for _, call := range calls {
+		if call.Schema == schema {
+			count++
+		}
+	}
+	return count
+}
+
+// combinedTextEnv builds the scripted environment in combined mode with the
+// given CombinedExtraction response and a text-source request: the request
+// helper defaults to message source, so the text route is set explicitly.
+func combinedTextEnv(t *testing.T, response string) (*scriptedEnv, AddEpisodeRequest) {
+	t.Helper()
+	env := newScriptedEnv(t, withConfig(func(c *Config) {
+		c.SingleEpisodeExtraction = ExtractionModeCombinedEnglish
+	}))
+	env.llm.responses["CombinedExtraction"] = response
+	req := env.request()
+	req.Source = models.SourceText
+	return env, req
+}
+
+func TestAddEpisodeCombinedModeCallCensus(t *testing.T) {
+	t.Parallel()
+
+	t.Run("combined_text_single_call", func(t *testing.T) {
+		t.Parallel()
+		env, req := combinedTextEnv(t, `{"extracted_entities":[
+			{"name":"Lin Zhao","entity_type_id":0}],
+		"edges":[
+			{"source_entity_name":"Lin Zhao","target_entity_name":"Lin Zhao","relation_type":"RIDES","fact":"Lin Zhao rides a bicycle","episode_indices":[0]}]}`)
+		res, err := env.g.AddEpisode(t.Context(), req)
+		requireNoError(t, err)
+		if len(res.Nodes) == 0 || len(res.Edges) == 0 {
+			t.Fatalf("combined extraction produced nodes=%d edges=%d, want content", len(res.Nodes), len(res.Edges))
+		}
+		calls := env.llm.callList()
+		if got := countCalls(calls, "CombinedExtraction"); got != 1 {
+			t.Fatalf("CombinedExtraction calls = %d, want exactly 1", got)
+		}
+		for _, call := range calls {
+			if call.Schema == "CombinedExtraction" && call.Tier != llm.TierDefault {
+				t.Fatalf("CombinedExtraction tier = %d, want the default tier", call.Tier)
+			}
+		}
+		if got := countCalls(calls, "ExtractedEntities"); got != 0 {
+			t.Fatalf("ExtractedEntities calls = %d, want 0 on the combined text route", got)
+		}
+		if got := countCalls(calls, "ExtractedEdges"); got != 0 {
+			t.Fatalf("ExtractedEdges calls = %d, want 0 on the combined text route", got)
+		}
+	})
+
+	// Every non-text source kind keeps the separate route in combined mode;
+	// the sub-tests reuse the default message-shaped scripted responses.
+	separateRoute := func(t *testing.T, source models.SourceKind) {
+		t.Helper()
+		env := newScriptedEnv(t, withConfig(func(c *Config) {
+			c.SingleEpisodeExtraction = ExtractionModeCombinedEnglish
+		}))
+		req := env.request()
+		req.Source = source
+		_, err := env.g.AddEpisode(t.Context(), req)
+		requireNoError(t, err)
+		calls := env.llm.callList()
+		if got := countCalls(calls, "CombinedExtraction"); got != 0 {
+			t.Fatalf("source %q issued %d CombinedExtraction calls, want 0", source, got)
+		}
+		if got := countCalls(calls, "ExtractedEntities"); got != 1 {
+			t.Fatalf("source %q ExtractedEntities calls = %d, want 1", source, got)
+		}
+		if got := countCalls(calls, "ExtractedEdges"); got != 1 {
+			t.Fatalf("source %q ExtractedEdges calls = %d, want 1", source, got)
+		}
+	}
+
+	t.Run("combined_message_separate_route", func(t *testing.T) {
+		t.Parallel()
+		separateRoute(t, models.SourceMessage)
+	})
+	t.Run("combined_fact_triple_separate_route", func(t *testing.T) {
+		t.Parallel()
+		separateRoute(t, models.SourceFactTriple)
+	})
+	t.Run("combined_json_separate_route", func(t *testing.T) {
+		t.Parallel()
+		separateRoute(t, models.SourceJSON)
+	})
+
+	t.Run("separate_text_two_stage", func(t *testing.T) {
+		t.Parallel()
+		env := newScriptedEnv(t)
+		req := env.request()
+		req.Source = models.SourceText
+		_, err := env.g.AddEpisode(t.Context(), req)
+		requireNoError(t, err)
+		got := env.llm.schemaOrder()
+		want := []string{"ExtractedEntities", "ExtractedEdges"}
+		if len(got) < 2 || !slices.Equal(got[:2], want) {
+			t.Fatalf("separate-mode text call order = %v, want the two-stage prefix %v", got, want)
+		}
+		if got := countCalls(env.llm.callList(), "CombinedExtraction"); got != 0 {
+			t.Fatalf("separate mode issued %d CombinedExtraction calls, want 0", got)
+		}
+	})
+}
+
+func TestAddEpisodeCombinedFuzzyRemapSingleResolution(t *testing.T) {
+	t.Parallel()
+	env := newScriptedEnv(t, withConfig(func(c *Config) {
+		c.SingleEpisodeExtraction = ExtractionModeCombinedEnglish
+	}))
+	existing := models.EntityNode{
+		UUID: "cccc0000-0000-4000-8000-00000000000c", GroupID: testGroupID,
+		Name: "Lin Zhao", Labels: []string{"Entity"},
+		CreatedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+	}
+	// "Lin Zhao" resolves through its exact-name candidate; the helper's
+	// materialized "Lin Z." endpoint only through the semantic candidates,
+	// escalating to the LLM dedupe.
+	env.queries.nameCandidates[normalizeNameExact("Lin Zhao")] = []models.EntityNode{existing}
+	env.queries.similarity = func([]float32) []models.EntityNode { return []models.EntityNode{existing} }
+	env.llm.responses["CombinedExtraction"] = `{"extracted_entities":[
+		{"name":"Lin Zhao","entity_type_id":0}],
+	"edges":[
+		{"source_entity_name":"Lin Zhao","target_entity_name":"Lin Z.","relation_type":"KNOWS","fact":"Lin Zhao knows her neighbor","episode_indices":[0]},
+		{"source_entity_name":"Lin Zhao","target_entity_name":"Lin Zhao","relation_type":"RIDES","fact":"Lin Zhao rides a bicycle","episode_indices":[0]}]}`
+	// The fuzzy endpoint maps onto the store node.
+	env.llm.responses["NodeResolutions"] = `{"entity_resolutions":[
+		{"id":0,"name":"Lin Z.","duplicate_candidate_id":0}]}`
+
+	req := env.request()
+	req.Source = models.SourceText
+	res, err := env.g.AddEpisode(t.Context(), req)
+	requireNoError(t, err)
+
+	// The naive materialized-merge wiring would resolve the fuzzy endpoint a
+	// second time; the empty materialized list keeps resolution to one pass.
+	calls := env.llm.callList()
+	if got := countCalls(calls, "NodeResolutions"); got != 1 {
+		t.Fatalf("NodeResolutions calls = %d, want exactly 1", got)
+	}
+	for _, node := range res.Nodes {
+		if node.UUID != existing.UUID {
+			t.Fatalf("result node %q carries UUID %s, want the store node's %s", node.Name, node.UUID, existing.UUID)
+		}
+		if node.Name == "Lin Z." {
+			t.Fatalf("the materialized name %q survived as a node name", node.Name)
+		}
+	}
+	stored := storedEntityByName(env.store)
+	if len(stored) != 1 {
+		t.Fatalf("the store holds %d entities, want exactly the one store node", len(stored))
+	}
+	if _, ok := stored["Lin Z."]; ok {
+		t.Fatal("the store holds a node named after the fuzzy endpoint")
+	}
+
+	// The extracted self-reference survives on the store node; the edge whose
+	// two distinct endpoints collapsed onto one node is dropped.
+	if len(res.Edges) != 1 {
+		t.Fatalf("edges = %d, want only the extracted self-reference", len(res.Edges))
+	}
+	kept := res.Edges[0]
+	if kept.SourceNodeUUID != existing.UUID || kept.TargetNodeUUID != existing.UUID {
+		t.Fatalf("kept edge endpoints = %s/%s, want the store node on both", kept.SourceNodeUUID, kept.TargetNodeUUID)
+	}
+	if kept.Fact != "Lin Zhao rides a bicycle" {
+		t.Fatalf("kept edge fact = %q, want the extracted self-referencing fact", kept.Fact)
+	}
+	persisted := false
+	for _, edge := range env.store.savedEdges() {
+		if edge.UUID == kept.UUID && edge.SourceNodeUUID == existing.UUID && edge.TargetNodeUUID == existing.UUID {
+			persisted = true
+		}
+	}
+	if !persisted {
+		t.Fatal("the self-referencing edge was not persisted with its provenance")
+	}
+}
+
+func TestAddEpisodeCombinedCapturedPromptPin(t *testing.T) {
+	t.Parallel()
+
+	t.Run("combined_user_message_carries_contract", func(t *testing.T) {
+		t.Parallel()
+		env, req := combinedTextEnv(t, `{"extracted_entities":[],"edges":[]}`)
+		_, err := env.g.AddEpisode(t.Context(), req)
+		requireNoError(t, err)
+		var user string
+		found := false
+		for _, call := range env.llm.callList() {
+			if call.Schema != "CombinedExtraction" {
+				continue
+			}
+			if found {
+				t.Fatal("more than one CombinedExtraction call was recorded")
+			}
+			user = call.User
+			found = true
+		}
+		if !found {
+			t.Fatal("no CombinedExtraction call was recorded")
+		}
+		for _, want := range []string{
+			combinedEnglishInstructions,
+			"<CUSTOM INSTRUCTIONS>",
+			"the CUSTOM INSTRUCTION wins",
+			"only when a statement is about one entity and no other extracted entity fits",
+			"source_entity_name and target_entity_name must be names from extracted_entities",
+			`Use "User" only when no name is available`,
+		} {
+			if !strings.Contains(user, want) {
+				t.Fatalf("the captured combined user message misses the required fragment %q", want)
+			}
+		}
+	})
+
+	t.Run("separate_edge_prompt_carries_neither", func(t *testing.T) {
+		t.Parallel()
+		env := newScriptedEnv(t)
+		_, err := env.add()
+		requireNoError(t, err)
+		var user string
+		found := false
+		for _, call := range env.llm.callList() {
+			if call.Schema != "ExtractedEdges" {
+				continue
+			}
+			if found {
+				t.Fatal("more than one ExtractedEdges call was recorded")
+			}
+			user = call.User
+			found = true
+		}
+		if !found {
+			t.Fatal("no ExtractedEdges call was recorded; the absence assertions would be vacuous")
+		}
+		if strings.Contains(user, combinedEnglishInstructions) {
+			t.Fatal("the separate edge prompt carries the combined English instructions")
+		}
+		if strings.Contains(user, "<CUSTOM INSTRUCTIONS>") {
+			t.Fatal("the separate edge prompt carries a custom-instructions section")
+		}
+	})
+}
+
+func TestAddEpisodeCombinedPersistenceShapes(t *testing.T) {
+	t.Parallel()
+	// A "User" narrator self-fact, a two-entity fact, a dangling endpoint the
+	// helper materializes, one edge with an out-of-range episode index, and
+	// one initially extracted node without facts (live retention keeps it).
+	env, req := combinedTextEnv(t, `{"extracted_entities":[
+		{"name":"User","entity_type_id":0},
+		{"name":"Marisol Beckett","entity_type_id":0},
+		{"name":"Vondelpark Studio","entity_type_id":0}],
+	"edges":[
+		{"source_entity_name":"User","target_entity_name":"User","relation_type":"OWNS","fact":"User keeps a kick wheel in the garage studio","episode_indices":[0]},
+		{"source_entity_name":"Marisol Beckett","target_entity_name":"User","relation_type":"TEACHES","fact":"Marisol Beckett teaches User to throw stoneware cups","episode_indices":[0]},
+		{"source_entity_name":"Marisol Beckett","target_entity_name":"Damp Cloth Shelf","relation_type":"STORES_ON","fact":"Marisol Beckett dries cups on the damp cloth shelf","episode_indices":[7]}]}`)
+	res, err := env.g.AddEpisode(t.Context(), req)
+	requireNoError(t, err)
+
+	stored := storedEntityByName(env.store)
+	for _, name := range []string{"User", "Marisol Beckett", "Vondelpark Studio", "Damp Cloth Shelf"} {
+		if _, ok := stored[name]; !ok {
+			t.Fatalf("final node %q missing from the recorded store", name)
+		}
+		inResult := false
+		for _, node := range res.Nodes {
+			if node.Name == name {
+				inResult = true
+			}
+		}
+		if !inResult {
+			t.Fatalf("final node %q missing from the result", name)
+		}
+	}
+
+	// nodeEpisodeIdx is nil on the combined branch, so the missing-key
+	// fallback gives every final node a current-episode MENTIONS edge.
+	for _, node := range res.Nodes {
+		mentioned := false
+		for _, edge := range res.EpisodicEdges {
+			if edge.SourceNodeUUID == res.Episode.UUID && edge.TargetNodeUUID == node.UUID {
+				mentioned = true
+			}
+		}
+		if !mentioned {
+			t.Fatalf("node %q has no current-episode MENTIONS edge", node.Name)
+		}
+	}
+
+	// The out-of-range episode index falls back to the current episode.
+	outOfRangeFound := false
+	for _, edge := range res.Edges {
+		if edge.Fact != "Marisol Beckett dries cups on the damp cloth shelf" {
+			continue
+		}
+		outOfRangeFound = true
+		if !slices.Equal(edge.Episodes, []string{res.Episode.UUID}) {
+			t.Fatalf("out-of-range edge episodes = %v, want the current episode %s", edge.Episodes, res.Episode.UUID)
+		}
+	}
+	if !outOfRangeFound {
+		t.Fatal("the out-of-range edge is missing from the result; its provenance cannot be checked")
+	}
+
+	order := env.llm.schemaOrder()
+	if !slices.Contains(order, "EdgeTimestamps") {
+		t.Fatalf("per-new-edge timestamping never fired: %v", order)
+	}
+	if !slices.Contains(order, "SummarizedEntities") {
+		t.Fatalf("node summaries never ran: %v", order)
+	}
+
+	if got := env.store.writeOrder(); !slices.Equal(got, []string{"episode", "entity", "mentions", "relates"}) {
+		t.Fatalf("persistence order = %v, want the separate path's [episode entity mentions relates]", got)
+	}
+}
+
+func TestAddEpisodeCombinedEmptyAndSkipCounts(t *testing.T) {
+	t.Parallel()
+
+	t.Run("empty_extraction_warns_with_counts", func(t *testing.T) {
+		t.Parallel()
+		env, obs := observedEnv(t, func(c *Config) {
+			c.SingleEpisodeExtraction = ExtractionModeCombinedEnglish
+		})
+		env.llm.responses["CombinedExtraction"] = `{"extracted_entities":[],"edges":[]}`
+		req := env.request()
+		req.Source = models.SourceText
+		res, err := env.g.AddEpisode(t.Context(), req)
+		requireNoError(t, err)
+		if len(res.Nodes) != 0 || len(res.Edges) != 0 {
+			t.Fatalf("empty combined extraction produced nodes=%d edges=%d, want 0/0", len(res.Nodes), len(res.Edges))
+		}
+		warns := obs.FilterMessage(emptyExtractionWarnMsg).All()
+		if len(warns) != 1 {
+			t.Fatalf("empty-extraction warn count = %d, want 1", len(warns))
+		}
+		fields := warns[0].ContextMap()
+		for key, want := range map[string]int64{
+			"nodes_parsed": 0, "nodes_skipped": 0, "edges_parsed": 0, "edges_skipped": 0,
+		} {
+			if fields[key] != want {
+				t.Fatalf("%s = %v, want %d", key, fields[key], want)
+			}
+		}
+		if !helperStoredEpisode(env.store, res.Episode.UUID) {
+			t.Fatal("the episode itself must persist on an empty combined extraction")
+		}
+	})
+
+	// Excluding the built-in Entity keeps the custom Person type
+	// extractable; an out-of-range type id falls back to Entity and hits the
+	// exclusion skip, because excluded types never appear in the rendered
+	// type list an entity_type_id can name.
+	excludeEntity := func(c *Config) {
+		c.SingleEpisodeExtraction = ExtractionModeCombinedEnglish
+		c.CustomEntityTypes = map[string][]models.FieldDescriptor{"Person": {}}
+		c.ExcludedEntityTypes = []string{"Entity"}
+	}
+
+	t.Run("partial_skips_keep_survivors", func(t *testing.T) {
+		t.Parallel()
+		env, obs := observedEnv(t, excludeEntity)
+		env.llm.responses["CombinedExtraction"] = `{"extracted_entities":[
+			{"name":"   ","entity_type_id":0},
+			{"name":"Fallback Entity","entity_type_id":7},
+			{"name":"Lin","entity_type_id":0}],
+		"edges":[
+			{"source_entity_name":"Lin","target_entity_name":"","relation_type":"RELATES_TO","fact":"a fact with a blank target","episode_indices":[0]},
+			{"source_entity_name":"Lin","target_entity_name":"Vondelpark","relation_type":"PARKED_AT","fact":"   ","episode_indices":[0]},
+			{"source_entity_name":"Lin","target_entity_name":"Vondelpark","relation_type":"PARKED_AT","fact":"Lin parked at Vondelpark","episode_indices":[0]}]}`
+		req := env.request()
+		req.Source = models.SourceText
+		res, err := env.g.AddEpisode(t.Context(), req)
+		requireNoError(t, err)
+		if len(res.Nodes) != 2 || len(res.Edges) != 1 {
+			t.Fatalf("partial-skip combined extraction produced nodes=%d edges=%d, want 2/1", len(res.Nodes), len(res.Edges))
+		}
+		if got := obs.FilterMessage(blankNameSkipWarnMsg).Len(); got != 1 {
+			t.Fatalf("blank-name warn count = %d, want 1", got)
+		}
+		if got := obs.FilterMessage(excludedTypeSkipWarnMsg).Len(); got != 1 {
+			t.Fatalf("excluded-type warn count = %d, want 1", got)
+		}
+		if got := obs.FilterMessage(blankEdgeSkipWarnMsg).Len(); got != 2 {
+			t.Fatalf("blank-edge warn count = %d, want 2", got)
+		}
+		if got := obs.FilterMessage(emptyExtractionWarnMsg).Len(); got != 0 {
+			t.Fatalf("a surviving extraction must not emit the empty-extraction warn, got %d", got)
+		}
+		stored := storedEntityByName(env.store)
+		for _, name := range []string{"Lin", "Vondelpark"} {
+			if _, ok := stored[name]; !ok {
+				t.Fatalf("surviving node %q missing from the store", name)
+			}
+		}
+	})
+
+	t.Run("all_skipped_counts_reach_empty_warn", func(t *testing.T) {
+		t.Parallel()
+		env, obs := observedEnv(t, excludeEntity)
+		env.llm.responses["CombinedExtraction"] = `{"extracted_entities":[
+			{"name":"   ","entity_type_id":0},
+			{"name":"Fallback Entity","entity_type_id":7}],
+		"edges":[
+			{"source_entity_name":"Ghost","target_entity_name":"","relation_type":"RELATES_TO","fact":"a fact with a blank target","episode_indices":[0]},
+			{"source_entity_name":"Ghost","target_entity_name":"Other","relation_type":"RELATES_TO","fact":"   ","episode_indices":[0]}]}`
+		req := env.request()
+		req.Source = models.SourceText
+		res, err := env.g.AddEpisode(t.Context(), req)
+		requireNoError(t, err)
+		if len(res.Nodes) != 0 || len(res.Edges) != 0 {
+			t.Fatalf("all-skipped combined extraction produced nodes=%d edges=%d, want 0/0", len(res.Nodes), len(res.Edges))
+		}
+		warns := obs.FilterMessage(emptyExtractionWarnMsg).All()
+		if len(warns) != 1 {
+			t.Fatalf("empty-extraction warn count = %d, want 1", len(warns))
+		}
+		fields := warns[0].ContextMap()
+		for key, want := range map[string]int64{
+			"nodes_parsed": 2, "nodes_skipped": 2, "edges_parsed": 2, "edges_skipped": 2,
+		} {
+			if fields[key] != want {
+				t.Fatalf("%s = %v, want %d", key, fields[key], want)
+			}
+		}
+	})
+}
+
+func TestAddEpisodeCombinedMalformedFailsBeforePersistence(t *testing.T) {
+	t.Parallel()
+	env, req := combinedTextEnv(t, `{"extracted_entities":[{"name":"Lin Zhao","entity_type_id":0}]}`)
+	_, err := env.g.AddEpisode(t.Context(), req)
+	if err == nil {
+		t.Fatal("a combined response missing the edges list must fail the add")
+	}
+	if got := env.store.writeOrder(); len(got) != 0 {
+		t.Fatalf("malformed combined response dispatched writes %v; nothing may be written", got)
+	}
+	if got := len(env.store.episodes); got != 0 {
+		t.Fatalf("malformed combined response created %d episodes, want 0", got)
+	}
+}
+
+func TestAddEpisodeCombinedAnchorSurvival(t *testing.T) {
+	t.Parallel()
+	env, req := combinedTextEnv(t, `{"extracted_entities":[
+		{"name":"User","entity_type_id":0},
+		{"name":"Гжель","entity_type_id":0},
+		{"name":"Сосновка","entity_type_id":0},
+		{"name":"Кремона","entity_type_id":0}],
+	"edges":[
+		{"source_entity_name":"User","target_entity_name":"Гжель","relation_type":"GLAZES_WITH","fact":"User paints the rim with a Гжель-inspired blue glaze","episode_indices":[0]},
+		{"source_entity_name":"User","target_entity_name":"Сосновка","relation_type":"KEEPS_HIVES_NEAR","fact":"User keeps four hives near the village of Сосновка","episode_indices":[0]},
+		{"source_entity_name":"User","target_entity_name":"Кремона","relation_type":"BOUGHT_VIOLIN_IN","fact":"User bought the violin in a shop in Кремона","episode_indices":[0]}]}`)
+	res, err := env.g.AddEpisode(t.Context(), req)
+	requireNoError(t, err)
+
+	stored := storedEntityByName(env.store)
+	for _, anchor := range []string{"Гжель", "Сосновка", "Кремона"} {
+		nameFound := false
+		for _, node := range res.Nodes {
+			if node.Name == anchor {
+				nameFound = true
+			}
+		}
+		if !nameFound {
+			t.Fatalf("anchor %q missing verbatim from the returned node names", anchor)
+		}
+		factFound := false
+		for _, edge := range res.Edges {
+			if strings.Contains(edge.Fact, anchor) {
+				factFound = true
+			}
+		}
+		if !factFound {
+			t.Fatalf("anchor %q missing verbatim from the returned edge facts", anchor)
+		}
+		node, ok := stored[anchor]
+		if !ok {
+			t.Fatalf("anchor %q missing from the stored entities after resolution and summary hydration", anchor)
+		}
+		if !strings.Contains(node.Summary, anchor) {
+			t.Fatalf("stored node %q lost the anchor in its hydrated summary: %q", anchor, node.Summary)
+		}
+	}
+}

@@ -76,6 +76,12 @@ type AddEpisodeResult struct {
 // persist episodes, entity nodes, MENTIONS then RELATES_TO, (12) saga
 // chaining, (13) community updates when enabled.
 //
+// The combined_english extraction mode replaces the separate entity and
+// edge extraction calls of steps 7-9 with one combined call when the
+// episode's source kind is exactly text; every other source kind, and the
+// default separate mode, keep the route above, and resolution plus all
+// later steps run unchanged on either branch.
+//
 // Re-adding an existing episode UUID is get-or-update, not idempotent: the
 // stored name and content win, entity_edges are REPLACED with the new
 // extraction's UUIDs and fresh MENTIONS edges are created. Crash-replay of
@@ -132,25 +138,58 @@ func (g *GraphMemory) AddEpisode(ctx context.Context, req AddEpisodeRequest) (*A
 		return nil, err
 	}
 
-	// Steps 7-8: extract nodes, then resolve them against store candidates.
-	// The stats accumulator is observability only: it counts parsed and
-	// skipped extraction items for the empty-extraction warn below.
+	// Steps 7-9: extraction and resolution. The combined mode replaces the
+	// separate entity and edge extraction calls with one combined call for
+	// episodes whose source kind is exactly text; every other source kind,
+	// and the separate mode, keep the separate route. The stats accumulator
+	// is observability only: it counts parsed and skipped extraction items
+	// for the empty-extraction warn below.
 	var stats extractionStats
-	extracted, nodeEpisodeIdx, err := g.extractNodes(ctx, episode, prev, &stats)
-	if err != nil {
-		return nil, err
-	}
-	nodes, uuidMap, err := g.resolveNodes(ctx, bound, extracted, episode, prev)
-	if err != nil {
-		return nil, err
-	}
+	var extracted []models.EntityNode
+	var nodeEpisodeIdx map[string][]int
+	var resolvedEdges, invalidatedEdges, newEdges []models.EntityEdge
+	var nodes []models.EntityNode
+	var uuidMap map[string]string
+	if g.extractionMode == ExtractionModeCombinedEnglish && episode.Source == models.SourceText {
+		// The combined node set is complete (helper-materialized endpoints
+		// included), so it resolves exactly once and the tail folds an empty
+		// materialized list, a no-op pass through the merge step, so no
+		// endpoint resolves a second time. nodeEpisodeIdx stays nil, so the
+		// processEpisodeData fallback gives every final node a
+		// current-episode MENTIONS edge.
+		out, err := g.combinedExtraction(ctx, episode, prev, combinedEnglishInstructions, &stats)
+		if err != nil {
+			return nil, err
+		}
+		nodes, uuidMap, err = g.resolveNodes(ctx, bound, out.nodes, episode, prev)
+		if err != nil {
+			return nil, err
+		}
+		resolvedEdges, invalidatedEdges, newEdges, nodes, err = g.resolveEdgeTail(ctx, bound, episode, prev, out.edges, nil, nodes, uuidMap)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		// Steps 7-8: extract nodes, then resolve them against store
+		// candidates. Assign the outer nodeEpisodeIdx with '='; a ':=' here
+		// shadows it, and the missing-key MENTIONS fallback in
+		// processEpisodeData masks the loss.
+		extracted, nodeEpisodeIdx, err = g.extractNodes(ctx, episode, prev, &stats)
+		if err != nil {
+			return nil, err
+		}
+		nodes, uuidMap, err = g.resolveNodes(ctx, bound, extracted, episode, prev)
+		if err != nil {
+			return nil, err
+		}
 
-	// Step 9: extract edges over the extracted nodes, fold materialized
-	// endpoints into the resolved set, drop the new self-loops, then
-	// resolve against the existing graph.
-	resolvedEdges, invalidatedEdges, newEdges, nodes, err := g.extractAndResolveEdges(ctx, bound, episode, prev, &extracted, nodes, uuidMap, &stats)
-	if err != nil {
-		return nil, err
+		// Step 9: extract edges over the extracted nodes, fold materialized
+		// endpoints into the resolved set, drop the new self-loops, then
+		// resolve against the existing graph.
+		resolvedEdges, invalidatedEdges, newEdges, nodes, err = g.extractAndResolveEdges(ctx, bound, episode, prev, &extracted, nodes, uuidMap, &stats)
+		if err != nil {
+			return nil, err
+		}
 	}
 	entityEdges := append(slices.Clone(resolvedEdges), invalidatedEdges...)
 
@@ -277,13 +316,20 @@ func (g *GraphMemory) getOrCreateEpisode(ctx context.Context, bound boundStorage
 }
 
 // extractAndResolveEdges is pipeline step 9: edge extraction over the
-// extracted nodes, materialized-endpoint folding, pointer resolution with
-// the self-loop rule, then resolution against the store's existing edges.
+// extracted nodes, then the shared post-extraction edge tail.
 func (g *GraphMemory) extractAndResolveEdges(ctx context.Context, bound boundStorage, episode models.EpisodicNode, prev []models.EpisodicNode, extracted *[]models.EntityNode, nodes []models.EntityNode, uuidMap map[string]string, stats *extractionStats) (resolved, invalidated, newEdges []models.EntityEdge, folded []models.EntityNode, err error) {
 	edges, materialized, err := g.extractEdges(ctx, episode, extracted, prev, stats)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
+	return g.resolveEdgeTail(ctx, bound, episode, prev, edges, materialized, nodes, uuidMap)
+}
+
+// resolveEdgeTail is the shared post-extraction edge tail: fold
+// materialized endpoints into the resolved set, remap edge endpoints
+// through the resolution map, then resolve against the store's existing
+// edges.
+func (g *GraphMemory) resolveEdgeTail(ctx context.Context, bound boundStorage, episode models.EpisodicNode, prev []models.EpisodicNode, edges []models.EntityEdge, materialized []models.EntityNode, nodes []models.EntityNode, uuidMap map[string]string) (resolved, invalidated, newEdges []models.EntityEdge, folded []models.EntityNode, err error) {
 	nodes, uuidMap, err = g.mergeMaterializedEndpointNodes(ctx, bound, materialized, episode, prev, nodes, uuidMap)
 	if err != nil {
 		return nil, nil, nil, nil, err

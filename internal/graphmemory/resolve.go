@@ -130,7 +130,23 @@ const (
 	blankNameSkipWarn    = "extracted entity has a blank name; the item is skipped"
 	excludedTypeSkipWarn = "extracted entity carries an excluded type; the item is skipped"
 	blankEdgeSkipWarn    = "extracted edge has a blank endpoint name or fact; the item is skipped"
+	excludedEdgeSkipWarn = "extracted edge names an excluded endpoint; the item is skipped"
 )
+
+// combinedEnglishInstructions carries the exact English instruction text
+// for the combined single-episode extraction mode. The wording is a fixed,
+// approved contract: reproduce it byte-for-byte, including the trailing
+// newline, and never paraphrase or reflow it. The live combined branch
+// supplies it through CombinedExtractInput.CustomInstructions; bulk
+// extraction always runs with empty custom instructions.
+const combinedEnglishInstructions = `Additional requirements for this English-source episode
+- Extract every fact that is clearly stated or unambiguously implied by the current episode. Preserve the speaker's attribution, negation, uncertainty, and conditions.
+- Emit one fact per atomic statement. Do not merge distinct statements into a single fact, even when they share a subject or could be phrased compactly; a compound sentence carrying two assertions yields two facts.
+- Do not drop a concrete detail merely because it describes one entity. Connect it to another extracted entity that genuinely anchors the detail. When no other extracted entity fits, use a self-referencing fact as permitted above. Do not invent an unrelated entity to provide an endpoint.
+- Treat a more detailed restatement as new information. Preserve every additional concrete detail instead of discarding it as a duplicate of a broader statement.
+- Preserve the specific nouns, numbers, quantities, units, descriptors, frequencies, conditions, and sequence information in each fact. Do not replace them with broader categories or general claims.
+- Write entity names and facts in English. Copy proper names, product names, and identifiers exactly as written in the current episode, including their original script and diacritics. Translate the surrounding prose while preserving those names. Do not transliterate or anglicize them. Keep relation_type in English SCREAMING_SNAKE_CASE.
+`
 
 // extractionStats counts the items one add's extraction responses carried
 // and the items the item filters dropped. Observability only: the counters
@@ -690,6 +706,154 @@ func (g *GraphMemory) extractEdges(ctx context.Context, episode models.EpisodicN
 	}
 	materialized := pruneUnreferencedMaterialized(*extracted, initialUUIDs, referenced)
 	return edges, materialized, nil
+}
+
+// combinedExtraction runs the shared combined node/edge extraction for
+// one episode: a single default-tier LLM call carrying the caller's
+// custom instructions, then node conversion with exact-duplicate
+// collapse and edge conversion with dangling-endpoint materialization.
+// Conversion stats and per-skip warnings are emitted here; timestamp
+// extraction and orphan pruning belong to the callers.
+func (g *GraphMemory) combinedExtraction(ctx context.Context, episode models.EpisodicNode, prev []models.EpisodicNode, customInstructions string, stats *extractionStats) (bulkExtraction, error) {
+	const op = "extract-combined"
+	out := bulkExtraction{}
+	typesContext := g.entityTypesContext()
+	if len(typesContext) == 0 {
+		return out, nil
+	}
+	edgeTypes := g.promptEdgeTypes()
+	system, user, err := prompts.RenderCombinedExtract(prompts.CombinedExtractInput{
+		EntityTypes:        typesContext,
+		EdgeTypes:          edgeTypes,
+		CustomInstructions: customInstructions,
+		PreviousEpisodes:   episodeRefs(prev),
+		EpisodeContent:     episode.Content,
+	})
+	if err != nil {
+		return out, grapherr.QueryError(op, err)
+	}
+	raw, err := g.generate(ctx, op, llm.TierDefault, system, user, prompts.CombinedExtractionSchema())
+	if err != nil {
+		return out, err
+	}
+	parsed, err := prompts.ParseCombined(raw, g.logger)
+	if err != nil {
+		return out, err
+	}
+	stats.nodesParsed = len(parsed.Nodes)
+	stats.edgesParsed = len(parsed.Edges)
+
+	// Nodes: blank names drop, out-of-range type ids fall back to the
+	// built-in type, and excluded types drop with their normalized names
+	// remembered so edges naming them drop too.
+	var excludedNames []string
+	for i, extracted := range parsed.Nodes {
+		if strings.TrimSpace(extracted.Name) == "" {
+			stats.nodesSkipped++
+			g.logger.WithString("op", op).
+				WithString("episode_uuid", episode.UUID).
+				WithInt("index", i).
+				Warn(blankNameSkipWarn)
+			continue
+		}
+		typeName := "Entity"
+		if extracted.EntityTypeID >= 0 && int(extracted.EntityTypeID) < len(typesContext) {
+			typeName = typesContext[extracted.EntityTypeID].Name
+		}
+		if _, excluded := g.excluded[typeName]; excluded {
+			stats.nodesSkipped++
+			g.logger.WithString("op", op).
+				WithString("episode_uuid", episode.UUID).
+				WithInt("index", i).
+				WithString("entity_type", typeName).
+				Warn(excludedTypeSkipWarn)
+			excludedNames = append(excludedNames, normalizeNameExact(extracted.Name))
+			continue
+		}
+		uuid, err := g.newUUID(op)
+		if err != nil {
+			return out, err
+		}
+		labels := []string{"Entity"}
+		if typeName != "Entity" {
+			labels = append(labels, typeName)
+		}
+		out.nodes = append(out.nodes, models.EntityNode{
+			UUID:      uuid,
+			GroupID:   episode.GroupID,
+			Name:      extracted.Name,
+			Labels:    labels,
+			CreatedAt: g.clock.Now().UTC(),
+		})
+	}
+	// Same-message duplicates collapse here; the attribution map is
+	// discarded because combined-path attribution is derived from the
+	// edges below.
+	out.nodes = collapseExactDuplicateNodes(out.nodes, map[string][]int{})
+
+	nameToNode := make(map[string]models.EntityNode, len(out.nodes))
+	for _, node := range out.nodes {
+		nameToNode[normalizeNameExact(node.Name)] = node
+	}
+	episodes := []models.EpisodicNode{episode}
+	for i, edgeData := range parsed.Edges {
+		if strings.TrimSpace(edgeData.Fact) == "" {
+			stats.edgesSkipped++
+			g.logger.WithString("op", op).
+				WithString("episode_uuid", episode.UUID).
+				WithInt("index", i).
+				Warn(blankEdgeSkipWarn)
+			continue
+		}
+		sourceName := strings.TrimSpace(edgeData.SourceEntityName)
+		targetName := strings.TrimSpace(edgeData.TargetEntityName)
+		if sourceName == "" || targetName == "" {
+			stats.edgesSkipped++
+			g.logger.WithString("op", op).
+				WithString("episode_uuid", episode.UUID).
+				WithInt("index", i).
+				Warn(blankEdgeSkipWarn)
+			continue
+		}
+		if slices.Contains(excludedNames, normalizeNameExact(sourceName)) ||
+			slices.Contains(excludedNames, normalizeNameExact(targetName)) {
+			stats.edgesSkipped++
+			g.logger.WithString("op", op).
+				WithString("episode_uuid", episode.UUID).
+				WithInt("index", i).
+				Warn(excludedEdgeSkipWarn)
+			continue
+		}
+		source, err := g.bulkEndpointNode(&out, nameToNode, sourceName, episode, op)
+		if err != nil {
+			return out, err
+		}
+		target, err := g.bulkEndpointNode(&out, nameToNode, targetName, episode, op)
+		if err != nil {
+			return out, err
+		}
+		reference := edgeReferenceTime(episodes, edgeData.EpisodeIndices)
+		var referencePtr *time.Time
+		if !reference.IsZero() {
+			referencePtr = &reference
+		}
+		uuid, err := g.newUUID(op)
+		if err != nil {
+			return out, err
+		}
+		out.edges = append(out.edges, models.EntityEdge{
+			UUID:           uuid,
+			GroupID:        episode.GroupID,
+			SourceNodeUUID: source.UUID,
+			TargetNodeUUID: target.UUID,
+			Name:           edgeData.RelationType,
+			Fact:           edgeData.Fact,
+			Episodes:       prompts.EpisodeUUIDs(edgeData.EpisodeIndices, []string{episode.UUID}),
+			CreatedAt:      g.clock.Now().UTC(),
+			ReferenceTime:  referencePtr,
+		})
+	}
+	return out, nil
 }
 
 // parseEdgeBounds parses the extraction's timestamp strings, reporting the

@@ -33,6 +33,15 @@ type EdgeKey struct {
 	To   string
 }
 
+// ExtractionMode selects how one text episode is extracted. The zero value
+// means separate, matching the config default.
+type ExtractionMode string
+
+const (
+	ExtractionModeSeparate        ExtractionMode = "separate"
+	ExtractionModeCombinedEnglish ExtractionMode = "combined_english"
+)
+
 // Config carries the orchestrator defaults. The zero value is usable:
 // MaxCoroutines 0 means the upstream default 20, a nil Logger resolves to
 // the global structured logger, a nil Clock and UUIDSource fall back to
@@ -51,9 +60,12 @@ type Config struct {
 	// reports an incomplete refresh instead of writing, and such an episode
 	// becomes rebuildable only once it is re-created.
 	StoreRawEpisodeContent bool
-	Saga                   *SagaInput
-	ExcludedEntityTypes    []string
-	CustomEntityTypes      map[string][]models.FieldDescriptor
+	// SingleEpisodeExtraction selects the extraction mode for text episodes.
+	// Empty means separate; New rejects any value that is neither mode.
+	SingleEpisodeExtraction ExtractionMode
+	Saga                    *SagaInput
+	ExcludedEntityTypes     []string
+	CustomEntityTypes       map[string][]models.FieldDescriptor
 	// CustomEntityTypeDescriptions carries one extraction description per
 	// custom entity type name. Every key must name a configured custom
 	// type; a configured name without an entry renders with an empty
@@ -94,6 +106,7 @@ type GraphMemory struct {
 	groupID                string
 	maxCoroutines          int
 	storeRaw               bool
+	extractionMode         ExtractionMode
 	saga                   *SagaInput
 	excluded               map[string]struct{}
 	entityTypes            map[string]models.FieldSet
@@ -224,6 +237,17 @@ func New(backend Storage, gen llm.LLMClient, emb embedder.Embedder, ce crossenco
 		}
 		excluded[name] = struct{}{}
 	}
+	extractionMode := cfg.SingleEpisodeExtraction
+	if extractionMode == "" {
+		extractionMode = ExtractionModeSeparate
+	}
+	switch extractionMode {
+	case ExtractionModeSeparate, ExtractionModeCombinedEnglish:
+	default:
+		return nil, grapherr.NewValidationError(opNewGraphMemory, fmt.Sprintf(
+			"config.SingleEpisodeExtraction %q is not a supported extraction mode; use exactly \"separate\" or \"combined_english\" (case-sensitive), or leave it unset for \"separate\"",
+			cfg.SingleEpisodeExtraction))
+	}
 	edgeTypes := cfg.EdgeTypes
 	if edgeTypes == nil {
 		edgeTypes = map[string]string{}
@@ -268,6 +292,7 @@ func New(backend Storage, gen llm.LLMClient, emb embedder.Embedder, ce crossenco
 		groupID:                cfg.GroupID,
 		maxCoroutines:          cmp.Or(cfg.MaxCoroutines, fanout.MaxCoroutinesDefault),
 		storeRaw:               cfg.StoreRawEpisodeContent,
+		extractionMode:         extractionMode,
 		saga:                   cfg.Saga,
 		excluded:               excluded,
 		entityTypes:            entityTypes,

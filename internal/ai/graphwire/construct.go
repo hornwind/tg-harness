@@ -259,6 +259,7 @@ func BuildGraphMemory(p ConstructParams) (*graphmemory.GraphMemory, StorageTarge
 	gm, err := newGraphMemory(backend, llmClient, embClient, p.Reranker, graphmemory.Config{
 		Logger:                       p.Logger,
 		StoreRawEpisodeContent:       true,
+		SingleEpisodeExtraction:      graphmemory.ExtractionMode(g.ResolvedSingleEpisodeExtraction()),
 		ExcludedEntityTypes:          g.EntityTypes.Excluded,
 		CustomEntityTypes:            customTypes,
 		CustomEntityTypeDescriptions: customDescriptions,

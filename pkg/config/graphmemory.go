@@ -20,6 +20,14 @@ const (
 	GraphMemoryBackendNeo4j    = "neo4j"
 )
 
+// GraphMemoryExtractionSeparate and GraphMemoryExtractionCombinedEnglish are
+// the extraction mode names accepted by graphmemory.single_episode_extraction.
+// Matching is exact and case-sensitive.
+const (
+	GraphMemoryExtractionSeparate        = "separate"
+	GraphMemoryExtractionCombinedEnglish = "combined_english"
+)
+
 // GraphMemoryBackends maps graphmemory tiers to configured backend NAMES.
 type GraphMemoryBackends struct {
 	Default string `yaml:"default" mapstructure:"default"`
@@ -133,6 +141,13 @@ type GraphMemoryConfig struct {
 	// "memgraph" or "neo4j" (case-sensitive). Empty is the legacy
 	// default and resolves to falkordb.
 	DatabaseBackend string `yaml:"database_backend" mapstructure:"database_backend"`
+	// SingleEpisodeExtraction selects the single-episode extraction mode for
+	// text episodes: exactly "separate" or "combined_english" (case-sensitive).
+	// Empty is the legacy default and resolves to separate.
+	// Experimental; validated only for English-source episodes via the dedicated
+	// gate. Do not enable for mixed-language bot traffic — custom instructions
+	// win on conflict and would force non-English episodes to English.
+	SingleEpisodeExtraction string `yaml:"single_episode_extraction" mapstructure:"single_episode_extraction"`
 	// Addr is the FalkorDB address, e.g. localhost:6379. It is used only by
 	// the falkordb provider and ignored when a Bolt provider is selected.
 	Addr string `yaml:"addr" mapstructure:"addr"`
@@ -187,16 +202,17 @@ type GraphMemoryConfig struct {
 // surface, and search shaping defaults.
 func DefaultGraphMemoryConfig() GraphMemoryConfig {
 	return GraphMemoryConfig{
-		Enabled:             false,
-		DatabaseBackend:     GraphMemoryBackendFalkorDB,
-		Addr:                "localhost:6379",
-		ConnectTimeout:      "5s",
-		ReadTimeout:         "30s",
-		WriteTimeout:        "30s",
-		QueryTimeout:        "60s",
-		VectorDimension:     1024,
-		Metric:              "cosine",
-		LanguageInstruction: DefaultLanguageInstruction,
+		Enabled:                 false,
+		DatabaseBackend:         GraphMemoryBackendFalkorDB,
+		SingleEpisodeExtraction: GraphMemoryExtractionSeparate,
+		Addr:                    "localhost:6379",
+		ConnectTimeout:          "5s",
+		ReadTimeout:             "30s",
+		WriteTimeout:            "30s",
+		QueryTimeout:            "60s",
+		VectorDimension:         1024,
+		Metric:                  "cosine",
+		LanguageInstruction:     DefaultLanguageInstruction,
 		Journal: GraphMemoryJournalConfig{
 			WorkerConcurrency: 4,
 			RetryBase:         "30s",
@@ -247,6 +263,18 @@ func (g *GraphMemoryConfig) ResolvedDatabaseBackend() string {
 		return GraphMemoryBackendFalkorDB
 	}
 	return g.DatabaseBackend
+}
+
+// ResolvedSingleEpisodeExtraction returns the effective extraction mode: an
+// empty single_episode_extraction is the legacy omitted value and resolves
+// to separate; any other value is returned as configured. Validation rejects
+// unknown nonempty values, so the result is one of the two mode constants
+// for any section that passed validation.
+func (g *GraphMemoryConfig) ResolvedSingleEpisodeExtraction() string {
+	if g.SingleEpisodeExtraction == "" {
+		return GraphMemoryExtractionSeparate
+	}
+	return g.SingleEpisodeExtraction
 }
 
 // validateGraphMemory enforces the graphmemory section semantics. A disabled
@@ -316,6 +344,9 @@ func (c *Config) validateGraphMemory() error {
 		return err
 	}
 	if err := validateGraphMemoryBackend(g); err != nil {
+		return err
+	}
+	if err := validateGraphMemoryExtraction(g); err != nil {
 		return err
 	}
 
@@ -416,6 +447,20 @@ func validateGraphMemoryBackend(g *GraphMemoryConfig) error {
 		if unicode.IsControl(r) {
 			return fmt.Errorf("graphmemory.bolt.database %q contains control characters; use a plain database name without control characters", g.Bolt.Database)
 		}
+	}
+	return nil
+}
+
+// validateGraphMemoryExtraction enforces the extraction-mode enumeration on
+// every section, disabled or not: an unknown nonempty mode fails the load
+// with an error naming the offending value and both accepted modes. Empty is
+// the legacy omitted value and stays valid.
+func validateGraphMemoryExtraction(g *GraphMemoryConfig) error {
+	if g.SingleEpisodeExtraction != "" && !slices.Contains([]string{
+		GraphMemoryExtractionSeparate,
+		GraphMemoryExtractionCombinedEnglish,
+	}, g.SingleEpisodeExtraction) {
+		return fmt.Errorf("graphmemory.single_episode_extraction %q is not a supported mode; use exactly \"separate\" or \"combined_english\" (case-sensitive), or leave it unset for \"separate\"", g.SingleEpisodeExtraction)
 	}
 	return nil
 }
