@@ -14,6 +14,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/hornwind/tg-harness/pkg/config"
 )
 
 func TestParseOptionsPrecedence(t *testing.T) {
@@ -837,5 +839,66 @@ func TestHooksFailSafeOnBareRun(t *testing.T) {
 	// pre-assembly abort.
 	if err := teardown(ctx, &run{}); err != nil {
 		t.Errorf("teardown on a run with no stack returned %v; preflight aborted before assembly, so the hook owns nothing and must be a no-op", err)
+	}
+}
+
+// TestCheckExtractionModeScope pins the corpus-scope gate: the combined mode is
+// refused everywhere except the english selection, and every other mode value,
+// including the omitted one, never triggers the gate. Here the empty value and
+// separate are indistinguishable, so the omitted key's resolution to separate
+// is pinned by TestExtractionModeProvenance instead.
+func TestCheckExtractionModeScope(t *testing.T) {
+	tests := []struct {
+		name      string
+		mode      string
+		selection string
+		wantErr   bool
+	}{
+		{name: "combined mode with the original corpus is rejected", mode: "combined_english", selection: "original", wantErr: true},
+		{name: "combined mode with the english corpus passes", mode: "combined_english", selection: "english", wantErr: false},
+		{name: "separate mode with the original corpus passes", mode: "separate", selection: "original", wantErr: false},
+		{name: "omitted mode with the original corpus resolves to separate and passes", mode: "", selection: "original", wantErr: false},
+		{name: "omitted mode with the english corpus resolves to separate and passes", mode: "", selection: "english", wantErr: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := &config.GraphMemoryConfig{SingleEpisodeExtraction: tt.mode}
+			err := checkExtractionModeScope(g, tt.selection)
+			if !tt.wantErr {
+				if err != nil {
+					t.Fatalf("checkExtractionModeScope(mode %q, selection %q) = %v; want nil", tt.mode, tt.selection, err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("checkExtractionModeScope accepted mode %q with selection %q; want a rejection", tt.mode, tt.selection)
+			}
+			for _, want := range []string{tt.mode, tt.selection, "--corpus english", "single_episode_extraction: separate"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not name %q", err.Error(), want)
+				}
+			}
+		})
+	}
+}
+
+// TestExtractionModeProvenance pins the effective-mode provenance: the raw
+// config value is recorded through the resolver (so an omitted key records
+// separate) and the report renders an extraction-mode line.
+func TestExtractionModeProvenance(t *testing.T) {
+	combined := buildConfigProvenance(&config.Config{
+		GraphMemory: config.GraphMemoryConfig{SingleEpisodeExtraction: "combined_english"},
+	}, nil, "fp")
+	if combined.EffectiveExtractionMode != "combined_english" {
+		t.Errorf("EffectiveExtractionMode = %q, want combined_english", combined.EffectiveExtractionMode)
+	}
+	omitted := buildConfigProvenance(&config.Config{}, nil, "fp")
+	if omitted.EffectiveExtractionMode != "separate" {
+		t.Errorf("EffectiveExtractionMode = %q for an omitted key; the resolver must record separate", omitted.EffectiveExtractionMode)
+	}
+	var b strings.Builder
+	renderProvenance(&b, provenance{Config: configProvenance{EffectiveExtractionMode: "combined_english"}})
+	if want := "- extraction mode: combined_english\n"; !strings.Contains(b.String(), want) {
+		t.Errorf("renderProvenance output does not contain %q, got:\n%s", want, b.String())
 	}
 }

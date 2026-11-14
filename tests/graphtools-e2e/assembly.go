@@ -116,23 +116,24 @@ type endpointProvenance struct {
 }
 
 type configProvenance struct {
-	Overrides            []overrideRecord
-	Models               []modelProvenance
-	Embedders            []endpointProvenance
-	Rerankers            []endpointProvenance
-	TierDefault          string
-	TierSmall            string
-	NodeCap              int
-	FactsCap             int
-	ResultBudget         int
-	EpisodesDefaultLimit int
-	EpisodesMaxLimit     int
-	NodeMinCosine        *float64
-	FactsMinCosine       *float64
-	RerankerMinScore     *float64
-	RerankerName         string
-	VectorDimension      int
-	ConfigFingerprint    string // SHA-256 of the file bytes, not a secret
+	Overrides               []overrideRecord
+	Models                  []modelProvenance
+	Embedders               []endpointProvenance
+	Rerankers               []endpointProvenance
+	TierDefault             string
+	TierSmall               string
+	EffectiveExtractionMode string
+	NodeCap                 int
+	FactsCap                int
+	ResultBudget            int
+	EpisodesDefaultLimit    int
+	EpisodesMaxLimit        int
+	NodeMinCosine           *float64
+	FactsMinCosine          *float64
+	RerankerMinScore        *float64
+	RerankerName            string
+	VectorDimension         int
+	ConfigFingerprint       string // SHA-256 of the file bytes, not a secret
 }
 
 // loadConfigFile runs the production loader against an explicit path using a
@@ -283,20 +284,21 @@ func configFileFingerprint(path string) (time.Time, string, error) {
 
 func buildConfigProvenance(cfg *config.Config, records []overrideRecord, fingerprint string) configProvenance {
 	prov := configProvenance{
-		Overrides:            records,
-		TierDefault:          cfg.GraphMemory.Backends.Default,
-		TierSmall:            cfg.GraphMemory.Backends.Small,
-		NodeCap:              cfg.GraphMemory.Search.NodeCap,
-		FactsCap:             cfg.GraphMemory.Search.FactsCap,
-		ResultBudget:         cfg.GraphMemory.Search.ResultBudgetBytes,
-		EpisodesDefaultLimit: cfg.GraphMemory.Search.EpisodesDefaultLimit,
-		EpisodesMaxLimit:     cfg.GraphMemory.Search.EpisodesMaxLimit,
-		NodeMinCosine:        cfg.GraphMemory.Search.NodeMinCosineScore,
-		FactsMinCosine:       cfg.GraphMemory.Search.FactsMinCosineScore,
-		RerankerMinScore:     cfg.GraphMemory.Search.RerankerMinScore,
-		RerankerName:         cfg.GraphMemory.RerankerName,
-		VectorDimension:      cfg.GraphMemory.VectorDimension,
-		ConfigFingerprint:    fingerprint,
+		Overrides:               records,
+		TierDefault:             cfg.GraphMemory.Backends.Default,
+		TierSmall:               cfg.GraphMemory.Backends.Small,
+		EffectiveExtractionMode: cfg.GraphMemory.ResolvedSingleEpisodeExtraction(),
+		NodeCap:                 cfg.GraphMemory.Search.NodeCap,
+		FactsCap:                cfg.GraphMemory.Search.FactsCap,
+		ResultBudget:            cfg.GraphMemory.Search.ResultBudgetBytes,
+		EpisodesDefaultLimit:    cfg.GraphMemory.Search.EpisodesDefaultLimit,
+		EpisodesMaxLimit:        cfg.GraphMemory.Search.EpisodesMaxLimit,
+		NodeMinCosine:           cfg.GraphMemory.Search.NodeMinCosineScore,
+		FactsMinCosine:          cfg.GraphMemory.Search.FactsMinCosineScore,
+		RerankerMinScore:        cfg.GraphMemory.Search.RerankerMinScore,
+		RerankerName:            cfg.GraphMemory.RerankerName,
+		VectorDimension:         cfg.GraphMemory.VectorDimension,
+		ConfigFingerprint:       fingerprint,
 	}
 	for i := range cfg.Models {
 		framing := schemaFramingPrompt

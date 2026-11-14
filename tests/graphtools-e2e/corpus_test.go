@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/hornwind/tg-harness/pkg/config"
 )
 
 // The unit tests load the package-relative fixture path: go test runs with the
@@ -631,6 +633,47 @@ func TestEnglishQueryIDs(t *testing.T) {
 				i, q.ID, want[i],
 			)
 		}
+	}
+}
+
+// TestCombinedModeCorpusScopeOnFixtures pins the guard against the real
+// fixtures: the English corpus (whose Cyrillic proper names prove acceptance
+// never inspects episode text) passes under the combined mode, and the
+// three-Russian/three-English original corpus is refused.
+func TestCombinedModeCorpusScopeOnFixtures(t *testing.T) {
+	en := loadTestEnglishCorpus(t)
+	for _, name := range []string{"Гжель", "Сосновка", "Кремона"} {
+		declared := false
+		for _, e := range en.Episodes {
+			if slices.Contains(e.ProperNames, name) {
+				declared = true
+				break
+			}
+		}
+		if !declared {
+			t.Errorf("the English fixture does not declare the proper name %q in any episode's proper_names", name)
+		}
+	}
+	combined := &config.GraphMemoryConfig{SingleEpisodeExtraction: "combined_english"}
+	if err := checkExtractionModeScope(combined, "english"); err != nil {
+		t.Errorf("checkExtractionModeScope rejected the english selection under the combined mode despite the Cyrillic proper names; acceptance must key on the selection, not the text: %v", err)
+	}
+
+	orig := loadTestCorpus(t)
+	ru, enCount := 0, 0
+	for _, e := range orig.Episodes {
+		switch e.Lang {
+		case "ru":
+			ru++
+		case "en":
+			enCount++
+		}
+	}
+	if ru == 0 || enCount == 0 {
+		t.Fatalf("original corpus split = %d ru / %d en; the mixed fixture is the guard's rejection premise", ru, enCount)
+	}
+	if err := checkExtractionModeScope(combined, "original"); err == nil {
+		t.Error("checkExtractionModeScope accepted the original selection under the combined mode; the mixed-language corpus is outside the validated scope and must be refused")
 	}
 }
 
