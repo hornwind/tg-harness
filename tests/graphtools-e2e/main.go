@@ -856,6 +856,13 @@ func preflight(ctx context.Context, r *run) error {
 			g.ResolvedDatabaseBackend())
 	}
 
+	// Step 1b: extraction-mode corpus scope. The English fixture's profile
+	// validation has already established every episode's language, so this
+	// check keys on the selection and must run before any database contact.
+	if err := checkExtractionModeScope(g, r.opts.CorpusSelection); err != nil {
+		return err
+	}
+
 	// Step 2: the verification connection and its reachability. Both-empty
 	// credentials select no authentication, which is what the override set
 	// installed for the throwaway container.
@@ -1253,4 +1260,24 @@ func checkTierConfiguration(cfg *config.Config, g *config.GraphMemoryConfig) err
 		}
 	}
 	return nil
+}
+
+// checkExtractionModeScope is the corpus-scope half of the combined-extraction
+// preflight gate. The combined_english mode is validated only against the
+// authored English corpus, whose profile validation has already established
+// every episode's language as English; any other corpus selection under that
+// mode is a configuration error and must abort before any database contact or
+// engine construction. The check keys on the selection name only: it never
+// inspects episode text, and the core request carries no language field.
+func checkExtractionModeScope(g *config.GraphMemoryConfig, corpusSelection string) error {
+	mode := g.ResolvedSingleEpisodeExtraction()
+	if mode != config.GraphMemoryExtractionCombinedEnglish {
+		return nil
+	}
+	if corpusSelection == "english" {
+		return nil
+	}
+	return fmt.Errorf(
+		"graphmemory.single_episode_extraction resolves to %q but the selected corpus is %q; the combined mode is validated only for the authored English corpus, rerun with --corpus english or set graphmemory.single_episode_extraction: separate and rerun",
+		mode, corpusSelection)
 }

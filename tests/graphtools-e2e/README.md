@@ -434,6 +434,52 @@ reuses the provenance's default-tier row to join measured recall to the framing
 that produced it. This is the D3-first evidence for whether the native framing
 closes the recall gap.
 
+### Combined-extraction run (C3)
+
+The combined-extraction experiment runs from a dedicated runtime config copy,
+`/tmp/graphtools-gate/config-c3-deepseek.yaml`, derived from the deployed
+`bin/config-agent.yaml` (path only — the deployed file and the copy are
+secret-bearing and never committed or reproduced). The copy activates
+`single_episode_extraction: combined_english`, restores the commented-out
+`ds-flash-graph` model entry with its deployed settings (`temperature: 0`,
+`thinkingMode: "medium"`) plus an explicit `jsonSchemaResponseFormat: false`,
+binds both `graphmemory.backends` tiers to that entry, pins
+`language_instruction` to the built-in English instruction, and raises
+`search.node_cap` to 50. The invocation is the standard target with the copy
+supplied:
+
+    make graphtools-e2e GRAPHTOOLS_E2E_ARGS="--config-path /tmp/graphtools-gate/config-c3-deepseek.yaml --evidence-dir /tmp/graphtools-gate/evidence-c3-deepseek --corpus english --chat primary --strict-relevance"
+
+Experimental; validated only for English-source episodes via the dedicated gate. Do not enable for mixed-language bot traffic — custom instructions win on conflict and would force non-English episodes to English.
+
+English-only scope: the harness preflight rejects `combined_english` for any
+corpus selection other than `english` before any database contact, and the core
+carries no language field, so that guard plus this documentation are the
+boundary. Production activation on mixed-language bot traffic is out of scope.
+
+Caps: `node_cap` is 50, comfortably above the profile bound of 9 expected
+entities per episode (the default 10 can clip combined-mode reads). `facts_cap`
+keeps the default 20: episodes declare at most 5 expected statements and the
+profile bound is 19, so 20 cannot clip an honest extraction; 20 × 3 = 60 stays
+far under the int32 candidate limit, and the default `result_budget_bytes` of
+16384 covers the envelope floor at that product (the recorded baseline loaded
+and ran at exactly these values). Any future `facts_cap` raise must recheck
+both coupled rules: `facts_cap × overfetch_factor` must stay within the int32
+bound, and `result_budget_bytes` must be at least the envelope floor computed
+at the new product, or the loader rejects the file. Corpus-validation bounds
+are keyed to the default caps and are unaffected by this runtime raise.
+
+Framing: the C3 run deliberately uses the schema-as-prompt fallback
+(`jsonSchemaResponseFormat: false` explicit on the tier-bound entry) on every
+stage including the combined call. This complements the native-framing guidance
+in "Gate configuration expectations" above, which describes the capability
+lever used by the prior gate, not this run's setting.
+
+Acceptance checklist: a truncated episode read (`TruncatedRows > 0`) invalidates
+that episode's recall numerator and the acceptance result. The report renders
+truncation but does not fail on it, so this item is load-bearing operator
+discipline this round, not a harness assertion.
+
 ### Floor sweep
 
 Floor calibration is a separate, operator-run sequence of 4-5 gate runs. Each

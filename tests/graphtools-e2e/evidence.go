@@ -2297,6 +2297,7 @@ func renderProvenance(b *strings.Builder, p provenance) {
 	fmt.Fprintf(b, "- corpus fixture sha256: %s\n", p.CorpusSHA256)
 	fmt.Fprintf(b, "- configuration fingerprint: %s\n", p.Config.ConfigFingerprint)
 	fmt.Fprintf(b, "- tiers: default=%s small=%s\n", p.Config.TierDefault, p.Config.TierSmall)
+	fmt.Fprintf(b, "- extraction mode: %s\n", p.Config.EffectiveExtractionMode)
 	for _, tier := range p.Tiers {
 		fmt.Fprintf(b, "- tier %s effective: backend=%s model=%s temperature=%g thinking=%s schema=%s\n",
 			tier.Tier, tier.BackendName, tier.Model, tier.Temperature, tier.ThinkingMode, schemaFraming(tier.JSONSchema))
