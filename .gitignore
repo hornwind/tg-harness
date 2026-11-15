@@ -32,6 +32,7 @@ go.work.sum
 
 # Binaries
 /bin/
+/graphtools-e2e
 
 # Editor/IDE
 .idea/
