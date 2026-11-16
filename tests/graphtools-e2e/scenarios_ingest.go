@@ -384,14 +384,17 @@ type episodeEntitiesView struct {
 	Truncated bool `json:"truncated"`
 }
 
+// episodeListingRow is one decoded get_episodes result.
+type episodeListingRow struct {
+	UUID      string `json:"uuid"`
+	Name      string `json:"name"`
+	CreatedAt string `json:"created_at"`
+	Content   string `json:"content"`
+}
+
 type episodesView struct {
-	Results []struct {
-		UUID      string `json:"uuid"`
-		Name      string `json:"name"`
-		CreatedAt string `json:"created_at"`
-		Content   string `json:"content"`
-	} `json:"results"`
-	Truncated bool `json:"truncated"`
+	Results   []episodeListingRow `json:"results"`
+	Truncated bool                `json:"truncated"`
 }
 
 // noSubmittedEpisodesError is the shared actionable guard for the scenarios
@@ -423,6 +426,19 @@ func skipSecondaryChatIngestion(r *run, scenario string) (bool, error) {
 	})
 }
 
+// addMemoryArgs builds the add_memory argument object for one fixture episode.
+// The reference_time key is omitted when the fixture supplies no value, so an
+// undated corpus sends exactly the two-key object it always has.
+func addMemoryArgs(e episode) string {
+	if e.ReferenceTime == "" {
+		return fmt.Sprintf(`{"name":%q,"text":%q}`, e.Name, e.Body)
+	}
+	return fmt.Sprintf(
+		`{"name":%q,"text":%q,"reference_time":%q}`,
+		e.Name, e.Body, e.ReferenceTime,
+	)
+}
+
 // runIngestSubmit submits the six episodes in fixture order under the
 // primary chat and records the episode map. A missing or malformed UUID is
 // a contract failure; the round cannot proceed without its oracle.
@@ -438,7 +454,7 @@ func runIngestSubmit(ctx context.Context, r *run) error {
 		items:      make(map[string][]string, len(r.fixture.Episodes)),
 	}
 	for _, e := range r.fixture.Episodes {
-		args := fmt.Sprintf(`{"name":%q,"text":%q}`, e.Name, e.Body)
+		args := addMemoryArgs(e)
 		out, err := callTool(sctx, r, graphtools.ToolNameAddMemory, args)
 		if err != nil {
 			if classifyToolError(err) == "seam" {
@@ -652,11 +668,104 @@ func runIngestExtractionGate(ctx context.Context, r *run) error {
 	return nil
 }
 
+// listedByReference pairs a submitted episode UUID with the instant a listing
+// orders it by: the fixture's declared reference, or the admission moment when
+// the fixture declares none.
+type listedByReference struct {
+	uuid string
+	at   time.Time
+}
+
+// listingOrder returns the submitted episode UUIDs newest first. When
+// visibleOnly is set, a reference later than now is dropped, mirroring a
+// default listing window that closes at the current moment; the covering
+// window keeps every submitted episode.
+func listingOrder(r *run, now time.Time, visibleOnly bool) []string {
+	rows := make([]listedByReference, 0, len(r.ingest.order))
+	for _, id := range r.ingest.order {
+		ref := r.ingest.episodes[id]
+		episode, known := r.fixture.episodeByTopic(ref.Topic)
+		at, dated := referenceInstant(episode.ReferenceTime)
+		if !known || !dated {
+			at = now // stamped at admission, so it is inside a window closing at now
+		}
+		if visibleOnly && at.After(now) {
+			continue
+		}
+		rows = append(rows, listedByReference{uuid: id, at: at})
+	}
+	// Admission order is oldest first; the listing reverses it, and a declared
+	// reference then reorders the window by instant.
+	slices.Reverse(rows)
+	slices.SortStableFunc(rows, func(a, b listedByReference) int {
+		return b.at.Compare(a.at)
+	})
+	order := make([]string, 0, len(rows))
+	for _, row := range rows {
+		order = append(order, row.uuid)
+	}
+	return order
+}
+
+// verifyListingRows checks one listing reply against the expected UUID order
+// and the submitted names and bodies.
+func verifyListingRows(r *run, scenario, label string, results []episodeListingRow, want []string) error {
+	if len(results) != len(want) {
+		return fmt.Errorf(
+			"%s: the %s listing returned %d episode(s), want %d; %s",
+			scenario, label, len(results), len(want), listingExpectationHint(r, label))
+	}
+	for i, res := range results {
+		id := want[i]
+		ref := r.ingest.episodes[id]
+		if res.UUID != id {
+			return fmt.Errorf(
+				"%s: result %d of the %s listing carries UUID %s, want %s; the listing presents episodes newest first by reference time, inspect the listing order and rerun",
+				scenario, i, label, res.UUID, id)
+		}
+		if res.Name != ref.Name {
+			return fmt.Errorf(
+				"%s: episode %s is listed with name %q, want the submitted %q; inspect the episode store and rerun",
+				scenario, id, res.Name, ref.Name)
+		}
+		fixtureEpisode, ok := r.fixture.episodeByTopic(ref.Topic)
+		if !ok {
+			return fmt.Errorf(
+				"%s: the fixture has no %q episode for listed UUID %s; the fixture and the ingestion state disagree, check the corpus and rerun",
+				scenario, ref.Topic, id)
+		}
+		if res.Content != fixtureEpisode.Body {
+			return fmt.Errorf(
+				"%s: episode %s (topic %q) did not retain its body verbatim in the %s listing; inspect the episode store's content retention and rerun",
+				scenario, id, ref.Topic, label)
+		}
+	}
+	return nil
+}
+
+// listingExpectationHint explains a row-count mismatch in terms of the window
+// that produced it.
+func listingExpectationHint(r *run, label string) string {
+	if label == "covering-window" {
+		return "the covering upper bound must reach every submitted episode, inspect the episode store and rerun"
+	}
+	if len(r.fixture.Episodes) > 0 && r.fixture.ListingCoverBefore != "" {
+		return "a default window closes at the current moment, so only episodes referenced at or before it belong here; inspect the referenced bounds and the episode store and rerun"
+	}
+	return "every submitted episode must remain listed, inspect the episode store and rerun"
+}
+
 // runIngestEpisodesListing confirms every submitted episode is present,
 // newest first, with bodies intact. The explicit limit is the submitted
 // episode count, which stays within EpisodesMaxLimit for every corpus
 // profile; the omitted-limit default coverage belongs to the mutation-phase
 // limit checks.
+//
+// A default window closes at the current moment, so an episode referenced in
+// the future is legitimately absent from it. The store-loss part of this check
+// therefore runs twice on such a corpus: the default window must contain
+// exactly the visible episodes, and a covering window with the corpus's
+// declared upper bound must contain every submitted episode.
 func runIngestEpisodesListing(ctx context.Context, r *run) error {
 	const scenario = "ingest-episodes-listing"
 	if skip, err := skipSecondaryChatIngestion(r, scenario); skip {
@@ -666,6 +775,8 @@ func runIngestEpisodesListing(ctx context.Context, r *run) error {
 		return noSubmittedEpisodesError(scenario)
 	}
 	sctx := scopeContext(ctx, r.fixture.RunChats.Primary)
+	now := time.Now().UTC()
+	wantVisible := listingOrder(r, now, true)
 	listArgs := fmt.Sprintf(`{"limit":%d}`, len(r.ingest.order))
 	out, err := callTool(sctx, r, graphtools.ToolNameGetEpisodes, listArgs)
 	if err != nil {
@@ -682,48 +793,55 @@ func runIngestEpisodesListing(ctx context.Context, r *run) error {
 			"ingest-episodes-listing: the get_episodes reply is not the episodes envelope: %v; report the reply from the evidence record and rerun",
 			derr)
 	}
-	if len(view.Results) != len(r.ingest.order) {
-		return fmt.Errorf(
-			"ingest-episodes-listing: get_episodes returned %d episodes, want the %d submitted ones; every submitted episode must remain listed, inspect the episode store and rerun",
-			len(view.Results), len(r.ingest.order))
-	}
 	if view.Truncated {
 		return fmt.Errorf(
 			"ingest-episodes-listing: the get_episodes envelope is clipped (truncated), so body integrity cannot be proven against clipped content; raise graphmemory.search.result_budget_bytes and rerun")
 	}
-	for i, res := range view.Results {
-		want := r.ingest.order[len(r.ingest.order)-1-i] // newest first = reverse fixture order
-		ref := r.ingest.episodes[want]
-		if res.UUID != want {
+	if err := verifyListingRows(r, scenario, "default-window", view.Results, wantVisible); err != nil {
+		return err
+	}
+	future := len(r.ingest.order) - len(wantVisible)
+	values := map[string]string{
+		"count":     fmt.Sprintf("%d", len(view.Results)),
+		"truncated": fmt.Sprintf("%t", view.Truncated),
+	}
+	if future > 0 {
+		if r.fixture.ListingCoverBefore == "" {
 			return fmt.Errorf(
-				"ingest-episodes-listing: result %d carries UUID %s, want %s (episodes list newest first, the reverse of fixture order); inspect the listing order and rerun",
-				i, res.UUID, want)
+				"ingest-episodes-listing: %d of the %d submitted episodes are referenced later than now, so a default window legitimately omits them, but the corpus declares no listing_cover_before; declare a covering upper bound and rerun",
+				future, len(r.ingest.order))
 		}
-		if res.Name != ref.Name {
+		coverArgs := fmt.Sprintf(`{"limit":%d,"before":%q}`, len(r.ingest.order), r.fixture.ListingCoverBefore)
+		coverOut, coverErr := callTool(sctx, r, graphtools.ToolNameGetEpisodes, coverArgs)
+		if coverErr != nil {
+			if classifyToolError(coverErr) == "seam" {
+				observeSeamError(r, scenario, graphtools.ToolNameGetEpisodes, coverErr)
+			}
 			return fmt.Errorf(
-				"ingest-episodes-listing: episode %s is listed with name %q, want the submitted %q; inspect the episode store and rerun",
-				want, res.Name, ref.Name)
+				"ingest-episodes-listing: the covering-window get_episodes call with before=%s failed: %v; the covering bound must be accepted so every submitted episode can be proven present",
+				r.fixture.ListingCoverBefore, coverErr)
 		}
-		fixtureEpisode, ok := r.fixture.episodeByTopic(ref.Topic)
-		if !ok {
+		var coverView episodesView
+		if derr := json.Unmarshal([]byte(coverOut), &coverView); derr != nil {
 			return fmt.Errorf(
-				"ingest-episodes-listing: the fixture has no %q episode for listed UUID %s; the fixture and the ingestion state disagree, check the corpus and rerun",
-				ref.Topic, want)
+				"ingest-episodes-listing: the covering-window reply is not the episodes envelope: %v; report the reply from the evidence record and rerun",
+				derr)
 		}
-		if res.Content != fixtureEpisode.Body {
+		if coverView.Truncated {
 			return fmt.Errorf(
-				"ingest-episodes-listing: episode %s (topic %q) did not retain its body verbatim; inspect the episode store's content retention and rerun",
-				want, ref.Topic)
+				"ingest-episodes-listing: the covering-window envelope is clipped (truncated), so body integrity cannot be proven against clipped content; raise graphmemory.search.result_budget_bytes and rerun")
 		}
+		if err := verifyListingRows(r, scenario, "covering-window", coverView.Results, listingOrder(r, now, false)); err != nil {
+			return err
+		}
+		values["visible"] = fmt.Sprintf("%d", len(view.Results))
+		values["future_referenced"] = fmt.Sprintf("%d", future)
 	}
 	return r.addObservation(Observation{
 		Scenario: scenario,
 		Tier:     TierContract,
 		Verdict:  VerdictPass,
-		Values: map[string]string{
-			"count":     fmt.Sprintf("%d", len(view.Results)),
-			"truncated": fmt.Sprintf("%t", view.Truncated),
-		},
+		Values:   values,
 	})
 }
 

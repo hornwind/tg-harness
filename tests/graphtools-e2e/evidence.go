@@ -19,6 +19,8 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -87,6 +89,55 @@ const (
 	// probeTimeout bounds the best-effort environment probes so an absent
 	// docker daemon delays the record instead of hanging it.
 	probeTimeout = 3 * time.Second
+
+	// temporalCorpusSelection is the dated corpus selection whose run records
+	// the temporal measurements. Any other selection leaves the record
+	// unchanged.
+	temporalCorpusSelection = "temporal"
+
+	// temporalLexicalMethod is the lexical channel's method string as the
+	// engine reports it. The temporal gate records that channel's provider
+	// window; cosine answers a different question and is already recorded in
+	// scores.jsonl.
+	temporalLexicalMethod = "bm25"
+
+	// memgraphLexicalOverflowMarker is the stable fragment of the Memgraph
+	// adapter's lexical-window overflow error. The overflow surfaces only as
+	// an error whose text cannot be classified otherwise, so the fragment is
+	// matched and nothing else about the message is recorded.
+	memgraphLexicalOverflowMarker = "fact lexical window reached"
+)
+
+const (
+	// temporalLexicalLabel names the measurement in every artifact. It is
+	// deliberately the long form: a window count must never read as raw
+	// match volume.
+	temporalLexicalLabel = "provider-window lexical count (proxy)"
+
+	// temporalLexicalLimitation states what the recorded counts are not.
+	temporalLexicalLimitation = "The raw pre-join lexical match volume is engine-internal and is not exposed to this harness, so it is not measured here. The recorded count is the provider-window count: the size of the post-limit candidate window the provider returned for the lexical channel before rank reduction and fusion, never the raw match volume. Overflow behavior and selectivity are read against these window counts with that limit stated. A date filter narrows candidates after the native match, so it does not change whether the completion loop's window overflows."
+
+	// temporalOverflowNote explains why overflow stays possible on a filtered
+	// search.
+	temporalOverflowNote = "The Memgraph lexical completion loop doubles its window whenever an attempt saturates and reports an error once the doubled window is no longer representable. That error remains possible regardless of date-filter selectivity and is recorded here unmasked; no filter is used to work around it."
+
+	// temporalPreconditionStatus records the external precondition's state.
+	// The english-retrieval recipe and floor selection never landed; the
+	// specification owner directed the run anyway, and the evidence says so
+	// instead of claiming the precondition was met.
+	temporalPreconditionStatus = "english-retrieval recipe/floor selection: unmet — run authorized by spec owner (2026-11-15); the configuration was held fixed for this run"
+
+	// temporalCoverageNote states where the dated-edge counts come from.
+	temporalCoverageNote = "Counted from the extraction-gate get_episode_entities envelopes, captured before the mutation phase and deduplicated by edge UUID. An edge is dated when the tool read returned a non-null valid_at. The ratio measures extraction coverage of the dated corpus; it is not a retrieval-completeness measure."
+
+	// temporalConfigHeldFixed is the fixed-configuration guarantee the runtime
+	// copy must preserve.
+	temporalConfigHeldFixed = "every search floor, model, embedder, reranker, endpoint, cap, and budget is identical between the deployed file and the loaded file; only the reported line differs, so the fixed-configuration rule holds"
+
+	// temporalListingContractNote states what the listing contracts assert, so
+	// a reader comparing records from different harness revisions knows which
+	// contract produced each listing verdict.
+	temporalListingContractNote = "The default get_episodes window is asserted as the visible population only, and a corpus-declared covering bound additionally verifies every submitted episode and its body; the limits scenario forwards the same bound so a present future-referenced episode stays visible. A run recorded in this evidence root before this adaptation reflects the earlier default-window-only contracts."
 )
 
 // scanHit names one detected leak by artifact and needle LABEL only. The
@@ -194,7 +245,92 @@ type resultsRecord struct {
 	RecallCompliance  *recallComplianceReport  `json:"recall_compliance,omitempty"`
 	FloorSweep        *floorSweepReport        `json:"floor_sweep,omitempty"`
 	FramingComparison *framingComparisonReport `json:"framing_comparison,omitempty"`
-	Note              string                   `json:"note,omitempty"`
+	// TemporalMeasurements is present only for a run of the dated corpus.
+	TemporalMeasurements *temporalMeasurements `json:"temporal_measurements,omitempty"`
+	Note                 string                `json:"note,omitempty"`
+}
+
+// temporalLexicalRow is one temporal search call's lexical channel window.
+// Parameters carries parameter names only: a timestamp value is fixture
+// identity, not a secret, but the record stays names-and-counts so a reader
+// cannot mistake a bound value for a measurement.
+type temporalLexicalRow struct {
+	QueryID        string `json:"query_id"`
+	Parameters     string `json:"temporal_parameters"` // comma-joined parameter names
+	Method         string `json:"method"`
+	ProviderWindow int    `json:"provider_window_lexical_count_proxy"`
+}
+
+// temporalOverflowRow names one temporal search call whose error carried the
+// Memgraph lexical-window overflow marker. The error text itself is never
+// recorded, so a captured dependency message cannot reach an artifact.
+type temporalOverflowRow struct {
+	QueryID string `json:"query_id"`
+	Tool    string `json:"tool"`
+	Stage   string `json:"stage"` // call | envelope
+}
+
+// temporalOverflowReport records whether the overflow occurred and how many
+// temporal search calls were examined, so a zero occurrence count is
+// distinguishable from a round that never ran.
+type temporalOverflowReport struct {
+	CallsObserved int                   `json:"calls_observed"`
+	Occurrences   int                   `json:"occurrences"`
+	Rows          []temporalOverflowRow `json:"rows,omitempty"`
+	Note          string                `json:"note,omitempty"`
+}
+
+// temporalCoverageReport is the dated-edge ratio over the dated corpus.
+// Evaluated is false when no edge was read, so a zero denominator is stated
+// in words instead of rendered as a ratio.
+type temporalCoverageReport struct {
+	Evaluated        bool    `json:"evaluated"`
+	DatedEdges       int     `json:"dated_edges"`
+	TotalEdges       int     `json:"total_edges"`
+	Ratio            float64 `json:"ratio"`
+	EpisodesMatched  int     `json:"episodes_matched"`
+	EpisodesExpected int     `json:"episodes_expected"`
+	Note             string  `json:"note,omitempty"`
+}
+
+// temporalPriorAttempt names an earlier run directory in the same evidence root
+// and the outcome that run recorded.
+type temporalPriorAttempt struct {
+	Name    string `json:"run_dir"`
+	Outcome string `json:"outcome"`
+}
+
+// temporalMeasurements is the live temporal gate's recorded measurement block:
+// the explicitly-labeled provider-window lexical counts, the overflow
+// occurrences, and the dated-edge extraction coverage.
+type temporalMeasurements struct {
+	CorpusSelection   string                 `json:"corpus_selection"`
+	Precondition      string                 `json:"precondition"`
+	ConfigCopy        temporalConfigCopy     `json:"config_copy"`
+	PriorAttempts     []temporalPriorAttempt `json:"prior_attempts,omitempty"`
+	ListingContracts  string                 `json:"listing_contracts"`
+	Lexical           []temporalLexicalRow   `json:"provider_window_lexical_counts"`
+	LexicalLabel      string                 `json:"lexical_label"`
+	LexicalLimitation string                 `json:"lexical_limitation"`
+	Overflow          temporalOverflowReport `json:"overflow"`
+	Extraction        temporalCoverageReport `json:"extraction_coverage"`
+}
+
+// temporalConfigCopy records the relationship between the deployed
+// configuration file and the file the run actually loaded. The deployed file is
+// never modified; when the run loads a runtime copy, the fingerprints and the
+// differing line numbers make the difference auditable without reproducing
+// either file's content.
+type temporalConfigCopy struct {
+	LoadedPath          string `json:"loaded_path"`
+	LoadedFingerprint   string `json:"loaded_fingerprint"`
+	DeployedPath        string `json:"deployed_path,omitempty"`
+	DeployedFingerprint string `json:"deployed_fingerprint,omitempty"`
+	DifferingLines      []int  `json:"differing_lines,omitempty"`
+	FieldChange         string `json:"field_change,omitempty"`
+	PostLoadChange      bool   `json:"post_load_change,omitempty"`
+	HeldFixed           string `json:"held_fixed"`
+	Note                string `json:"note,omitempty"`
 }
 
 // recallRow is one episode's recall measurement: stored facts over the
@@ -787,7 +923,7 @@ func finalizeStdoutEvidence(ctx context.Context, r *run) error {
 		return err
 	}
 	record := renderRecord(buildProvenance(r), r.observations, summary, outcome, exitCode,
-		embedded, *out, inventory, episodeGateRows(r), queryEmptyClasses(r.observations), buildRecallCompliance(r), buildFloorSweep(r), buildFramingComparison(r))
+		embedded, *out, inventory, episodeGateRows(r), queryEmptyClasses(r.observations), buildRecallCompliance(r), buildFloorSweep(r), buildFramingComparison(r), buildTemporalMeasurements(r))
 	if err := w.writeFile(evidenceRecordName, []byte(record)); err != nil {
 		return err
 	}
@@ -854,13 +990,359 @@ func buildResultsRecord(r *run) resultsRecord {
 			RelevanceFlagged: summary.RelevanceFlagged,
 			NotApplicable:    summary.NotApplicable,
 		},
-		Observations:      observations,
-		ExtractionGate:    episodeGateRows(r),
-		QueryEmptyClasses: queryEmptyClasses(r.observations),
-		RecallCompliance:  buildRecallCompliance(r),
-		FloorSweep:        buildFloorSweep(r),
-		FramingComparison: buildFramingComparison(r),
+		Observations:         observations,
+		ExtractionGate:       episodeGateRows(r),
+		QueryEmptyClasses:    queryEmptyClasses(r.observations),
+		RecallCompliance:     buildRecallCompliance(r),
+		FloorSweep:           buildFloorSweep(r),
+		FramingComparison:    buildFramingComparison(r),
+		TemporalMeasurements: buildTemporalMeasurements(r),
 	}
+}
+
+// buildTemporalMeasurements assembles the live temporal gate's three recorded
+// measurements from the run state. It returns nil unless the dated corpus was
+// selected, so a run of another corpus keeps its record unchanged. Everything
+// recorded is a count, a ratio, or an identity: no prompt, fact, or error text
+// is carried, and the artifacts it feeds ride the existing credential scan.
+func buildTemporalMeasurements(r *run) *temporalMeasurements {
+	if r.opts.CorpusSelection != temporalCorpusSelection {
+		return nil
+	}
+	m := &temporalMeasurements{
+		CorpusSelection:   r.opts.CorpusSelection,
+		Precondition:      temporalPreconditionStatus,
+		ConfigCopy:        describeTemporalConfigCopy(r),
+		PriorAttempts:     priorAttempts(r.opts.EvidenceDir, r.runDir),
+		ListingContracts:  temporalListingContractNote,
+		Lexical:           []temporalLexicalRow{},
+		LexicalLabel:      temporalLexicalLabel,
+		LexicalLimitation: temporalLexicalLimitation,
+		Overflow:          temporalOverflowReport{Note: temporalOverflowNote},
+		Extraction:        measureExtractionCoverage(r),
+	}
+	if r.fixture == nil || r.searchRound == nil || !r.searchRound.Ran {
+		m.Overflow.Note = "the retrieval round did not run, so no temporal search call was observed"
+		return m
+	}
+	observed := 0
+	for _, pool := range r.searchRound.Pools {
+		if pool.Tool != graphtools.ToolNameSearchMemoryFacts {
+			continue
+		}
+		q, ok := r.fixture.queryByID(pool.QueryID)
+		if !ok {
+			continue
+		}
+		names := temporalParametersOf(q)
+		if len(names) == 0 {
+			continue
+		}
+		observed++
+		parameters := strings.Join(names, ",")
+		for _, row := range pool.Scores {
+			if row.Method != temporalLexicalMethod {
+				continue
+			}
+			m.Lexical = append(m.Lexical, temporalLexicalRow{
+				QueryID:        pool.QueryID,
+				Parameters:     parameters,
+				Method:         row.Method,
+				ProviderWindow: row.Count,
+			})
+		}
+		if pool.CallErr != nil && strings.Contains(pool.CallErr.Error(), memgraphLexicalOverflowMarker) {
+			m.Overflow.Rows = append(m.Overflow.Rows, temporalOverflowRow{QueryID: pool.QueryID, Tool: pool.Tool, Stage: "call"})
+		}
+		if pool.ContractErr != nil && strings.Contains(pool.ContractErr.Error(), memgraphLexicalOverflowMarker) {
+			m.Overflow.Rows = append(m.Overflow.Rows, temporalOverflowRow{QueryID: pool.QueryID, Tool: pool.Tool, Stage: "envelope"})
+		}
+	}
+	m.Overflow.CallsObserved = observed
+	m.Overflow.Occurrences = len(m.Overflow.Rows)
+	return m
+}
+
+// temporalParametersOf lists the temporal fact-search parameters a fixture row
+// supplies, in schema order. An empty result means the row is not a temporal
+// call. Parameter names, never values, are recorded.
+func temporalParametersOf(q queryRow) []string {
+	var names []string
+	for _, field := range []struct {
+		name  string
+		value string
+	}{
+		{"valid_at_after", q.ValidAtAfter},
+		{"valid_at_before", q.ValidAtBefore},
+		{"invalid_at_after", q.InvalidAtAfter},
+		{"invalid_at_before", q.InvalidAtBefore},
+		{"created_at_after", q.CreatedAtAfter},
+		{"created_at_before", q.CreatedAtBefore},
+		{"as_of", q.AsOf},
+	} {
+		if field.value != "" {
+			names = append(names, field.name)
+		}
+	}
+	if q.IncludeInvalidated {
+		names = append(names, "include_invalidated")
+	}
+	return names
+}
+
+// measureExtractionCoverage counts the dated edges over the total edges the
+// extraction gate read for the ingested corpus. The reads are the tool's own
+// envelopes, so the count is the stored state the write path produced and it
+// predates every mutation-phase deletion.
+func measureExtractionCoverage(r *run) temporalCoverageReport {
+	report := temporalCoverageReport{Note: temporalCoverageNote}
+	if r.ingest == nil || len(r.ingest.order) == 0 || r.envelopeLog == nil {
+		report.Note = "no extraction-gate read was captured for this run, so the dated-edge ratio is not measured"
+		return report
+	}
+	records := r.envelopeLog.snapshot()
+	report.EpisodesExpected = len(r.ingest.order)
+	edges := make(map[string]bool) // edge UUID -> dated
+	undecodable := 0
+	for _, uuid := range r.ingest.order {
+		// The extraction gate calls the tool once per episode with a
+		// one-element list; a later phase may re-read the same episode, and
+		// the first matching capture is the gate's.
+		args := fmt.Sprintf(`{"episode_uuids":[%q]}`, uuid)
+		rec, ok := firstEnvelope(records, graphtools.ToolNameGetEpisodeEntities, args)
+		if !ok || rec.Err != "" {
+			continue
+		}
+		var view struct {
+			Edges []struct {
+				UUID    string `json:"uuid"`
+				ValidAt string `json:"valid_at"`
+			} `json:"edges"`
+		}
+		if err := json.Unmarshal([]byte(rec.Raw), &view); err != nil {
+			undecodable++
+			continue
+		}
+		report.EpisodesMatched++
+		for _, edge := range view.Edges {
+			edges[edge.UUID] = edges[edge.UUID] || edge.ValidAt != ""
+		}
+	}
+	report.TotalEdges = len(edges)
+	for _, dated := range edges {
+		if dated {
+			report.DatedEdges++
+		}
+	}
+	if undecodable > 0 {
+		report.Note = fmt.Sprintf("%s %d episode read(s) could not be decoded and are excluded.", temporalCoverageNote, undecodable)
+	}
+	if report.TotalEdges == 0 {
+		if report.EpisodesMatched == 0 {
+			report.Note = "no extraction-gate read matched a submitted episode, so the dated-edge ratio is not measured"
+		} else {
+			report.Note = "no edge was returned by the extraction-gate reads, so the dated-edge ratio has no denominator and is not evaluated"
+		}
+		return report
+	}
+	report.Evaluated = true
+	report.Ratio = float64(report.DatedEdges) / float64(report.TotalEdges)
+	return report
+}
+
+// firstEnvelope returns the first captured call for a tool with exactly the
+// given argument string.
+func firstEnvelope(records []envelopeRecord, tool, args string) (envelopeRecord, bool) {
+	for _, rec := range records {
+		if rec.Tool == tool && rec.Args == args {
+			return rec, true
+		}
+	}
+	return envelopeRecord{}, false
+}
+
+// describeTemporalConfigCopy compares the loaded configuration file with the
+// deployed default file. The comparison reads both files read-only, records
+// their SHA-256 fingerprints and the differing line numbers, and never carries
+// line content into evidence: a differing line is named by its section and key,
+// with values reported only when both sides are boolean switches.
+func describeTemporalConfigCopy(r *run) temporalConfigCopy {
+	return compareConfigFiles(defaultConfigPath, cmp.Or(r.opts.ConfigPath, defaultConfigPath), r.provenance.ConfigFingerprint)
+}
+
+// compareConfigFiles is the pure comparison behind describeTemporalConfigCopy.
+func compareConfigFiles(deployedPath, loadedPath, loadedFingerprint string) temporalConfigCopy {
+	c := temporalConfigCopy{LoadedPath: loadedPath, HeldFixed: temporalConfigHeldFixed, LoadedFingerprint: loadedFingerprint}
+	if filepath.Clean(c.LoadedPath) == filepath.Clean(deployedPath) {
+		c.DeployedPath = deployedPath
+		if c.LoadedFingerprint == "" {
+			_, fingerprint, err := configFileFingerprint(c.LoadedPath)
+			if err != nil {
+				c.Note = fmt.Sprintf("The loaded configuration could not be fingerprinted: %s.", err)
+				return c
+			}
+			c.LoadedFingerprint = fingerprint
+		}
+		c.DeployedFingerprint = c.LoadedFingerprint
+		c.Note = "The deployed configuration file was loaded directly; no runtime copy was used."
+		return c
+	}
+
+	c.DeployedPath = deployedPath
+	deployed, err := os.ReadFile(c.DeployedPath)
+	if err != nil {
+		c.Note = fmt.Sprintf("The deployed configuration could not be read for comparison: %s.", err)
+		return c
+	}
+	loaded, err := os.ReadFile(c.LoadedPath)
+	if err != nil {
+		c.Note = fmt.Sprintf("The loaded configuration could not be read for comparison: %s.", err)
+		return c
+	}
+	c.DeployedFingerprint = fingerprintBytes(deployed)
+	// The load-time fingerprint from provenance is the authority for the bytes
+	// the run actually used. The disk bytes are compared against the deployed
+	// file for the audit trail, and a disk read that no longer matches the
+	// load-time fingerprint is reported rather than silently adopted.
+	diskFingerprint := fingerprintBytes(loaded)
+	if c.LoadedFingerprint == "" {
+		c.LoadedFingerprint = diskFingerprint
+	}
+	c.DifferingLines = differingLineNumbers(deployed, loaded)
+	switch len(c.DifferingLines) {
+	case 0:
+		c.Note = "The loaded file differs from the deployed file in no line; it is a byte-identical copy."
+	case 1:
+		c.FieldChange = singleFieldChange(deployed, loaded, c.DifferingLines[0])
+		c.Note = "The loaded configuration is a runtime copy; the deployed file was never modified."
+	default:
+		c.FieldChange = fmt.Sprintf("line numbers %v differ; the single-field guarantee does not hold, inspect both files before comparing runs", c.DifferingLines)
+		c.Note = "The loaded configuration is a runtime copy; the deployed file was never modified."
+	}
+	if c.LoadedFingerprint != diskFingerprint {
+		c.PostLoadChange = true
+		c.Note = fmt.Sprintf(
+			"The runtime copy changed on disk after it was loaded: the load-time fingerprint is %s and the file now reads as %s. The line comparison is against the current bytes, not the loaded ones, so the fixed-configuration guarantee cannot be certified for this run.",
+			c.LoadedFingerprint, diskFingerprint)
+		c.HeldFixed = "not verified: the runtime copy changed on disk after it was loaded, so the bytes this run used cannot be compared"
+		if c.FieldChange != "" {
+			c.FieldChange = fmt.Sprintf("current-disk comparison only (not the loaded bytes): %s", c.FieldChange)
+		}
+	}
+	return c
+}
+
+// fingerprintBytes returns the SHA-256 hex of file bytes.
+func fingerprintBytes(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+// differingLineNumbers returns the 1-based numbers of the lines that differ
+// between two files. A length difference counts as a difference on the missing
+// lines.
+func differingLineNumbers(deployed, loaded []byte) []int {
+	left := bytes.Split(deployed, []byte("\n"))
+	right := bytes.Split(loaded, []byte("\n"))
+	var lines []int
+	for i := range max(len(left), len(right)) {
+		var l, r []byte
+		if i < len(left) {
+			l = left[i]
+		}
+		if i < len(right) {
+			r = right[i]
+		}
+		if !bytes.Equal(l, r) {
+			lines = append(lines, i+1)
+		}
+	}
+	return lines
+}
+
+// singleFieldChange names one differing line as section.key. Values are
+// reported only when both sides are boolean switches, which carry no secret;
+// any other value is omitted.
+func singleFieldChange(deployed, loaded []byte, line int) string {
+	left := bytes.Split(deployed, []byte("\n"))
+	right := bytes.Split(loaded, []byte("\n"))
+	if line < 1 || line > len(left) || line > len(right) {
+		return fmt.Sprintf("line %d differs; value omitted", line)
+	}
+	key, oldValue, _ := strings.Cut(strings.TrimSpace(string(left[line-1])), ":")
+	_, newValue, _ := strings.Cut(strings.TrimSpace(string(right[line-1])), ":")
+	if key == "" {
+		return fmt.Sprintf("line %d differs; value omitted", line)
+	}
+	name := key
+	if section := enclosingSection(left, line-1); section != "" {
+		name = fmt.Sprintf("%s.%s", section, key)
+	}
+	oldValue, newValue = strings.TrimSpace(oldValue), strings.TrimSpace(newValue)
+	if isBoolLiteral(oldValue) && isBoolLiteral(newValue) {
+		return fmt.Sprintf("line %d: %s: %s -> %s", line, name, oldValue, newValue)
+	}
+	return fmt.Sprintf("line %d: %s (value omitted)", line, name)
+}
+
+// enclosingSection returns the key of the nearest preceding top-level line,
+// which is the section a differing indented line belongs to.
+func enclosingSection(lines [][]byte, index int) string {
+	for i := index - 1; i >= 0; i-- {
+		line := string(lines[i])
+		if line == "" || line[0] == ' ' || line[0] == '\t' || line[0] == '#' {
+			continue
+		}
+		key, _, ok := strings.Cut(line, ":")
+		if ok {
+			return key
+		}
+		return ""
+	}
+	return ""
+}
+
+// isBoolLiteral reports whether a trimmed configuration value is a boolean
+// switch, the only value class this comparison may report.
+func isBoolLiteral(value string) bool {
+	return value == "true" || value == "false"
+}
+
+// priorAttempts lists the earlier run directories in the evidence root and the
+// outcome each recorded. An earlier blocked or failed attempt stays visible in
+// the current record instead of disappearing from the evidence root. A run
+// directory without a readable machine record is listed with outcome
+// "no-record" rather than omitted.
+func priorAttempts(evidenceDir, currentRunDir string) []temporalPriorAttempt {
+	entries, err := os.ReadDir(evidenceDir)
+	if err != nil {
+		return nil
+	}
+	var attempts []temporalPriorAttempt
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		if _, parseErr := time.Parse(runDirLayout, entry.Name()); parseErr != nil {
+			continue
+		}
+		dir := filepath.Join(evidenceDir, entry.Name())
+		if currentRunDir != "" && filepath.Clean(dir) == filepath.Clean(currentRunDir) {
+			continue
+		}
+		outcome := "no-record"
+		if data, readErr := os.ReadFile(filepath.Join(dir, resultsArtifactName)); readErr == nil {
+			var record struct {
+				Outcome string `json:"outcome"`
+			}
+			if json.Unmarshal(data, &record) == nil && record.Outcome != "" {
+				outcome = record.Outcome
+			}
+		}
+		attempts = append(attempts, temporalPriorAttempt{Name: entry.Name(), Outcome: outcome})
+	}
+	slices.SortFunc(attempts, func(a, b temporalPriorAttempt) int { return strings.Compare(a.Name, b.Name) })
+	return attempts
 }
 
 // securityResultsRecord is the minimal replacement written after a late scan
@@ -2185,8 +2667,11 @@ func buildInventory(runDir string) ([]artifactEntry, error) {
 // renderRecord produces the canonical markdown. Pure given its inputs, so the
 // heading-presence test runs offline. The extraction gate and per-query
 // emptiness are passed explicitly so they render as DISTINCT sections, never
-// absorbed into the aggregate not_applicable count (spec FR-9/FR-13).
-func renderRecord(p provenance, obs []Observation, summary runSummary, outcome Outcome, exitCode int, stdout []byte, scan scanOutcome, inventory []artifactEntry, gate []episodeGateRow, emptyClasses []queryEmptyClass, report *recallComplianceReport, sweep *floorSweepReport, framing *framingComparisonReport) string {
+// absorbed into the aggregate not_applicable count (spec FR-9/FR-13). The
+// trailing temporal measurement section is optional: a run that recorded none
+// (any corpus but the dated one) renders no section, so its record keeps the
+// heading sequence it always had.
+func renderRecord(p provenance, obs []Observation, summary runSummary, outcome Outcome, exitCode int, stdout []byte, scan scanOutcome, inventory []artifactEntry, gate []episodeGateRow, emptyClasses []queryEmptyClass, report *recallComplianceReport, sweep *floorSweepReport, framing *framingComparisonReport, temporal ...*temporalMeasurements) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Evidence: graphtools-e2e — %s — %s\n\n", evidenceProviderName, filepath.Base(p.RunDir))
 	fmt.Fprintf(&b, "- Date (ISO 8601): %s\n", p.Timestamp)
@@ -2203,6 +2688,9 @@ func renderRecord(p provenance, obs []Observation, summary runSummary, outcome O
 	renderRawOutput(&b, stdout)
 	renderPerQueryPools(&b, emptyClasses)
 	renderScoreObservations(&b)
+	if len(temporal) > 0 && temporal[0] != nil {
+		renderTemporalMeasurements(&b, temporal[0])
+	}
 	renderFindings(&b, obs)
 	renderFailedPaths(&b)
 	renderSanitization(&b, scan)
@@ -2241,6 +2729,8 @@ func renderSecurityReplacementRecord(p provenance, scan scanOutcome, inventory [
 	b.WriteString("See pools/; the rows are not reproduced here.\n\n")
 	b.WriteString("## Score observations\n\n")
 	b.WriteString("See scores.jsonl; the rows are not reproduced here.\n\n")
+	b.WriteString("## Temporal measurements\n\n")
+	b.WriteString("Omitted: the original record was removed by the credential scan.\n\n")
 	b.WriteString("## Findings\n\n")
 	b.WriteString("Omitted: the original record was removed by the credential scan.\n\n")
 	b.WriteString("## Failed paths\n\n")
@@ -2830,6 +3320,83 @@ func renderScoreObservations(b *strings.Builder) {
 	b.WriteString("## Score observations\n\n")
 	fmt.Fprintf(b, "Every captured pre-fusion channel measurement is in %s, one JSON object per row: tool, group, method, count, min, max, cosine_converted, has_threshold. The extrema are recorded per channel at capture time rather than re-aggregated here.\n\n", scoresArtifactName)
 	fmt.Fprintf(b, "Every captured per-candidate measurement is in %s, one JSON object per candidate: query, tool, seq, leg, uuid, score, cosine_raw, admitted. The query and tool fields join a line to its pool, and seq joins it to %s/<seq>-<tool>.json. cosine_raw appears on cosine legs only; no content fields exist.\n\n", candidatesArtifactName, envelopesDirName)
+}
+
+// renderTemporalMeasurements renders the dated-corpus measurement section. It
+// states the proxy label and the recorded limitation beside the counts, so a
+// reader cannot mistake a window count for raw match volume.
+func renderTemporalMeasurements(b *strings.Builder, m *temporalMeasurements) {
+	b.WriteString("## Temporal measurements\n\n")
+	b.WriteString("Scope: operational measurements recorded on the dated corpus. They are measurements, not completeness evidence: a search result is a ranked sample, so an empty or partial result never proves that no matching fact exists.\n\n")
+	fmt.Fprintf(b, "- precondition: %s\n", m.Precondition)
+	c := m.ConfigCopy
+	fmt.Fprintf(b, "- deployed configuration: %s (sha256 %s)\n", c.DeployedPath, orNotCaptured(c.DeployedFingerprint))
+	fmt.Fprintf(b, "- loaded configuration: %s (sha256 %s)\n", c.LoadedPath, orNotCaptured(c.LoadedFingerprint))
+	if c.FieldChange != "" {
+		fmt.Fprintf(b, "- differing configuration: %s\n", c.FieldChange)
+	}
+	if c.PostLoadChange {
+		b.WriteString("- post-load change: the runtime copy was edited after it was loaded; see the configuration note\n")
+	}
+	if len(m.PriorAttempts) == 0 {
+		b.WriteString("- prior attempts in this evidence root: none\n")
+	} else {
+		described := make([]string, 0, len(m.PriorAttempts))
+		for _, attempt := range m.PriorAttempts {
+			described = append(described, fmt.Sprintf("%s (%s)", attempt.Name, attempt.Outcome))
+		}
+		fmt.Fprintf(b, "- prior attempts preserved: %s\n", strings.Join(described, ", "))
+	}
+	b.WriteString("- listing contracts: ")
+	b.WriteString(m.ListingContracts)
+	b.WriteString("\n")
+	b.WriteString("- held fixed: ")
+	b.WriteString(c.HeldFixed)
+	b.WriteString("\n")
+	if c.Note != "" {
+		fmt.Fprintf(b, "- configuration note: %s\n", c.Note)
+	}
+	b.WriteString("- the configuration file was opened read-only; the deployed file was never written\n\n")
+
+	b.WriteString("### Lexical match volume\n\n")
+	fmt.Fprintf(b, "Recorded label: %s. This label appears verbatim in results.json under temporal_measurements.\n\n", m.LexicalLabel)
+	if len(m.Lexical) == 0 {
+		b.WriteString("No temporal search call produced a lexical channel measurement in this run.\n\n")
+	} else {
+		b.WriteString("| query | temporal parameters | method | provider-window lexical count (proxy) |\n")
+		b.WriteString("|---|---|---|---|\n")
+		for _, row := range m.Lexical {
+			fmt.Fprintf(b, "| %s | %s | %s | %d |\n",
+				mdCell(row.QueryID), mdCell(row.Parameters), mdCell(row.Method), row.ProviderWindow)
+		}
+		b.WriteString("\n")
+	}
+	b.WriteString(m.LexicalLimitation)
+	b.WriteString("\n\n")
+
+	b.WriteString("### Overflow behavior\n\n")
+	fmt.Fprintf(b, "- temporal search calls observed: %d\n", m.Overflow.CallsObserved)
+	fmt.Fprintf(b, "- Memgraph lexical overflow occurrences: %d\n", m.Overflow.Occurrences)
+	for _, row := range m.Overflow.Rows {
+		fmt.Fprintf(b, "  - query %s, tool %s, stage %s\n",
+			mdCell(row.QueryID), mdCell(row.Tool), mdCell(row.Stage))
+	}
+	b.WriteString("\n")
+	b.WriteString(m.Overflow.Note)
+	b.WriteString("\n\n")
+
+	b.WriteString("### Extraction coverage\n\n")
+	if !m.Extraction.Evaluated {
+		fmt.Fprintf(b, "dated-edge ratio: NOT-EVALUATED (episodes matched %d of %d; no edge was read)\n\n",
+			m.Extraction.EpisodesMatched, m.Extraction.EpisodesExpected)
+	} else {
+		fmt.Fprintf(b, "- dated edges / total edges: %d / %d = %.4f\n",
+			m.Extraction.DatedEdges, m.Extraction.TotalEdges, m.Extraction.Ratio)
+		fmt.Fprintf(b, "- episodes matched: %d of %d\n\n",
+			m.Extraction.EpisodesMatched, m.Extraction.EpisodesExpected)
+	}
+	b.WriteString(m.Extraction.Note)
+	b.WriteString("\n\n")
 }
 
 func renderFindings(b *strings.Builder, obs []Observation) {

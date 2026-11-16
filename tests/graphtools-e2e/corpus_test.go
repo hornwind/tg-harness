@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hornwind/tg-harness/pkg/config"
 )
@@ -926,6 +928,419 @@ func TestEnglishCountBounds(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			requireEnglishVariantError(t, tt.yaml, tt.wants...)
+		})
+	}
+}
+
+// The dated corpus is selectable through the corpus flag as "temporal"; these
+// tests load it directly so its authored coverage is pinned without a run.
+
+func loadTestTemporalCorpus(t *testing.T) *fixture {
+	t.Helper()
+	f, err := loadCorpus("testdata/corpus-temporal.yaml", temporalProfile())
+	if err != nil {
+		t.Fatalf("loadCorpus failed for the temporal corpus: %v", err)
+	}
+	return f
+}
+
+// TestTemporalCorpusFixture pins the dated fixture's authored coverage and the
+// optional-field regression: the two committed corpora keep every temporal
+// field empty, so their tool arguments cannot change.
+func TestTemporalCorpusFixture(t *testing.T) {
+	f := loadTestTemporalCorpus(t)
+	p := temporalProfile()
+	if p.temporal == nil {
+		t.Fatal("temporalProfile declares no temporal rules")
+	}
+
+	future, past := 0, 0
+	for _, e := range f.Episodes {
+		if e.ReferenceTime == "" {
+			t.Errorf(
+				"episode %q has no reference_time; the dated corpus declares one for every episode",
+				e.Name,
+			)
+			continue
+		}
+		if slices.Contains(p.temporal.futureReferences, e.ReferenceTime) {
+			future++
+			continue
+		}
+		past++
+	}
+	if future != 1 {
+		t.Errorf("future-referenced episodes = %d, want exactly 1", future)
+	}
+	if past < p.temporal.pastEpisodesMin {
+		t.Errorf(
+			"past-referenced episodes = %d, want at least %d",
+			past, p.temporal.pastEpisodesMin,
+		)
+	}
+
+	// The ingest scenario forwards each fixture reference verbatim.
+	for _, e := range f.Episodes {
+		args := addMemoryArgs(e)
+		want := fmt.Sprintf(`"reference_time":%q`, e.ReferenceTime)
+		if !strings.Contains(args, want) {
+			t.Errorf(
+				"add_memory args for episode %q = %s, want them to contain %s",
+				e.Name, args, want,
+			)
+		}
+	}
+
+	for _, name := range p.temporal.factParameters {
+		supplied := false
+		for _, q := range f.Queries {
+			if temporalParameterValue(q, name) != "" {
+				supplied = true
+				break
+			}
+		}
+		if !supplied {
+			t.Errorf("no dated query row supplies the temporal parameter %q", name)
+		}
+	}
+
+	if len(f.EpisodeWindows) < p.temporal.windowRowsMin {
+		t.Errorf(
+			"episode windows = %d, want at least %d",
+			len(f.EpisodeWindows), p.temporal.windowRowsMin,
+		)
+	}
+	withBoth := 0
+	for _, w := range f.EpisodeWindows {
+		if w.Before != "" && w.After != "" {
+			withBoth++
+		}
+	}
+	if withBoth == 0 {
+		t.Error("no episode window supplies both before and after; one row must exercise the complete window")
+	}
+
+	// The covering bound must reach every authored reference, or a corpus-wide
+	// listing check could not tell a lost episode from a window that closed.
+	cover, coverOK := referenceInstant(f.ListingCoverBefore)
+	if !coverOK {
+		t.Fatalf("listing_cover_before = %q, want a parseable upper bound", f.ListingCoverBefore)
+	}
+	for _, e := range f.Episodes {
+		reference, dated := referenceInstant(e.ReferenceTime)
+		if !dated {
+			continue
+		}
+		if reference.After(cover) {
+			t.Errorf(
+				"episode %q is referenced at %s, beyond the declared listing_cover_before %s; the covering window would omit it",
+				e.Name, e.ReferenceTime, f.ListingCoverBefore,
+			)
+		}
+	}
+
+	for _, committed := range []struct {
+		name string
+		load func(*testing.T) *fixture
+	}{
+		{name: "original", load: loadTestCorpus},
+		{name: "english", load: loadTestEnglishCorpus},
+	} {
+		t.Run(fmt.Sprintf("%s corpus stays undated", committed.name), func(t *testing.T) {
+			loaded := committed.load(t)
+			for _, e := range loaded.Episodes {
+				if e.ReferenceTime != "" {
+					t.Errorf(
+						"episode %q declares reference_time %q; the committed corpus stays undated",
+						e.Name, e.ReferenceTime,
+					)
+				}
+			}
+			for _, q := range loaded.Queries {
+				for _, name := range temporalParameterNames {
+					if got := temporalParameterValue(q, name); got != "" {
+						t.Errorf(
+							"query %s supplies %s=%q; the committed corpus carries no temporal filters",
+							q.ID, name, got,
+						)
+					}
+				}
+			}
+			if len(loaded.EpisodeWindows) != 0 {
+				t.Errorf(
+					"the committed corpus declares %d episode windows, want none",
+					len(loaded.EpisodeWindows),
+				)
+			}
+			if loaded.ListingCoverBefore != "" {
+				t.Errorf(
+					"the committed corpus declares listing_cover_before %q; an undated corpus needs no covering bound and its listing calls stay unchanged",
+					loaded.ListingCoverBefore,
+				)
+			}
+		})
+	}
+}
+
+// TestTemporalArgsForwarding pins the argument construction for all three
+// tools, including the byte-identical regression for rows that supply no
+// temporal value.
+func TestTemporalArgsForwarding(t *testing.T) {
+	t.Run("ingest", func(t *testing.T) {
+		plain := episode{Name: "n", Body: "b"}
+		if got, want := addMemoryArgs(plain), `{"name":"n","text":"b"}`; got != want {
+			t.Errorf("undated add_memory args = %s, want the frozen %s", got, want)
+		}
+		dated := episode{Name: "n", Body: "b", ReferenceTime: "2026-01-15T10:00:00Z"}
+		want := `{"name":"n","text":"b","reference_time":"2026-01-15T10:00:00Z"}`
+		if got := addMemoryArgs(dated); got != want {
+			t.Errorf("dated add_memory args = %s, want %s", got, want)
+		}
+	})
+
+	t.Run("search", func(t *testing.T) {
+		f := loadTestCorpus(t)
+		q := f.Queries[0]
+		// The pre-change harness marshaled this exact one-field object for both
+		// pools; the pin compares against that construction, not against the
+		// production struct.
+		preChange, err := json.Marshal(struct {
+			Query string `json:"query"`
+		}{Query: q.Text})
+		if err != nil {
+			t.Fatalf("cannot build the pre-change argument bytes: %v", err)
+		}
+		nodes, err := searchNodesArgs(q)
+		if err != nil {
+			t.Fatalf("searchNodesArgs failed: %v", err)
+		}
+		facts, err := searchFactsArgs(q)
+		if err != nil {
+			t.Fatalf("searchFactsArgs failed: %v", err)
+		}
+		if nodes != string(preChange) {
+			t.Errorf("node-search args for a query-only row = %s, want the pre-change %s", nodes, preChange)
+		}
+		if facts != string(preChange) {
+			t.Errorf("fact-search args for a query-only row = %s, want the pre-change %s", facts, preChange)
+		}
+	})
+
+	t.Run("search forwards temporal filters and keeps nodes query-only", func(t *testing.T) {
+		dated := queryRow{
+			ID:                 "t",
+			Text:               "orchard cider",
+			AsOf:               "2024-06-01T00:00:00Z",
+			IncludeInvalidated: true,
+		}
+		facts, err := searchFactsArgs(dated)
+		if err != nil {
+			t.Fatalf("searchFactsArgs failed: %v", err)
+		}
+		for _, want := range []string{
+			`"as_of":"2024-06-01T00:00:00Z"`,
+			`"include_invalidated":true`,
+		} {
+			if !strings.Contains(facts, want) {
+				t.Errorf("fact-search args = %s, want them to contain %s", facts, want)
+			}
+		}
+		nodes, err := searchNodesArgs(dated)
+		if err != nil {
+			t.Fatalf("searchNodesArgs failed: %v", err)
+		}
+		if want := `{"query":"orchard cider"}`; nodes != want {
+			t.Errorf(
+				"node-search args for a row with temporal filters = %s, want the query-only %s",
+				nodes, want,
+			)
+		}
+	})
+
+	t.Run("dated rows carry each supplied filter and omit the rest", func(t *testing.T) {
+		f := loadTestTemporalCorpus(t)
+		seen := make(map[string]bool, len(temporalParameterNames))
+		for _, q := range f.Queries {
+			args, err := searchFactsArgs(q)
+			if err != nil {
+				t.Fatalf("searchFactsArgs failed for query %s: %v", q.ID, err)
+			}
+			for _, name := range temporalParameterNames {
+				value := temporalParameterValue(q, name)
+				if value == "" {
+					if strings.Contains(args, fmt.Sprintf("%q:", name)) {
+						t.Errorf(
+							"query %s args %s carry %s, but the row supplies no value",
+							q.ID, args, name,
+						)
+					}
+					continue
+				}
+				seen[name] = true
+				want := fmt.Sprintf("%q:%q", name, value)
+				if name == "include_invalidated" {
+					want = fmt.Sprintf("%q:%s", name, value)
+				}
+				if !strings.Contains(args, want) {
+					t.Errorf("query %s args %s do not carry %s", q.ID, args, want)
+				}
+			}
+		}
+		for _, name := range temporalParameterNames {
+			if !seen[name] {
+				t.Errorf("no dated row produced %q in its fact-search args", name)
+			}
+		}
+	})
+
+	t.Run("episode windows", func(t *testing.T) {
+		both, err := episodeListArgs(episodeWindowRow{
+			ID:     "w01",
+			Before: "2100-01-01T00:00:00Z",
+			After:  "2024-01-01T00:00:00Z",
+		})
+		if err != nil {
+			t.Fatalf("episodeListArgs failed: %v", err)
+		}
+		wantBoth := `{"before":"2100-01-01T00:00:00Z","after":"2024-01-01T00:00:00Z"}`
+		if both != wantBoth {
+			t.Errorf("window args with both bounds = %s, want %s", both, wantBoth)
+		}
+		upper, err := episodeListArgs(episodeWindowRow{ID: "w03", Before: "2025-01-01T00:00:00Z"})
+		if err != nil {
+			t.Fatalf("episodeListArgs failed: %v", err)
+		}
+		wantUpper := `{"before":"2025-01-01T00:00:00Z"}`
+		if upper != wantUpper {
+			t.Errorf("window args with one bound = %s, want %s", upper, wantUpper)
+		}
+	})
+}
+
+// TestTemporalCorpusRejectsMalformedFixtures pins the loader-level rejections
+// that belong to fixture validation; timestamp grammar itself is the tools'.
+func TestTemporalCorpusRejectsMalformedFixtures(t *testing.T) {
+	base, err := os.ReadFile("testdata/corpus-temporal.yaml")
+	if err != nil {
+		t.Fatalf("cannot read the committed temporal fixture: %v", err)
+	}
+	baseYAML := string(base)
+	tests := []struct {
+		name string
+		yaml string
+	}{
+		{
+			name: "episode without a reference time",
+			yaml: strings.Replace(baseYAML, "    reference_time: \"2024-03-01T09:00:00Z\"\n", "", 1),
+		},
+		{
+			name: "window without a bound",
+			yaml: strings.Replace(
+				baseYAML,
+				"  - id: w03\n    before: \"2025-01-01T00:00:00Z\"",
+				"  - id: w03",
+				1,
+			),
+		},
+		{
+			name: "unknown temporal key",
+			yaml: strings.Replace(baseYAML, "    as_of:", "    as_of_typo:", 1),
+		},
+		{
+			name: "non-boolean include_invalidated",
+			yaml: strings.Replace(baseYAML, "    include_invalidated: true", "    include_invalidated: 42", 1),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.yaml == baseYAML {
+				t.Fatalf("the variant did not modify the fixture; the replacement no longer matches")
+			}
+			path := filepath.Join(t.TempDir(), "corpus-temporal.yaml")
+			if err := os.WriteFile(path, []byte(tt.yaml), 0o600); err != nil {
+				t.Fatalf("cannot stage the fixture variant: %v", err)
+			}
+			if _, err := loadCorpus(path, temporalProfile()); err == nil {
+				t.Errorf("loadCorpus accepted a fixture with %s; want a loader error", tt.name)
+			}
+		})
+	}
+}
+
+// submittedRun builds a run state whose ingestion output mirrors the fixture's
+// episode order, which is what the corpus-wide listing contracts read.
+func submittedRun(f *fixture) *run {
+	r := &run{
+		fixture: f,
+		ingest: &ingestionState{
+			episodes: make(map[string]episodeRef, len(f.Episodes)),
+			order:    make([]string, 0, len(f.Episodes)),
+		},
+	}
+	for i, e := range f.Episodes {
+		id := fmt.Sprintf("uuid-%d", i)
+		r.ingest.order = append(r.ingest.order, id)
+		r.ingest.episodes[id] = episodeRef{Topic: e.Topic, Name: e.Name}
+	}
+	return r
+}
+
+// TestListingOrderRespectsDefaultWindow pins the populations the corpus-wide
+// listing contracts compare against: a default window drops a future
+// reference, while the covering window keeps it. An undated corpus keeps
+// admission order reversed for both windows.
+func TestListingOrderRespectsDefaultWindow(t *testing.T) {
+	now := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
+
+	t.Run("dated corpus", func(t *testing.T) {
+		r := submittedRun(loadTestTemporalCorpus(t))
+		wantVisible := []string{"uuid-1", "uuid-0"} // ferry, orchard; kiln is future
+		if got := listingOrder(r, now, true); !slices.Equal(got, wantVisible) {
+			t.Errorf("default-window order = %v, want %v", got, wantVisible)
+		}
+		wantAll := []string{"uuid-2", "uuid-1", "uuid-0"}
+		if got := listingOrder(r, now, false); !slices.Equal(got, wantAll) {
+			t.Errorf("covering-window order = %v, want %v", got, wantAll)
+		}
+	})
+
+	t.Run("undated corpus keeps admission order reversed", func(t *testing.T) {
+		f := loadTestCorpus(t)
+		r := submittedRun(f)
+		want := make([]string, 0, len(f.Episodes))
+		for i := len(f.Episodes) - 1; i >= 0; i-- {
+			want = append(want, fmt.Sprintf("uuid-%d", i))
+		}
+		if got := listingOrder(r, now, true); !slices.Equal(got, want) {
+			t.Errorf("default-window order = %v, want the reversed admission order %v", got, want)
+		}
+		if got := listingOrder(r, now, false); !slices.Equal(got, want) {
+			t.Errorf("covering-window order = %v, want the reversed admission order %v", got, want)
+		}
+	})
+}
+
+// TestLimitListingArgsByteIdentity pins the get_episodes limit arguments: an
+// undated corpus sends exactly the literals it always has, and a declared
+// covering bound is appended verbatim.
+func TestLimitListingArgsByteIdentity(t *testing.T) {
+	const cover = "2100-01-01T00:00:00Z"
+	tests := []struct {
+		name   string
+		limit  *int
+		before string
+		want   string
+	}{
+		{name: "undated omitted limit", want: "{}"},
+		{name: "undated explicit limit", limit: new(1), want: `{"limit":1}`},
+		{name: "covering omitted limit", before: cover, want: `{"before":"2100-01-01T00:00:00Z"}`},
+		{name: "covering explicit limit", limit: new(1), before: cover, want: `{"limit":1,"before":"2100-01-01T00:00:00Z"}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := limitListingArgs(tt.limit, tt.before); got != tt.want {
+				t.Errorf("limitListingArgs = %s, want %s", got, tt.want)
+			}
 		})
 	}
 }

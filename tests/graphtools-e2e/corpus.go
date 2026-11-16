@@ -27,6 +27,9 @@ const corpusFixturePath = "tests/graphtools-e2e/testdata/corpus.yaml"
 // englishCorpusPath is the runtime path of the authored English corpus.
 const englishCorpusPath = "tests/graphtools-e2e/testdata/corpus-en.yaml"
 
+// temporalCorpusPath is the runtime path of the dated temporal corpus.
+const temporalCorpusPath = "tests/graphtools-e2e/testdata/corpus-temporal.yaml"
+
 // topicKeys is the frozen label vocabulary of the original corpus in fixture order.
 var topicKeys = []string{"passwords", "aquarium", "bike", "sourdough", "telescope", "chess"}
 
@@ -76,6 +79,32 @@ type chainWearRules struct {
 	topic string
 }
 
+// temporalParameterNames is the fact-search temporal argument set in schema
+// order. The dated fixture must exercise every one of them.
+var temporalParameterNames = []string{
+	"valid_at_after", "valid_at_before",
+	"invalid_at_after", "invalid_at_before",
+	"created_at_after", "created_at_before",
+	"as_of", "include_invalidated",
+}
+
+// temporalRules declares the dated fixture's authored pins: the reference-time
+// literals that are deliberately future-dated, how many episodes must stay in
+// the past, which temporal arguments the query rows must exercise, and how many
+// listing windows the fixture must declare. The rules are data, like the
+// protocol populations, so a hand-edited fixture aborts the load instead of
+// silently losing coverage.
+//
+// The future references are exact literals rather than parsed instants: the
+// reference is authored far beyond any plausible wall clock, and pinning the
+// literal keeps the check independent of the current time.
+type temporalRules struct {
+	futureReferences []string
+	pastEpisodesMin  int
+	factParameters   []string
+	windowRowsMin    int
+}
+
 // corpusProfile holds every corpus-specific validation rule as data. Shared
 // structural invariants are parameterized by these values and apply to every
 // corpus; per-episode expectations live in the corpus file.
@@ -93,6 +122,7 @@ type corpusProfile struct {
 
 	populations []populationPin
 	chainWear   *chainWearRules
+	temporal    *temporalRules
 
 	// English-only declarations. Zero values disable the corresponding check.
 	englishAnnotations     bool
@@ -113,9 +143,11 @@ func resolveCorpus(name string) (corpusSelection, error) {
 		return corpusSelection{name: "original", path: corpusFixturePath, profile: originalProfile()}, nil
 	case "english":
 		return corpusSelection{name: "english", path: englishCorpusPath, profile: englishProfile()}, nil
+	case "temporal":
+		return corpusSelection{name: "temporal", path: temporalCorpusPath, profile: temporalProfile()}, nil
 	default:
 		return corpusSelection{}, fmt.Errorf(
-			"corpus selection %q is not a declared corpus; use original or english and rerun", name)
+			"corpus selection %q is not a declared corpus; use original, english, or temporal and rerun", name)
 	}
 }
 
@@ -167,6 +199,26 @@ func englishProfile() *corpusProfile {
 	}
 }
 
+// temporalProfile declares the dated corpus's own expectations: dated episodes
+// (past and future referenced), one query row per temporal parameter, and
+// listing windows that exercise each bound side.
+func temporalProfile() *corpusProfile {
+	return &corpusProfile{
+		topics:       []string{"orchard", "ferry", "kiln"},
+		episodeCount: 3,
+		languageMix:  map[string]int{"en": 3},
+		queryCount:   8,
+		queryRoster:  "t01..t08",
+		noneMin:      0,
+		temporal: &temporalRules{
+			futureReferences: []string{"2099-01-01T00:00:00Z"},
+			pastEpisodesMin:  2,
+			factParameters:   temporalParameterNames,
+			windowRowsMin:    2,
+		},
+	}
+}
+
 type runChats struct {
 	Primary   int64 `yaml:"primary"`
 	Secondary int64 `yaml:"secondary"`
@@ -177,6 +229,11 @@ type episode struct {
 	Lang  string `yaml:"lang"` // "ru" or "en"
 	Name  string `yaml:"name"`
 	Body  string `yaml:"body"`
+
+	// ReferenceTime is the optional episode reference time forwarded to
+	// add_memory. An empty value omits the key from the tool arguments, so the
+	// episode keeps the admission-time reference the journal stamps.
+	ReferenceTime string `yaml:"reference_time"`
 
 	// The English profile requires both counts and the proper names the body
 	// needs; the original profile leaves them zero-valued.
@@ -200,14 +257,42 @@ type queryRow struct {
 	ChainWearExempt bool          `yaml:"chain_wear_exempt"`
 	PoolDocuments   poolDocuments `yaml:"pool_documents"`
 	SemanticSummary bool          `yaml:"semantic_summary"`
+
+	// Optional fact-search temporal filters, forwarded verbatim to
+	// search_memory_facts. An empty value means the row supplies no bound; the
+	// tool boundary owns the timestamp grammar and the interaction rules.
+	ValidAtAfter       string `yaml:"valid_at_after"`
+	ValidAtBefore      string `yaml:"valid_at_before"`
+	InvalidAtAfter     string `yaml:"invalid_at_after"`
+	InvalidAtBefore    string `yaml:"invalid_at_before"`
+	CreatedAtAfter     string `yaml:"created_at_after"`
+	CreatedAtBefore    string `yaml:"created_at_before"`
+	AsOf               string `yaml:"as_of"`
+	IncludeInvalidated bool   `yaml:"include_invalidated"`
+}
+
+// episodeWindowRow declares one get_episodes call that bounds the listing
+// window by episode reference time. At least one side must carry a bound; an
+// absent bound leaves that side open exactly as an omitted tool argument does.
+type episodeWindowRow struct {
+	ID     string `yaml:"id"`
+	Before string `yaml:"before"`
+	After  string `yaml:"after"`
 }
 
 type fixture struct {
 	RunChats         runChats            `yaml:"run_chats"`
 	Episodes         []episode           `yaml:"episodes"`
 	Queries          []queryRow          `yaml:"queries"`
+	EpisodeWindows   []episodeWindowRow  `yaml:"episode_windows"`
 	Anchors          map[string][]string `yaml:"anchors"`
 	ChainWearAnchors []string            `yaml:"chain_wear_anchors"`
+
+	// ListingCoverBefore is the optional upper bound that reaches every
+	// authored episode reference, including references later than the current
+	// moment. Corpus-wide listing checks send it verbatim so a store-loss check
+	// is not confused with the default window's closing at the current moment.
+	ListingCoverBefore string `yaml:"listing_cover_before"`
 
 	raw []byte // unexported: the exact file bytes, for the fingerprint
 }
@@ -256,6 +341,8 @@ func (f *fixture) validate(p *corpusProfile) error {
 		f.validatePoolDocuments,
 		f.validateAnchors,
 		f.validateRunChats,
+		f.validateEpisodeWindows,
+		f.validateTemporal,
 	}
 	if p.englishAnnotations {
 		checks = append(checks, f.validateEnglishEpisodeAnnotations, f.validateEnglishQueries)
@@ -563,6 +650,141 @@ func (f *fixture) validateRunChats(_ *corpusProfile) error {
 		)
 	}
 	return nil
+}
+
+// validateEpisodeWindows enforces the structural rules every declared window
+// row must satisfy: a unique identifier and at least one bound.
+func (f *fixture) validateEpisodeWindows(p *corpusProfile) error {
+	seen := make(map[string]bool, len(f.EpisodeWindows))
+	for i, w := range f.EpisodeWindows {
+		if w.ID == "" {
+			return fmt.Errorf("episode_windows: row %d has an empty id", i+1)
+		}
+		if seen[w.ID] {
+			return fmt.Errorf(
+				"episode_windows: row %d repeats id %q; window ids must be unique",
+				i+1, w.ID,
+			)
+		}
+		seen[w.ID] = true
+		if w.Before == "" && w.After == "" {
+			return fmt.Errorf(
+				"episode_windows: row %s supplies neither before nor after; a window row must bound at least one side",
+				w.ID,
+			)
+		}
+	}
+	if p.temporal == nil || len(f.EpisodeWindows) >= p.temporal.windowRowsMin {
+		return nil
+	}
+	return fmt.Errorf(
+		"episode_windows: got %d rows, want at least %d so each bound side is exercised",
+		len(f.EpisodeWindows), p.temporal.windowRowsMin,
+	)
+}
+
+// validateTemporal enforces the dated fixture's authored coverage pins. It
+// checks declarations, never timestamp grammar: the tool boundary owns that,
+// and the harness forwards the values verbatim.
+func (f *fixture) validateTemporal(p *corpusProfile) error {
+	rules := p.temporal
+	if rules == nil {
+		return nil
+	}
+	future := make(map[string]bool, len(rules.futureReferences))
+	for _, reference := range rules.futureReferences {
+		future[reference] = true
+	}
+	gotFuture, past := 0, 0
+	for i, e := range f.Episodes {
+		if e.ReferenceTime == "" {
+			return fmt.Errorf(
+				"episodes: row %d (topic %q) has no reference_time; a dated corpus declares an explicit reference for every episode",
+				i+1, e.Topic,
+			)
+		}
+		if future[e.ReferenceTime] {
+			gotFuture++
+			continue
+		}
+		past++
+	}
+	if gotFuture == 0 {
+		return fmt.Errorf(
+			"episodes: no episode carries one of the declared future references %v; a future-referenced episode is what the default listing window is meant to exclude",
+			rules.futureReferences,
+		)
+	}
+	if past < rules.pastEpisodesMin {
+		return fmt.Errorf(
+			"episodes: %d episodes carry a past reference, want at least %d; the corpus needs both sides of the current moment",
+			past, rules.pastEpisodesMin,
+		)
+	}
+	missing := make([]string, 0, len(rules.factParameters))
+	for _, name := range rules.factParameters {
+		supplied := false
+		for _, q := range f.Queries {
+			if temporalParameterValue(q, name) != "" {
+				supplied = true
+				break
+			}
+		}
+		if !supplied {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf(
+			"queries: no row supplies the temporal parameter(s) %v; every temporal argument needs at least one authored row",
+			missing,
+		)
+	}
+	withBoth := 0
+	for _, w := range f.EpisodeWindows {
+		if w.Before != "" && w.After != "" {
+			withBoth++
+		}
+	}
+	if withBoth == 0 {
+		return fmt.Errorf(
+			"episode_windows: no row supplies both before and after; one row must exercise the complete window end to end",
+		)
+	}
+	if f.ListingCoverBefore == "" {
+		return fmt.Errorf(
+			"listing_cover_before: the dated corpus must declare the upper bound that reaches every authored reference, or a corpus-wide listing check cannot separate a missing episode from the default window closing at the current moment",
+		)
+	}
+	return nil
+}
+
+// temporalParameterValue returns the value a query row supplies for one
+// temporal parameter name, or an empty string when the row supplies none. The
+// names are the tool parameter names, so the fixture, the argument builder, and
+// the coverage check cannot drift apart.
+func temporalParameterValue(q queryRow, name string) string {
+	switch name {
+	case "valid_at_after":
+		return q.ValidAtAfter
+	case "valid_at_before":
+		return q.ValidAtBefore
+	case "invalid_at_after":
+		return q.InvalidAtAfter
+	case "invalid_at_before":
+		return q.InvalidAtBefore
+	case "created_at_after":
+		return q.CreatedAtAfter
+	case "created_at_before":
+		return q.CreatedAtBefore
+	case "as_of":
+		return q.AsOf
+	case "include_invalidated":
+		if q.IncludeInvalidated {
+			return "true"
+		}
+	}
+	return ""
 }
 
 // validateEnglishEpisodeAnnotations enforces the English profile's per-episode
@@ -880,6 +1102,18 @@ func (f *fixture) queryByID(id string) (queryRow, bool) {
 func (f *fixture) episodeByTopic(topic string) (episode, bool) {
 	for _, e := range f.Episodes {
 		if e.Topic == topic {
+			return e, true
+		}
+	}
+	return episode{}, false
+}
+
+// episodeByName resolves a listed episode by the name it was submitted under.
+// The result envelope carries the name but not the reference time, so the name
+// is what lets a listing assertion recover the fixture's declared reference.
+func (f *fixture) episodeByName(name string) (episode, bool) {
+	for _, e := range f.Episodes {
+		if e.Name == name {
 			return e, true
 		}
 	}
