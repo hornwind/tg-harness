@@ -29,6 +29,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/neo4j/neo4j-go-driver/v5/neo4j"
 
@@ -159,6 +160,23 @@ func expectedOutcomeForRefresh(state string) string {
 		return string(graphmemory.OutcomeCompleted)
 	}
 	return string(graphmemory.OutcomeCompletedWithWarning)
+}
+
+// limitListingArgs builds a get_episodes limit argument object, adding the
+// corpus's covering upper bound when it declares one. Without a declared bound
+// the object is the exact literal the scenario has always sent, so an undated
+// corpus sees byte-identical calls.
+func limitListingArgs(limit *int, before string) string {
+	switch {
+	case limit == nil && before == "":
+		return "{}"
+	case limit == nil:
+		return fmt.Sprintf(`{"before":%q}`, before)
+	case before == "":
+		return fmt.Sprintf(`{"limit":%d}`, *limit)
+	default:
+		return fmt.Sprintf(`{"limit":%d,"before":%q}`, *limit, before)
+	}
 }
 
 // expectedEpisodeWindow computes the get_episodes expectations from the
@@ -832,6 +850,11 @@ func scenarioMutateEpisodeDelete(ctx context.Context, r *run) error {
 // clamp. Corpus-size caveat: the present count is far below the cap, so the
 // returned COUNT cannot distinguish clamped from unclamped; the truncated flag
 // is the discriminating observable.
+//
+// When the corpus declares a covering upper bound, every limit call carries it
+// verbatim. A default window closes at the current moment, so a stored episode
+// referenced later than now would otherwise be absent and the independently
+// counted store would no longer be the listing population the limit clamps.
 func scenarioMutateEpisodeLimits(ctx context.Context, r *run) error {
 	const scenario = scenarioNameMutateEpisodeLimits
 	search := r.cfg.GetGraphMemoryConfig().Search
@@ -856,7 +879,8 @@ func scenarioMutateEpisodeLimits(ctx context.Context, r *run) error {
 			scenario, group)
 	}
 
-	omitted, err := callListEpisodes(pctx, r, "{}")
+	cover := r.fixture.ListingCoverBefore
+	omitted, err := callListEpisodes(pctx, r, limitListingArgs(nil, cover))
 	if err != nil {
 		return fmt.Errorf("%s: the omitted-limit get_episodes call failed: %v; inspect the failure and rerun", scenario, err)
 	}
@@ -898,7 +922,7 @@ func scenarioMutateEpisodeLimits(ctx context.Context, r *run) error {
 		}
 	}
 
-	explicitOne, err := callListEpisodes(pctx, r, `{"limit":1}`)
+	explicitOne, err := callListEpisodes(pctx, r, limitListingArgs(new(1), cover))
 	if err != nil {
 		return fmt.Errorf("%s: the limit=1 get_episodes call failed: %v; inspect the failure and rerun", scenario, err)
 	}
@@ -914,7 +938,7 @@ func scenarioMutateEpisodeLimits(ctx context.Context, r *run) error {
 			scenario, len(omitted.Results))
 	}
 
-	atMax, err := callListEpisodes(pctx, r, fmt.Sprintf(`{"limit":%d}`, maxLimit))
+	atMax, err := callListEpisodes(pctx, r, limitListingArgs(new(maxLimit), cover))
 	if err != nil {
 		return fmt.Errorf("%s: the limit=max get_episodes call failed: %v; inspect the failure and rerun", scenario, err)
 	}
@@ -925,7 +949,7 @@ func scenarioMutateEpisodeLimits(ctx context.Context, r *run) error {
 			scenario, maxLimit, len(atMax.Results), atMax.Truncated, wantMax, wantMaxTruncated)
 	}
 
-	overMax, err := callListEpisodes(pctx, r, fmt.Sprintf(`{"limit":%d}`, maxLimit+1))
+	overMax, err := callListEpisodes(pctx, r, limitListingArgs(new(maxLimit+1), cover))
 	if err != nil {
 		return fmt.Errorf("%s: the limit=max+1 get_episodes call failed: %v; inspect the failure and rerun", scenario, err)
 	}
@@ -939,6 +963,10 @@ func scenarioMutateEpisodeLimits(ctx context.Context, r *run) error {
 		return fmt.Errorf(
 			"%s: the limit=max listing returned %d row(s) and the limit=max+1 listing returned %d, want the same count; the flag is the only observable the clamp may change",
 			scenario, len(atMax.Results), len(overMax.Results))
+	}
+
+	if err := assertEpisodeWindowRows(r, pctx, scenario); err != nil {
+		return err
 	}
 
 	return recordMutationObservation(r, Observation{
@@ -1474,6 +1502,111 @@ func callDeleteEpisode(pctx context.Context, r *run, episodeUUID, phase string) 
 			phase, episodeUUID, err)
 	}
 	return env, nil
+}
+
+// episodeListArgs builds the get_episodes argument object for one declared
+// window row, omitting a bound the row leaves open.
+func episodeListArgs(w episodeWindowRow) (string, error) {
+	payload, err := json.Marshal(struct {
+		Before string `json:"before,omitempty"`
+		After  string `json:"after,omitempty"`
+	}{Before: w.Before, After: w.After})
+	if err != nil {
+		return "", fmt.Errorf(
+			"the get_episodes argument JSON for window row %s could not be built: %v; this is a harness defect, inspect the row and rerun",
+			w.ID, err)
+	}
+	return string(payload), nil
+}
+
+// referenceInstant parses a fixture-declared reference time for an assertion
+// comparison. It accepts only the RFC3339 form the dated fixture is authored in
+// and reports anything else as not checkable; it never validates or renders
+// caller input, so the tool boundary stays the single grammar authority.
+func referenceInstant(value string) (time.Time, bool) {
+	if value == "" {
+		return time.Time{}, false
+	}
+	instant, err := time.Parse(time.RFC3339, value)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return instant, true
+}
+
+// assertEpisodeWindowRows drives every declared reference-time window through
+// get_episodes. The assertions are operational only: the call is accepted,
+// every returned episode this harness can date stays inside the requested
+// window, and the dated returns arrive newest first. The result envelope shows
+// created_at, so the checks read the fixture's declared reference time and
+// never the displayed graph-creation stamp; nothing here claims the listing is
+// complete.
+func assertEpisodeWindowRows(r *run, pctx context.Context, scenario string) error {
+	for _, w := range r.fixture.EpisodeWindows {
+		args, err := episodeListArgs(w)
+		if err != nil {
+			return fmt.Errorf("%s: %v", scenario, err)
+		}
+		listed, err := callListEpisodes(pctx, r, args)
+		if err != nil {
+			return fmt.Errorf(
+				"%s: the reference-time window %s was rejected: %v; the listing must accept bounded windows, inspect the failure and rerun",
+				scenario, w.ID, err)
+		}
+		before, beforeOK := referenceInstant(w.Before)
+		after, afterOK := referenceInstant(w.After)
+		checked := 0
+		var newest time.Time
+		for _, res := range listed.Results {
+			ep, known := r.fixture.episodeByName(res.Name)
+			if !known {
+				continue
+			}
+			reference, dated := referenceInstant(ep.ReferenceTime)
+			if !dated {
+				continue
+			}
+			if beforeOK && reference.After(before) {
+				return fmt.Errorf(
+					"%s: window %s closed at %s but the listing returned episode %q referenced at %s; a returned episode must not lie beyond the requested upper bound",
+					scenario, w.ID, w.Before, res.Name, ep.ReferenceTime)
+			}
+			if afterOK && reference.Before(after) {
+				return fmt.Errorf(
+					"%s: window %s opened at %s but the listing returned episode %q referenced at %s; a returned episode must not lie before the requested lower bound",
+					scenario, w.ID, w.After, res.Name, ep.ReferenceTime)
+			}
+			if checked > 0 && reference.After(newest) {
+				return fmt.Errorf(
+					"%s: window %s listed episode %q (%s) after an episode referenced %s; the listing presents newest first",
+					scenario, w.ID, res.Name, ep.ReferenceTime, newest.Format(time.RFC3339))
+			}
+			newest = reference
+			checked++
+		}
+		verdict := VerdictPass
+		reason := ""
+		if checked == 0 {
+			verdict = VerdictNotApplicable
+			reason = "no returned episode matches a dated fixture episode, so the window bounds cannot be checked against the display-only envelope"
+		}
+		if err := recordMutationObservation(r, Observation{
+			Scenario: scenario,
+			Tier:     TierContract,
+			Verdict:  verdict,
+			Reason:   reason,
+			Values: map[string]string{
+				"window":   w.ID,
+				"before":   w.Before,
+				"after":    w.After,
+				"returned": strconv.Itoa(len(listed.Results)),
+				"checked":  strconv.Itoa(checked),
+			},
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // callListEpisodes runs get_episodes with a raw argument object, because the

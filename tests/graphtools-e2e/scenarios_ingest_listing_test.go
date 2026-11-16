@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/hornwind/tg-harness/internal/ai/memory"
 	"github.com/hornwind/tg-harness/internal/ai/memory/envelope"
 	"github.com/hornwind/tg-harness/internal/ai/tools/graphtools"
 	"github.com/hornwind/tg-harness/pkg/config"
@@ -35,7 +36,7 @@ type fakeListingLister struct {
 	calls        int
 }
 
-func (f *fakeListingLister) ListEpisodes(_ context.Context, _ string, limit *int) (string, error) {
+func (f *fakeListingLister) ListEpisodes(_ context.Context, _ string, limit *int, _ *memory.EpisodeWindow) (string, error) {
 	f.calls++
 	f.gotLimit = limit
 	window := f.defaultLimit

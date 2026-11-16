@@ -114,6 +114,58 @@ type ingestionView struct {
 	chainWearPresent bool                  // the bike fact text carried a chain-wear anchor
 }
 
+// factSearchArgs is the search_memory_facts argument object. Temporal fields
+// are omitted when the fixture supplies none, so a query-only row produces the
+// same single-key object the node search always sends. The values are forwarded
+// verbatim: the tool boundary owns their grammar and interaction rules.
+type factSearchArgs struct {
+	Query              string `json:"query"`
+	ValidAtAfter       string `json:"valid_at_after,omitempty"`
+	ValidAtBefore      string `json:"valid_at_before,omitempty"`
+	InvalidAtAfter     string `json:"invalid_at_after,omitempty"`
+	InvalidAtBefore    string `json:"invalid_at_before,omitempty"`
+	CreatedAtAfter     string `json:"created_at_after,omitempty"`
+	CreatedAtBefore    string `json:"created_at_before,omitempty"`
+	AsOf               string `json:"as_of,omitempty"`
+	IncludeInvalidated bool   `json:"include_invalidated,omitempty"`
+}
+
+// searchNodesArgs builds the node-search arguments. Node-scope temporal filters
+// are out of scope, so this object is always query-only.
+func searchNodesArgs(q queryRow) (string, error) {
+	payload, err := json.Marshal(struct {
+		Query string `json:"query"`
+	}{Query: q.Text})
+	if err != nil {
+		return "", fmt.Errorf(
+			"search-retrieval cannot build the node-search argument JSON for query %s: %v; the query text must be JSON-encodable, inspect the fixture row and rerun",
+			q.ID, err)
+	}
+	return string(payload), nil
+}
+
+// searchFactsArgs builds the fact-search arguments, carrying every temporal
+// filter the fixture row supplies and nothing else.
+func searchFactsArgs(q queryRow) (string, error) {
+	payload, err := json.Marshal(factSearchArgs{
+		Query:              q.Text,
+		ValidAtAfter:       q.ValidAtAfter,
+		ValidAtBefore:      q.ValidAtBefore,
+		InvalidAtAfter:     q.InvalidAtAfter,
+		InvalidAtBefore:    q.InvalidAtBefore,
+		CreatedAtAfter:     q.CreatedAtAfter,
+		CreatedAtBefore:    q.CreatedAtBefore,
+		AsOf:               q.AsOf,
+		IncludeInvalidated: q.IncludeInvalidated,
+	})
+	if err != nil {
+		return "", fmt.Errorf(
+			"search-retrieval cannot build the fact-search argument JSON for query %s: %v; the query text and its temporal filters must be JSON-encodable, inspect the fixture row and rerun",
+			q.ID, err)
+	}
+	return string(payload), nil
+}
+
 // scenarioSearchRetrieval runs all 16 query rows through both search tools.
 // Registered name: "search-retrieval". Fail-continue WITHIN the round: one
 // failed call or envelope never stops the remaining calls, and the round state
@@ -177,17 +229,17 @@ func scenarioSearchRetrieval(ctx context.Context, r *run) error {
 		if err != nil {
 			return err
 		}
-		argsJSON, err := json.Marshal(struct {
-			Query string `json:"query"`
-		}{Query: q.Text})
+		nodesArgs, err := searchNodesArgs(q)
 		if err != nil {
-			return fmt.Errorf(
-				"search-retrieval cannot build the search argument JSON for query %s: %v; the query text must be JSON-encodable, inspect the fixture row and rerun",
-				q.ID, err)
+			return err
+		}
+		factsArgs, err := searchFactsArgs(q)
+		if err != nil {
+			return err
 		}
 
-		nodesRun := runSearchPool(ctx, r, q, graphtools.ToolNameSearchNodes, string(argsJSON), caps, view.provenance, anchors)
-		factsRun := runSearchPool(ctx, r, q, graphtools.ToolNameSearchMemoryFacts, string(argsJSON), caps, view.provenance, anchors)
+		nodesRun := runSearchPool(ctx, r, q, graphtools.ToolNameSearchNodes, nodesArgs, caps, view.provenance, anchors)
+		factsRun := runSearchPool(ctx, r, q, graphtools.ToolNameSearchMemoryFacts, factsArgs, caps, view.provenance, anchors)
 
 		// The two pools are interchangeable for this aggregate count; their
 		// individual records were already emitted by the pool runner.

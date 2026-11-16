@@ -362,7 +362,7 @@ func parseOptions(args []string, getenv func(string) string) (options, error) {
 	scenarios := fs.String("scenarios", "", "comma-separated scenario names to run; empty runs all of them (env GRAPHTEST_SCENARIOS)")
 	injectFailure := fs.String("inject-failure", "", "fixture query ID whose search is forced to fail; empty injects none (env GRAPHTEST_INJECT_FAILURE)")
 	chat := fs.String("chat", "primary", "chat under test: primary or secondary (env GRAPHTEST_CHAT)")
-	corpus := fs.String("corpus", "original", "corpus under test: original or english (env GRAPHTEST_CORPUS)")
+	corpus := fs.String("corpus", "original", "corpus under test: original, english, or temporal (env GRAPHTEST_CORPUS)")
 	boltURI := fs.String("bolt-uri", defaultBoltURI, "bolt target for the verification run (env GRAPHTEST_BOLT_URI)")
 
 	if err := fs.Parse(args); err != nil {
@@ -438,8 +438,8 @@ func parseOptions(args []string, getenv func(string) string) (options, error) {
 	if optChat != "primary" && optChat != "secondary" {
 		return options{}, fmt.Errorf("validate chat selection: --chat (GRAPHTEST_CHAT) accepts only primary or secondary, got %q; pass --chat primary or --chat secondary and rerun", optChat)
 	}
-	if optCorpus != "original" && optCorpus != "english" {
-		return options{}, fmt.Errorf("validate corpus selection: --corpus (GRAPHTEST_CORPUS) accepts only original or english, got %q; pass --corpus original or --corpus english and rerun", optCorpus)
+	if optCorpus != "original" && optCorpus != "english" && optCorpus != "temporal" {
+		return options{}, fmt.Errorf("validate corpus selection: --corpus (GRAPHTEST_CORPUS) accepts only original, english, or temporal, got %q; pass --corpus original, --corpus english, or --corpus temporal and rerun", optCorpus)
 	}
 
 	var filter []string

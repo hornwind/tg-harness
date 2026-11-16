@@ -175,7 +175,8 @@ reported separately and are never folded into the aggregate
 `results.json` carries `run_dir`, `outcome`, `exit_code`, `abort`, `summary`
 (`total`, `contract_failed`, `relevance_flagged`, `not_applicable`),
 `observations`, `extraction_gate`, `query_empty_classes`,
-`recall_compliance`, `floor_sweep`, `framing_comparison`, and `note`.
+`recall_compliance`, `floor_sweep`, `framing_comparison`, and `note`. A
+dated-corpus run also carries `temporal_measurements`.
 
 Sanitization guarantee: every written artifact, plus the complete `stdout.txt`
 record, is scanned against the deployed secrets captured before the override set
@@ -521,6 +522,176 @@ stored content is `EXTRACTION-MISSING`; the chain-wear exemption applies there.
 The two sections measure different layers (storage content versus retrieval
 outcome) and are never folded into one another or into the aggregate
 `not_applicable` count.
+
+## Temporal live gate
+
+The temporal live gate is the operational smoke for the temporal filter
+arguments. It runs the same command and the same container lifecycle as the
+other gates, selects the dated corpus, and records three measurements. It makes
+no set-completeness claims: the tier that compares admitted sets against a
+reference predicate is the deterministic lane, which runs without a model.
+
+### Precondition and fixed configuration
+
+The gate is sequenced after the english-retrieval recipe and floor-policy
+selection. Those changes must land before the gate runs, and the recipe and
+floor configuration must be held fixed across compared runs; otherwise a
+retrieval change and a filter change are confounded.
+
+The gate records the precondition status and the configuration fingerprint in
+its evidence. The fingerprint is the SHA-256 of the loaded configuration file's
+bytes, recorded in `provenance.json` as the configuration fingerprint; the file
+itself is opened read-only and never reproduced.
+
+Authorized-run handling: on 2026-11-15 the specification owner directed that the
+gate may run against a throwaway Memgraph container with the existing
+configuration. When the english-retrieval selection has not landed, the run
+records the precondition as `unmet — run authorized by spec owner` and never
+claims the precondition landed.
+
+### Runtime configuration copy
+
+The deployed file carries `graphmemory.enabled: false`, which is its production
+posture. The harness does not override that key, so a direct run aborts as
+`preflight-abort` before any tool is exercised. The gate therefore loads a
+runtime copy, the same pattern the C3 runbook entry uses: copy the deployed file
+to `/tmp`, flip only `graphmemory.enabled` to true, and pass the copy with
+`--config-path`.
+
+The deployed file is never modified, and the copy is never committed. It
+contains the same secrets as the deployed file, so treat it as secret-bearing
+and keep it outside the repository.
+
+The run records the deployed fingerprint, the loaded (copy) fingerprint, the
+differing line numbers, and the one-field change, plus the fixed-configuration
+guarantee: every search floor, model, embedder, reranker, endpoint, cap, and
+budget is identical between the two files. The floors held fixed for this gate
+are node and fact minimum normalized cosine 0.6, BM25 1.0, and reranker minimum
+score 0.001. Verify the copy before the run with a line-number-only diff; it
+must report exactly one line. Never print either file's content.
+
+    diff --unchanged-line-format= --old-line-format=$'- %dn\n' --new-line-format=$'+ %dn\n' bin/config-agent.yaml /tmp/graphtools-gate/config-temporal.yaml
+
+### Commands
+
+    install -D -m 600 bin/config-agent.yaml /tmp/graphtools-gate/config-temporal.yaml
+    # flip only graphmemory.enabled to true inside the graphmemory block, then:
+    make graphtools-e2e GRAPHTOOLS_E2E_ARGS="--corpus temporal --config-path /tmp/graphtools-gate/config-temporal.yaml --evidence-dir features/graphmemory-temporal-filters/live-gate-evidence/temporal-mgconsole"
+
+The Makefile target owns the lifecycle exactly as described under Commands above
+(wiping pre-clean, start, readiness probe, `go run`, teardown wipe). The
+container is down after the run by design.
+
+### Options
+
+`--corpus temporal` selects `tests/graphtools-e2e/testdata/corpus-temporal.yaml`
+and its validation profile; the `GRAPHTEST_CORPUS` environment variable provides
+the same selection when the flag is omitted. All other options are the shared
+ones: `--config-path`, `--bolt-uri`, `--chat`, and `--evidence-dir` behave as
+documented. The gate is Memgraph-only by the command's provider gate; no option
+changes that.
+
+The dated corpus holds three episodes with explicit reference times (two in the
+past and one far in the future), eight search queries covering every temporal
+parameter family, and three listing windows.
+
+### Artifact layout
+
+The run writes the same artifact set into the selected evidence root. A dated
+corpus run additionally records the measurements in two places:
+
+- `results.json` under `temporal_measurements` (machine-readable), including
+  the precondition status, both configuration fingerprints, the differing line
+  numbers, and any preserved earlier attempt
+- `record.md` under `## Temporal measurements`, rendered between
+  `## Score observations` and `## Findings` (human-readable)
+
+The per-channel capture the lexical proxy is derived from is already in
+`scores.jsonl`. A run of another corpus carries no `temporal_measurements` key
+and renders no temporal section, so its record is unchanged.
+
+### Assertion scope
+
+The gate asserts operational properties only:
+
+- all three tools accept the temporal arguments end to end;
+- explicit-filter searches return results consistent with the seeded dated facts
+  among the returned window;
+- the listing windows are accepted, and every returned episode stays inside the
+  requested bounds in newest-first order.
+
+It deliberately does NOT assert completeness or a superset relation, and it does
+NOT assert that a filtered search returns every matching fact. A search result
+is a ranked sample; an empty or partial result means no fact matched within the
+returned ranked window, never that no matching fact exists. Unconditional
+visibility of history is not asserted here either: the reference-predicate lane
+owns set-level properties.
+
+### Measurements
+
+Three measurements are recorded. They are counts, ratios, and identities only:
+no prompt or fact content is recorded, and every artifact rides the credential
+scan.
+
+1. Lexical match volume, labeled in every artifact as `provider-window lexical
+   count (proxy)`. The raw pre-join lexical match count is engine-internal and
+   is not exposed to the harness, so it is not measured. The recorded count is
+   the provider's post-limit candidate window size for the lexical channel, per
+   temporal search call. The recorded limitation states both facts; the count is
+   never relabeled as raw volume, and overflow and selectivity are read against
+   window counts with that limit stated.
+2. Overflow behavior: whether the Memgraph lexical-window overflow error
+   surfaced during a temporal search call, with one row per occurrence naming
+   the query, tool, and stage. The overflow remains possible regardless of
+   filter selectivity and is recorded, never masked or worked around with a
+   filter.
+3. Extraction coverage: dated edges over total edges for the dated corpus. An
+   edge is dated when the stored `valid_at` read back as non-null. The counts
+   come from the extraction-gate `get_episode_entities` captures, deduplicated
+   by edge UUID and taken before the mutation phase. The record shows the ratio
+   and the raw counts, or states NOT-EVALUATED when no edge was read.
+
+### Verdict tiers and triage
+
+The gate uses the same verdict tiers and the same six outcome labels described
+above. Operational failures are contract-tier; a relevance FLAG on the dated
+corpus describes retrieval quality, not a filter defect.
+
+| Symptom | Triage |
+|---|---|
+| `contract-failure` naming a temporal argument | The tool boundary rejected a fixture-authored instant or an interaction rule. Check the corpus row against the accepted grammar and the interaction contract; a fixture error is not a tool regression. |
+| `contract-failure` from a listing window | A returned episode fell outside the requested window, or the ordering broke. Inspect the window observation rows and the shaper's window resolution. |
+| Overflow occurrence recorded | Expected when the native match set exceeds the bounded lexical window. Record it; do not narrow the query with a date filter to hide it. |
+| Empty or partial filtered result | Not a failure. The result is a ranked sample; report it as a measurement, never as proof of absence. |
+| `preflight-abort` | Environment: configuration, container, embedder, or reranker. Fix the environment; no tool or filter behavior was exercised. |
+| `security-failure` | A deployed secret matched an artifact. Rotate anything possibly exposed before committing evidence. |
+
+### Rerun rule
+
+A later change to a relevant pin, the corpus, the recipe or floor
+configuration, or a semantic decision reruns the gate. The evidence records the
+corpus hash and the configuration fingerprint it was measured on; keep both
+fixed across any comparison.
+
+A blocked or failed attempt is not deleted: each run directory is preserved, and
+a later run lists every earlier run directory in the same evidence root with the
+outcome it recorded, under its temporal measurements. The first temporal gate
+produced three records so far: attempt 1 aborted at preflight because the
+deployed configuration disables graphmemory; attempt 2 was the authorized
+runtime-copy run and ended in a contract failure because the future-referenced
+episode is invisible to the default listing window while the listing and limits
+scenarios expected it; attempt 3 follows the listing-contract adaptation below.
+
+### Listing contracts across harness revisions
+
+The temporal corpus declares a covering bound for the reference-time window. The
+listing contracts assert two different things: the default `get_episodes` window
+is asserted as the visible population only, where a future-referenced episode is
+legitimately absent, while the covering bound is passed explicitly to verify
+that every submitted episode and its body are retrievable. The limits scenario
+forwards the same bound, so a present future-referenced episode stays visible and
+its window assertions execute. A record written before this adaptation reflects
+the earlier default-window-only contracts.
 
 ## Scenario roster
 

@@ -301,6 +301,18 @@ func TestCorpusSelectionPrecedence(t *testing.T) {
 			env:  map[string]string{"GRAPHTEST_CORPUS": "english"},
 			want: "english",
 		},
+		{
+			name: "env selects temporal when the flag is absent",
+			args: nil,
+			env:  map[string]string{"GRAPHTEST_CORPUS": "temporal"},
+			want: "temporal",
+		},
+		{
+			name: "flag temporal beats env english",
+			args: []string{"--corpus", "temporal"},
+			env:  map[string]string{"GRAPHTEST_CORPUS": "english"},
+			want: "temporal",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -326,6 +338,18 @@ func TestCorpusSelectionPrecedence(t *testing.T) {
 	}
 	if !reflect.DeepEqual(sel.profile, originalProfile()) {
 		t.Error("resolveCorpus(original).profile is not the original profile")
+	}
+
+	// The temporal selection resolves to the dated corpus's file and profile.
+	temporalSel, err := resolveCorpus("temporal")
+	if err != nil {
+		t.Fatalf("resolveCorpus(temporal) failed: %v", err)
+	}
+	if temporalSel.path != temporalCorpusPath {
+		t.Errorf("resolveCorpus(temporal).path = %q, want %q", temporalSel.path, temporalCorpusPath)
+	}
+	if !reflect.DeepEqual(temporalSel.profile, temporalProfile()) {
+		t.Error("resolveCorpus(temporal).profile is not the temporal profile")
 	}
 }
 
@@ -356,7 +380,7 @@ func TestParseOptionsRejectsUnknownCorpus(t *testing.T) {
 			if err == nil {
 				t.Fatalf("parseOptions(%v) accepted an invalid corpus selection; want a validation error", tt.args)
 			}
-			for _, want := range []string{"--corpus", tt.offender, "original", "english"} {
+			for _, want := range []string{"--corpus", tt.offender, "original", "english", "temporal"} {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("error %q does not name %q", err.Error(), want)
 				}
@@ -368,7 +392,7 @@ func TestParseOptionsRejectsUnknownCorpus(t *testing.T) {
 	if _, err := resolveCorpus("bogus"); err == nil {
 		t.Error("resolveCorpus accepted an unknown corpus name; the resolver must refuse it too")
 	} else {
-		for _, want := range []string{"bogus", "original", "english"} {
+		for _, want := range []string{"bogus", "original", "english", "temporal"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("resolveCorpus error %q does not name %q", err.Error(), want)
 			}
