@@ -71,16 +71,26 @@ type NodeSearcher interface {
 	SearchNodes(ctx context.Context, group, query string) (string, error)
 }
 
-// FactSearcher is the search_memory_facts seam.
+// FactSearcher is the search_memory_facts seam. temporal is the
+// boundary-validated temporal argument group; nil or an all-zero group
+// means no temporal arguments were supplied (today's default behavior).
+// Presence is per-field: a nil instant pointer means that bound was not
+// supplied, and IncludeInvalidated is read by value — branch on the
+// fields, never on pointer non-nilness, because the tool always passes
+// a non-nil group, so an all-zero group is the not-supplied state.
 type FactSearcher interface {
-	SearchMemoryFacts(ctx context.Context, group, query string) (string, error)
+	SearchMemoryFacts(ctx context.Context, group, query string, temporal *memory.FactSearchTemporal) (string, error)
 }
 
 // EpisodeLister is the get_episodes seam. limit is the raw requested
 // limit: nil means absent (the shaper applies the default), and present
 // values cross unclamped so the shaper can report truncation honestly.
+// window is the boundary-validated reference-time window group; nil or
+// an all-nil group means no window bounds (today's default behavior).
+// Presence is per-field: branch on Before/After, never on pointer
+// non-nilness — the tool always passes a non-nil group.
 type EpisodeLister interface {
-	ListEpisodes(ctx context.Context, group string, limit *int) (string, error)
+	ListEpisodes(ctx context.Context, group string, limit *int, window *memory.EpisodeWindow) (string, error)
 }
 
 // EdgeDeleter is the delete_entity_edge seam: gate acquisition,

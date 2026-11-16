@@ -375,3 +375,86 @@ func dateAt(t *testing.T, iso string, op search.DateOp) search.DateFilter {
 func dateGroups(filters ...search.DateFilter) [][]search.DateFilter {
 	return [][]search.DateFilter{filters}
 }
+
+// TestTemporalSerializationFractionOmitted pins the rendered text of a
+// whole-second bound: no fractional digits appear, so a caller's bound keeps
+// its exact spelling on the wire. The abstain alternative of the next field is
+// pinned with it to show a null check binds no parameter at all.
+func TestTemporalSerializationFractionOmitted(t *testing.T) {
+	t.Parallel()
+	lower := dateAt(t, "2026-01-15T10:00:00Z", search.DateGte)
+	upper := dateAt(t, "2026-01-16T10:00:00Z", search.DateLte)
+	params, fragments, err := DateParams("valid_at", dateGroups(lower, upper))
+	if err != nil {
+		t.Fatalf("DateParams: %v", err)
+	}
+	wantFragment := "((e.valid_at >= $valid_at_0_0) AND (e.valid_at <= $valid_at_0_1))"
+	if len(fragments) != 1 || fragments[0] != wantFragment {
+		t.Fatalf("fragment %q, want %q", fragments, wantFragment)
+	}
+	want := map[string]any{
+		"valid_at_0_0": "2026-01-15T10:00:00+00:00",
+		"valid_at_0_1": "2026-01-16T10:00:00+00:00",
+	}
+	if len(params) != len(want) {
+		t.Fatalf("params %v, want exactly %v", params, mapKeys(want))
+	}
+	for key, value := range want {
+		if params[key] != value {
+			t.Fatalf("param %q = %v, want %q", key, params[key], value)
+		}
+	}
+	if got := utils.FormatPythonISO(*lower.Date); got != want["valid_at_0_0"] {
+		t.Fatalf("the formatter renders the lower bound as %q", got)
+	}
+	if got := utils.FormatPythonISO(*upper.Date); got != want["valid_at_0_1"] {
+		t.Fatalf("the formatter renders the upper bound as %q", got)
+	}
+	nullParams, nullFragments, err := DateParams("invalid_at", dateGroups(search.DateFilter{Op: search.DateIsNull}))
+	if err != nil {
+		t.Fatalf("DateParams: %v", err)
+	}
+	if len(nullParams) != 0 {
+		t.Fatalf("the null check bound %v", nullParams)
+	}
+	wantNullFragment := "((e.invalid_at IS NULL))"
+	if len(nullFragments) != 1 || nullFragments[0] != wantNullFragment {
+		t.Fatalf("fragment %q, want %q", nullFragments, wantNullFragment)
+	}
+}
+
+// TestTemporalSerializationTruncatedFraction pins the rendered text of a
+// bound carrying microseconds: exactly six fractional digits, the precision
+// stored timestamps are written in and the precision every parsed bound is
+// truncated to before it reaches a renderer.
+func TestTemporalSerializationTruncatedFraction(t *testing.T) {
+	t.Parallel()
+	lower := dateAt(t, "2026-01-15T10:00:00.123456Z", search.DateGte)
+	upper := dateAt(t, "2026-01-15T11:30:45.654321Z", search.DateLt)
+	params, fragments, err := DateParams("valid_at", dateGroups(lower, upper))
+	if err != nil {
+		t.Fatalf("DateParams: %v", err)
+	}
+	wantFragment := "((e.valid_at >= $valid_at_0_0) AND (e.valid_at < $valid_at_0_1))"
+	if len(fragments) != 1 || fragments[0] != wantFragment {
+		t.Fatalf("fragment %q, want %q", fragments, wantFragment)
+	}
+	want := map[string]any{
+		"valid_at_0_0": "2026-01-15T10:00:00.123456+00:00",
+		"valid_at_0_1": "2026-01-15T11:30:45.654321+00:00",
+	}
+	if len(params) != len(want) {
+		t.Fatalf("params %v, want exactly %v", params, mapKeys(want))
+	}
+	for key, value := range want {
+		if params[key] != value {
+			t.Fatalf("param %q = %v, want %q", key, params[key], value)
+		}
+	}
+	if got := utils.FormatPythonISO(*lower.Date); got != want["valid_at_0_0"] {
+		t.Fatalf("the formatter renders the lower bound as %q", got)
+	}
+	if got := utils.FormatPythonISO(*upper.Date); got != want["valid_at_0_1"] {
+		t.Fatalf("the formatter renders the upper bound as %q", got)
+	}
+}

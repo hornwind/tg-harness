@@ -53,7 +53,7 @@ func parseNodeDeleteArgs(input string, limits config.GraphMemoryToolLimitsConfig
 	if err != nil {
 		return nodeDeleteArgs{}, fmt.Sprintf(
 			"node_uuid %q is not a UUID; pass the node UUID in canonical form exactly as returned by search_nodes, for example 123e4567-e89b-12d3-a456-426614174000",
-			boundedEcho(text, 64))
+			boundedEcho(text))
 	}
 	return nodeDeleteArgs{nodeUUID: parsed}, ""
 }

@@ -25,28 +25,36 @@ func edgeCERecipe(limit int, minScore float64) *Recipe {
 	}
 }
 
+const (
+	nodeCERecipeLimit    = 10
+	nodeCERecipeMinScore = 0
+)
+
 // nodeCERecipe builds a BM25-only node cross-encoder recipe.
-func nodeCERecipe(limit int, minScore float64) *Recipe {
+func nodeCERecipe() *Recipe {
 	return &Recipe{
 		Name:             "node-ce-budget",
 		Scope:            ScopeNode,
 		Methods:          []Method{MethodBM25},
 		Reranker:         RerankerCrossEncoder,
-		Limit:            limit,
-		RerankerMinScore: minScore,
+		Limit:            nodeCERecipeLimit,
+		RerankerMinScore: nodeCERecipeMinScore,
 	}
 }
 
+// scriptedEdgeScore is the uniform reranker score scriptEdges assigns.
+const scriptedEdgeScore = 0.9
+
 // scriptEdges seeds n edges with the given fact texts in BM25 rank order
 // and gives every fact the same reranker score.
-func scriptEdges(env *searchEnv, facts []string, score float64) []string {
+func scriptEdges(env *searchEnv, facts []string) []string {
 	uuids := make([]string, len(facts))
 	candidates := make([]Candidate, len(facts))
 	for i, fact := range facts {
 		uuids[i] = fmt.Sprintf("edge-%02d", i)
 		candidates[i] = Candidate{UUID: uuids[i]}
 		env.reader.edges[uuids[i]] = models.EntityEdge{UUID: uuids[i], Fact: fact}
-		env.reranker.scores[fact] = score
+		env.reranker.scores[fact] = scriptedEdgeScore
 	}
 	env.edge.responses[MethodBM25] = candidates
 	return uuids
@@ -68,7 +76,7 @@ func TestEdgeCrossEncoderSeedFloorDecoupled(t *testing.T) {
 	t.Parallel()
 	env := newSearchEnv(t, defaultEmbedder())
 	facts := []string{"fact one", "fact two", "fact three", "fact four", "fact five", "fact six"}
-	scriptEdges(env, facts, 0.9)
+	scriptEdges(env, facts)
 
 	res, err := Entry(t.Context(), env.deps, SearchInput{Query: "q", Recipe: edgeCERecipe(10, 0.5)})
 	require.NoError(t, err)
@@ -82,7 +90,7 @@ func TestEdgeCrossEncoderFloorAppliesPostRerank(t *testing.T) {
 	t.Parallel()
 	env := newSearchEnv(t, defaultEmbedder())
 	facts := []string{"high one", "high two", "high three", "low one", "low two", "low three"}
-	scriptEdges(env, facts, 0.9)
+	scriptEdges(env, facts)
 	for _, fact := range []string{"low one", "low two", "low three"} {
 		env.reranker.scores[fact] = 0.2
 	}
@@ -107,7 +115,7 @@ func TestEdgeCrossEncoderRuneBudgetAdmission(t *testing.T) {
 	for i := range facts {
 		facts[i] = fmt.Sprintf("%04d%s", i, strings.Repeat("a", 996))
 	}
-	scriptEdges(env, facts, 0.9)
+	scriptEdges(env, facts)
 
 	res, err := Entry(t.Context(), env.deps, SearchInput{Query: "q", Recipe: edgeCERecipe(10, 0)})
 	require.NoError(t, err)
@@ -123,7 +131,7 @@ func TestEdgeCrossEncoderHardCap(t *testing.T) {
 	for i := range facts {
 		facts[i] = fmt.Sprintf("fact %02d", i)
 	}
-	scriptEdges(env, facts, 0.9)
+	scriptEdges(env, facts)
 
 	res, err := Entry(t.Context(), env.deps, SearchInput{Query: "q", Recipe: edgeCERecipe(40, 0)})
 	require.NoError(t, err)
@@ -138,7 +146,7 @@ func TestEdgeCrossEncoderAlwaysAdmitsTopOversized(t *testing.T) {
 	t.Parallel()
 	env := newSearchEnv(t, defaultEmbedder())
 	oversized := strings.Repeat("b", 5000)
-	scriptEdges(env, []string{oversized, "small fact"}, 0.9)
+	scriptEdges(env, []string{oversized, "small fact"})
 
 	res, err := Entry(t.Context(), env.deps, SearchInput{Query: "q", Recipe: edgeCERecipe(10, 0)})
 	require.NoError(t, err)
@@ -158,7 +166,7 @@ func TestEdgeCrossEncoderPrefixStop(t *testing.T) {
 		strings.Repeat("d", 2000),
 		strings.Repeat("e", 100),
 	}
-	scriptEdges(env, facts, 0.9)
+	scriptEdges(env, facts)
 
 	res, err := Entry(t.Context(), env.deps, SearchInput{Query: "q", Recipe: edgeCERecipe(10, 0)})
 	require.NoError(t, err)
@@ -175,7 +183,7 @@ func TestEdgeCrossEncoderDedupBeforeBudget(t *testing.T) {
 	shared := strings.Repeat("f", 2000)
 	middle := strings.Repeat("g", 1400)
 	tail := strings.Repeat("h", 2000)
-	uuids := scriptEdges(env, []string{shared, shared, middle, tail}, 0.9)
+	uuids := scriptEdges(env, []string{shared, shared, middle, tail})
 
 	res, err := Entry(t.Context(), env.deps, SearchInput{Query: "q", Recipe: edgeCERecipe(10, 0)})
 	require.NoError(t, err)
@@ -191,7 +199,7 @@ func TestEdgeCrossEncoderQueryRunesCountedOnce(t *testing.T) {
 	t.Parallel()
 	env := newSearchEnv(t, defaultEmbedder())
 	facts := []string{strings.Repeat("i", 400), strings.Repeat("j", 200)}
-	scriptEdges(env, facts, 0.9)
+	scriptEdges(env, facts)
 	query := strings.Repeat("q", 3000)
 
 	res, err := Entry(t.Context(), env.deps, SearchInput{Query: query, Recipe: edgeCERecipe(10, 0)})
@@ -206,7 +214,7 @@ func TestEdgeCrossEncoderCountsRunesNotBytes(t *testing.T) {
 	t.Parallel()
 	env := newSearchEnv(t, defaultEmbedder())
 	facts := []string{strings.Repeat("ж", 1000), strings.Repeat("з", 1000)}
-	scriptEdges(env, facts, 0.9)
+	scriptEdges(env, facts)
 
 	res, err := Entry(t.Context(), env.deps, SearchInput{Query: "q", Recipe: edgeCERecipe(10, 0)})
 	require.NoError(t, err)
@@ -227,7 +235,7 @@ func TestNodeCrossEncoderDocumentsNameSummary(t *testing.T) {
 		env.reranker.scores[name] = 0.9
 	}
 
-	res, err := Entry(t.Context(), env.deps, SearchInput{Query: "q", Recipe: nodeCERecipe(10, 0)})
+	res, err := Entry(t.Context(), env.deps, SearchInput{Query: "q", Recipe: nodeCERecipe()})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"Ada", "Belle", "Cleo"}, rerankedTexts(t, env),
 		"the documents are names only, never names joined with summaries")
@@ -244,7 +252,7 @@ func TestNodeCrossEncoderDedupByDocument(t *testing.T) {
 	env.reader.nodes["n-2"] = models.EntityNode{UUID: "n-2", Name: "Ada", Summary: "different summary"}
 	env.reranker.scores["Ada"] = 0.9
 
-	res, err := Entry(t.Context(), env.deps, SearchInput{Query: "q", Recipe: nodeCERecipe(10, 0)})
+	res, err := Entry(t.Context(), env.deps, SearchInput{Query: "q", Recipe: nodeCERecipe()})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"Ada"}, rerankedTexts(t, env))
 	require.Len(t, res.Nodes, 1)
@@ -262,7 +270,7 @@ func TestNodeCrossEncoderRRFSeeding(t *testing.T) {
 		env.reader.nodes[id] = models.EntityNode{UUID: id, Name: id}
 		env.reranker.scores[id] = 0.9
 	}
-	recipe := nodeCERecipe(10, 0)
+	recipe := nodeCERecipe()
 	recipe.Methods = []Method{MethodBM25, MethodCosineSimilarity}
 
 	res, err := Entry(t.Context(), env.deps, SearchInput{Query: "q", Recipe: recipe})
@@ -289,7 +297,7 @@ func TestNodeCrossEncoderRuneBudgetAdmission(t *testing.T) {
 	}
 	env.node.responses[MethodBM25] = candidates
 
-	res, err := Entry(t.Context(), env.deps, SearchInput{Query: "q", Recipe: nodeCERecipe(10, 0)})
+	res, err := Entry(t.Context(), env.deps, SearchInput{Query: "q", Recipe: nodeCERecipe()})
 	require.NoError(t, err)
 	texts := rerankedTexts(t, env)
 	require.Len(t, texts, 3, "the budget admits three 1000-rune node documents")

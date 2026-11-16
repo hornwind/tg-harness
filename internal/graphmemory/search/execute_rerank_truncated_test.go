@@ -22,7 +22,7 @@ func TestRerankTruncatedEdgeBudgetDrop(t *testing.T) {
 	for i := range facts {
 		facts[i] = strings.Repeat(string(rune('a'+i)), 1000)
 	}
-	scriptEdges(env, facts, 0.9)
+	scriptEdges(env, facts)
 
 	res, err := Entry(t.Context(), env.deps, SearchInput{Query: "q", Recipe: edgeCERecipe(10, 0)})
 	require.NoError(t, err)
@@ -32,7 +32,7 @@ func TestRerankTruncatedEdgeBudgetDrop(t *testing.T) {
 func TestRerankTruncatedEdgeFloorFilteredFullWindow(t *testing.T) {
 	t.Parallel()
 	env := newSearchEnv(t, defaultEmbedder())
-	scriptEdges(env, []string{"keep me", "drop me"}, 0.9)
+	scriptEdges(env, []string{"keep me", "drop me"})
 	env.reranker.scores["drop me"] = 0.1
 
 	res, err := Entry(t.Context(), env.deps, SearchInput{Query: "q", Recipe: edgeCERecipe(10, 0.5)})
@@ -44,7 +44,7 @@ func TestRerankTruncatedEdgeFloorFilteredFullWindow(t *testing.T) {
 func TestRerankTruncatedEdgeAllFitAndSurvive(t *testing.T) {
 	t.Parallel()
 	env := newSearchEnv(t, defaultEmbedder())
-	scriptEdges(env, []string{"fact one", "fact two"}, 0.9)
+	scriptEdges(env, []string{"fact one", "fact two"})
 
 	res, err := Entry(t.Context(), env.deps, SearchInput{Query: "q", Recipe: edgeCERecipe(10, 0.5)})
 	require.NoError(t, err)
@@ -55,7 +55,7 @@ func TestRerankTruncatedEdgeAllFitAndSurvive(t *testing.T) {
 func TestRerankTruncatedEdgeOversizedTopSurvives(t *testing.T) {
 	t.Parallel()
 	env := newSearchEnv(t, defaultEmbedder())
-	scriptEdges(env, []string{strings.Repeat("x", 5000)}, 0.9)
+	scriptEdges(env, []string{strings.Repeat("x", 5000)})
 
 	res, err := Entry(t.Context(), env.deps, SearchInput{Query: "q", Recipe: edgeCERecipe(10, 0)})
 	require.NoError(t, err)
@@ -76,7 +76,7 @@ func TestRerankTruncatedNodeBudgetDrop(t *testing.T) {
 	}
 	env.node.responses[MethodBM25] = candidates
 
-	res, err := Entry(t.Context(), env.deps, SearchInput{Query: "q", Recipe: nodeCERecipe(10, 0)})
+	res, err := Entry(t.Context(), env.deps, SearchInput{Query: "q", Recipe: nodeCERecipe()})
 	require.NoError(t, err)
 	assert.True(t, res.RerankTruncated, "node budget admission dropped candidates")
 }
@@ -90,7 +90,7 @@ func TestRerankTruncatedNodeAllFitAndSurvive(t *testing.T) {
 		env.reranker.scores[id] = 0.9
 	}
 
-	res, err := Entry(t.Context(), env.deps, SearchInput{Query: "q", Recipe: nodeCERecipe(10, 0)})
+	res, err := Entry(t.Context(), env.deps, SearchInput{Query: "q", Recipe: nodeCERecipe()})
 	require.NoError(t, err)
 	require.Len(t, res.Nodes, 2)
 	assert.False(t, res.RerankTruncated)

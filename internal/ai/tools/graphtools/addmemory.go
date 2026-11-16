@@ -83,6 +83,7 @@ func (t *AddMemoryTool) Call(ctx context.Context, input string) (string, error) 
 		Name:              args.name,
 		Content:           args.text,
 		SourceDescription: args.sourceDescription,
+		ReferenceTime:     args.referenceTime,
 		UUID:              episodeUUID,
 		ChatID:            scope.chatID,
 		Actor: bboltstor.JournalActor{

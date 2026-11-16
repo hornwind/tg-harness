@@ -315,15 +315,15 @@ func TestAC07_AckLossProxyFaults(t *testing.T) {
 			t.Logf("%s acknowledgement-loss: instrument=sever-after-forward boundary=%d client_error=%v mutation_delta=%d",
 				tgt.provider, boundary, err != nil, delta)
 
-			switch {
-			case delta == 0:
+			switch delta {
+			case 0:
 				// The server never crossed the entity batch, so the client error
 				// is a proven no-mutation outcome.
-			case delta == 2:
+			case 2:
 				// The server crossed the entity batch; the client may or may not
 				// have seen the acknowledgement, which is exactly the uncertain
 				// window the journal quarantines.
-			case delta == 1:
+			case 1:
 				t.Fatalf("the severed acknowledgement on %s left exactly one of the two entity records; the entity batch is not an all-or-nothing unit", tgt.provider)
 			default:
 				t.Fatalf("the severed acknowledgement on %s left an unexpected mutation delta of %d nodes, want 0 or 2", tgt.provider, delta)

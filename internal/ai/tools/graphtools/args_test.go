@@ -106,7 +106,7 @@ func TestParseAddMemoryArgs(t *testing.T) {
 			name:     "unknown key lists the allowed set",
 			input:    `{"name":"n","text":"t","actor":"x"}`,
 			limits:   limits,
-			reasonIn: `unknown argument "actor"; allowed arguments are name, text, and source_description`,
+			reasonIn: `unknown argument "actor"; allowed arguments are name, text, source_description, and reference_time`,
 		},
 		{name: "array json rejects", input: `[1,2]`, limits: limits, reasonIn: "exactly one valid JSON object"},
 		{name: "scalar json rejects", input: `"nope"`, limits: limits, reasonIn: "exactly one valid JSON object"},

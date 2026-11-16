@@ -207,7 +207,7 @@ func installStoreBackedCandidates(env *scriptedEnv, barrier *readBarrier) {
 }
 
 // delayedEntityStore holds each entity batch save for the configured window
-// before delegating, modelling a save whose round trip outlives the
+// before delegating, modeling a save whose round trip outlives the
 // scheduler's interleaving of another writer's identity check.
 type delayedEntityStore struct {
 	storeEntities

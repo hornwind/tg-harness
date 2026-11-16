@@ -32,7 +32,7 @@ const (
 // role. role is the key path used in error messages.
 func NormalizeValue(value any, role string) (any, error) {
 	if value == nil {
-		return nil, nil
+		return nil, nil //nolint:nilnil // nil is the documented removal marker, not an absent value
 	}
 	switch value.(type) {
 	case json.Number:

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
@@ -197,4 +198,80 @@ func TestAddMemoryScopeGuardBlocksSubmit(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "add_memory rejected")
 	assert.Empty(t, submitter.calls)
+}
+
+// TestAddMemoryReferenceTimeValidation pins the boundary-stage contract:
+// every malformed reference_time shape rejects before the submit seam, and
+// absent and explicit null are the same not-supplied state.
+func TestAddMemoryReferenceTimeValidation(t *testing.T) {
+	rejects := []struct {
+		name  string
+		value string
+		errIn string
+	}{
+		{name: "empty string", value: `""`, errIn: `reference_time "" is not a valid timestamp`},
+		{name: "garbage", value: `"garbage"`, errIn: `reference_time "garbage" is not a valid timestamp`},
+		{name: "json number", value: `123`, errIn: "must be a JSON string"},
+		{name: "json boolean", value: `true`, errIn: "must be a JSON string"},
+		{name: "zero-time sentinel", value: `"0001-01-01T00:00:00Z"`, errIn: "reserved zero time"},
+		{name: "bare offset", value: `"2026-01-02T03:04:05+05"`, errIn: "not a valid timestamp"},
+		{name: "ten fraction digits", value: `"2026-01-02T03:04:05.1234567890"`, errIn: "not a valid timestamp"},
+	}
+	for _, tt := range rejects {
+		t.Run(tt.name, func(t *testing.T) {
+			submitter := &fakeSubmitter{outcome: memory.SubmitAccepted}
+			tool := NewAddMemoryTool(submitter, testLimits())
+			input := fmt.Sprintf(`{"name":"n","text":"t","reference_time":%s}`, tt.value)
+			_, err := tool.Call(mainScopeCtx(t, 42), input)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "reference_time")
+			assert.Contains(t, err.Error(), tt.errIn)
+			assert.Empty(t, submitter.calls, "no rejection may reach the submit seam")
+		})
+	}
+
+	t.Run("absent and explicit null submit with nil reference", func(t *testing.T) {
+		for _, input := range []string{
+			`{"name":"n","text":"t"}`,
+			`{"name":"n","text":"t","reference_time":null}`,
+		} {
+			submitter := &fakeSubmitter{outcome: memory.SubmitAccepted}
+			tool := NewAddMemoryTool(submitter, testLimits())
+			_, err := tool.Call(mainScopeCtx(t, 42), input)
+			require.NoError(t, err)
+			require.Len(t, submitter.calls, 1)
+			assert.Nil(t, submitter.calls[0].ReferenceTime, "absent key and explicit null both mean not supplied")
+		}
+	})
+}
+
+// TestAddMemoryReferenceTimeSubmitMapping pins the happy path: a valid
+// backdated instant crosses to SubmitRequest.ReferenceTime UTC and
+// microsecond-truncated, and the ack JSON keeps its shape.
+func TestAddMemoryReferenceTimeSubmitMapping(t *testing.T) {
+	submitter := &fakeSubmitter{outcome: memory.SubmitAccepted}
+	tool := NewAddMemoryTool(submitter, testLimits())
+	input := `{"name":"n","text":"t","reference_time":"2024-05-06 07:08:09.1234567+01:00"}`
+
+	out, err := tool.Call(mainScopeCtx(t, 9), input)
+	require.NoError(t, err)
+
+	require.Len(t, submitter.calls, 1)
+	call := submitter.calls[0]
+	require.NotNil(t, call.ReferenceTime)
+	want := time.Date(2024, 5, 6, 6, 8, 9, 123456000, time.UTC)
+	assert.True(t, call.ReferenceTime.Equal(want),
+		"got %s, want %s", call.ReferenceTime.Format(time.RFC3339Nano), want.Format(time.RFC3339Nano))
+	assert.Equal(t, time.UTC, call.ReferenceTime.Location())
+	assert.Zero(t, call.ReferenceTime.Nanosecond()%int(time.Microsecond))
+
+	var doc struct {
+		Accepted bool   `json:"accepted"`
+		UUID     string `json:"uuid"`
+		Note     string `json:"note"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &doc))
+	assert.True(t, doc.Accepted)
+	assert.Equal(t, call.UUID, doc.UUID, "the ack keeps carrying the fresh UUID")
+	assert.Equal(t, noteAcceptedNoVisibility, doc.Note)
 }

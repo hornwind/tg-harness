@@ -8,6 +8,7 @@ import (
 
 	incumbent "github.com/hornwind/tg-harness/internal/graphmemory/driver"
 	"github.com/hornwind/tg-harness/internal/graphmemory/search"
+	"github.com/hornwind/tg-harness/internal/graphmemory/utils"
 )
 
 // TestNeo4jEntityFilterRendersLabelAlternation pins the node filter inside the
@@ -204,5 +205,109 @@ func TestNeo4jDateSurfaceCoversEveryFieldOperator(t *testing.T) {
 				t.Fatalf("%s %v bound %v", field, operator.op, value)
 			}
 		}
+	}
+}
+
+// TestTemporalSerializationNeo4jFractionOmitted pins the rendered text of a
+// whole-second bound in this provider's fact statement: no fractional digits
+// appear, and the abstain alternative of the same field binds no parameter.
+func TestTemporalSerializationNeo4jFractionOmitted(t *testing.T) {
+	t.Parallel()
+	lower := time.Date(2026, 1, 15, 10, 0, 0, 0, time.UTC)
+	upper := time.Date(2026, 1, 16, 10, 0, 0, 0, time.UTC)
+	filter := &search.EdgeSearchFilter{
+		ValidAt:   [][]search.DateFilter{{{Date: new(lower), Op: search.DateGte}}},
+		InvalidAt: [][]search.DateFilter{{{Date: new(upper), Op: search.DateLte}}, {{Op: search.DateIsNull}}},
+	}
+	statement, params, err := Neo4jFactFulltextStatement("(alpha)", 10, filter, neo4jFixturePartition)
+	if err != nil {
+		t.Fatalf("Neo4jFactFulltextStatement: %v", err)
+	}
+	limitAt := strings.Index(statement, "LIMIT $limit")
+	if limitAt < 0 {
+		t.Fatalf("the fact statement carries no limit:\n%s", statement)
+	}
+	wantClauses := []string{
+		"((e.valid_at >= $valid_at_0_0))",
+		"((e.invalid_at <= $invalid_at_0_0) OR (e.invalid_at IS NULL))",
+	}
+	for _, clause := range wantClauses {
+		at := strings.Index(statement, clause)
+		if at < 0 {
+			t.Fatalf("the statement lacks the clause %q:\n%s", clause, statement)
+		}
+		if at > limitAt {
+			t.Fatalf("the clause %q is placed after the limit", clause)
+		}
+	}
+	wantParams := map[string]string{
+		"valid_at_0_0":   "2026-01-15T10:00:00+00:00",
+		"invalid_at_0_0": "2026-01-16T10:00:00+00:00",
+	}
+	for key, want := range wantParams {
+		if params[key] != want {
+			t.Fatalf("param %q = %v, want %q", key, params[key], want)
+		}
+	}
+	if got := utils.FormatPythonISO(lower); got != wantParams["valid_at_0_0"] {
+		t.Fatalf("the formatter renders the lower bound as %q", got)
+	}
+	if got := utils.FormatPythonISO(upper); got != wantParams["invalid_at_0_0"] {
+		t.Fatalf("the formatter renders the upper bound as %q", got)
+	}
+	if _, present := params["invalid_at_1_0"]; present {
+		t.Fatal("the null alternative bound a parameter")
+	}
+}
+
+// TestTemporalSerializationNeo4jTruncatedFraction pins the rendered text of a
+// microsecond-carrying bound in this provider's fact statement: exactly six
+// fractional digits, matching the precision stored timestamps are written in.
+func TestTemporalSerializationNeo4jTruncatedFraction(t *testing.T) {
+	t.Parallel()
+	lower := time.Date(2026, 1, 15, 10, 0, 0, 123456000, time.UTC)
+	upper := time.Date(2026, 1, 15, 11, 30, 45, 654321000, time.UTC)
+	filter := &search.EdgeSearchFilter{
+		ValidAt:   [][]search.DateFilter{{{Date: new(lower), Op: search.DateGte}}},
+		CreatedAt: [][]search.DateFilter{{{Date: new(upper), Op: search.DateLt}}, {{Op: search.DateIsNotNull}}},
+	}
+	statement, params, err := Neo4jFactFulltextStatement("(alpha)", 10, filter, neo4jFixturePartition)
+	if err != nil {
+		t.Fatalf("Neo4jFactFulltextStatement: %v", err)
+	}
+	limitAt := strings.Index(statement, "LIMIT $limit")
+	if limitAt < 0 {
+		t.Fatalf("the fact statement carries no limit:\n%s", statement)
+	}
+	wantClauses := []string{
+		"((e.valid_at >= $valid_at_0_0))",
+		"((e.created_at < $created_at_0_0) OR (e.created_at IS NOT NULL))",
+	}
+	for _, clause := range wantClauses {
+		at := strings.Index(statement, clause)
+		if at < 0 {
+			t.Fatalf("the statement lacks the clause %q:\n%s", clause, statement)
+		}
+		if at > limitAt {
+			t.Fatalf("the clause %q is placed after the limit", clause)
+		}
+	}
+	wantParams := map[string]string{
+		"valid_at_0_0":   "2026-01-15T10:00:00.123456+00:00",
+		"created_at_0_0": "2026-01-15T11:30:45.654321+00:00",
+	}
+	for key, want := range wantParams {
+		if params[key] != want {
+			t.Fatalf("param %q = %v, want %q", key, params[key], want)
+		}
+	}
+	if got := utils.FormatPythonISO(lower); got != wantParams["valid_at_0_0"] {
+		t.Fatalf("the formatter renders the lower bound as %q", got)
+	}
+	if got := utils.FormatPythonISO(upper); got != wantParams["created_at_0_0"] {
+		t.Fatalf("the formatter renders the upper bound as %q", got)
+	}
+	if _, present := params["created_at_1_0"]; present {
+		t.Fatal("the null alternative bound a parameter")
 	}
 }

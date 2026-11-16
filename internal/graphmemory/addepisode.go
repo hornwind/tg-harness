@@ -257,7 +257,7 @@ func (g *GraphMemory) resolveGroup(groupID *string) (*string, error) {
 		return groupID, nil
 	}
 	if g.groupID == "" {
-		return nil, nil
+		return nil, nil //nolint:nilnil // a nil group ID is the documented unset-group result, not a failure
 	}
 	if err := models.ValidateGroupID(g.groupID); err != nil {
 		return nil, grapherr.NewValidationError(opAddEpisode,

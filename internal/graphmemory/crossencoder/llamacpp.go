@@ -98,7 +98,7 @@ func (c *llamacppClient) rerank(ctx context.Context, query string, texts []strin
 		// classification: a cancellation or connection failure under a
 		// non-2xx status is still that failure, not the status answer.
 		if readErr != nil {
-			if ge := classifyBodyFailure(opRerank, ctx, readErr); ge != nil {
+			if ge := classifyBodyFailure(ctx, readErr); ge != nil {
 				return nil, ge
 			}
 		}
@@ -118,7 +118,7 @@ func (c *llamacppClient) rerank(ctx context.Context, query string, texts []strin
 		// payload problem. The caller context, not the per-call deadline,
 		// decides cancellation so the reranker's own timeout stays
 		// timeout-class Transport.
-		if ge := classifyBodyFailure(opRerank, ctx, err); ge != nil {
+		if ge := classifyBodyFailure(ctx, err); ge != nil {
 			return nil, ge
 		}
 		return nil, grapherr.NewValidationErrorWithCause(opRerank, "the response body is not a decodable rerank result object; verify BaseURL points at a llama.cpp server started with --reranking serving /rerank", err)

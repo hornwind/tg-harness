@@ -27,11 +27,11 @@ func (f *fakeReader) SearchNodes(context.Context, string, string) (string, error
 	return f.out, f.err
 }
 
-func (f *fakeReader) SearchMemoryFacts(context.Context, string, string) (string, error) {
+func (f *fakeReader) SearchMemoryFacts(context.Context, string, string, *memory.FactSearchTemporal) (string, error) {
 	return f.out, f.err
 }
 
-func (f *fakeReader) ListEpisodes(context.Context, string, *int) (string, error) {
+func (f *fakeReader) ListEpisodes(context.Context, string, *int, *memory.EpisodeWindow) (string, error) {
 	return f.out, f.err
 }
 

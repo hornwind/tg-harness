@@ -410,6 +410,56 @@ func TestAdmitJournalRowDuplicateUUID(t *testing.T) {
 	assert.Equal(t, 1, countJournalRows(t, repo, 100))
 }
 
+// TestAdmitJournalRowSuppliedReference pins the four-clock split at the
+// storage seam: a supplied reference becomes the row reference while the
+// lifecycle stamps keep the admission clock, and the microsecond-aligned
+// value round-trips through the codec unchanged.
+func TestAdmitJournalRowSuppliedReference(t *testing.T) {
+	repo := openJournalTestRepo(t)
+	limits := admissionLimits(128, 4096, 65536)
+	now := time.Date(2026, 7, 8, 9, 10, 11, 0, time.UTC)
+	backdated := time.Date(2024, 12, 31, 23, 59, 58, 123456000, time.UTC)
+
+	adm := testAdmission("ep-ref")
+	adm.ReferenceTime = &backdated
+	seq, err := repo.AdmitJournalRow(100, adm, limits, now)
+	require.NoError(t, err)
+	assert.Equal(t, uint64(1), seq)
+
+	row, err := repo.GetJournalRow(100, "ep-ref")
+	require.NoError(t, err)
+	assert.True(t, row.ReferenceTime.Equal(backdated), "the supplied reference survives distinctly from the lifecycle stamps")
+	assert.True(t, row.CreatedAt.Equal(now), "CreatedAt keeps the admission wall clock")
+	assert.True(t, row.UpdatedAt.Equal(now), "UpdatedAt keeps the admission wall clock")
+
+	encoded, err := EncodeJournalRow(row)
+	require.NoError(t, err)
+	decoded, err := DecodeJournalRow("ep-ref", encoded)
+	require.NoError(t, err)
+	assert.True(t, decoded.ReferenceTime.Equal(backdated), "the reference round-trips through the codec")
+	assert.Zero(t, decoded.ReferenceTime.Nanosecond()%int(time.Microsecond), "a microsecond-aligned value round-trips unchanged")
+	assert.True(t, decoded.CreatedAt.Equal(now))
+}
+
+// TestAdmitJournalRowOmittedReferenceKeepsNow pins the omission contract:
+// a nil admission reference keeps today's behavior — the row reference is
+// the admission clock, byte-identical to the pre-change admission.
+func TestAdmitJournalRowOmittedReferenceKeepsNow(t *testing.T) {
+	repo := openJournalTestRepo(t)
+	limits := admissionLimits(128, 4096, 65536)
+	now := time.Date(2026, 7, 8, 9, 10, 11, 0, time.UTC)
+
+	seq, err := repo.AdmitJournalRow(100, testAdmission("ep-now"), limits, now)
+	require.NoError(t, err)
+	assert.Equal(t, uint64(1), seq)
+
+	row, err := repo.GetJournalRow(100, "ep-now")
+	require.NoError(t, err)
+	assert.True(t, row.ReferenceTime.Equal(now), "omission preserves the admission-time reference")
+	assert.True(t, row.CreatedAt.Equal(now))
+	assert.True(t, row.UpdatedAt.Equal(now))
+}
+
 func TestClassifyAdmissionUpdate(t *testing.T) {
 	fnErr := &JournalQuotaFullError{ChatID: 100, PerChat: true, Retained: 128, Limit: 128}
 

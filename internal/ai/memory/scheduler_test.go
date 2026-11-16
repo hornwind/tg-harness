@@ -386,6 +386,32 @@ func TestRequestEnvelopeHostOwned(t *testing.T) {
 	}
 }
 
+// TestReplayForwardsSuppliedReference pins the replay half of the write
+// path: a row whose reference is a caller-supplied backdated event time —
+// distinct from its lifecycle stamps — dispatches with exactly that
+// reference on the episode request.
+func TestReplayForwardsSuppliedReference(t *testing.T) {
+	env := newSchedEnv(t, fastCfg(2), nil)
+	chat := int64(171)
+	backdated := time.Date(2024, 8, 9, 10, 11, 12, 345000, time.UTC)
+	createdAt := time.Date(2026, 6, 7, 8, 9, 10, 0, time.UTC)
+	env.addRow(chat, "ep-backdated", 1, func(r *bboltstor.JournalRow) {
+		r.ReferenceTime = backdated
+		r.CreatedAt = createdAt
+		r.UpdatedAt = createdAt
+	})
+	env.sched.enqueue(chat, "ep-backdated", 1, time.Time{})
+	env.start()
+
+	calls := env.settled(1)
+	require.Len(t, calls, 1)
+	require.NotNil(t, calls[0].Req.ReferenceTime)
+	assert.True(t, calls[0].Req.ReferenceTime.Equal(backdated),
+		"the persisted caller-supplied reference is forwarded verbatim")
+	assert.False(t, calls[0].Req.ReferenceTime.Equal(createdAt),
+		"the forwarded reference stays distinct from the row's lifecycle stamps")
+}
+
 func TestAdoptStartupRowSchedulesBySequence(t *testing.T) {
 	env := newSchedEnv(t, fastCfg(2), nil)
 	chat := int64(114)

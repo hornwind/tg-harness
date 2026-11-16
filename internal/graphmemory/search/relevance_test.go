@@ -70,7 +70,7 @@ func TestRunBM25AdmissionBeforeFusion(t *testing.T) {
 	recipe := EdgeHybridRRF.Clone()
 	recipe.Limit = 2
 	recipe.BM25MinScore = 1
-	results, err := Run(t.Context(), fake, *recipe, Query{Text: "query", Embedding: testVector(4)}, nil)
+	results, err := Run(t.Context(), fake, *recipe, Query{Text: "query", Embedding: testVector()}, nil)
 	require.NoError(t, err)
 	require.Equal(t, []Candidate{{UUID: "strong", Score: 1}, {UUID: "semantic", Score: 1}}, results)
 }

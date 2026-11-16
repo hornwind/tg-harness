@@ -26,7 +26,7 @@ const propertyValueCap = 64
 // FuzzValueRoundTrip proves any bounded text value survives a write and a
 // read unchanged.
 func FuzzValueRoundTrip(f *testing.F) {
-	for _, seed := range []string{"harbour note", "", "grüß — ✓ 灯台", strings.Repeat("x", propertyValueCap)} {
+	for _, seed := range []string{"harbor note", "", "grüß — ✓ 灯台", strings.Repeat("x", propertyValueCap)} {
 		f.Add(seed)
 	}
 	f.Fuzz(func(t *testing.T, text string) {

@@ -162,7 +162,7 @@ func (s *Store) DeleteEntityEdges(ctx context.Context, group *string, uuids []st
 	if err != nil {
 		return err
 	}
-	allowed, err := deleteVerdict(rows, opDeleteEntityEdges)
+	allowed, err := deleteVerdict(rows)
 	if err != nil {
 		return err
 	}
@@ -350,7 +350,6 @@ func (s *Store) DeleteGroup(ctx context.Context, group *string) error {
 		if err := s.cleanupFactOrphans(ctx, opDeleteGroup, partition); err != nil {
 			return sweepStopped(partition, units, index, err)
 		}
-		index++
 	}
 	return nil
 }

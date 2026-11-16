@@ -239,7 +239,7 @@ type scopedHelpers struct {
 }
 
 func (s scopedHelpers) RetrieveEpisodes(ctx context.Context, reference time.Time, lastN int, source *models.SourceKind, saga *string) ([]models.EpisodicNode, error) {
-	return s.groupScopedHelpers.retrieveEpisodesIn(ctx, &s.group, reference, lastN, source, saga)
+	return s.retrieveEpisodesIn(ctx, &s.group, reference, lastN, source, saga)
 }
 
 // scopedRemovalHelpers is scopedHelpers plus the incident read.
@@ -249,7 +249,7 @@ type scopedRemovalHelpers struct {
 }
 
 func (s scopedRemovalHelpers) RetrieveEpisodes(ctx context.Context, reference time.Time, lastN int, source *models.SourceKind, saga *string) ([]models.EpisodicNode, error) {
-	return s.groupScopedRemoval.retrieveEpisodesIn(ctx, &s.group, reference, lastN, source, saga)
+	return s.retrieveEpisodesIn(ctx, &s.group, reference, lastN, source, saga)
 }
 
 // newHelpersEnv builds the scripted env with the episode helpers wired

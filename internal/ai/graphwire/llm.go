@@ -272,7 +272,7 @@ func echoGuard(schema *llm.Schema) func(string) error {
 		if err := json.Unmarshal([]byte(raw), &top); err != nil {
 			// Validate accepted the body, so it already decoded as a JSON
 			// object; treat an impossible second decode failure as no echo.
-			return nil
+			return nil //nolint:nilerr // impossible second decode is treated as no echo
 		}
 		descriptions := schemaDescriptionTexts(schema)
 		for _, property := range schema.Properties {
