@@ -110,7 +110,7 @@ func TestAC03_ModelRoundTripAllKinds(t *testing.T) {
 			UUID:       nodeUUID("Órla Þorsteinsdóttir"),
 			Name:       "Órla Þorsteinsdóttir",
 			GroupID:    group,
-			Summary:    "the harbour master who signed the night log",
+			Summary:    "the harbor master who signed the night log",
 			Labels:     []string{"Entity", "Vessel"},
 			Attributes: attributes,
 		}
@@ -125,7 +125,7 @@ func TestAC03_ModelRoundTripAllKinds(t *testing.T) {
 		edge := models.EntityEdge{
 			GroupID:    group,
 			Name:       "KEPT_WATCH",
-			Fact:       "the harbour master kept watch from Beacon Rock 灯台",
+			Fact:       "the harbor master kept watch from Beacon Rock 灯台",
 			ValidAt:    &validAt,
 			InvalidAt:  &invalidAt,
 			Attributes: edgeAttributes,

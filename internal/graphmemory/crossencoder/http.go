@@ -103,7 +103,7 @@ func (c *teiClient) rerank(ctx context.Context, query string, texts []string) ([
 		// classification: a cancellation or connection failure under a
 		// non-2xx status is still that failure, not the status answer.
 		if readErr != nil {
-			if ge := classifyBodyFailure(opRerank, ctx, readErr); ge != nil {
+			if ge := classifyBodyFailure(ctx, readErr); ge != nil {
 				return nil, ge
 			}
 		}
@@ -124,7 +124,7 @@ func (c *teiClient) rerank(ctx context.Context, query string, texts []string) ([
 		// payload problem. The caller context, not the per-call deadline,
 		// decides cancellation so the reranker's own timeout stays
 		// timeout-class Transport.
-		if ge := classifyBodyFailure(opRerank, ctx, err); ge != nil {
+		if ge := classifyBodyFailure(ctx, err); ge != nil {
 			return nil, ge
 		}
 		return nil, grapherr.NewValidationErrorWithCause(opRerank, "the response body is not a decodable rerank result array; verify BaseURL points at a TEI-compatible service serving /rerank", err)
@@ -175,26 +175,27 @@ func mapCoverage(entries []teiResponseEntry, n int) ([]ScoredIndex, error) {
 	return scored, nil
 }
 
-// classifyBodyFailure classifies a failure hit while reading or decoding
-// the response body after the status line has already arrived, where the
-// Do-error branch no longer applies: caller cancellation stays KindCancelled,
-// deadline and connection-class failures stay Transport with their cause
-// wrapped. A nil return means the failure is not cancellation or
-// transport shaped and the caller reports it as a payload problem.
-func classifyBodyFailure(op string, ctx context.Context, err error) *grapherr.Error {
+// classifyBodyFailure classifies a rerank response-body failure hit while
+// reading or decoding the body after the status line has already arrived,
+// where the Do-error branch no longer applies: caller cancellation stays
+// KindCancelled, deadline and connection-class failures stay Transport with
+// their cause wrapped, and the returned error names the rerank operation. A
+// nil return means the failure is not cancellation or transport shaped and
+// the caller reports it as a payload problem.
+func classifyBodyFailure(ctx context.Context, err error) *grapherr.Error {
 	// A canceled or expired caller context wins over the wrapped read
 	// failure so callers see cancellation, not a retryable error; the
 	// reranker's own per-call deadline is not in ctx and stays
 	// timeout-class Transport below.
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return grapherr.NewCancelledError(op, ctxErr)
+		return grapherr.NewCancelledError(opRerank, ctxErr)
 	}
 	var opErr *net.OpError
 	if errors.Is(err, context.DeadlineExceeded) ||
 		errors.Is(err, syscall.ECONNRESET) ||
 		errors.Is(err, syscall.EPIPE) ||
 		errors.As(err, &opErr) {
-		return grapherr.NewTransportError(op, err)
+		return grapherr.NewTransportError(opRerank, err)
 	}
 	return nil
 }

@@ -248,7 +248,7 @@ func (p projectionState) sound() bool {
 func (s *Store) projectionStates(ctx context.Context, op string, keys []relKey) (map[relKey]projectionState, error) {
 	unique := dedupeRelKeys(keys)
 	if len(unique) == 0 {
-		return nil, nil
+		return map[relKey]projectionState{}, nil
 	}
 	rows, err := s.query(ctx, op, qFactProjectionState, map[string]any{"projections": projectionPayload(unique)})
 	if err != nil {
@@ -495,7 +495,7 @@ func (s *Store) deleteFactEdges(ctx context.Context, op, partition string, rows 
 	if err != nil {
 		return 0, err
 	}
-	allowed, err := deleteVerdict(res, op)
+	allowed, err := deleteVerdict(res)
 	if err != nil {
 		return 0, err
 	}
@@ -506,7 +506,7 @@ func (s *Store) deleteFactEdges(ctx context.Context, op, partition string, rows 
 }
 
 // deleteVerdict decodes the single-row verdict of a coupled delete.
-func deleteVerdict(rows []map[string]any, op string) (bool, error) {
+func deleteVerdict(rows []map[string]any) (bool, error) {
 	if len(rows) != 1 {
 		return false, rowShapeError(recordProjection, "allowed", len(rows),
 			"a coupled destructive statement answers exactly one verdict row")
@@ -592,7 +592,7 @@ func (s *Store) deleteFactOrphanPage(ctx context.Context, op, partition string, 
 	if err != nil {
 		return err
 	}
-	allowed, err := deleteVerdict(rows, op)
+	allowed, err := deleteVerdict(rows)
 	if err != nil {
 		return err
 	}

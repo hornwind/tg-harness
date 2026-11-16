@@ -239,13 +239,16 @@ type scopedCommunityQueries struct {
 }
 
 func (s scopedCommunityQueries) GroupEntities(ctx context.Context) ([]models.EntityNode, error) {
-	return s.fakeCommunityQueries.groupEntitiesFor(ctx, s.group)
+	return s.groupEntitiesFor(ctx, s.group)
 }
 
 func (s scopedCommunityQueries) RemoveGroups(ctx context.Context) error {
-	return s.fakeCommunityQueries.removeGroupsFor(ctx, s.group)
+	return s.removeGroupsFor(ctx, s.group)
 }
 
+// The explicit embedded-field selectors below are deliberate:
+// scopedCommunityQueries overrides both endpoint methods on its embedded
+// fakeCommunityQueries, so the promoted form would recurse infinitely.
 func (s scopedCommunityQueries) CommunityEndpointsLabeled(ctx context.Context, communityUUID, entityUUID string) (bool, error) {
 	s.recordMatchKey(s.key)
 	return s.fakeCommunityQueries.CommunityEndpointsLabeled(ctx, communityUUID, entityUUID)

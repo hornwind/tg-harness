@@ -163,7 +163,7 @@ func (t *SearchMemoryFactsTool) Call(ctx context.Context, input string) (string,
 		logToolFailure(ctx, t.Name(), err)
 		return "", err
 	}
-	args, reason := parseSearchArgs(input, t.limits)
+	args, reason := parseFactSearchArgs(input, t.limits)
 	if reason != "" {
 		callErr := fmt.Errorf("search_memory_facts failed argument validation: %s", reason)
 		logToolFailure(ctx, t.Name(), callErr)
@@ -180,7 +180,7 @@ func (t *SearchMemoryFactsTool) Call(ctx context.Context, input string) (string,
 	// carries no deadline.
 	seamCtx, releaseSeam := deriveSeamContext(ctx, t.lifecycle.OpContext())
 	defer releaseSeam()
-	result, err := t.searcher.SearchMemoryFacts(seamCtx, scope.group, args.query)
+	result, err := t.searcher.SearchMemoryFacts(seamCtx, scope.group, args.query, &args.temporal)
 	if err != nil {
 		callErr := fmt.Errorf("search_memory_facts failed: %s. If the message names a transient condition, retry shortly; otherwise report it to the user", memory.SanitizeErrorText(err.Error()))
 		logToolFailure(ctx, t.Name(), callErr)
@@ -249,7 +249,7 @@ func (t *GetEpisodesTool) Call(ctx context.Context, input string) (string, error
 	// carries no deadline.
 	seamCtx, releaseSeam := deriveSeamContext(ctx, t.lifecycle.OpContext())
 	defer releaseSeam()
-	result, err := t.lister.ListEpisodes(seamCtx, scope.group, args.limit)
+	result, err := t.lister.ListEpisodes(seamCtx, scope.group, args.limit, &args.window)
 	if err != nil {
 		callErr := fmt.Errorf("get_episodes failed: %s. If the message names a transient condition, retry shortly; otherwise report it to the user", memory.SanitizeErrorText(err.Error()))
 		logToolFailure(ctx, t.Name(), callErr)

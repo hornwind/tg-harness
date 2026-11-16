@@ -223,10 +223,10 @@ func (scriptedGraphSeams) OpContext() context.Context {
 func (scriptedGraphSeams) SearchNodes(context.Context, string, string) (string, error) {
 	return "", nil
 }
-func (scriptedGraphSeams) SearchMemoryFacts(context.Context, string, string) (string, error) {
+func (scriptedGraphSeams) SearchMemoryFacts(context.Context, string, string, *memory.FactSearchTemporal) (string, error) {
 	return "", nil
 }
-func (scriptedGraphSeams) ListEpisodes(context.Context, string, *int) (string, error) {
+func (scriptedGraphSeams) ListEpisodes(context.Context, string, *int, *memory.EpisodeWindow) (string, error) {
 	return "", nil
 }
 func (scriptedGraphSeams) DeleteEntityEdge(context.Context, int64, string) (int, error) {

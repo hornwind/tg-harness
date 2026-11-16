@@ -68,11 +68,11 @@ type scopedDeletion struct {
 }
 
 func (d scopedDeletion) DeleteRelatesToEdges(ctx context.Context, uuids []string) error {
-	return d.scriptedHelperOps.deleteRelatesToEdgesIn(ctx, d.group, uuids)
+	return d.deleteRelatesToEdgesIn(ctx, d.group, uuids)
 }
 
 func (d scopedDeletion) DeleteEpisodicNode(ctx context.Context, uuid string) error {
-	return d.scriptedHelperOps.deleteEpisodicNodeIn(ctx, d.group, uuid)
+	return d.deleteEpisodicNodeIn(ctx, d.group, uuid)
 }
 
 // scriptedPredicateHelpers records the dispatched groups and UUIDs and

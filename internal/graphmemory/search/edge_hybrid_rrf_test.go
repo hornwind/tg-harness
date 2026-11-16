@@ -56,7 +56,7 @@ func TestRecipeValueNeverMutated(t *testing.T) {
 		MethodBM25:             candidatesOf("e1", "e2"),
 		MethodCosineSimilarity: candidatesOf("e2", "e3"),
 	}}
-	q := Query{Text: "alice", Embedding: testVector(4)}
+	q := Query{Text: "alice", Embedding: testVector()}
 	before := cloneRecipe(EdgeHybridRRF)
 
 	// Sequential baseline: the concurrent snapshots compare against its

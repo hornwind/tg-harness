@@ -9,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/hornwind/tg-harness/internal/ai/memory"
 )
 
 // closeableLifecycle mirrors the service close contract the tools rely
@@ -84,7 +86,7 @@ func (f *blockingNodeSearcher) SearchNodes(ctx context.Context, _, _ string) (st
 
 type blockingFactSearcher struct{ blockingSeam }
 
-func (f *blockingFactSearcher) SearchMemoryFacts(ctx context.Context, _, _ string) (string, error) {
+func (f *blockingFactSearcher) SearchMemoryFacts(ctx context.Context, _, _ string, _ *memory.FactSearchTemporal) (string, error) {
 	f.record(ctx)
 	<-ctx.Done()
 	return "", ctx.Err()
@@ -92,7 +94,7 @@ func (f *blockingFactSearcher) SearchMemoryFacts(ctx context.Context, _, _ strin
 
 type blockingEpisodeLister struct{ blockingSeam }
 
-func (f *blockingEpisodeLister) ListEpisodes(ctx context.Context, _ string, _ *int) (string, error) {
+func (f *blockingEpisodeLister) ListEpisodes(ctx context.Context, _ string, _ *int, _ *memory.EpisodeWindow) (string, error) {
 	f.record(ctx)
 	<-ctx.Done()
 	return "", ctx.Err()

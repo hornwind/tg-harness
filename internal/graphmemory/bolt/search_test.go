@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	incumbent "github.com/hornwind/tg-harness/internal/graphmemory/driver"
 	"github.com/hornwind/tg-harness/internal/graphmemory/search"
+	"github.com/hornwind/tg-harness/internal/graphmemory/utils"
 )
 
 // searchStatement is one dispatched statement with the parameters it
@@ -631,5 +633,97 @@ func TestEdgeFilterSurfaceCoversEveryDateFieldOperator(t *testing.T) {
 				t.Fatalf("%s %v bound %v", field, operator.op, value)
 			}
 		}
+	}
+}
+
+// TestTemporalSerializationFractionOmitted pins the rendered text of a bound
+// whose microseconds are zero: no fractional digits appear, so a caller's
+// whole-second bound keeps its exact spelling on the wire. The same field's
+// abstain alternative is pinned alongside it to show null checks bind nothing.
+func TestTemporalSerializationFractionOmitted(t *testing.T) {
+	t.Parallel()
+	lower := time.Date(2026, 1, 15, 10, 0, 0, 0, time.UTC)
+	upper := time.Date(2026, 1, 16, 10, 0, 0, 0, time.UTC)
+	filter := &search.EdgeSearchFilter{
+		ValidAt:   [][]search.DateFilter{{{Date: new(lower), Op: search.DateGte}}},
+		InvalidAt: [][]search.DateFilter{{{Date: new(upper), Op: search.DateLte}}, {{Op: search.DateIsNull}}},
+	}
+	clauses, params, err := EdgeFilterClauses(filter)
+	if err != nil {
+		t.Fatalf("EdgeFilterClauses: %v", err)
+	}
+	wantClauses := []string{
+		"((e.valid_at >= $valid_at_0_0))",
+		"((e.invalid_at <= $invalid_at_0_0) OR (e.invalid_at IS NULL))",
+	}
+	if !slices.Equal(clauses, wantClauses) {
+		t.Fatalf("clauses = %v, want %v", clauses, wantClauses)
+	}
+	wantParams := map[string]string{
+		"valid_at_0_0":   "2026-01-15T10:00:00+00:00",
+		"invalid_at_0_0": "2026-01-16T10:00:00+00:00",
+	}
+	if len(params) != len(wantParams) {
+		t.Fatalf("params = %v, want exactly %v", params, wantParams)
+	}
+	for key, want := range wantParams {
+		if params[key] != want {
+			t.Fatalf("param %q = %v, want %q", key, params[key], want)
+		}
+	}
+	if got := utils.FormatPythonISO(lower); got != wantParams["valid_at_0_0"] {
+		t.Fatalf("the formatter renders the lower bound as %q", got)
+	}
+	if got := utils.FormatPythonISO(upper); got != wantParams["invalid_at_0_0"] {
+		t.Fatalf("the formatter renders the upper bound as %q", got)
+	}
+	if _, present := params["invalid_at_1_0"]; present {
+		t.Fatal("the null alternative bound a parameter")
+	}
+}
+
+// TestTemporalSerializationTruncatedFraction pins the rendered text of a
+// bound carrying microseconds: exactly six fractional digits appear, the
+// precision stored timestamps are written in and the precision every parsed
+// bound is truncated to before it reaches a renderer.
+func TestTemporalSerializationTruncatedFraction(t *testing.T) {
+	t.Parallel()
+	lower := time.Date(2026, 1, 15, 10, 0, 0, 123456000, time.UTC)
+	upper := time.Date(2026, 1, 15, 11, 30, 45, 654321000, time.UTC)
+	filter := &search.EdgeSearchFilter{
+		ValidAt:   [][]search.DateFilter{{{Date: new(lower), Op: search.DateGte}}},
+		CreatedAt: [][]search.DateFilter{{{Date: new(upper), Op: search.DateLt}}, {{Op: search.DateIsNotNull}}},
+	}
+	clauses, params, err := EdgeFilterClauses(filter)
+	if err != nil {
+		t.Fatalf("EdgeFilterClauses: %v", err)
+	}
+	wantClauses := []string{
+		"((e.valid_at >= $valid_at_0_0))",
+		"((e.created_at < $created_at_0_0) OR (e.created_at IS NOT NULL))",
+	}
+	if !slices.Equal(clauses, wantClauses) {
+		t.Fatalf("clauses = %v, want %v", clauses, wantClauses)
+	}
+	wantParams := map[string]string{
+		"valid_at_0_0":   "2026-01-15T10:00:00.123456+00:00",
+		"created_at_0_0": "2026-01-15T11:30:45.654321+00:00",
+	}
+	if len(params) != len(wantParams) {
+		t.Fatalf("params = %v, want exactly %v", params, wantParams)
+	}
+	for key, want := range wantParams {
+		if params[key] != want {
+			t.Fatalf("param %q = %v, want %q", key, params[key], want)
+		}
+	}
+	if got := utils.FormatPythonISO(lower); got != wantParams["valid_at_0_0"] {
+		t.Fatalf("the formatter renders the lower bound as %q", got)
+	}
+	if got := utils.FormatPythonISO(upper); got != wantParams["created_at_0_0"] {
+		t.Fatalf("the formatter renders the upper bound as %q", got)
+	}
+	if _, present := params["created_at_1_0"]; present {
+		t.Fatal("the null alternative bound a parameter")
 	}
 }

@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/hornwind/tg-harness/internal/ai/memory"
 	"github.com/hornwind/tg-harness/pkg/config"
 )
 
@@ -76,12 +78,14 @@ func isJSONNull(raw json.RawMessage) bool {
 type addMemoryArgs struct {
 	name              string
 	text              string
-	sourceDescription string // empty means absent
+	sourceDescription string     // empty means absent
+	referenceTime     *time.Time // nil means not supplied
 }
 
 // parseAddMemoryArgs validates add_memory input: the raw cap, the allowed
 // key set, required non-blank name and text, the optional non-null
-// source_description, and the per-field UTF-8 byte caps.
+// source_description, the optional boundary-grammar reference_time, and
+// the per-field UTF-8 byte caps.
 func parseAddMemoryArgs(input string, limits config.GraphMemoryToolLimitsConfig) (addMemoryArgs, string) {
 	raw, reason := parseToolObject(input, limits.MaxRawArgsBytes)
 	if reason != "" {
@@ -89,10 +93,10 @@ func parseAddMemoryArgs(input string, limits config.GraphMemoryToolLimitsConfig)
 	}
 	for key := range raw {
 		switch key {
-		case "name", "text", "source_description":
+		case "name", "text", "source_description", "reference_time":
 		default:
 			return addMemoryArgs{}, fmt.Sprintf(
-				"unknown argument %q; allowed arguments are name, text, and source_description", key,
+				"unknown argument %q; allowed arguments are name, text, source_description, and reference_time", key,
 			)
 		}
 	}
@@ -125,16 +129,43 @@ func parseAddMemoryArgs(input string, limits config.GraphMemoryToolLimitsConfig)
 		return addMemoryArgs{}, reason
 	}
 	args.sourceDescription = source
+
+	// Optional temporal reference: absent key and explicit JSON null are
+	// the same not-supplied state; a present value must match the pinned
+	// boundary grammar.
+	referenceTime, reason := parseTemporalInstant(raw, "reference_time")
+	if reason != "" {
+		return addMemoryArgs{}, reason
+	}
+	args.referenceTime = referenceTime
 	return args, ""
 }
 
 // searchArgs is the validated query input shared by both search tools.
+// temporal is the boundary-validated fact-search temporal group; it stays
+// the zero group on the search_nodes path, which accepts no temporal keys.
 type searchArgs struct {
-	query string
+	query    string
+	temporal memory.FactSearchTemporal
 }
 
-// parseSearchArgs validates the single required query against
-// max_query_bytes.
+// decodeSearchQuery decodes the required query field both search tools
+// share, enforcing max_query_bytes and non-blankness.
+func decodeSearchQuery(raw map[string]json.RawMessage, limits config.GraphMemoryToolLimitsConfig) (string, string) {
+	query, present, reason := decodeStringArg(raw, "query", "the search query", limits.MaxQueryBytes, blankRejected)
+	if !present {
+		return "", fmt.Sprintf(
+			"query is required: pass the search query of at most %d UTF-8 bytes", limits.MaxQueryBytes)
+	}
+	if reason != "" {
+		return "", reason
+	}
+	return query, ""
+}
+
+// parseSearchArgs validates the search_nodes input: the single required
+// query against max_query_bytes and nothing else — search_nodes accepts
+// no other arguments.
 func parseSearchArgs(input string, limits config.GraphMemoryToolLimitsConfig) (searchArgs, string) {
 	raw, reason := parseToolObject(input, limits.MaxRawArgsBytes)
 	if reason != "" {
@@ -148,28 +179,58 @@ func parseSearchArgs(input string, limits config.GraphMemoryToolLimitsConfig) (s
 				"unknown argument %q; the only allowed argument is query", key)
 		}
 	}
-	query, present, reason := decodeStringArg(raw, "query", "the search query", limits.MaxQueryBytes, blankRejected)
-	if !present {
-		return searchArgs{}, fmt.Sprintf(
-			"query is required: pass the search query of at most %d UTF-8 bytes", limits.MaxQueryBytes)
-	}
+	query, reason := decodeSearchQuery(raw, limits)
 	if reason != "" {
 		return searchArgs{}, reason
 	}
 	return searchArgs{query: query}, ""
 }
 
-// episodesArgs is the validated get_episodes input. limit is the raw
-// requested limit: nil means absent; present values stay unclamped so the
-// shaper sees the original request.
-type episodesArgs struct {
-	limit *int
+// parseFactSearchArgs validates the search_memory_facts input: the
+// required query plus eight optional temporal keys. Temporal values run
+// through the boundary stage only — semantic combination checks belong
+// to rule resolution in the shaping layer.
+func parseFactSearchArgs(input string, limits config.GraphMemoryToolLimitsConfig) (searchArgs, string) {
+	raw, reason := parseToolObject(input, limits.MaxRawArgsBytes)
+	if reason != "" {
+		return searchArgs{}, reason
+	}
+	for key := range raw {
+		switch key {
+		case "query", "valid_at_after", "valid_at_before", "invalid_at_after", "invalid_at_before", "created_at_after", "created_at_before", "as_of", "include_invalidated":
+		default:
+			return searchArgs{}, fmt.Sprintf(
+				"unknown argument %q; allowed arguments are query and the optional temporal filters valid_at_after, valid_at_before, invalid_at_after, invalid_at_before, created_at_after, created_at_before, as_of, include_invalidated", key)
+		}
+	}
+	query, reason := decodeSearchQuery(raw, limits)
+	if reason != "" {
+		return searchArgs{}, reason
+	}
+	temporal, reason := parseFactSearchTemporal(raw)
+	if reason != "" {
+		return searchArgs{}, reason
+	}
+	return searchArgs{query: query, temporal: temporal}, ""
 }
 
-// parseEpisodesArgs validates the optional limit only: absent stays nil;
-// a present limit must be an integer of at least 1. The default and
-// hard-cap clamps belong to the shaping layer, whose truncation report
-// depends on seeing the raw request.
+// episodesArgs is the validated get_episodes input. limit is the raw
+// requested limit: nil means absent; present values stay unclamped so the
+// shaper sees the original request. window is the boundary-validated
+// reference-time window; the zero group means no bounds.
+type episodesArgs struct {
+	limit  *int
+	window memory.EpisodeWindow
+}
+
+// parseEpisodesArgs validates the optional limit and the optional
+// reference-time window: absent keys and explicit JSON nulls both mean
+// not supplied for the window keys (the boundary parser's deliberate
+// divergence from the shared string decoder), while a present limit must
+// be an integer of at least 1 and never null. The default and hard-cap
+// clamps belong to the shaping layer, whose truncation report depends on
+// seeing the raw request; the after>before semantic check also belongs
+// to the shaping layer.
 func parseEpisodesArgs(input string, limits config.GraphMemoryToolLimitsConfig) (episodesArgs, string) {
 	raw, reason := parseToolObject(input, limits.MaxRawArgsBytes)
 	if reason != "" {
@@ -177,24 +238,28 @@ func parseEpisodesArgs(input string, limits config.GraphMemoryToolLimitsConfig) 
 	}
 	for key := range raw {
 		switch key {
-		case "limit":
+		case "limit", "before", "after":
 		default:
 			return episodesArgs{}, fmt.Sprintf(
-				"unknown argument %q; the only allowed argument is limit", key)
+				"unknown argument %q; allowed arguments are limit, before, and after", key)
 		}
 	}
-	field, ok := raw["limit"]
-	if !ok {
-		return episodesArgs{}, ""
+	var requested *int
+	if field, ok := raw["limit"]; ok {
+		if isJSONNull(field) {
+			return episodesArgs{}, "limit must be a positive integer, not null; omit it to use the configured default"
+		}
+		var value int64
+		if err := json.Unmarshal(field, &value); err != nil || value <= 0 {
+			return episodesArgs{}, "limit must be a positive integer; omit it to use the configured default"
+		}
+		requested = new(int(value))
 	}
-	if isJSONNull(field) {
-		return episodesArgs{}, "limit must be a positive integer, not null; omit it to use the configured default"
+	window, reason := parseEpisodeWindow(raw)
+	if reason != "" {
+		return episodesArgs{}, reason
 	}
-	var value int64
-	if err := json.Unmarshal(field, &value); err != nil || value <= 0 {
-		return episodesArgs{}, "limit must be a positive integer; omit it to use the configured default"
-	}
-	return episodesArgs{limit: new(int(value))}, ""
+	return episodesArgs{limit: requested, window: window}, ""
 }
 
 // deleteArgs is the validated delete_entity_edge input.
@@ -231,19 +296,22 @@ func parseDeleteArgs(input string, limits config.GraphMemoryToolLimitsConfig) (d
 	if err != nil {
 		return deleteArgs{}, fmt.Sprintf(
 			"edge_uuid %q is not a UUID; pass the edge UUID in canonical form exactly as returned by search_memory_facts, for example 123e4567-e89b-12d3-a456-426614174000",
-			boundedEcho(text, 64))
+			boundedEcho(text))
 	}
 	return deleteArgs{edgeUUID: parsed}, ""
 }
 
-// boundedEcho returns at most maxBytes of s with a trailing ellipsis when
-// truncation happened, cut at a rune boundary so a rejection echo never
-// carries arbitrarily large input into tool error text.
-func boundedEcho(s string, maxBytes int) string {
-	if len(s) <= maxBytes {
+// boundedEchoLimit caps how much rejected input boundedEcho echoes back.
+const boundedEchoLimit = 64
+
+// boundedEcho returns at most boundedEchoLimit bytes of s with a trailing
+// ellipsis when truncation happened, cut at a rune boundary so a rejection
+// echo never carries arbitrarily large input into tool error text.
+func boundedEcho(s string) string {
+	if len(s) <= boundedEchoLimit {
 		return s
 	}
-	cut := s[:maxBytes]
+	cut := s[:boundedEchoLimit]
 	for len(cut) > 0 && !utf8.ValidString(cut) {
 		cut = cut[:len(cut)-1]
 	}

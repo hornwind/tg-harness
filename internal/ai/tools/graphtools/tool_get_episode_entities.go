@@ -132,7 +132,7 @@ func parseEpisodeEntitiesArgs(input string, limits config.GraphMemoryToolLimitsC
 		if err != nil {
 			return episodeEntitiesArgs{}, fmt.Sprintf(
 				"episode_uuids[%d] %q is not a UUID; pass episode UUIDs in canonical form exactly as returned by get_episodes, for example 123e4567-e89b-12d3-a456-426614174000",
-				i, boundedEcho(text, 64))
+				i, boundedEcho(text))
 		}
 		canonical := parsed.String()
 		if _, dup := seen[canonical]; !dup {

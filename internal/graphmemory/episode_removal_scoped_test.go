@@ -200,9 +200,9 @@ func scopedSeedEpisodeInGroup(store *recordingStores, uuid, groupID string, vali
 // node only the removed episode mentions and one node both episodes mention.
 // A third edge sits in the episode's persisted list but is attributed only
 // to the other episode, plus one stale edge with no attribution at all.
-func newScopedRemovalScenario(t *testing.T) (*scriptedEnv, *removalHelpersFake, models.EntityEdge) {
+func newScopedRemovalScenario(t *testing.T) (*scriptedEnv, models.EntityEdge) {
 	t.Helper()
-	env, helpers := newScopedRemovalEnv(t)
+	env, _ := newScopedRemovalEnv(t)
 	store := env.store
 	sharedAt := helperTimeBase.Add(2 * time.Hour)
 	helperSeedEpisode(store, "ep-removed", helperTimeBase, "edge-shared", "edge-orphan", "edge-foreign", "edge-stale")
@@ -238,7 +238,7 @@ func newScopedRemovalScenario(t *testing.T) (*scriptedEnv, *removalHelpersFake, 
 		Episodes: nil, ValidAt: &sharedAt,
 	})
 	env.llm.responses["SummarizedEntities"] = `{"summaries":[{"name":"node-b","summary":"rebuilt summary of node-b"}]}`
-	return env, helpers, shared
+	return env, shared
 }
 
 func requireScopedZeroCompleted(t *testing.T, res ScopedEpisodeRemovalResult) {
@@ -458,7 +458,7 @@ func TestScopedRemovalReadFailuresArePredispatch(t *testing.T) {
 // edges in the list stay untouched, and the pinned dispatch order holds.
 func TestScopedRemovalSupportCleanupExact(t *testing.T) {
 	t.Parallel()
-	env, _, shared := newScopedRemovalScenario(t)
+	env, shared := newScopedRemovalScenario(t)
 
 	res, err := env.g.RemoveEpisodeScoped(t.Context(), nil, "ep-removed")
 	requireNoError(t, err)
@@ -947,7 +947,7 @@ func TestScopedRemovalBoundaryUnknownOutcomes(t *testing.T) {
 
 	t.Run("update save lost acknowledgement", func(t *testing.T) {
 		t.Parallel()
-		env, _, _ := newScopedRemovalScenario(t)
+		env, _ := newScopedRemovalScenario(t)
 		installRemovalRepos(env, nil, lostAckEdges{
 			recordingStores: env.store,
 			err:             grapherr.NewTransportError("scripted-edge-save", errors.New("connection reset")),
@@ -1011,7 +1011,7 @@ func TestScopedRemovalBoundaryUnknownOutcomes(t *testing.T) {
 
 	t.Run("mid cleanup context cancellation", func(t *testing.T) {
 		t.Parallel()
-		env, _, _ := newScopedRemovalScenario(t)
+		env, _ := newScopedRemovalScenario(t)
 		ctx, cancel := context.WithCancel(t.Context())
 		installRemovalRepos(env, nil, lostAckEdges{
 			recordingStores: env.store,
@@ -1148,7 +1148,7 @@ func TestScopedRemovalKindCollisionSafe(t *testing.T) {
 // neither queried nor written.
 func TestScopedRemovalNoForbiddenRepair(t *testing.T) {
 	t.Parallel()
-	env, _, _ := newScopedRemovalScenario(t)
+	env, _ := newScopedRemovalScenario(t)
 	store := env.store
 	helperSeedSaga(store, models.SagaNode{
 		UUID: "saga-1", GroupID: testGroupID, Name: "the-saga",

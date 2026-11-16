@@ -7,13 +7,13 @@ import (
 // Tool descriptions state mechanics, caps, result shape, and honest
 // outcome semantics only: never when the character should recall or
 // write, never second-person prose, never scope or chat identity.
-const addMemoryDescription = `Store one character-authored episode in this chat's durable graph memory. Requires name (max 256 UTF-8 bytes) and text (max 32768 UTF-8 bytes); optional source_description (max 2048 UTF-8 bytes) is stored as provenance. Acceptance means the episode and its processing sequence are durably recorded in the local journal for asynchronous graph processing; it does not mean processing finished and does not guarantee search visibility. Each call generates a fresh episode UUID returned on acceptance; repeating identical content records a new episode, not a deduplicated one. Validation or quota failures return a definite not-accepted error. An acceptance-unknown error carries the UUID and means the write may already be durable; do not resubmit it blindly.`
+const addMemoryDescription = `Store one character-authored episode in this chat's durable graph memory. Requires name (max 256 UTF-8 bytes) and text (max 32768 UTF-8 bytes); optional source_description (max 2048 UTF-8 bytes) is stored as provenance. Optional reference_time (ISO-8601 date or date-time; a value without an offset means UTC) supplies the episode's reference and event time and the extraction context; it does not guarantee a dated fact edge, as extraction may leave validity bounds unset. Acceptance means the episode and its processing sequence are durably recorded in the local journal for asynchronous graph processing; it does not mean processing finished and does not guarantee search visibility. Each call generates a fresh episode UUID returned on acceptance; repeating identical content records a new episode, not a deduplicated one. Validation or quota failures return a definite not-accepted error. An acceptance-unknown error carries the UUID and means the write may already be durable; do not resubmit it blindly.`
 
 const searchNodesDescription = `Search entity nodes in this chat's graph memory by text. Requires a nonblank query of at most 2048 UTF-8 bytes. Returns a capped list of matching nodes with their names and summaries; an empty list means no processed episode produced a matching node. Results reflect asynchronously processed memory, not every accepted episode, and carry no snapshot-isolation guarantee.`
 
-const searchMemoryFactsDescription = `Search relationship facts in this chat's graph memory by text. Requires a nonblank query of at most 2048 UTF-8 bytes. Returns currently valid facts as of the search, each with its text, endpoint names or missing-name indicators, supporting episode UUIDs, and valid_at/invalid_at bounds. Results come from a ranked candidate sample, not an exhaustive scan; eligible facts below the sample window can be omitted, and scan_limited marks that case. Endpoint names resolve inside this chat's group only.`
+const searchMemoryFactsDescription = `Search relationship facts in this chat's graph memory by text. Requires a nonblank query of at most 2048 UTF-8 bytes. Without temporal arguments the search returns currently valid facts as of the search, each with its text, endpoint names or missing-name indicators, supporting episode UUIDs, and valid_at/invalid_at bounds. Temporal arguments change that default: valid_at_after, valid_at_before, invalid_at_after, invalid_at_before, or as_of replace the current-only filter with the requested validity window; include_invalidated=true lifts validity admission entirely and wins over as_of and the validity bounds, which are then ignored for that call; created_at_after and created_at_before compose with every rule instead of replacing it. Bounds are inclusive: a *_after bound matches at or after the instant, a *_before bound matches at or before it. Timestamps accept ISO-8601 date-time or date-only form; a value without an offset means UTC, and a date-only value means midnight UTC. A date-only *_before bound therefore includes only that midnight instant, not the rest of the day; to cover a whole day's end supply an explicit time. created_at bounds measure graph-creation (processing) time: when the fact was written into the graph, which happens asynchronously after the episode is accepted, not the moment the episode was sent. Facts with an unknown stored valid_at pass the valid_at bounds because a missing start abstains; such inclusion is recall, not evidence the fact was valid in the window. Filters evaluate stored intervals: a fact re-asserted verbatim after a contradiction keeps its prior ended interval, and the re-assertion adds provenance only. Results come from a ranked candidate sample, not an exhaustive scan; an empty result means nothing matched within the returned ranked window, a partial result means the window did not surface every match, and an empty or partial result is not proof that no matching fact exists; scan_limited marks the sample-window case. Endpoint names resolve inside this chat's group only.`
 
-const getEpisodesDescription = `List this chat's stored memory episodes, newest first. Each entry carries its UUID, name, creation time, source description, and, when the stored body is available, the episode text itself. Episodes are historical context: records as they were authored, not current facts. An episode stored without a body carries no text. Optional limit is a positive integer; omitted uses 10, and values above 50 are capped at 50.`
+const getEpisodesDescription = `List this chat's stored memory episodes, newest first. Each entry carries its UUID, name, creation time, source description, and, when the stored body is available, the episode text itself. Episodes are historical context: records as they were authored, not current facts. An episode stored without a body carries no text. Optional limit is a positive integer; omitted uses 10, and values above 50 are capped at 50. Optional before and after bound the listing by episode reference time (the event time supplied at ingestion, defaulting to acceptance time), both inclusive: before closes the window at its instant, after drops episodes referenced earlier than it. A value without an offset means UTC; a date alone means midnight UTC, so to include a whole day's end pass an explicit time on that date. The default window closes at the current moment, so future-referenced episodes stay invisible until then or until before covers their reference time. Entries display creation time while filtering uses reference time. When several episodes share both reference and creation times at the limit boundary, which of them fill the limit is not specified.`
 
 const deleteEntityEdgeDescription = `Delete exactly one relationship edge from this chat's graph memory by its canonical UUID, as returned by search_memory_facts. Returns the deleted count, 0 or 1; a missing or out-of-scope UUID deletes nothing and reveals no existence information. Deletion is idempotent per UUID: retrying the same UUID returns 0 once the edge is gone. If the deletion may have reached the graph but its result could not be confirmed, the call fails with an unknown-outcome error instead of a count; retrying the same UUID afterwards is safe. The delete is edge-only: node summaries and stored episode text can retain the fact's content, and an already accepted queued write can create a matching edge afterwards.`
 
@@ -41,6 +41,10 @@ var (
 				"type":        "string",
 				"description": "Optional provenance note, max 2048 UTF-8 bytes; stored verbatim, not shown to extraction prompts as guidance.",
 			},
+			"reference_time": map[string]any{
+				"type":        "string",
+				"description": "Optional episode reference/event time, ISO-8601 date or date-time; a value without an offset means UTC. Supplies extraction context; does not guarantee a dated fact edge.",
+			},
 		},
 		"required":             []string{"name", "text"},
 		"additionalProperties": false,
@@ -65,6 +69,38 @@ var (
 				"type":        "string",
 				"description": "Search text, max 2048 UTF-8 bytes, non-blank.",
 			},
+			"valid_at_after": map[string]any{
+				"type":        "string",
+				"description": "Inclusive lower bound on stored valid_at: matches facts beginning at or after this instant; a fact with unknown valid_at passes. ISO-8601 date-time or date-only; no offset means UTC.",
+			},
+			"valid_at_before": map[string]any{
+				"type":        "string",
+				"description": "Inclusive upper bound on stored valid_at: matches facts beginning at or before this instant; a fact with unknown valid_at passes. ISO-8601 date-time or date-only; no offset means UTC.",
+			},
+			"invalid_at_after": map[string]any{
+				"type":        "string",
+				"description": "Inclusive lower bound on stored invalid_at: matches facts ending at or after this instant; a never-ended fact (no invalid_at) passes. ISO-8601 date-time or date-only; no offset means UTC.",
+			},
+			"invalid_at_before": map[string]any{
+				"type":        "string",
+				"description": "Inclusive upper bound on stored invalid_at: matches facts ending at or before this instant; a never-ended fact (no invalid_at) does not pass. ISO-8601 date-time or date-only; no offset means UTC.",
+			},
+			"as_of": map[string]any{
+				"type":        "string",
+				"description": "Point-in-time instant replacing the current-only filter: admits facts whose stored valid window covers it, with valid_at null or at or before it and invalid_at null or strictly after it (a fact beginning exactly at the instant is included, one ending exactly at it is excluded); rejected with an actionable error when combined with explicit validity bounds unless include_invalidated=true. ISO-8601 date-time or date-only; no offset means UTC.",
+			},
+			"created_at_after": map[string]any{
+				"type":        "string",
+				"description": "Inclusive lower bound on graph-creation (processing) time: when the fact was written into the graph, which follows episode acceptance asynchronously. Composes with the validity rule. ISO-8601 date-time or date-only; no offset means UTC.",
+			},
+			"created_at_before": map[string]any{
+				"type":        "string",
+				"description": "Inclusive upper bound on graph-creation (processing) time: when the fact was written into the graph, which follows episode acceptance asynchronously. Composes with the validity rule. ISO-8601 date-time or date-only; no offset means UTC.",
+			},
+			"include_invalidated": map[string]any{
+				"type":        "boolean",
+				"description": "True lifts validity admission entirely and wins over as_of and the validity bounds, which are ignored for the call; created_at bounds still compose.",
+			},
 		},
 		"required":             []string{"query"},
 		"additionalProperties": false,
@@ -77,6 +113,14 @@ var (
 				"type":        "integer",
 				"minimum":     1,
 				"description": "Maximum episodes to return; omitted uses 10; values above 50 are capped at 50.",
+			},
+			"before": map[string]any{
+				"type":        "string",
+				"description": "Optional inclusive upper bound on episode reference time, ISO-8601 date or date-time; no offset means UTC, a date alone means midnight UTC. Closes the listing window at this instant; omitted closes at the current moment.",
+			},
+			"after": map[string]any{
+				"type":        "string",
+				"description": "Optional inclusive lower bound on episode reference time, ISO-8601 date or date-time; no offset means UTC, a date alone means midnight UTC. Drops episodes whose reference time is earlier than this instant.",
 			},
 		},
 		"required":             []string{},

@@ -219,6 +219,44 @@ func TestSubmitAccepted(t *testing.T) {
 	})
 }
 
+// TestSubmitReferenceTimeAdmission pins the write-path clock split at the
+// submit seam: a supplied reference crosses to the admission payload as
+// the caller's event time, while the admission wall clock keeps feeding
+// the lifecycle stamps; omission admits a nil reference untouched.
+func TestSubmitReferenceTimeAdmission(t *testing.T) {
+	backdated := time.Date(2024, 2, 3, 4, 5, 6, 789000, time.UTC)
+
+	t.Run("supplied reference crosses to the admission payload", func(t *testing.T) {
+		store := &fakeJournalStore{admitSeq: 3}
+		submitter := newTestSubmitter(t, store, &recordingNotifier{})
+
+		req := submitRequest()
+		req.ReferenceTime = &backdated
+		result := submitter.Submit(t.Context(), req)
+
+		assert.Equal(t, SubmitAccepted, result.Outcome)
+		require.Len(t, store.admitCalls, 1)
+		call := store.admitCalls[0]
+		require.NotNil(t, call.adm.ReferenceTime)
+		assert.True(t, call.adm.ReferenceTime.Equal(backdated))
+		require.False(t, call.now.IsZero())
+		assert.False(t, call.now.Equal(backdated), "the admission wall clock stays independent of the reference")
+	})
+
+	t.Run("omission admits a nil reference", func(t *testing.T) {
+		store := &fakeJournalStore{admitSeq: 3}
+		submitter := newTestSubmitter(t, store, &recordingNotifier{})
+
+		result := submitter.Submit(t.Context(), submitRequest())
+
+		assert.Equal(t, SubmitAccepted, result.Outcome)
+		require.Len(t, store.admitCalls, 1)
+		call := store.admitCalls[0]
+		assert.Nil(t, call.adm.ReferenceTime, "nil means admission stamps its own clock as the reference")
+		assert.False(t, call.now.IsZero())
+	})
+}
+
 func TestSubmitDefiniteRejection(t *testing.T) {
 	cases := []struct {
 		name string

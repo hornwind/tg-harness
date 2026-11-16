@@ -571,7 +571,7 @@ func TestNodeRerankDocumentIsNameOnly(t *testing.T) {
 		env.reranker.scores[name] = 0.9
 	}
 
-	res, err := Entry(t.Context(), env.deps, SearchInput{Query: "q", Recipe: nodeCERecipe(10, 0)})
+	res, err := Entry(t.Context(), env.deps, SearchInput{Query: "q", Recipe: nodeCERecipe()})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"Ada", "Belle", "Cleo"}, rerankedTexts(t, env),
 		"the cross-encoder receives names only, never summary text")

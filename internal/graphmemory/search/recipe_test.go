@@ -132,7 +132,7 @@ func TestRecipeCandidateBudgetTwoTimesLimit(t *testing.T) {
 		MethodBM25:             candidatesOf("b1"),
 		MethodCosineSimilarity: candidatesOf("c1"),
 	}}
-	if _, err := Run(t.Context(), fake, EdgeHybridRRF, Query{Text: "alice", Embedding: testVector(4)}, nil); err != nil {
+	if _, err := Run(t.Context(), fake, EdgeHybridRRF, Query{Text: "alice", Embedding: testVector()}, nil); err != nil {
 		t.Fatal(err)
 	}
 	want := 2 * EdgeHybridRRF.Limit
@@ -158,7 +158,7 @@ func TestRecipeUUIDDedup(t *testing.T) {
 		MethodBM25:             candidatesOf("shared", "bm25-only"),
 		MethodCosineSimilarity: candidatesOf("shared"),
 	}}
-	got, err := Run(t.Context(), fake, EdgeHybridRRF, Query{Text: "alice", Embedding: testVector(4)}, nil)
+	got, err := Run(t.Context(), fake, EdgeHybridRRF, Query{Text: "alice", Embedding: testVector()}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +193,7 @@ func TestRecipeFinalLimitApplied(t *testing.T) {
 	fake := &fakeSearcher{responses: map[Method][]Candidate{
 		MethodBM25: candidatesOf(twelve...),
 	}}
-	got, err := Run(t.Context(), fake, EdgeHybridRRF, Query{Text: "alice", Embedding: testVector(4)}, nil)
+	got, err := Run(t.Context(), fake, EdgeHybridRRF, Query{Text: "alice", Embedding: testVector()}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +223,7 @@ func TestRecipeDeterministicTieOrder(t *testing.T) {
 	var previous []Candidate
 	for run := range 2 {
 		fake := newFake()
-		got, err := Run(t.Context(), fake, EdgeHybridRRF, Query{Text: "alice", Embedding: testVector(4)}, nil)
+		got, err := Run(t.Context(), fake, EdgeHybridRRF, Query{Text: "alice", Embedding: testVector()}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -260,7 +260,7 @@ func TestRecipeFusionMatchesParityFixtures(t *testing.T) {
 			}}
 			recipe := EdgeHybridRRF
 			recipe.RerankerMinScore = c.MinScore
-			got, err := Run(t.Context(), fake, recipe, Query{Text: "fixture", Embedding: testVector(4)}, nil)
+			got, err := Run(t.Context(), fake, recipe, Query{Text: "fixture", Embedding: testVector()}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -289,7 +289,7 @@ func TestRecipeMethodErrorFailsWhole(t *testing.T) {
 		responses: map[Method][]Candidate{MethodCosineSimilarity: candidatesOf("c1")},
 		errs:      map[Method]error{MethodBM25: boom},
 	}
-	got, err := Run(t.Context(), fake, EdgeHybridRRF, Query{Text: "alice", Embedding: testVector(4)}, nil)
+	got, err := Run(t.Context(), fake, EdgeHybridRRF, Query{Text: "alice", Embedding: testVector()}, nil)
 	if got != nil {
 		t.Errorf("candidates = %v, want nil on error (no partial fusion)", got)
 	}
@@ -305,7 +305,7 @@ func TestRecipeMethodErrorFailsWhole(t *testing.T) {
 func TestRecipeEmptyCandidateUnion(t *testing.T) {
 	t.Parallel()
 	fake := &fakeSearcher{}
-	got, err := Run(t.Context(), fake, EdgeHybridRRF, Query{Text: "alice", Embedding: testVector(4)}, nil)
+	got, err := Run(t.Context(), fake, EdgeHybridRRF, Query{Text: "alice", Embedding: testVector()}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -322,7 +322,7 @@ func TestRecipeFilterForwarded(t *testing.T) {
 	methods := []Method{MethodBM25, MethodCosineSimilarity}
 	filter := &EdgeSearchFilter{EdgeSourceNodeUUIDs: []string{"src-1"}}
 	filtered := &fakeSearcher{}
-	if _, err := Run(t.Context(), filtered, EdgeHybridRRF, Query{Text: "alice", Embedding: testVector(4)}, filter); err != nil {
+	if _, err := Run(t.Context(), filtered, EdgeHybridRRF, Query{Text: "alice", Embedding: testVector()}, filter); err != nil {
 		t.Fatal(err)
 	}
 	for _, method := range methods {
@@ -335,7 +335,7 @@ func TestRecipeFilterForwarded(t *testing.T) {
 		}
 	}
 	unfiltered := &fakeSearcher{}
-	if _, err := Run(t.Context(), unfiltered, EdgeHybridRRF, Query{Text: "alice", Embedding: testVector(4)}, nil); err != nil {
+	if _, err := Run(t.Context(), unfiltered, EdgeHybridRRF, Query{Text: "alice", Embedding: testVector()}, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, method := range methods {
@@ -353,7 +353,7 @@ func TestRecipeFilterForwarded(t *testing.T) {
 func TestRecipeEmptyTextStillRunsFulltextMethod(t *testing.T) {
 	t.Parallel()
 	fake := &fakeSearcher{}
-	if _, err := Run(t.Context(), fake, EdgeHybridRRF, Query{Text: "", Embedding: testVector(4)}, nil); err != nil {
+	if _, err := Run(t.Context(), fake, EdgeHybridRRF, Query{Text: "", Embedding: testVector()}, nil); err != nil {
 		t.Fatal(err)
 	}
 	calls := fake.callsFor(MethodBM25)
@@ -371,7 +371,7 @@ func TestRecipeEmptyTextStillRunsFulltextMethod(t *testing.T) {
 // inside the recipe.
 func TestRecipeUsesCallerEmbedding(t *testing.T) {
 	t.Parallel()
-	vector := testVector(4)
+	vector := testVector()
 	fake := &fakeSearcher{}
 	if _, err := Run(t.Context(), fake, EdgeHybridRRF, Query{Text: "alice", Embedding: vector}, nil); err != nil {
 		t.Fatal(err)
@@ -396,7 +396,7 @@ func TestRecipeUsesCallerEmbedding(t *testing.T) {
 func TestRecipeMinScoreRouting(t *testing.T) {
 	t.Parallel()
 	fake := &fakeSearcher{}
-	if _, err := Run(t.Context(), fake, EdgeHybridRRF, Query{Text: "alice", Embedding: testVector(4)}, nil); err != nil {
+	if _, err := Run(t.Context(), fake, EdgeHybridRRF, Query{Text: "alice", Embedding: testVector()}, nil); err != nil {
 		t.Fatal(err)
 	}
 	bm25 := fake.callsFor(MethodBM25)
@@ -434,7 +434,7 @@ func TestRecipeBM25FloorStrictlyGreater(t *testing.T) {
 			recipe := EdgeHybridRRF
 			recipe.BM25MinScore = tc.floor
 			fake := &fakeSearcher{responses: responses()}
-			got, err := Run(t.Context(), fake, recipe, Query{Text: "alice", Embedding: testVector(4)}, nil)
+			got, err := Run(t.Context(), fake, recipe, Query{Text: "alice", Embedding: testVector()}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -485,7 +485,7 @@ func TestRecipeRerankerFloorInclusive(t *testing.T) {
 			recipe := EdgeHybridRRF
 			recipe.RerankerMinScore = tc.floor
 			fake := &fakeSearcher{responses: responses()}
-			got, err := Run(t.Context(), fake, recipe, Query{Text: "alice", Embedding: testVector(4)}, nil)
+			got, err := Run(t.Context(), fake, recipe, Query{Text: "alice", Embedding: testVector()}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -510,7 +510,7 @@ func TestRecipeUnsupportedScopeAndReranker(t *testing.T) {
 	mmr := EdgeHybridRRF
 	mmr.Reranker = RerankerMMR
 	for name, recipe := range map[string]Recipe{"node scope": nodeScope, "mmr reranker": mmr} {
-		_, err := Run(t.Context(), &fakeSearcher{}, recipe, Query{Text: "alice", Embedding: testVector(4)}, nil)
+		_, err := Run(t.Context(), &fakeSearcher{}, recipe, Query{Text: "alice", Embedding: testVector()}, nil)
 		if err == nil {
 			t.Fatalf("%s: must be rejected", name)
 		}
@@ -530,7 +530,7 @@ func TestRecipeRunRejectsNegativeLimit(t *testing.T) {
 	fake := &fakeSearcher{responses: map[Method][]Candidate{
 		MethodBM25: candidatesOf("nl-1"),
 	}}
-	got, err := Run(t.Context(), fake, negative, Query{Text: "alice", Embedding: testVector(4)}, nil)
+	got, err := Run(t.Context(), fake, negative, Query{Text: "alice", Embedding: testVector()}, nil)
 	if got != nil {
 		t.Errorf("candidates = %v, want nil on rejection", got)
 	}
@@ -547,7 +547,7 @@ func TestRecipeRunRejectsNegativeLimit(t *testing.T) {
 	zeroFake := &fakeSearcher{responses: map[Method][]Candidate{
 		MethodBM25: candidatesOf("zl-1"),
 	}}
-	got, err = Run(t.Context(), zeroFake, zero, Query{Text: "alice", Embedding: testVector(4)}, nil)
+	got, err = Run(t.Context(), zeroFake, zero, Query{Text: "alice", Embedding: testVector()}, nil)
 	if err != nil {
 		t.Fatalf("zero limit is valid, not an error: %v", err)
 	}

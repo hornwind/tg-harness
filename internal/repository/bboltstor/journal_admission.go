@@ -19,14 +19,20 @@ type JournalAdmissionLimits struct {
 
 // JournalAdmission is the caller-supplied content of one new journal row.
 // Lifecycle fields — version, group, sequence, state, mutation marker,
-// attempt bookkeeping, timestamps — are stamped by the admission
-// transaction and cannot be supplied here, so no caller can forge a
-// non-pending or marker-ambiguous row through admission.
+// attempt bookkeeping, and the wall-clock created/updated timestamps —
+// are stamped by the admission transaction and cannot be supplied here,
+// so no caller can forge a non-pending or marker-ambiguous row through
+// admission. ReferenceTime is the sole exception: an optional
+// caller-supplied event time, already UTC-normalized and
+// microsecond-aligned at the tool boundary, stored verbatim as the row's
+// reference; nil means the transaction stamps its own clock as the
+// reference. This layer does not re-normalize caller input.
 type JournalAdmission struct {
 	UUID              string
 	Name              string
 	Content           string
 	SourceDescription string
+	ReferenceTime     *time.Time
 	Actor             JournalActor
 }
 
@@ -120,8 +126,11 @@ func (e *JournalCommitOutcomeUnknownError) Unwrap() error { return e.Cause }
 // rows that block admission, enforce per-chat and global retained-row
 // quotas, enforce the encoded-entry cap, allocate the next durable
 // per-chat sequence, write the row with state pending and an explicit
-// false mutation marker, and commit. now stamps reference, created, and
-// updated times (normalized to UTC). It returns the allocated sequence.
+// false mutation marker, and commit. now stamps the created and updated
+// lifecycle times, and the row reference when no caller reference is
+// supplied; now is normalized to UTC, while a supplied reference is
+// stored verbatim as boundary-normalized. It returns the allocated
+// sequence.
 //
 // Error contract: a transaction-function failure is a definite rollback
 // (nothing written); a commit-phase failure returns
@@ -230,6 +239,13 @@ func admitJournalRowTx(tx *bbolt.Tx, chatID int64, adm JournalAdmission, limits 
 			"allocating the next journal sequence for chat %d failed: %s; the admission was rolled back and nothing was written",
 			chatID, err)
 	}
+	// The row reference is the caller's event time when supplied; the
+	// admission wall clock otherwise. The lifecycle stamps always use the
+	// wall clock — the two clocks are never conflated.
+	reference := now
+	if adm.ReferenceTime != nil {
+		reference = *adm.ReferenceTime
+	}
 	row := JournalRow{
 		Version:           JournalEntryVersion,
 		UUID:              adm.UUID,
@@ -238,7 +254,7 @@ func admitJournalRowTx(tx *bbolt.Tx, chatID int64, adm JournalAdmission, limits 
 		Name:              adm.Name,
 		Content:           adm.Content,
 		SourceDescription: adm.SourceDescription,
-		ReferenceTime:     now,
+		ReferenceTime:     reference,
 		Actor:             adm.Actor,
 		State:             JournalStatePending,
 		MutationStarted:   new(false),

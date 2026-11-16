@@ -59,22 +59,28 @@ func (h *graphHarness) seedProjection(uuid, group, source, target, name, fact st
 	return h.fake.seedNode(uuid, group, labels, props)
 }
 
+const (
+	testFactGroup      = "g1"
+	testFactUUID       = "e1"
+	testFactSourceNode = "a"
+	testFactTargetNode = "b"
+)
+
 // seedFactEdge stores one canonical fact edge carrying the text a congruent
 // projection copies.
-func (h *graphHarness) seedFactEdge(uuid, group string, source, target *fakeNode, name, fact string) *fakeRel {
-	rel := h.fake.seedRel(uuid, string(relRelatesTo), new(group), source, target)
+func (h *graphHarness) seedFactEdge(uuid string, source, target *fakeNode, name, fact string) {
+	rel := h.fake.seedRel(uuid, string(relRelatesTo), new(testFactGroup), source, target)
 	rel.props["name"] = name
 	rel.props["fact"] = fact
-	return rel
 }
 
 // factEdge builds one entity edge with the fields the projection copies.
-func factEdge(uuid, group, source, target, name, fact string) models.EntityEdge {
+func factEdge(name, fact string) models.EntityEdge {
 	return models.EntityEdge{
-		UUID:           uuid,
-		GroupID:        group,
-		SourceNodeUUID: source,
-		TargetNodeUUID: target,
+		UUID:           testFactUUID,
+		GroupID:        testFactGroup,
+		SourceNodeUUID: testFactSourceNode,
+		TargetNodeUUID: testFactTargetNode,
 		Name:           name,
 		Fact:           fact,
 		FactEmbedding:  testVector(1024, 0.5),
@@ -123,7 +129,7 @@ func TestFactProjectionSaveCreatesCongruentRecord(t *testing.T) {
 	h.seedEntity("b", "g1")
 
 	err := h.store.SaveEntityEdgeBatch(t.Context(), []models.EntityEdge{
-		factEdge("e1", "g1", "a", "b", "works_at", "ada works at quasar"),
+		factEdge("works_at", "ada works at quasar"),
 	})
 	if err != nil {
 		t.Fatalf("SaveEntityEdgeBatch: %v", err)
@@ -169,12 +175,12 @@ func TestFactProjectionSaveReplacesText(t *testing.T) {
 	h.seedEntity("b", "g1")
 
 	if err := h.store.SaveEntityEdgeBatch(t.Context(), []models.EntityEdge{
-		factEdge("e1", "g1", "a", "b", "works_at", "ada works at quasar"),
+		factEdge("works_at", "ada works at quasar"),
 	}); err != nil {
 		t.Fatalf("first save: %v", err)
 	}
 	if err := h.store.SaveEntityEdgeBatch(t.Context(), []models.EntityEdge{
-		factEdge("e1", "g1", "a", "b", "works_at", "ada works at nebula"),
+		factEdge("works_at", "ada works at nebula"),
 	}); err != nil {
 		t.Fatalf("second save: %v", err)
 	}
@@ -199,9 +205,9 @@ func TestFactProjectionSaveCollapsesDuplicateIdentities(t *testing.T) {
 	h.seedEntity("a", "g1")
 	h.seedEntity("b", "g1")
 
-	first := factEdge("e1", "g1", "a", "b", "works_at", "first fact")
+	first := factEdge("works_at", "first fact")
 	first.Attributes = models.Attributes{"origin": "manual"}
-	second := factEdge("e1", "g1", "a", "b", "knows", "second fact")
+	second := factEdge("knows", "second fact")
 	second.Attributes = models.Attributes{"confidence": int64(2)}
 
 	if err := h.store.SaveEntityEdgeBatch(t.Context(), []models.EntityEdge{first, second}); err != nil {
@@ -279,7 +285,7 @@ func TestFactProjectionSaveRefusesUnsoundStoredProjection(t *testing.T) {
 			before := h.fake.statements()
 
 			err := h.store.SaveEntityEdgeBatch(t.Context(), []models.EntityEdge{
-				factEdge("e1", "g1", "a", "b", "works_at", "replacement"),
+				factEdge("works_at", "replacement"),
 			})
 			assertRefused(t, err, test.wants...)
 			if h.fake.writeCount() != 0 {
@@ -525,8 +531,8 @@ func TestFactInventoryCountsProjections(t *testing.T) {
 	h := newFactHarness(t)
 	first := h.seedEntity("a", "g1")
 	second := h.seedEntity("b", "g1")
-	h.seedFactEdge("e1", "g1", first, second, "works_at", "one")
-	h.seedFactEdge("e2", "g1", second, first, "knows", "two")
+	h.seedFactEdge("e1", first, second, "works_at", "one")
+	h.seedFactEdge("e2", second, first, "knows", "two")
 	h.seedProjection("e1", "g1", "a", "b", "works_at", "one")
 	h.seedProjection("e2", "g1", "b", "a", "knows", "two")
 
@@ -557,11 +563,11 @@ func TestFactInventoryReportsProjectionAnomalies(t *testing.T) {
 	second := h.seedEntity("b", "g1")
 	h.seedProjection("orphan", "g1", "a", "b", "works_at", "no canonical edge")
 
-	h.seedFactEdge("dup", "g1", first, second, "works_at", "one")
+	h.seedFactEdge("dup", first, second, "works_at", "one")
 	h.seedProjection("dup", "g1", "a", "b", "works_at", "one")
 	h.seedProjection("dup", "g1", "a", "b", "works_at", "one")
 
-	h.seedFactEdge("stale", "g1", first, second, "works_at", "current text")
+	h.seedFactEdge("stale", first, second, "works_at", "current text")
 	h.seedProjection("stale", "g1", "a", "b", "works_at", "old text")
 
 	inventory, err := h.store.InventoryReservedNamespace(t.Context(), new("g1"))
@@ -579,7 +585,7 @@ func TestFactConsistencyCountsOneDefectPerRecord(t *testing.T) {
 	first := h.seedEntity("a", "g1")
 	second := h.seedEntity("b", "g1")
 	literal := h.seedNodeInGroup(t, "lit", "Literal")
-	h.seedFactEdge("e1", "g1", first, second, "works_at", "one")
+	h.seedFactEdge("e1", first, second, "works_at", "one")
 	broken := h.seedProjection("e1", "g1", "a", "b", "works_at", "one")
 	h.fake.seedRel("r1", "WORKS_WITH", new("g1"), literal, broken)
 

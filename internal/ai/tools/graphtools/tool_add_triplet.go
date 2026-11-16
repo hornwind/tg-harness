@@ -157,7 +157,7 @@ func parseOptionalUUIDArg(raw map[string]json.RawMessage, key string) (string, s
 	if err != nil {
 		return "", fmt.Sprintf(
 			"%s %q is not a UUID; pass a canonical UUID returned by search_nodes in this chat, or omit it to create or resolve the entity by name",
-			key, boundedEcho(text, 64))
+			key, boundedEcho(text))
 	}
 	return parsed.String(), ""
 }

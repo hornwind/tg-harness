@@ -37,7 +37,12 @@ type SubmitRequest struct {
 	Name              string
 	Content           string
 	SourceDescription string
-	Actor             bboltstor.JournalActor
+	// ReferenceTime is the optional caller-supplied event/reference time,
+	// boundary-validated and microsecond-aligned when it arrives from the
+	// tool layer; nil means admission stamps its own clock as the row
+	// reference. It never feeds the wall-clock lifecycle stamps.
+	ReferenceTime *time.Time
+	Actor         bboltstor.JournalActor
 }
 
 // SubmitResult carries the outcome; UUID is set for accepted and unknown.
@@ -160,6 +165,7 @@ func (s *Submitter) Submit(ctx context.Context, req SubmitRequest) SubmitResult 
 		Name:              req.Name,
 		Content:           req.Content,
 		SourceDescription: req.SourceDescription,
+		ReferenceTime:     req.ReferenceTime,
 		Actor:             req.Actor,
 	}, s.limits, now)
 	if err == nil {

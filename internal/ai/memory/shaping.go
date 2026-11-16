@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/hornwind/tg-harness/internal/ai/memory/envelope"
@@ -183,6 +184,200 @@ func (s *SearchShaper) SearchNodes(ctx context.Context, group, query string) (st
 	return string(encoded), nil
 }
 
+// factAdmission is the resolved validity admission rule of one
+// fact-search call. implicit=true keeps today's post-ranking
+// factCurrentAsOf cut; implicit=false admits via edgeFilter pre-fusion
+// with no post-ranking cut. edgeFilter is nil when no field is filtered
+// (never empty-but-present: the engine's set-detection treats a non-nil
+// empty group list as a set filter).
+type factAdmission struct {
+	implicit   bool
+	edgeFilter *search.EdgeSearchFilter
+}
+
+// nullArm is the parameterless abstain alternative: a null stored date
+// passes it, while every comparison against a null fails.
+func nullArm() search.DateFilter { return search.DateFilter{Op: search.DateIsNull} }
+
+// boundFilter builds one comparison against a bound instant.
+func boundFilter(op search.DateOp, bound time.Time) search.DateFilter {
+	return search.DateFilter{Date: new(bound), Op: op}
+}
+
+// validAtGroups builds the valid_at OR-list from the supplied bounds:
+// the null-abstain alternative beside ONE conjunction over the bounds,
+// so a non-null value must satisfy every bound while a null value
+// abstains (unknown attribution is admitted recall-first). nil when
+// neither bound is supplied.
+func validAtGroups(after, before *time.Time) [][]search.DateFilter {
+	if after == nil && before == nil {
+		return nil
+	}
+	group := make([]search.DateFilter, 0, 2)
+	if after != nil {
+		group = append(group, boundFilter(search.DateGte, *after))
+	}
+	if before != nil {
+		group = append(group, boundFilter(search.DateLte, *before))
+	}
+	return [][]search.DateFilter{{nullArm()}, group}
+}
+
+// invalidAtGroups builds the invalid_at OR-list per the split rule: a
+// never-ended fact (invalid_at null, read as positive infinity) passes
+// a lower bound, so the lower-bound-only shape carries the null arm; an
+// upper bound must fail for never-ended, so every shape containing an
+// upper bound carries none. nil when neither bound is supplied.
+func invalidAtGroups(after, before *time.Time) [][]search.DateFilter {
+	switch {
+	case after == nil && before == nil:
+		return nil
+	case before == nil:
+		return [][]search.DateFilter{{nullArm()}, {boundFilter(search.DateGte, *after)}}
+	case after == nil:
+		return [][]search.DateFilter{{boundFilter(search.DateLte, *before)}}
+	default:
+		return [][]search.DateFilter{{boundFilter(search.DateGte, *after), boundFilter(search.DateLte, *before)}}
+	}
+}
+
+// createdAtGroups builds the created_at OR-list: created_at is always
+// populated, so no null arm exists. nil when neither bound is supplied.
+func createdAtGroups(after, before *time.Time) [][]search.DateFilter {
+	if after == nil && before == nil {
+		return nil
+	}
+	group := make([]search.DateFilter, 0, 2)
+	if after != nil {
+		group = append(group, boundFilter(search.DateGte, *after))
+	}
+	if before != nil {
+		group = append(group, boundFilter(search.DateLte, *before))
+	}
+	return [][]search.DateFilter{group}
+}
+
+// asOfGroups builds the point-in-time half-open window at t: valid_at
+// null or at-or-before t, and invalid_at null or strictly after t — a
+// fact ending exactly at t is excluded, one beginning exactly at t is
+// included.
+func asOfGroups(t time.Time) (validAt, invalidAt [][]search.DateFilter) {
+	validAt = [][]search.DateFilter{{nullArm()}, {boundFilter(search.DateLte, t)}}
+	invalidAt = [][]search.DateFilter{{nullArm()}, {boundFilter(search.DateGt, t)}}
+	return validAt, invalidAt
+}
+
+// factEdgeFilter assembles the resolved groups into one filter; nil when
+// every field is unfiltered, because an unfiltered field must stay nil,
+// never empty-but-present. expired_at is never filtered.
+func factEdgeFilter(validAt, invalidAt, createdAt [][]search.DateFilter) *search.EdgeSearchFilter {
+	if validAt == nil && invalidAt == nil && createdAt == nil {
+		return nil
+	}
+	return &search.EdgeSearchFilter{ValidAt: validAt, InvalidAt: invalidAt, CreatedAt: createdAt}
+}
+
+// checkBoundsPair rejects a supplied pair whose lower bound exceeds its
+// upper; equal bounds are legal (a single-instant range). Instants
+// arrive already microsecond-truncated, so the comparison sees the same
+// values every downstream consumer sees.
+func checkBoundsPair(lowerKey, upperKey string, lower, upper *time.Time) error {
+	if lower == nil || upper == nil || !lower.After(*upper) {
+		return nil
+	}
+	return fmt.Errorf(
+		"%s %s is later than %s %s: a lower bound must not exceed its upper bound. Swap the bounds or omit one and retry",
+		lowerKey, lower.Format(time.RFC3339Nano), upperKey, upper.Format(time.RFC3339Nano))
+}
+
+// suppliedValidityBounds names the validity-bound keys the group
+// supplied, in canonical order.
+func suppliedValidityBounds(group *FactSearchTemporal) []string {
+	var names []string
+	if group.ValidAtAfter != nil {
+		names = append(names, "valid_at_after")
+	}
+	if group.ValidAtBefore != nil {
+		names = append(names, "valid_at_before")
+	}
+	if group.InvalidAtAfter != nil {
+		names = append(names, "invalid_at_after")
+	}
+	if group.InvalidAtBefore != nil {
+		names = append(names, "invalid_at_before")
+	}
+	return names
+}
+
+// ignoredValidityNames names the validity parameters supplied alongside
+// include_invalidated=true, which that rule ignores for the call.
+func ignoredValidityNames(group *FactSearchTemporal) []string {
+	names := suppliedValidityBounds(group)
+	if group.AsOf != nil {
+		names = append(names, "as_of")
+	}
+	return names
+}
+
+// resolveFactAdmission resolves the validity admission rule of one
+// fact-search call from the boundary-validated group: a self-contained
+// rejection, the implicit rule (today's post-ranking current-fact cut,
+// with created_at groups composing pre-fusion), or an explicit rule
+// whose groups ride the engine input. A nil group and an all-zero group
+// are the same not-supplied state; presence is per-field, never on the
+// pointer. Branch order is the contract: the always-operative
+// created_at pair check first, then the include_invalidated short
+// circuit (ignored parameters warn-logged, never semantically
+// validated), then the as_of-plus-bounds rejection, then the operative
+// validity pair checks, then the explicit arms, else the implicit rule.
+func resolveFactAdmission(temporal *FactSearchTemporal) (factAdmission, error) {
+	var group FactSearchTemporal
+	if temporal != nil {
+		group = *temporal
+	}
+
+	if err := checkBoundsPair("created_at_after", "created_at_before", group.CreatedAtAfter, group.CreatedAtBefore); err != nil {
+		return factAdmission{}, err
+	}
+	created := createdAtGroups(group.CreatedAtAfter, group.CreatedAtBefore)
+
+	if group.IncludeInvalidated {
+		if ignored := ignoredValidityNames(&group); len(ignored) > 0 {
+			logging.GetLogger().
+				WithString("component", "graphmemory-shaper").
+				WithString("tool", "facts").
+				WithAny("ignored_parameters", ignored).
+				Warn("include_invalidated=true ignores validity parameters")
+		}
+		return factAdmission{implicit: false, edgeFilter: factEdgeFilter(nil, nil, created)}, nil
+	}
+
+	validityBounds := suppliedValidityBounds(&group)
+	if group.AsOf != nil && len(validityBounds) > 0 {
+		return factAdmission{}, fmt.Errorf(
+			"as_of cannot be combined with explicit validity bounds (%s supplied): supply either as_of alone (point-in-time) or explicit validity bounds alone, or set include_invalidated=true to lift validity admission",
+			strings.Join(validityBounds, ", "))
+	}
+	if err := checkBoundsPair("valid_at_after", "valid_at_before", group.ValidAtAfter, group.ValidAtBefore); err != nil {
+		return factAdmission{}, err
+	}
+	if err := checkBoundsPair("invalid_at_after", "invalid_at_before", group.InvalidAtAfter, group.InvalidAtBefore); err != nil {
+		return factAdmission{}, err
+	}
+
+	if group.AsOf != nil {
+		validAt, invalidAt := asOfGroups(*group.AsOf)
+		return factAdmission{edgeFilter: factEdgeFilter(validAt, invalidAt, created)}, nil
+	}
+	if len(validityBounds) > 0 {
+		return factAdmission{edgeFilter: factEdgeFilter(
+			validAtGroups(group.ValidAtAfter, group.ValidAtBefore),
+			invalidAtGroups(group.InvalidAtAfter, group.InvalidAtBefore),
+			created)}, nil
+	}
+	return factAdmission{implicit: true, edgeFilter: factEdgeFilter(nil, nil, created)}, nil
+}
+
 // SearchMemoryFacts shapes the search_memory_facts result: a clone of the
 // default edge hybrid RRF recipe whose limit is the facts cap times the
 // over-fetch factor, one captured UTC as-of reading, post-ranking
@@ -193,7 +388,17 @@ func (s *SearchShaper) SearchNodes(ctx context.Context, group, query string) (st
 // scan_limited says so whenever the ranked window was full - or, under
 // the cross-encoder, whenever the engine reports the rerank window was
 // truncated by its budget, cap, or floor.
-func (s *SearchShaper) SearchMemoryFacts(ctx context.Context, group, query string) (string, error) {
+//
+// temporal is resolved into the validity admission rule before the
+// search runs; explicit-rule groups ride the engine input's EdgeFilter
+// so candidates admit pre-fusion, and the post-ranking current-fact cut
+// below runs only on the implicit rule (default and created_at-only
+// paths) — explicit rules never take a second cut.
+func (s *SearchShaper) SearchMemoryFacts(ctx context.Context, group, query string, temporal *FactSearchTemporal) (string, error) {
+	admission, err := resolveFactAdmission(temporal)
+	if err != nil {
+		return "", err
+	}
 	candidateLimit := s.cfg.FactsCap * s.cfg.OverfetchFactor
 	recipe := search.EdgeHybridRRF.Clone()
 	recipe.Limit = candidateLimit
@@ -203,10 +408,11 @@ func (s *SearchShaper) SearchMemoryFacts(ctx context.Context, group, query strin
 	recipe.BM25MinScore = s.cfg.FactsMinBM25Score
 	s.applyReranker(recipe)
 	res, err := s.port.Search(ctx, search.SearchInput{
-		Query:    query,
-		GroupIDs: []string{group},
-		Recipe:   recipe,
-		Observer: s.observerFor(scoreToolFacts, group),
+		Query:      query,
+		GroupIDs:   []string{group},
+		Recipe:     recipe,
+		EdgeFilter: admission.edgeFilter,
+		Observer:   s.observerFor(scoreToolFacts, group),
 	})
 	if err != nil {
 		return "", fmt.Errorf(
@@ -230,7 +436,7 @@ func (s *SearchShaper) SearchMemoryFacts(ctx context.Context, group, query strin
 		ScanLimited:    scanLimited,
 	}
 	for _, edge := range res.Edges {
-		if !factCurrentAsOf(edge, asOf) {
+		if admission.implicit && !factCurrentAsOf(edge, asOf) {
 			continue
 		}
 		if len(env.Results) == s.cfg.FactsCap {
@@ -315,7 +521,24 @@ func endpointFor(names map[string]string, uuid string) envelope.FactEndpoint {
 // three), and the engine's chronological oldest-first order is reversed
 // for newest-first presentation. The stored body crosses verbatim when the
 // storage policy retained one and is omitted when blank.
-func (s *SearchShaper) ListEpisodes(ctx context.Context, group string, limit *int) (string, error) {
+//
+// window bounds the listing by episode reference time: Before closes the
+// engine window at its instant (replacing the shaper's now), After drops
+// retrieved episodes referenced earlier than it, before the reversal.
+// Both are inclusive; equal bounds are a legal single-instant window and
+// After later than Before is rejected. Window filtering never sets
+// truncated — that flag keeps its dual meaning of cap clamp or budget
+// clip.
+func (s *SearchShaper) ListEpisodes(ctx context.Context, group string, limit *int, window *EpisodeWindow) (string, error) {
+	var bounds EpisodeWindow
+	if window != nil {
+		bounds = *window
+	}
+	if bounds.After != nil && bounds.Before != nil && bounds.After.After(*bounds.Before) {
+		return "", fmt.Errorf(
+			"after %s is later than before %s: the window's lower bound must not exceed its upper bound. Swap the bounds or omit one and retry",
+			bounds.After.Format(time.RFC3339Nano), bounds.Before.Format(time.RFC3339Nano))
+	}
 	n := s.cfg.EpisodesDefaultLimit
 	requested := n
 	if limit != nil {
@@ -325,6 +548,9 @@ func (s *SearchShaper) ListEpisodes(ctx context.Context, group string, limit *in
 		}
 	}
 	endTime := s.now().UTC()
+	if bounds.Before != nil {
+		endTime = *bounds.Before
+	}
 	episodes, err := s.port.RetrieveEpisodes(ctx, graphmemory.EpisodeFilter{
 		LastN:    &n,
 		EndTime:  &endTime,
@@ -335,12 +561,21 @@ func (s *SearchShaper) ListEpisodes(ctx context.Context, group string, limit *in
 			"graph episode read failed: %s. The memory graph backend could not serve the episode window; retry in a moment",
 			err.Error())
 	}
+	kept := episodes
+	if bounds.After != nil {
+		kept = make([]models.EpisodicNode, 0, len(episodes))
+		for _, episode := range episodes {
+			if !episode.ValidAt.Before(*bounds.After) {
+				kept = append(kept, episode)
+			}
+		}
+	}
 	env := envelope.EpisodeEnvelope{
-		Results:   make([]envelope.EpisodeResult, 0, len(episodes)),
+		Results:   make([]envelope.EpisodeResult, 0, len(kept)),
 		Truncated: requested > n,
 	}
-	for i := len(episodes) - 1; i >= 0; i-- {
-		episode := episodes[i]
+	for i := len(kept) - 1; i >= 0; i-- {
+		episode := kept[i]
 		env.Results = append(env.Results, envelope.EpisodeResult{
 			UUID:              episode.UUID,
 			Name:              episode.Name,

@@ -5,11 +5,15 @@ import (
 	"testing"
 )
 
+// testVectorDim is the shared query vector width the orchestration tests feed
+// every method.
+const testVectorDim = 4
+
 // testVector is the shared query vector the orchestration tests feed every
 // method: a deterministic ladder so method-level assertions stay readable.
-func testVector(dim int) []float32 {
-	vector := make([]float32, dim)
-	for i := range dim {
+func testVector() []float32 {
+	vector := make([]float32, testVectorDim)
+	for i := range testVectorDim {
 		vector[i] = float32(i)
 	}
 	return vector

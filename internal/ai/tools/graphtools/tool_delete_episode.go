@@ -138,7 +138,7 @@ func parseDeleteEpisodeArgs(input string, limits config.GraphMemoryToolLimitsCon
 	if err != nil {
 		return deleteEpisodeArgs{}, fmt.Sprintf(
 			"uuid %q is not a UUID; pass the episode UUID in canonical form exactly as returned by get_episodes, for example 123e4567-e89b-12d3-a456-426614174000",
-			boundedEcho(text, 64))
+			boundedEcho(text))
 	}
 	return deleteEpisodeArgs{episodeUUID: parsed}, ""
 }

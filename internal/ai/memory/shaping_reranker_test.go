@@ -98,7 +98,7 @@ func TestSearchFactsRerankerRecipeSwap(t *testing.T) {
 		port := &fakeSearchPort{}
 		shaper := NewSearchShaper(port, cfg, func() time.Time { return clock }, nil)
 
-		_, err := shaper.SearchMemoryFacts(t.Context(), "42", "facts")
+		_, err := shaper.SearchMemoryFacts(t.Context(), "42", "facts", nil)
 		require.NoError(t, err)
 		require.Len(t, port.searchInputs, 1)
 		recipe := port.searchInputs[0].Recipe
@@ -115,7 +115,7 @@ func TestSearchFactsRerankerRecipeSwap(t *testing.T) {
 		port := &fakeSearchPort{}
 		shaper := NewSearchShaper(port, shapingTestConfig(), func() time.Time { return clock }, nil)
 
-		_, err := shaper.SearchMemoryFacts(t.Context(), "42", "facts")
+		_, err := shaper.SearchMemoryFacts(t.Context(), "42", "facts", nil)
 		require.NoError(t, err)
 		require.Len(t, port.searchInputs, 1)
 		assert.Equal(t, search.RerankerRRF, port.searchInputs[0].Recipe.Reranker)
@@ -157,7 +157,7 @@ func TestSearchDisabledRerankerPathMatchesDefaultRecipe(t *testing.T) {
 		port := &fakeSearchPort{}
 		shaper := NewSearchShaper(port, cfg, func() time.Time { return clock }, nil)
 
-		_, err := shaper.SearchMemoryFacts(t.Context(), "42", "q")
+		_, err := shaper.SearchMemoryFacts(t.Context(), "42", "q", nil)
 		require.NoError(t, err)
 		require.Len(t, port.searchInputs, 1)
 		recipe := port.searchInputs[0].Recipe
@@ -181,7 +181,7 @@ func TestSearchFactsScanLimitedUsesRerankTruncatedWhenEnabled(t *testing.T) {
 		port := &fakeSearchPort{edges: currentEdges(2), rerankTruncated: true}
 		shaper := NewSearchShaper(port, cfg, func() time.Time { return clock }, nil)
 
-		out, err := shaper.SearchMemoryFacts(t.Context(), "42", "facts")
+		out, err := shaper.SearchMemoryFacts(t.Context(), "42", "facts", nil)
 		require.NoError(t, err)
 		env := decodeFacts(t, out)
 		assert.True(t, env.ScanLimited, "the engine reported a truncated rerank window")
@@ -191,7 +191,7 @@ func TestSearchFactsScanLimitedUsesRerankTruncatedWhenEnabled(t *testing.T) {
 		port := &fakeSearchPort{edges: currentEdges(cfg.FactsCap * cfg.OverfetchFactor), rerankTruncated: false}
 		shaper := NewSearchShaper(port, cfg, func() time.Time { return clock }, nil)
 
-		out, err := shaper.SearchMemoryFacts(t.Context(), "42", "facts")
+		out, err := shaper.SearchMemoryFacts(t.Context(), "42", "facts", nil)
 		require.NoError(t, err)
 		env := decodeFacts(t, out)
 		assert.False(t, env.ScanLimited, "a full count alone no longer implies scan limitation under rerank")
@@ -208,7 +208,7 @@ func TestSearchFactsScanLimitedLegacyWhenDisabled(t *testing.T) {
 		port := &fakeSearchPort{edges: currentEdges(cfg.FactsCap * cfg.OverfetchFactor)}
 		shaper := NewSearchShaper(port, cfg, func() time.Time { return clock }, nil)
 
-		out, err := shaper.SearchMemoryFacts(t.Context(), "42", "facts")
+		out, err := shaper.SearchMemoryFacts(t.Context(), "42", "facts", nil)
 		require.NoError(t, err)
 		assert.True(t, decodeFacts(t, out).ScanLimited)
 	})
@@ -217,7 +217,7 @@ func TestSearchFactsScanLimitedLegacyWhenDisabled(t *testing.T) {
 		port := &fakeSearchPort{edges: currentEdges(2), rerankTruncated: true}
 		shaper := NewSearchShaper(port, cfg, func() time.Time { return clock }, nil)
 
-		out, err := shaper.SearchMemoryFacts(t.Context(), "42", "facts")
+		out, err := shaper.SearchMemoryFacts(t.Context(), "42", "facts", nil)
 		require.NoError(t, err)
 		assert.False(t, decodeFacts(t, out).ScanLimited, "the disabled path never reads RerankTruncated")
 	})

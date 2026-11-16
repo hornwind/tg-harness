@@ -56,26 +56,28 @@ func (f *fakeNodeSearcher) SearchNodes(_ context.Context, group, query string) (
 }
 
 type fakeFactSearcher struct {
-	group string
-	query string
-	calls int
+	group    string
+	query    string
+	temporal *memory.FactSearchTemporal
+	calls    int
 }
 
-func (f *fakeFactSearcher) SearchMemoryFacts(_ context.Context, group, query string) (string, error) {
+func (f *fakeFactSearcher) SearchMemoryFacts(_ context.Context, group, query string, temporal *memory.FactSearchTemporal) (string, error) {
 	f.calls++
-	f.group, f.query = group, query
+	f.group, f.query, f.temporal = group, query, temporal
 	return `{"facts":[]}`, nil
 }
 
 type fakeEpisodeLister struct {
-	group string
-	limit *int
-	calls int
+	group  string
+	limit  *int
+	window *memory.EpisodeWindow
+	calls  int
 }
 
-func (f *fakeEpisodeLister) ListEpisodes(_ context.Context, group string, limit *int) (string, error) {
+func (f *fakeEpisodeLister) ListEpisodes(_ context.Context, group string, limit *int, window *memory.EpisodeWindow) (string, error) {
 	f.calls++
-	f.group, f.limit = group, limit
+	f.group, f.limit, f.window = group, limit, window
 	return `{"episodes":[]}`, nil
 }
 
@@ -236,6 +238,84 @@ func TestDepsValidation(t *testing.T) {
 			assert.Empty(t, registered, "a rejected construction must register nothing")
 		})
 	}
+}
+
+// TestFactSearchTemporalGroupCrossesSeam pins the widened seam: a call
+// with temporal arguments delivers the boundary-parsed group to the
+// FactSearcher implementation (UTC, microsecond-aligned instants plus the
+// boolean), a call without temporal keys delivers the zero group, and
+// search_nodes stays query-only.
+func TestFactSearchTemporalGroupCrossesSeam(t *testing.T) {
+	t.Run("temporal arguments cross as the parsed group", func(t *testing.T) {
+		searcher := &fakeFactSearcher{}
+		tool := NewSearchMemoryFactsTool(&fakeLifecycle{}, searcher, testLimits())
+
+		input := `{"query":"owes whom","valid_at_after":"2026-01-02 03:04:05.789123456+02:00","created_at_before":"2026-06-01","as_of":"2026-03-15T12:00:00Z","include_invalidated":true}`
+		_, err := tool.Call(mainScopeCtx(t, 7), input)
+		require.NoError(t, err)
+
+		assert.Equal(t, 1, searcher.calls)
+		require.NotNil(t, searcher.temporal)
+		wantAfter := time.Date(2026, 1, 2, 1, 4, 5, 789123000, time.UTC)
+		require.NotNil(t, searcher.temporal.ValidAtAfter)
+		assert.True(t, searcher.temporal.ValidAtAfter.Equal(wantAfter),
+			"got %s, want %s", searcher.temporal.ValidAtAfter.Format(time.RFC3339Nano), wantAfter.Format(time.RFC3339Nano))
+		assert.Equal(t, time.UTC, searcher.temporal.ValidAtAfter.Location())
+		assert.Zero(t, searcher.temporal.ValidAtAfter.Nanosecond()%int(time.Microsecond))
+		require.NotNil(t, searcher.temporal.CreatedAtBefore)
+		assert.True(t, searcher.temporal.CreatedAtBefore.Equal(time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)), "date-only means midnight UTC")
+		require.NotNil(t, searcher.temporal.AsOf)
+		assert.True(t, searcher.temporal.AsOf.Equal(time.Date(2026, 3, 15, 12, 0, 0, 0, time.UTC)))
+		assert.True(t, searcher.temporal.IncludeInvalidated)
+		assert.Nil(t, searcher.temporal.ValidAtBefore)
+		assert.Nil(t, searcher.temporal.InvalidAtAfter)
+		assert.Nil(t, searcher.temporal.InvalidAtBefore)
+		assert.Nil(t, searcher.temporal.CreatedAtAfter)
+	})
+
+	t.Run("call without temporal keys crosses with the zero group", func(t *testing.T) {
+		searcher := &fakeFactSearcher{}
+		tool := NewSearchMemoryFactsTool(&fakeLifecycle{}, searcher, testLimits())
+
+		_, err := tool.Call(mainScopeCtx(t, 7), `{"query":"owes whom"}`)
+		require.NoError(t, err)
+		assert.Equal(t, 1, searcher.calls)
+		require.NotNil(t, searcher.temporal)
+		assert.Equal(t, memory.FactSearchTemporal{}, *searcher.temporal)
+	})
+
+	t.Run("explicit nulls are not supplied", func(t *testing.T) {
+		searcher := &fakeFactSearcher{}
+		tool := NewSearchMemoryFactsTool(&fakeLifecycle{}, searcher, testLimits())
+
+		_, err := tool.Call(mainScopeCtx(t, 7), `{"query":"owes whom","as_of":null,"include_invalidated":null}`)
+		require.NoError(t, err)
+		require.NotNil(t, searcher.temporal)
+		assert.Equal(t, memory.FactSearchTemporal{}, *searcher.temporal)
+	})
+
+	t.Run("malformed temporal key rejects before the seam", func(t *testing.T) {
+		searcher := &fakeFactSearcher{}
+		tool := NewSearchMemoryFactsTool(&fakeLifecycle{}, searcher, testLimits())
+
+		_, err := tool.Call(mainScopeCtx(t, 7), `{"query":"q","as_of":"garbage"}`)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "as_of")
+		assert.Zero(t, searcher.calls, "no rejection may reach the seam")
+	})
+
+	t.Run("search_nodes stays query-only", func(t *testing.T) {
+		searcher := &fakeNodeSearcher{result: `{"nodes":[]}`}
+		tool := NewSearchNodesTool(&fakeLifecycle{}, searcher, testLimits())
+
+		_, err := tool.Call(mainScopeCtx(t, 7), `{"query":"n"}`)
+		require.NoError(t, err)
+
+		_, err = tool.Call(mainScopeCtx(t, 7), `{"query":"n","as_of":"2026-01-02T03:04:05Z"}`)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `unknown argument "as_of"; the only allowed argument is query`)
+		assert.Equal(t, 1, searcher.calls, "the rejected second call never reached the seam")
+	})
 }
 
 func TestSearchAndDeleteToolsDelegateTrustedGroup(t *testing.T) {
