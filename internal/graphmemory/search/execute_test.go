@@ -558,26 +558,25 @@ func TestCandidateObservationCarriesNoContent(t *testing.T) {
 	}
 }
 
-// A node rerank document is the name alone: summaries with content and
-// whitespace-only summaries both produce exactly the name.
-func TestNodeRerankDocumentIsNameOnly(t *testing.T) {
+// Node rerank documents include summary context when it is nonblank.
+func TestNodeRerankDocumentIncludesSummary(t *testing.T) {
 	t.Parallel()
 	env := newSearchEnv(t, defaultEmbedder())
 	env.node.responses[MethodBM25] = candidatesOf("n-1", "n-2", "n-3")
 	env.reader.nodes["n-1"] = models.EntityNode{UUID: "n-1", Name: "Ada", Summary: "first entity"}
 	env.reader.nodes["n-2"] = models.EntityNode{UUID: "n-2", Name: "Belle"}
 	env.reader.nodes["n-3"] = models.EntityNode{UUID: "n-3", Name: "Cleo", Summary: "   "}
-	for _, name := range []string{"Ada", "Belle", "Cleo"} {
+	for _, name := range []string{"Ada\nfirst entity", "Belle", "Cleo"} {
 		env.reranker.scores[name] = 0.9
 	}
 
 	res, err := Entry(t.Context(), env.deps, SearchInput{Query: "q", Recipe: nodeCERecipe()})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"Ada", "Belle", "Cleo"}, rerankedTexts(t, env),
-		"the cross-encoder receives names only, never summary text")
+	assert.Equal(t, []string{"Ada\nfirst entity", "Belle", "Cleo"}, rerankedTexts(t, env),
+		"the cross-encoder receives name and summary, with name-only fallback")
 	require.Len(t, res.Nodes, 3)
 	assert.Equal(t, []string{"n-1", "n-2", "n-3"}, nodeUUIDs(res.Nodes),
-		"every reranked name maps back to its node UUID")
+		"every reranked document maps back to its node UUID")
 }
 
 // A fact rerank document is the fact text exactly: endpoint identities and

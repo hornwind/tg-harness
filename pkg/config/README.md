@@ -311,6 +311,41 @@ graphmemory:
 
 Environment overrides use `TG_BOT_GRAPHMEMORY_SEARCH_NODE_MIN_COSINE_SCORE`, `TG_BOT_GRAPHMEMORY_SEARCH_FACTS_MIN_COSINE_SCORE`, `TG_BOT_GRAPHMEMORY_SEARCH_NODE_MIN_BM25_SCORE`, and `TG_BOT_GRAPHMEMORY_SEARCH_FACTS_MIN_BM25_SCORE`. For example, `export TG_BOT_GRAPHMEMORY_SEARCH_NODE_MIN_COSINE_SCORE=0.6` sets the node cosine floor on the normalized scale.
 
+### Hybrid fusion (`graphmemory.search.fusion`)
+
+This selects fusion for `search_nodes`, `search_memory_facts`, and their cross-encoder seed order. The default below preserves the existing RRF result ordering exactly; other methods are experimental choices, not calibrated relevance scores.
+
+```yaml
+graphmemory:
+  search:
+    fusion:
+      method: rrf
+      rank_constant: 0
+      bm25_weight: 1.0
+      cosine_weight: 1.0
+      bm25_temperature: 1.0
+      cosine_temperature: 1.0
+      normalization: minmax
+      power: 1.0
+```
+
+| Key | Default | Used by | Meaning |
+|-----|---------|---------|---------|
+| `method` | `rrf` | all | `rrf`, `softmax`, `smooth_rrf`, `linear`, `power`, or `exponential` |
+| `rank_constant` | `0` | `rrf`, `smooth_rrf` | Finite, nonnegative one-based RRF offset `c`; `0` gives `1/rank` and matches the current formula |
+| `bm25_weight` | `1` | all | Finite, nonnegative BM25 channel weight |
+| `cosine_weight` | `1` | all | Finite, nonnegative cosine channel weight |
+| `bm25_temperature` | `1` | `softmax`, `smooth_rrf`, `exponential` | Finite, positive temperature for BM25 score differences/rank discount |
+| `cosine_temperature` | `1` | `softmax`, `smooth_rrf`, `exponential` | Finite, positive temperature for cosine score differences/rank discount |
+| `normalization` | `minmax` | `linear` | `minmax` or `l2` normalization of each channel's scores |
+| `power` | `1` | `power` | Finite, positive rank exponent `p` |
+
+`rrf` sums `weight / (c + one_based_rank)`; `power` sums `weight * rank^-p`; `exponential` sums `weight * exp(-(rank-1)/temperature)`. `softmax` applies a per-channel softmax to candidate scores and combines them as a weighted mean. `linear` normalizes each channel's scores and combines them as a weighted mean. Both means divide by the sum of configured positive weights. `smooth_rrf` combines weighted reciprocal soft-ranks; its pairwise comparisons cost quadratic time in each candidate-list length. Softmax outputs are list-relative weights, not calibrated relevance probabilities; a one-candidate list receives weight 1.
+
+Weights must be finite and nonnegative, with at least one positive weight; a zero-weight channel is excluded. A candidate missing from a channel receives zero contribution, which is not a measured score of zero; for softmax and linear, the configured positive-weight denominator remains in effect. `softmax`, `linear`, and `smooth_rrf` deduplicate repeated UUIDs within each channel by keeping the maximum score and first-seen position. `rrf`, `power`, and `exponential` preserve candidate occurrences, so repeats also occupy rank positions. BM25 scores use provider-specific units, while cosine scores are normalized to `[0,1]`; softmax and smooth-RRF temperatures are independent by channel. Explicit fusion is limited to node/fact RRF or cross-encoder recipes; other scopes or rerankers return a validation error. The cross-encoder minimum applies after reranking, not to its fusion seed. Channel admission floors, group/time filters, and result caps remain separate.
+
+Environment overrides bind explicitly: `TG_BOT_GRAPHMEMORY_SEARCH_FUSION_METHOD`, `TG_BOT_GRAPHMEMORY_SEARCH_FUSION_RANK_CONSTANT`, `TG_BOT_GRAPHMEMORY_SEARCH_FUSION_BM25_WEIGHT`, `TG_BOT_GRAPHMEMORY_SEARCH_FUSION_COSINE_WEIGHT`, `TG_BOT_GRAPHMEMORY_SEARCH_FUSION_BM25_TEMPERATURE`, `TG_BOT_GRAPHMEMORY_SEARCH_FUSION_COSINE_TEMPERATURE`, `TG_BOT_GRAPHMEMORY_SEARCH_FUSION_NORMALIZATION`, and `TG_BOT_GRAPHMEMORY_SEARCH_FUSION_POWER`.
+
 ### Cross-encoder reranker (`rerankers`)
 
 The optional `rerankers` root section lists cross-encoder reranker providers, configured exactly like `embedders`. When `graphmemory.reranker_name` names an entry, `search_nodes` and `search_memory_facts` rerank their candidate windows through that provider; when the name is empty or omitted, behavior is unchanged and nothing is constructed.
@@ -342,7 +377,7 @@ Score units and the floor. Both protocols deliver scores on one shared unit: the
 
 Provisional trial floor. `0.001` (approximately raw logit `-6.9` on the deployed bge-reranker-v2-m3) is a PROVISIONAL, UNCALIBRATED trial value: live probes observed irrelevant pairs near logit `-11` and relevant pairs between `-6.5` and `+2.9`, but no labeled evaluation has calibrated this threshold yet. Treat it as a starting point for the floor-recalibration work, not a tuned setting.
 
-Rerank window. The rerank call admits candidates in fused seed order under a rune budget (3500 document runes plus the query once) with a hard cap of 30 documents; the top candidate is always admitted even when it alone exceeds the budget. With long summaries fewer candidates are reranked. Under the reranker, `scan_limited` in the `search_memory_facts` envelope reports the engine's rerank-window truncation (budget, cap, or floor dropped candidates) instead of the legacy full-window count comparison.
+Rerank window. With the current `maxRerankRunes` value of `0`, cumulative rune-budget admission is disabled. The hard cap of 30 documents still applies. When `maxRerankRunes` is positive, candidates are admitted in fused seed order under a shared rune budget covering the query once and admitted document texts; the first candidate is always admitted even if it exceeds the budget. Node cross-encoder documents contain the entity name and, when nonblank, its summary separated by a newline; a blank summary leaves the name unchanged. Fact cross-encoder documents remain the fact text. Longer node summaries can reduce how many later candidates fit under a positive rune budget. Under the reranker, `scan_limited` in the `search_memory_facts` envelope reports the engine's rerank-window truncation (budget, cap, or floor dropped candidates) instead of the legacy full-window count comparison.
 
 Environment overrides. The two scalar keys bind explicitly: `TG_BOT_GRAPHMEMORY_RERANKER_NAME` and `TG_BOT_GRAPHMEMORY_SEARCH_RERANKER_MIN_SCORE`. The `rerankers` list entries are file-only, exactly like `embedders`; they have no environment override. A `reranker_enabled` key in YAML is deliberately ignored: enablement is derived at startup from the resolved reranker, never decoded from configuration.
 

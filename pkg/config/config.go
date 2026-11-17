@@ -660,6 +660,15 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("graphmemory.entity_types.max_name_bytes", defaultConfig.GraphMemory.EntityTypes.MaxNameBytes)
 	v.SetDefault("graphmemory.entity_types.max_description_bytes", defaultConfig.GraphMemory.EntityTypes.MaxDescriptionBytes)
 	v.SetDefault("graphmemory.search.node_cap", defaultConfig.GraphMemory.Search.NodeCap)
+	v.SetDefault("graphmemory.search.fusion.method", defaultConfig.GraphMemory.Search.Fusion.Method)
+	v.SetDefault("graphmemory.search.fusion.rank_constant", defaultConfig.GraphMemory.Search.Fusion.RankConstant)
+	v.SetDefault("graphmemory.search.fusion.bm25_weight", defaultConfig.GraphMemory.Search.Fusion.BM25Weight)
+	v.SetDefault("graphmemory.search.fusion.cosine_weight", defaultConfig.GraphMemory.Search.Fusion.CosineWeight)
+	v.SetDefault("graphmemory.search.fusion.bm25_temperature", defaultConfig.GraphMemory.Search.Fusion.BM25Temperature)
+	v.SetDefault("graphmemory.search.fusion.cosine_temperature", defaultConfig.GraphMemory.Search.Fusion.CosineTemperature)
+	v.SetDefault("graphmemory.search.fusion.normalization", defaultConfig.GraphMemory.Search.Fusion.Normalization)
+	v.SetDefault("graphmemory.search.fusion.power", defaultConfig.GraphMemory.Search.Fusion.Power)
+
 	v.SetDefault("graphmemory.search.facts_cap", defaultConfig.GraphMemory.Search.FactsCap)
 	v.SetDefault("graphmemory.search.overfetch_factor", defaultConfig.GraphMemory.Search.OverfetchFactor)
 	v.SetDefault("graphmemory.search.episodes_default_limit", defaultConfig.GraphMemory.Search.EpisodesDefaultLimit)
@@ -764,6 +773,15 @@ func bindEnvironment(v *viper.Viper) error {
 		env string
 	}{
 		{"graphmemory.search.node_min_cosine_score", "TG_BOT_GRAPHMEMORY_SEARCH_NODE_MIN_COSINE_SCORE"},
+		{"graphmemory.search.fusion.method", "TG_BOT_GRAPHMEMORY_SEARCH_FUSION_METHOD"},
+		{"graphmemory.search.fusion.rank_constant", "TG_BOT_GRAPHMEMORY_SEARCH_FUSION_RANK_CONSTANT"},
+		{"graphmemory.search.fusion.bm25_weight", "TG_BOT_GRAPHMEMORY_SEARCH_FUSION_BM25_WEIGHT"},
+		{"graphmemory.search.fusion.cosine_weight", "TG_BOT_GRAPHMEMORY_SEARCH_FUSION_COSINE_WEIGHT"},
+		{"graphmemory.search.fusion.bm25_temperature", "TG_BOT_GRAPHMEMORY_SEARCH_FUSION_BM25_TEMPERATURE"},
+		{"graphmemory.search.fusion.cosine_temperature", "TG_BOT_GRAPHMEMORY_SEARCH_FUSION_COSINE_TEMPERATURE"},
+		{"graphmemory.search.fusion.normalization", "TG_BOT_GRAPHMEMORY_SEARCH_FUSION_NORMALIZATION"},
+		{"graphmemory.search.fusion.power", "TG_BOT_GRAPHMEMORY_SEARCH_FUSION_POWER"},
+
 		{"graphmemory.search.facts_min_cosine_score", "TG_BOT_GRAPHMEMORY_SEARCH_FACTS_MIN_COSINE_SCORE"},
 		{"graphmemory.search.node_min_bm25_score", "TG_BOT_GRAPHMEMORY_SEARCH_NODE_MIN_BM25_SCORE"},
 		{"graphmemory.search.facts_min_bm25_score", "TG_BOT_GRAPHMEMORY_SEARCH_FACTS_MIN_BM25_SCORE"},

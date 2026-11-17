@@ -124,6 +124,11 @@ func Entry(ctx context.Context, deps Deps, in SearchInput) (Results, error) {
 	if err != nil {
 		return Results{}, err
 	}
+	for _, recipe := range scopes {
+		if err := validateFusionRecipe(recipe); err != nil {
+			return Results{}, err
+		}
+	}
 	// Blank and whitespace-only queries answer empty before any
 	// embedding request or searcher binding (search.py:118-119).
 	if strings.TrimSpace(in.Query) == "" {

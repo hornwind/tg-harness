@@ -156,6 +156,7 @@ func (s *SearchShaper) SearchNodes(ctx context.Context, group, query string) (st
 		recipe.MinScore = *s.cfg.NodeMinCosineScore
 	}
 	recipe.BM25MinScore = s.cfg.NodeMinBM25Score
+	recipe.Fusion = s.cfg.Fusion.Options()
 	s.applyReranker(recipe)
 	res, err := s.port.Search(ctx, search.SearchInput{
 		Query:    query,
@@ -406,6 +407,7 @@ func (s *SearchShaper) SearchMemoryFacts(ctx context.Context, group, query strin
 		recipe.MinScore = *s.cfg.FactsMinCosineScore
 	}
 	recipe.BM25MinScore = s.cfg.FactsMinBM25Score
+	recipe.Fusion = s.cfg.Fusion.Options()
 	s.applyReranker(recipe)
 	res, err := s.port.Search(ctx, search.SearchInput{
 		Query:      query,
