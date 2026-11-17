@@ -11,6 +11,7 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/hornwind/tg-harness/internal/graphmemory/crossencoder"
@@ -23,13 +24,12 @@ import (
 
 const opScopeSearch = "scope-search"
 
-// The cross-encoder rerank window is bounded by latency, not by a fixed
-// document count: maxRerankRunes caps the cumulative document runes (plus
-// the query once) admitted to one rerank call, and maxRerankDocuments is
-// the hard document ceiling. The top candidate is always admitted even
-// when it alone exceeds the budget.
+// maxRerankRunes bounds cumulative document runes plus the query once;
+// zero disables that budget. maxRerankDocuments is the hard document
+// ceiling. The top candidate is always admitted even when it alone
+// exceeds an enabled rune budget.
 const (
-	maxRerankRunes     = 3500
+	maxRerankRunes     = 0
 	maxRerankDocuments = 30
 )
 
@@ -217,13 +217,13 @@ func dedupByPortion[T any](items []T, uuidOf func(T) string, portionOf func(T) s
 
 // admitRerankDocuments admits deduplicated documents in seed order while
 // the cumulative document runes, plus the query counted once, stay within
-// maxRerankRunes, stopping at the maxRerankDocuments hard cap. Admission
-// is PREFIX-STOP: the first document that would exceed the budget ends
-// the window; later smaller documents never skip ahead. The top document
+// maxRunes, stopping at the maxRerankDocuments hard cap. Zero disables
+// the rune budget. Admission is PREFIX-STOP: the first document that
+// would exceed the budget ends the window; later smaller documents never skip ahead. The top document
 // is ALWAYS admitted, even when it alone exceeds the budget. The boolean
 // reports whether any candidate was dropped by the budget or the cap.
-func admitRerankDocuments(query string, documents []string) ([]string, bool) {
-	remaining := maxRerankRunes - utf8.RuneCountInString(query)
+func admitRerankDocuments(query string, documents []string, maxRunes int) ([]string, bool) {
+	remaining := maxRunes - utf8.RuneCountInString(query)
 	admitted := make([]string, 0, min(len(documents), maxRerankDocuments))
 	used := 0
 	for _, document := range documents {
@@ -231,7 +231,7 @@ func admitRerankDocuments(query string, documents []string) ([]string, bool) {
 			return admitted, true
 		}
 		runes := utf8.RuneCountInString(document)
-		if len(admitted) > 0 && used+runes > remaining {
+		if maxRunes > 0 && len(admitted) > 0 && used+runes > remaining {
 			return admitted, true
 		}
 		admitted = append(admitted, document)
@@ -240,15 +240,13 @@ func admitRerankDocuments(query string, documents []string) ([]string, bool) {
 	return admitted, false
 }
 
-// nodeDocument returns the node cross-encoder passage: the name alone.
-// Summary text dilutes cross-encoder scoring because the summary is not
-// the entity identity a query targets, so summaries never reach the
-// reranker; they stay lexically searchable through the BM25 name plus
-// summary index. The formatter lives in the search package because the
-// ingestion-side helper is unexported in package graphmemory, which
-// imports this package.
+// nodeDocument includes the summary so the reranker can assess matches
+// found through the node's lexical context as well as its name.
 func nodeDocument(n models.EntityNode) string {
-	return n.Name
+	if strings.TrimSpace(n.Summary) == "" {
+		return n.Name
+	}
+	return n.Name + "\n" + n.Summary
 }
 
 // crossEncoderRank ranks passages and returns the survivors at or above
@@ -471,7 +469,11 @@ func runEdges(ctx context.Context, d Deps, s Searcher, r Recipe, q Query, filter
 		// Episode-mentions ranks over the RRF-fused order, so the fusion
 		// runs first here exactly as on the plain RRF path
 		// (search.py:377-383).
-		uuids, scores = uuidsAndScores(fusedScored(rankLists, r.RerankerMinScore))
+		fused, err := fuseCandidates(r, results, r.RerankerMinScore)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		uuids, scores = uuidsAndScores(fused)
 	case RerankerMMR:
 		if d.Embeddings == nil {
 			return nil, nil, false, missingSeam("an embedding reader for the stored fact vectors", r.Name)
@@ -492,7 +494,10 @@ func runEdges(ctx context.Context, d Deps, s Searcher, r Recipe, q Query, filter
 		if d.Reranker == nil {
 			return nil, nil, false, missingSeam("a cross-encoder reranker", r.Name)
 		}
-		seeded := fusedScored(rankLists, 0)
+		seeded, err := fuseCandidates(r, results, 0)
+		if err != nil {
+			return nil, nil, false, err
+		}
 		top := make([]models.EntityEdge, 0, len(seeded))
 		for _, scored := range seeded {
 			if edge, ok := edges[scored.ID]; ok {
@@ -500,7 +505,7 @@ func runEdges(ctx context.Context, d Deps, s Searcher, r Recipe, q Query, filter
 			}
 		}
 		facts, factToUUID := dedupByPortion(top, func(e models.EntityEdge) string { return e.UUID }, func(e models.EntityEdge) string { return e.Fact })
-		admitted, dropped := admitRerankDocuments(q.Text, facts)
+		admitted, dropped := admitRerankDocuments(q.Text, facts, maxRerankRunes)
 		factKeys, factScores, err := crossEncoderRank(ctx, d, q.Text, admitted, r.RerankerMinScore)
 		if err != nil {
 			return nil, nil, false, err
@@ -626,7 +631,11 @@ func runNodes(ctx context.Context, d Deps, s NodeSearcher, r Recipe, q Query, fi
 	var rerankTruncated bool
 	switch r.Reranker {
 	case RerankerRRF:
-		uuids, scores = uuidsAndScores(fusedScored(rankLists, r.RerankerMinScore))
+		fused, err := fuseCandidates(r, results, r.RerankerMinScore)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		uuids, scores = uuidsAndScores(fused)
 	case RerankerMMR:
 		if d.Embeddings == nil {
 			return nil, nil, false, missingSeam("an embedding reader for the stored name vectors", r.Name)
@@ -640,14 +649,16 @@ func runNodes(ctx context.Context, d Deps, s NodeSearcher, r Recipe, q Query, fi
 			return nil, nil, false, err
 		}
 	case RerankerCrossEncoder:
-		// The node shape seeds with RRF at a ZERO minimum, uses each node
-		// name as its document, collapses duplicates by name, then admits
-		// a rune-bounded prefix of the deduplicated seed order to the
-		// reranker.
+		// Seed with the selected fusion at a zero minimum, use each node
+		// name and summary as its document, then deduplicate and admit the
+		// bounded prefix to the reranker.
 		if d.Reranker == nil {
 			return nil, nil, false, missingSeam("a cross-encoder reranker", r.Name)
 		}
-		seeded := fusedScored(rankLists, 0)
+		seeded, err := fuseCandidates(r, results, 0)
+		if err != nil {
+			return nil, nil, false, err
+		}
 		ordered := make([]models.EntityNode, 0, len(seeded))
 		for _, scored := range seeded {
 			if node, ok := nodes[scored.ID]; ok {
@@ -655,7 +666,7 @@ func runNodes(ctx context.Context, d Deps, s NodeSearcher, r Recipe, q Query, fi
 			}
 		}
 		documents, documentToUUID := dedupByPortion(ordered, func(n models.EntityNode) string { return n.UUID }, nodeDocument)
-		admitted, dropped := admitRerankDocuments(q.Text, documents)
+		admitted, dropped := admitRerankDocuments(q.Text, documents, maxRerankRunes)
 		documentKeys, documentScores, err := crossEncoderRank(ctx, d, q.Text, admitted, r.RerankerMinScore)
 		if err != nil {
 			return nil, nil, false, err

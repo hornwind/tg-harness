@@ -107,20 +107,16 @@ func TestEdgeCrossEncoderFloorAppliesPostRerank(t *testing.T) {
 }
 
 // Long documents admit fewer candidates under the rune budget. Five
-// 1000-rune facts plus a 1-rune query leave room for exactly three.
-func TestEdgeCrossEncoderRuneBudgetAdmission(t *testing.T) {
+// 1000-rune facts plus a 1-rune query leave room for exactly four.
+func TestRerankDocumentsRuneBudgetAdmission(t *testing.T) {
 	t.Parallel()
-	env := newSearchEnv(t, defaultEmbedder())
-	facts := make([]string, 5)
-	for i := range facts {
-		facts[i] = fmt.Sprintf("%04d%s", i, strings.Repeat("a", 996))
+	documents := make([]string, 5)
+	for i := range documents {
+		documents[i] = fmt.Sprintf("%04d%s", i, strings.Repeat("a", 996))
 	}
-	scriptEdges(env, facts)
-
-	res, err := Entry(t.Context(), env.deps, SearchInput{Query: "q", Recipe: edgeCERecipe(10, 0)})
-	require.NoError(t, err)
-	assert.Equal(t, facts[:3], rerankedTexts(t, env), "the budget admits a prefix of the seed order")
-	assert.Len(t, res.Edges, 3)
+	admitted, dropped := admitRerankDocuments("q", documents, 5000)
+	assert.Equal(t, documents[:4], admitted)
+	assert.True(t, dropped)
 }
 
 // Short documents admit more candidates, up to the hard cap of 30.
@@ -142,42 +138,27 @@ func TestEdgeCrossEncoderHardCap(t *testing.T) {
 // The always-at-least-one guarantee admits a single oversized top
 // document even when it exceeds the whole budget: never an error, never
 // an empty result.
-func TestEdgeCrossEncoderAlwaysAdmitsTopOversized(t *testing.T) {
+func TestRerankDocumentsAlwaysAdmitsTopOversized(t *testing.T) {
 	t.Parallel()
-	env := newSearchEnv(t, defaultEmbedder())
 	oversized := strings.Repeat("b", 5000)
-	scriptEdges(env, []string{oversized, "small fact"})
-
-	res, err := Entry(t.Context(), env.deps, SearchInput{Query: "q", Recipe: edgeCERecipe(10, 0)})
-	require.NoError(t, err)
-	assert.Equal(t, []string{oversized}, rerankedTexts(t, env))
-	require.Len(t, res.Edges, 1)
-	assert.Equal(t, "edge-00", res.Edges[0].UUID)
+	admitted, dropped := admitRerankDocuments("q", []string{oversized, "small fact"}, 5000)
+	assert.Equal(t, []string{oversized}, admitted)
+	assert.True(t, dropped)
 }
 
 // Admission is PREFIX-STOP in seed order: the first candidate that would
 // exceed the budget stops the window; a later smaller candidate is never
 // skipped ahead to.
-func TestEdgeCrossEncoderPrefixStop(t *testing.T) {
+func TestRerankDocumentsPrefixStop(t *testing.T) {
 	t.Parallel()
-	env := newSearchEnv(t, defaultEmbedder())
-	facts := []string{
-		strings.Repeat("c", 2000),
-		strings.Repeat("d", 2000),
-		strings.Repeat("e", 100),
-	}
-	scriptEdges(env, facts)
-
-	res, err := Entry(t.Context(), env.deps, SearchInput{Query: "q", Recipe: edgeCERecipe(10, 0)})
-	require.NoError(t, err)
-	assert.Equal(t, facts[:1], rerankedTexts(t, env), "the third document must not skip ahead of the budget-exceeding second")
-	assert.Len(t, res.Edges, 1)
+	documents := []string{strings.Repeat("c", 2000), strings.Repeat("d", 3000), strings.Repeat("e", 100)}
+	admitted, dropped := admitRerankDocuments("q", documents, 5000)
+	assert.Equal(t, documents[:1], admitted, "a smaller later document must not skip ahead")
+	assert.True(t, dropped)
 }
 
-// Dedup precedes budget counting: duplicate fact texts collapse before
-// runes are counted, so a repeated long fact does not consume the budget
-// twice. The dedup keeps the LAST UUID for a shared text (pinned quirk).
-func TestEdgeCrossEncoderDedupBeforeBudget(t *testing.T) {
+// Duplicate fact texts collapse before admission, retaining the last UUID.
+func TestEdgeCrossEncoderDedupBeforeAdmission(t *testing.T) {
 	t.Parallel()
 	env := newSearchEnv(t, defaultEmbedder())
 	shared := strings.Repeat("f", 2000)
@@ -187,43 +168,33 @@ func TestEdgeCrossEncoderDedupBeforeBudget(t *testing.T) {
 
 	res, err := Entry(t.Context(), env.deps, SearchInput{Query: "q", Recipe: edgeCERecipe(10, 0)})
 	require.NoError(t, err)
-	assert.Equal(t, []string{shared, middle}, rerankedTexts(t, env),
-		"the duplicate must not consume budget; the window stops before the third distinct fact")
-	require.Len(t, res.Edges, 2)
-	assert.Equal(t, []string{uuids[1], uuids[2]}, []string{res.Edges[0].UUID, res.Edges[1].UUID},
+	assert.Equal(t, []string{shared, middle, tail}, rerankedTexts(t, env))
+	require.Len(t, res.Edges, 3)
+	assert.Equal(t, []string{uuids[1], uuids[2], uuids[3]}, []string{res.Edges[0].UUID, res.Edges[1].UUID, res.Edges[2].UUID},
 		"the shared text maps to the last UUID that carried it")
 }
 
 // The query's runes are counted once against the budget.
-func TestEdgeCrossEncoderQueryRunesCountedOnce(t *testing.T) {
+func TestRerankDocumentsQueryRunesCountedOnce(t *testing.T) {
 	t.Parallel()
-	env := newSearchEnv(t, defaultEmbedder())
-	facts := []string{strings.Repeat("i", 400), strings.Repeat("j", 200)}
-	scriptEdges(env, facts)
-	query := strings.Repeat("q", 3000)
-
-	res, err := Entry(t.Context(), env.deps, SearchInput{Query: query, Recipe: edgeCERecipe(10, 0)})
-	require.NoError(t, err)
-	assert.Equal(t, facts[:1], rerankedTexts(t, env), "3000 query runes leave room for only the 400-rune fact")
-	assert.Len(t, res.Edges, 1)
+	documents := []string{strings.Repeat("i", 400), strings.Repeat("j", 200)}
+	admitted, dropped := admitRerankDocuments(strings.Repeat("q", 4500), documents, 5000)
+	assert.Equal(t, documents[:1], admitted)
+	assert.True(t, dropped)
 }
 
 // The budget counts runes, not bytes: multibyte text must not shrink the
 // window below its rune measure.
-func TestEdgeCrossEncoderCountsRunesNotBytes(t *testing.T) {
+func TestRerankDocumentsCountsRunesNotBytes(t *testing.T) {
 	t.Parallel()
-	env := newSearchEnv(t, defaultEmbedder())
-	facts := []string{strings.Repeat("ж", 1000), strings.Repeat("з", 1000)}
-	scriptEdges(env, facts)
-
-	res, err := Entry(t.Context(), env.deps, SearchInput{Query: "q", Recipe: edgeCERecipe(10, 0)})
-	require.NoError(t, err)
-	assert.Equal(t, facts, rerankedTexts(t, env), "2000 runes fit the budget even though they encode as 4000 bytes")
-	assert.Len(t, res.Edges, 2)
+	documents := []string{strings.Repeat("ж", 1000), strings.Repeat("з", 1000)}
+	admitted, dropped := admitRerankDocuments("q", documents, 2500)
+	assert.Equal(t, documents, admitted, "2000 runes fit although they encode as 4000 bytes")
+	assert.False(t, dropped)
 }
 
-// Node rerank documents are the name alone: a summary, including a
-// whitespace-only one, never reaches the cross-encoder.
+// Node rerank documents include nonblank summaries and retain name-only
+// passages for nodes with missing or whitespace-only summaries.
 func TestNodeCrossEncoderDocumentsNameSummary(t *testing.T) {
 	t.Parallel()
 	env := newSearchEnv(t, defaultEmbedder())
@@ -231,32 +202,35 @@ func TestNodeCrossEncoderDocumentsNameSummary(t *testing.T) {
 	env.reader.nodes["n-1"] = models.EntityNode{UUID: "n-1", Name: "Ada", Summary: "first entity"}
 	env.reader.nodes["n-2"] = models.EntityNode{UUID: "n-2", Name: "Belle"}
 	env.reader.nodes["n-3"] = models.EntityNode{UUID: "n-3", Name: "Cleo", Summary: "   "}
-	for _, name := range []string{"Ada", "Belle", "Cleo"} {
+	for _, name := range []string{"Ada\nfirst entity", "Belle", "Cleo"} {
 		env.reranker.scores[name] = 0.9
 	}
 
 	res, err := Entry(t.Context(), env.deps, SearchInput{Query: "q", Recipe: nodeCERecipe()})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"Ada", "Belle", "Cleo"}, rerankedTexts(t, env),
-		"the documents are names only, never names joined with summaries")
+	assert.Equal(t, []string{"Ada\nfirst entity", "Belle", "Cleo"}, rerankedTexts(t, env),
+		"the documents include summaries only when they contain text")
 	require.Len(t, res.Nodes, 3)
 }
 
-// Node documents dedup by the name alone, keeping the last UUID for a
-// shared name; differing summaries do not make distinct documents.
+// Distinct summaries preserve same-name nodes, while identical complete
+// documents retain the existing last-UUID mapping.
 func TestNodeCrossEncoderDedupByDocument(t *testing.T) {
 	t.Parallel()
 	env := newSearchEnv(t, defaultEmbedder())
-	env.node.responses[MethodBM25] = candidatesOf("n-1", "n-2")
+	env.node.responses[MethodBM25] = candidatesOf("n-1", "n-2", "n-3")
 	env.reader.nodes["n-1"] = models.EntityNode{UUID: "n-1", Name: "Ada", Summary: "shared summary"}
 	env.reader.nodes["n-2"] = models.EntityNode{UUID: "n-2", Name: "Ada", Summary: "different summary"}
-	env.reranker.scores["Ada"] = 0.9
+	env.reader.nodes["n-3"] = models.EntityNode{UUID: "n-3", Name: "Ada", Summary: "shared summary"}
+	env.reranker.scores["Ada\nshared summary"] = 0.8
+	env.reranker.scores["Ada\ndifferent summary"] = 0.9
 
 	res, err := Entry(t.Context(), env.deps, SearchInput{Query: "q", Recipe: nodeCERecipe()})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"Ada"}, rerankedTexts(t, env))
-	require.Len(t, res.Nodes, 1)
-	assert.Equal(t, "n-2", res.Nodes[0].UUID)
+	assert.Equal(t, []string{"Ada\nshared summary", "Ada\ndifferent summary"}, rerankedTexts(t, env))
+	require.Len(t, res.Nodes, 2)
+	assert.Equal(t, []string{"n-2", "n-3"}, nodeUUIDs(res.Nodes))
+	assert.Equal(t, []float64{0.9, 0.8}, res.NodeScores)
 }
 
 // The node branch gains RRF seeding; the rerank window follows the
@@ -282,26 +256,67 @@ func TestNodeCrossEncoderRRFSeeding(t *testing.T) {
 	assert.Equal(t, []string{"n-2", "n-1", "n-3"}, nodeUUIDs(res.Nodes))
 }
 
-// The node branch applies the same rune budget to name-only documents.
-func TestNodeCrossEncoderRuneBudgetAdmission(t *testing.T) {
+// With the rune budget disabled, long summaries do not restrict admission.
+func TestNodeCrossEncoderLongSummaryAdmission(t *testing.T) {
 	t.Parallel()
 	env := newSearchEnv(t, defaultEmbedder())
 	candidates := make([]Candidate, 5)
 	for i := range candidates {
 		id := fmt.Sprintf("n-%d", i)
 		candidates[i] = Candidate{UUID: id}
-		// A name-only document of 1000 runes.
-		name := fmt.Sprintf("n%03d%s", i, strings.Repeat("s", 996))
-		env.reader.nodes[id] = models.EntityNode{UUID: id, Name: name}
-		env.reranker.scores[name] = 0.9
+		// Name, separator and summary form a 1000-rune document.
+		name := fmt.Sprintf("n%03d", i)
+		summary := strings.Repeat("ж", 995)
+		env.reader.nodes[id] = models.EntityNode{UUID: id, Name: name, Summary: summary}
+		env.reranker.scores[name+"\n"+summary] = 0.9
 	}
 	env.node.responses[MethodBM25] = candidates
 
 	res, err := Entry(t.Context(), env.deps, SearchInput{Query: "q", Recipe: nodeCERecipe()})
 	require.NoError(t, err)
 	texts := rerankedTexts(t, env)
-	require.Len(t, texts, 3, "the budget admits three 1000-rune node documents")
+	require.Len(t, texts, 5)
 	assert.True(t, slices.IsSortedFunc(texts, func(a, b string) int { return strings.Compare(a, b) }),
 		"the admitted prefix keeps seed order")
-	assert.Len(t, res.Nodes, 3)
+	assert.Len(t, res.Nodes, 5)
+}
+
+func TestRerankDocumentsUnicodeBudgetBoundary(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name       string
+		queryRunes int
+		wantCount  int
+		wantDrop   bool
+	}{
+		{name: "exact budget", queryRunes: 1000, wantCount: 2},
+		{name: "query pushes second document over", queryRunes: 1001, wantCount: 1, wantDrop: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			documents := []string{strings.Repeat("ж", 2000), strings.Repeat("я", 2000)}
+			admitted, dropped := admitRerankDocuments(strings.Repeat("ю", tt.queryRunes), documents, 5000)
+			assert.Equal(t, documents[:tt.wantCount], admitted)
+			assert.Equal(t, tt.wantDrop, dropped)
+		})
+	}
+}
+
+func TestCrossEncoderZeroRuneBudget(t *testing.T) {
+	t.Parallel()
+	for _, count := range []int{2, 30, 31} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			t.Parallel()
+			env := newSearchEnv(t, defaultEmbedder())
+			facts := make([]string, count)
+			for i := range facts {
+				facts[i] = fmt.Sprintf("%02d%s", i, strings.Repeat("ж", 6000))
+			}
+			scriptEdges(env, facts)
+			res, err := Entry(t.Context(), env.deps, SearchInput{Query: strings.Repeat("ю", 6000), Recipe: edgeCERecipe(40, 0)})
+			require.NoError(t, err)
+			require.Equal(t, min(count, 30), len(rerankedTexts(t, env)))
+			assert.Equal(t, count > 30, res.RerankTruncated)
+		})
+	}
 }

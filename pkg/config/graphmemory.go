@@ -9,6 +9,7 @@ import (
 	"unicode"
 
 	"github.com/hornwind/tg-harness/internal/ai/memory/envelope"
+	"github.com/hornwind/tg-harness/internal/graphmemory/search"
 )
 
 // GraphMemoryBackendFalkorDB, GraphMemoryBackendMemgraph, and
@@ -81,12 +82,13 @@ type GraphMemoryEntityTypesConfig struct {
 // GraphMemorySearchConfig holds search caps, episode limits, and the shared
 // encoded-result budget applied to complete list envelopes.
 type GraphMemorySearchConfig struct {
-	NodeCap              int `yaml:"node_cap" mapstructure:"node_cap"`
-	FactsCap             int `yaml:"facts_cap" mapstructure:"facts_cap"`
-	OverfetchFactor      int `yaml:"overfetch_factor" mapstructure:"overfetch_factor"`
-	EpisodesDefaultLimit int `yaml:"episodes_default_limit" mapstructure:"episodes_default_limit"`
-	EpisodesMaxLimit     int `yaml:"episodes_max_limit" mapstructure:"episodes_max_limit"`
-	ResultBudgetBytes    int `yaml:"result_budget_bytes" mapstructure:"result_budget_bytes"`
+	Fusion               GraphMemoryFusionConfig `yaml:"fusion" mapstructure:"fusion"`
+	NodeCap              int                     `yaml:"node_cap" mapstructure:"node_cap"`
+	FactsCap             int                     `yaml:"facts_cap" mapstructure:"facts_cap"`
+	OverfetchFactor      int                     `yaml:"overfetch_factor" mapstructure:"overfetch_factor"`
+	EpisodesDefaultLimit int                     `yaml:"episodes_default_limit" mapstructure:"episodes_default_limit"`
+	EpisodesMaxLimit     int                     `yaml:"episodes_max_limit" mapstructure:"episodes_max_limit"`
+	ResultBudgetBytes    int                     `yaml:"result_budget_bytes" mapstructure:"result_budget_bytes"`
 	// Cosine floors use the normalized cosine scale (one plus raw cosine,
 	// divided by two) in [0, 1]. Nil inherits the builtin recipe floor
 	// (normalized 0.6); an explicit zero is a real floor.
@@ -238,6 +240,7 @@ func DefaultGraphMemoryConfig() GraphMemoryConfig {
 			MaxDescriptionBytes: 4 * 1024,
 		},
 		Search: GraphMemorySearchConfig{
+			Fusion:               defaultGraphMemoryFusionConfig(),
 			NodeCap:              10,
 			FactsCap:             20,
 			OverfetchFactor:      3,
@@ -286,6 +289,11 @@ func (g *GraphMemoryConfig) ResolvedSingleEpisodeExtraction() string {
 // rechecks it.
 func (c *Config) validateGraphMemory() error {
 	g := &c.GraphMemory
+	if options := g.Search.Fusion.Options(); options != nil {
+		if err := options.Validate(); err != nil {
+			return fmt.Errorf("graphmemory.search.fusion: %w", err)
+		}
+	}
 	for _, floor := range []struct {
 		field string
 		value *float64
@@ -589,4 +597,29 @@ func validateGraphMemoryNumericLimits(g *GraphMemoryConfig) error {
 	}
 
 	return nil
+}
+
+// GraphMemoryFusionConfig configures the node/fact hybrid fusion stage.
+type GraphMemoryFusionConfig struct {
+	Method            search.FusionMethod `yaml:"method" mapstructure:"method"`
+	RankConstant      float64             `yaml:"rank_constant" mapstructure:"rank_constant"`
+	BM25Weight        float64             `yaml:"bm25_weight" mapstructure:"bm25_weight"`
+	CosineWeight      float64             `yaml:"cosine_weight" mapstructure:"cosine_weight"`
+	BM25Temperature   float64             `yaml:"bm25_temperature" mapstructure:"bm25_temperature"`
+	CosineTemperature float64             `yaml:"cosine_temperature" mapstructure:"cosine_temperature"`
+	Normalization     string              `yaml:"normalization" mapstructure:"normalization"`
+	Power             float64             `yaml:"power" mapstructure:"power"`
+}
+
+func defaultGraphMemoryFusionConfig() GraphMemoryFusionConfig {
+	return GraphMemoryFusionConfig{Method: search.FusionRRF, BM25Weight: 1, CosineWeight: 1, BM25Temperature: 1, CosineTemperature: 1, Normalization: "minmax", Power: 1}
+}
+
+// Options preserves the all-zero programmatic configuration as legacy fusion.
+// Partial nonzero configurations remain explicit and must pass validation.
+func (f GraphMemoryFusionConfig) Options() *search.FusionOptions {
+	if f == (GraphMemoryFusionConfig{}) {
+		return nil
+	}
+	return &search.FusionOptions{Method: f.Method, RankConstant: f.RankConstant, BM25Weight: f.BM25Weight, CosineWeight: f.CosineWeight, BM25Temperature: f.BM25Temperature, CosineTemperature: f.CosineTemperature, Normalization: f.Normalization, Power: f.Power}
 }

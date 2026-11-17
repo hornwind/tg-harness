@@ -11,15 +11,14 @@ import (
 
 	"github.com/hornwind/tg-harness/internal/graphmemory/fanout"
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
-	"github.com/hornwind/tg-harness/internal/graphmemory/utils"
 )
 
 const opRecipe = "edge-recipe"
 
 // Recipe is an immutable search configuration value: execution never
 // mutates a recipe, so callers may share one value across concurrent
-// calls safely. A plain struct copy is SHALLOW - it aliases the Methods
-// slice - so customizing a recipe means Clone followed by mutation of
+// calls safely. A plain struct copy aliases Methods and Fusion, so
+// customizing a recipe means Clone followed by mutation of
 // the clone; never mutate a package builtin directly or through a
 // shallow copy, which would corrupt every other caller of the shared
 // value. THIS file is the single definition of
@@ -33,6 +32,7 @@ const opRecipe = "edge-recipe"
 // value 0 makes it a no-op here, but fusion must thread the field, not
 // assume inertness.
 type Recipe struct {
+	Fusion           *FusionOptions
 	Name             string
 	Scope            Scope // node | edge | community | combined
 	Methods          []Method
@@ -44,13 +44,17 @@ type Recipe struct {
 	MMRLambda        float64 // 0 means default 0.5; combined MMR recipes set 1
 }
 
-// Clone returns a fully independent copy: the Methods slice is
-// re-allocated, so later edits of the clone never reach the original.
+// Clone returns a fully independent copy of Methods and Fusion, so
+// later edits of the clone never reach the original.
 // This is the supported customization path for the package's builtin
 // recipes - clone one, then tune the clone per call site.
 func (r *Recipe) Clone() *Recipe {
 	clone := *r
 	clone.Methods = slices.Clone(r.Methods)
+	if r.Fusion != nil {
+		options := *r.Fusion
+		clone.Fusion = &options
+	}
 	return &clone
 }
 
@@ -168,6 +172,9 @@ func cloneChild(r *Recipe) *Recipe {
 // ScopeEdge + RerankerRRF path executes today; other scopes/rerankers
 // land with the public recipe work.
 func Run(ctx context.Context, s Searcher, r Recipe, q Query, filter *EdgeSearchFilter) ([]Candidate, error) {
+	if err := validateFusionRecipe(r); err != nil {
+		return nil, err
+	}
 	if r.Scope != ScopeEdge {
 		return nil, grapherr.NewValidationError(opRecipe, fmt.Sprintf(
 			"recipe %q searches the %s scope: only edge-scope recipes execute today; pass ScopeEdge (node, community and combined scopes land with the public recipe work)",
@@ -197,21 +204,10 @@ func Run(ctx context.Context, s Searcher, r Recipe, q Query, filter *EdgeSearchF
 		return nil, err
 	}
 	filterBM25Candidates(r, results)
-	rankLists := make([][]string, len(results))
-	for i, candidates := range results {
-		uuids := make([]string, len(candidates))
-		for j, candidate := range candidates {
-			uuids[j] = candidate.UUID
-		}
-		rankLists[i] = uuids
+	fused, err := fuseCandidates(r, results, r.RerankerMinScore)
+	if err != nil {
+		return nil, err
 	}
-	// Cross-method UUID dedup is implicit here: FuseRRF aggregates per
-	// unique UUID with first-seen insertion order, so one fused entry
-	// survives per edge no matter how many methods ranked it (the
-	// edge_uuid_map guarantee upstream). Ties keep first-seen order; no
-	// UUID-ascending final sort, which would diverge from upstream on
-	// tied fused scores.
-	fused := utils.FuseRRF(rankLists)
 	out := make([]Candidate, 0, min(len(fused), r.Limit))
 	for _, scored := range fused {
 		// The reranker minimum threads into fusion exactly as upstream
