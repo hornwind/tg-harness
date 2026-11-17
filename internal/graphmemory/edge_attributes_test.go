@@ -107,8 +107,8 @@ func TestAddEpisodeEdgeAttributesNewEdge(t *testing.T) {
 	res, err := env.add()
 	requireNoError(t, err)
 
-	// A brand-new edge extracts attributes before its timestamps.
-	wantOrder := []string{"ExtractedEntities", "ExtractedEdges", "EMPLOYED_BY", "EdgeTimestamps"}
+	// Incoming dates are resolved before dedupe and attribute hydration.
+	wantOrder := []string{"ExtractedEntities", "ExtractedEdges", "EdgeTimestamps", "EMPLOYED_BY"}
 	if got := env.llm.schemaOrder(); !slices.Equal(got, wantOrder) {
 		t.Fatalf("LLM call order = %v, want %v", got, wantOrder)
 	}
@@ -203,11 +203,9 @@ func TestAddEpisodeEdgeAttributesDedupReplace(t *testing.T) {
 	res, err := env.add()
 	requireNoError(t, err)
 
-	// Dedupe first, then the attribute call over the stored edge; the
-	// duplicated edge keeps its bounds, so no timestamps call follows (the
-	// stored endpoint nodes carry no new facts, so their summaries refresh
-	// last).
-	wantOrder := []string{"ExtractedEntities", "ExtractedEdges", "EdgeDuplicate", "EMPLOYED_BY", "SummarizedEntities"}
+	// Incoming dates precede dedupe; attributes are then hydrated over the
+	// compatible stored edge, and stored endpoint summaries refresh last.
+	wantOrder := []string{"ExtractedEntities", "ExtractedEdges", "EdgeTimestamps", "EdgeDuplicate", "EMPLOYED_BY", "SummarizedEntities"}
 	if got := env.llm.schemaOrder(); !slices.Equal(got, wantOrder) {
 		t.Fatalf("LLM call order = %v, want %v", got, wantOrder)
 	}
@@ -277,7 +275,7 @@ func TestAddEpisodeEdgeAttributesNoFieldSetClears(t *testing.T) {
 
 	res, err := env.add()
 	requireNoError(t, err)
-	wantOrder := []string{"ExtractedEntities", "ExtractedEdges", "EdgeDuplicate", "SummarizedEntities"}
+	wantOrder := []string{"ExtractedEntities", "ExtractedEdges", "EdgeTimestamps", "EdgeDuplicate", "SummarizedEntities"}
 	if got := env.llm.schemaOrder(); !slices.Equal(got, wantOrder) {
 		t.Fatalf("LLM call order = %v, want %v with no attribute call", got, wantOrder)
 	}

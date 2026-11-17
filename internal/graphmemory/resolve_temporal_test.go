@@ -40,6 +40,7 @@ func TestAddTripletTemporalInvalidationPersisted(t *testing.T) {
 	t.Run("backdated_contradiction_via_duplicate", func(t *testing.T) {
 		t.Parallel()
 		env := newScriptedEnv(t)
+		env.llm.responses["EdgeTimestamps"] = `{"valid_at":"","invalid_at":""}`
 		store := env.store
 		helperSeedNode(store, "node-src", "Amsterdam", "stored summary")
 		// The first injected UUID becomes the new target endpoint, so the

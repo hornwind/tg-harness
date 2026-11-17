@@ -153,8 +153,12 @@ func renderFixture(t *testing.T, c promptFixture) (system string, user string) {
 			ReferenceTime: ctxString(t, ctx, "reference_time"),
 		})
 	case "extract_edges.extract_timestamps_batch":
+		var facts []TimestampFact
+		for _, fact := range ctxStrings(t, ctx, "facts") {
+			facts = append(facts, TimestampFact{Fact: fact})
+		}
 		system, user, err = RenderEdgeTimestampsBatch(EdgeTimestampsBatchInput{
-			Facts: ctxStrings(t, ctx, "facts"),
+			Facts: facts,
 		})
 	case "dedupe_nodes.node":
 		system, user, err = RenderDedupeNode(DedupeNodeInput{
@@ -219,12 +223,70 @@ func renderFixture(t *testing.T, c promptFixture) (system string, user string) {
 // expectation, reporting the first differing byte with context.
 func assertPromptBytes(t *testing.T, c promptFixture, system string, user string) {
 	t.Helper()
+	c = approvedPromptExpectation(t, c)
 	if system != c.system {
 		t.Errorf("case %q system mismatch%s", c.name, diffHint(system, c.system))
 	}
 	if user != c.user {
 		t.Errorf("case %q user mismatch%s", c.name, diffHint(user, c.user))
 	}
+}
+
+// Approved local changes are applied only to the expected upstream bytes;
+// the pinned fixtures remain unchanged as the original parity record.
+func approvedPromptExpectation(t *testing.T, c promptFixture) promptFixture {
+	t.Helper()
+	replace := func(old, new string) {
+		t.Helper()
+		if strings.Count(c.user, old) != 1 {
+			t.Fatalf("fixture %q no longer has exactly one expected change anchor %q", c.name, old)
+		}
+		c.user = strings.Replace(c.user, old, new, 1)
+	}
+	jsonText := func(value any) string {
+		t.Helper()
+		encoded, err := promptJSON(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return encoded
+	}
+	switch c.name {
+	case "extract_edges.extract_timestamps_batch":
+		facts := ctxStrings(t, c.context, "facts")
+		oldItems := make([]any, len(facts))
+		items := make([]any, len(facts))
+		for i, fact := range facts {
+			oldItems[i] = fact
+			items[i] = utils.Object{{Key: "fact", Value: fact}, {Key: "reference_time", Value: nil}}
+		}
+		replace("<FACTS>\n"+jsonText(oldItems)+"\n</FACTS>", "<FACTS>\n"+jsonText(items)+"\n</FACTS>")
+		anchor := "- Resolve relative expressions (\"last week\", \"2 years ago\", \"yesterday\") using each fact's REFERENCE TIME."
+		replace(anchor, anchor+"\n- Each FACTS entry contains fact and reference_time. A null reference_time means no temporal anchor was supplied: leave only bounds that depend on that anchor null, while preserving absolute dates stated in the fact.")
+	case "dedupe_nodes.node", "dedupe_nodes.nodes":
+		nodes := ctxNodeRefs(t, c.context, "existing_nodes")
+		oldItems := make([]any, len(nodes))
+		newItems := make([]any, len(nodes))
+		for i, node := range nodes {
+			oldItems[i] = utils.Object{{Key: "uuid", Value: node.UUID}, {Key: "name", Value: node.Name}, {Key: "summary", Value: node.Summary}}
+			newItems[i] = utils.Object{{Key: "candidate_id", Value: i}, {Key: "uuid", Value: node.UUID}, {Key: "name", Value: node.Name}, {Key: "summary", Value: node.Summary}}
+		}
+		end := "\n</EXISTING ENTITIES>"
+		replace("<EXISTING ENTITIES>\n"+jsonText(oldItems)+end, "<EXISTING ENTITIES>\n"+jsonText(newItems)+end)
+		rule := "Each candidate_id is the zero-based position in EXISTING ENTITIES, local to this request. Return that integer, not the entity's uuid."
+		if c.name == "dedupe_nodes.nodes" {
+			rule = "Each candidate_id is the zero-based position in EXISTING ENTITIES, local to this request. Return that integer in duplicate_candidate_id, not the entity's uuid. The id of an extracted entity separately refers to its position in ENTITIES."
+		}
+		replace(end+"\n\n", end+"\n\n"+rule+"\n\n")
+	case "dedupe_edges.resolve_edge":
+		replace("Result: duplicate_facts=[], contradicted_facts=[1] (same relationship but updated title — contradiction, NOT a duplicate)", "Result: duplicate_facts=[], contradicted_facts=[] (compatible refinement: a senior engineer can also be a software engineer; no termination is stated)")
+		replace("EXISTING FACT: idx=2, \"Bob ran 5 miles on Tuesday\"", "EXISTING FACT: idx=2, \"Alice works at Acme Corp\"\nNEW FACT: \"Alice left Acme Corp on March 1, 2026 and no longer works there\"\nResult: duplicate_facts=[], contradicted_facts=[2] (explicit termination of the existing employment state; the earlier employment remains historically true)\n\nEXISTING FACT: idx=3, \"Bob ran 5 miles on Tuesday\"")
+	case "extract_nodes_and_edges.extract_message", "extract_nodes_and_edges.extract_message@strict":
+		anchor := "- A fact states what the source says. Do not add reasoning, hedges (\"appears to\", \"suggests\"), or commentary."
+		replace(anchor, anchor+"\n- Interpret relative dates in CURRENT MESSAGES against REFERENCE TIME, preserving the source's temporal precision. If it is null, preserve unresolved relative wording instead of guessing dates. The reference time alone does not establish when a relationship began.")
+		replace("</CURRENT MESSAGES>\n", "</CURRENT MESSAGES>\n\n<REFERENCE TIME>\nnull\n</REFERENCE TIME>\n")
+	}
+	return c
 }
 
 // diffHint locates the first differing byte and shows both sides around

@@ -323,6 +323,14 @@ func nodeRefsJSON(nodes []NodeRef) (string, error) {
 	return promptJSON(items)
 }
 
+func nodeCandidatesJSON(nodes []NodeRef) (string, error) {
+	items := make([]any, len(nodes))
+	for i, node := range nodes {
+		items[i] = append(utils.Object{{Key: "candidate_id", Value: i}}, nodeRefObject(node)...)
+	}
+	return promptJSON(items)
+}
+
 func nodeRefObject(n NodeRef) utils.Object {
 	return utils.Object{
 		{Key: "uuid", Value: n.UUID},

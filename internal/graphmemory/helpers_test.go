@@ -840,6 +840,7 @@ func TestAddTripletFullFlow(t *testing.T) {
 	t.Run("dedupe_invalidation_and_conflict", func(t *testing.T) {
 		t.Parallel()
 		env := newHelpersEnv(t)
+		env.llm.responses["EdgeTimestamps"] = `{"valid_at":"","invalid_at":""}`
 		store := env.store
 
 		stored := helperSeedNode(store, "node-src", "Amsterdam", "stored summary")
@@ -960,8 +961,8 @@ func TestAddTripletFullFlow(t *testing.T) {
 		if len(calls) != 4 || !calls[0].HasEndpointFilter || !calls[1].HasEndpointFilter || calls[2].HasEndpointFilter || calls[3].HasEndpointFilter {
 			t.Fatalf("the duplicate search must run pair-scoped then graph-wide, got %+v", calls)
 		}
-		if got := env.llm.schemaOrder(); !slices.Equal(got, []string{"EdgeDuplicate"}) {
-			t.Fatalf("the object flow runs only the dedupe prompt, got %v", got)
+		if got := env.llm.schemaOrder(); !slices.Equal(got, []string{"EdgeTimestamps", "EdgeDuplicate"}) {
+			t.Fatalf("the object flow dates the incoming fact before dedupe, got %v", got)
 		}
 	})
 
@@ -1102,6 +1103,7 @@ func TestAddTripletSamePairEndpointFilter(t *testing.T) {
 	t.Run("reverse_orientation_candidate_remains", func(t *testing.T) {
 		t.Parallel()
 		env := newScriptedEnv(t)
+		env.llm.responses["EdgeTimestamps"] = `{"valid_at":"","invalid_at":""}`
 		store := env.store
 		helperSeedNode(store, "node-src", "Amsterdam", "stored summary")
 		newTargetUUID := "00000000-0000-4000-8000-000000000001"
@@ -1134,6 +1136,7 @@ func TestAddTripletSamePairEndpointFilter(t *testing.T) {
 	t.Run("requested_endpoints_equal_keeps_self_loop_duplicate", func(t *testing.T) {
 		t.Parallel()
 		env := newScriptedEnv(t)
+		env.llm.responses["EdgeTimestamps"] = `{"valid_at":"","invalid_at":""}`
 		store := env.store
 		helperSeedNode(store, "node-obo", "Ouroboros", "self reference")
 		helperSeedEdge(store, models.EntityEdge{

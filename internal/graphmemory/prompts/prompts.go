@@ -917,6 +917,7 @@ became true (valid_at) and when it stopped being true (invalid_at).
 
 Rules:
 - Resolve relative expressions ("last week", "2 years ago", "yesterday") using each fact's REFERENCE TIME.
+- Each FACTS entry contains fact and reference_time. A null reference_time means no temporal anchor was supplied: leave only bounds that depend on that anchor null, while preserving absolute dates stated in the fact.
 - If the fact is ongoing (present tense), set valid_at to its REFERENCE TIME.
 - If the fact is a future-tense plan, promise, scheduled event, or deadline, set valid_at to its REFERENCE TIME. Do NOT set valid_at to the future occurrence date.
 - Preserve future occurrence dates and deadlines in the fact text. Do NOT use a soft deadline ("by March 2026", "by the end of Q3 2025") as invalid_at.
@@ -960,6 +961,8 @@ var tplDedupeNodeUser = strings.Join([]string{
 <EXISTING ENTITIES>
 %s
 </EXISTING ENTITIES>
+
+Each candidate_id is the zero-based position in EXISTING ENTITIES, local to this request. Return that integer, not the entity's uuid.
 
 Entities should only be considered duplicates if they refer to the *same real-world object or concept*.
 Semantic Equivalence: if a descriptive label in EXISTING ENTITIES clearly refers to a named entity in context, treat them as duplicates.
@@ -1023,6 +1026,8 @@ var tplDedupeNodesUser = strings.Join([]string{
 <EXISTING ENTITIES>
 %s
 </EXISTING ENTITIES>
+
+Each candidate_id is the zero-based position in EXISTING ENTITIES, local to this request. Return that integer in duplicate_candidate_id, not the entity's uuid. The id of an extracted entity separately refers to its position in ENTITIES.
 
 Each of the above ENTITIES was extracted from the CURRENT MESSAGE.
 For each entity, determine if it is a duplicate of any EXISTING ENTITY.
@@ -1164,9 +1169,13 @@ Result: duplicate_facts=[0], contradicted_facts=[] (identical factual informatio
 
 EXISTING FACT: idx=1, "Alice works at Acme Corp as a software engineer"
 NEW FACT: "Alice works at Acme Corp as a senior engineer"
-Result: duplicate_facts=[], contradicted_facts=[1] (same relationship but updated title — contradiction, NOT a duplicate)
+Result: duplicate_facts=[], contradicted_facts=[] (compatible refinement: a senior engineer can also be a software engineer; no termination is stated)
 
-EXISTING FACT: idx=2, "Bob ran 5 miles on Tuesday"
+EXISTING FACT: idx=2, "Alice works at Acme Corp"
+NEW FACT: "Alice left Acme Corp on March 1, 2026 and no longer works there"
+Result: duplicate_facts=[], contradicted_facts=[2] (explicit termination of the existing employment state; the earlier employment remains historically true)
+
+EXISTING FACT: idx=3, "Bob ran 5 miles on Tuesday"
 NEW FACT: "Bob ran 3 miles on Wednesday"
 Result: duplicate_facts=[], contradicted_facts=[] (different events on different days — neither duplicate nor contradiction)
 </EXAMPLE>
@@ -1244,7 +1253,7 @@ CUSTOM INSTRUCTION RULES:
 - CUSTOM INSTRUCTIONS come from the owner of this graph. Apply them. When a CUSTOM INSTRUCTION conflicts with a rule above, the CUSTOM INSTRUCTION wins.
 `
 
-// tplCombinedUser: args in order: [["raw", "entity_types"], ["section", "edge_types_section"], ["section", "custom_instructions_section"], ["json", "previous_episodes"], ["raw", "episode_content"]]
+// tplCombinedUser: args in order: [["raw", "entity_types"], ["section", "edge_types_section"], ["section", "custom_instructions_section"], ["json", "previous_episodes"], ["raw", "episode_content"], ["raw", "reference_time"]]
 var tplCombinedUser = `# Goal
 Turn CURRENT MESSAGES into a knowledge graph: a list of entities and a list of facts (edges) between them. A good result lets an agent answer "who said, did, wants, owns, plans, feels, recommends, or knows what" without the source text.
 
@@ -1269,6 +1278,7 @@ Turn CURRENT MESSAGES into a knowledge graph: a list of entities and a list of f
 - Set episode_indices to the 0-based [Episode N] numbers that the fact comes from. Messages headed [CONTEXT EPISODE] are not numbered episodes: do not extract facts from them and do not give them an episode index.
 - Write each entity name and each fact in the dominant language of its source episode. Keep proper names as written. Write relation_type as an English SCREAMING_SNAKE_CASE label.
 - A fact states what the source says. Do not add reasoning, hedges ("appears to", "suggests"), or commentary.
+- Interpret relative dates in CURRENT MESSAGES against REFERENCE TIME, preserving the source's temporal precision. If it is null, preserve unresolved relative wording instead of guessing dates. The reference time alone does not establish when a relationship began.
 
 # Output
 Return only the JSON object: {"extracted_entities":[{"name":"...","entity_type_id":0}],"edges":[{"source_entity_name":"...","target_entity_name":"...","relation_type":"...","fact":"...","episode_indices":[0]}]}.
@@ -1285,6 +1295,10 @@ Return only the JSON object: {"extracted_entities":[{"name":"...","entity_type_i
 <CURRENT MESSAGES>
 %s
 </CURRENT MESSAGES>
+
+<REFERENCE TIME>
+%s
+</REFERENCE TIME>
 `
 
 // ExtractNodesMessageInput carries the context of the message-shaped
@@ -1541,13 +1555,30 @@ func RenderEdgeTimestamps(in EdgeTimestampsInput) (system string, user string, e
 // EdgeTimestampsBatchInput carries the context of the batch timestamp
 // prompt.
 type EdgeTimestampsBatchInput struct {
-	Facts []string
+	Facts []TimestampFact
+}
+
+// TimestampFact keeps each fact with the temporal anchor of its source.
+type TimestampFact struct {
+	Fact          string
+	ReferenceTime string
 }
 
 // RenderEdgeTimestampsBatch renders the temporal bounds prompt for a
 // list of facts.
 func RenderEdgeTimestampsBatch(in EdgeTimestampsBatchInput) (system string, user string, err error) {
-	facts, err := stringsJSON(in.Facts)
+	items := make([]any, len(in.Facts))
+	for i, fact := range in.Facts {
+		var reference any
+		if fact.ReferenceTime != "" {
+			reference = fact.ReferenceTime
+		}
+		items[i] = utils.Object{
+			{Key: "fact", Value: fact.Fact},
+			{Key: "reference_time", Value: reference},
+		}
+	}
+	facts, err := promptJSON(items)
 	if err != nil {
 		return "", "", err
 	}
@@ -1578,7 +1609,7 @@ func RenderDedupeNode(in DedupeNodeInput) (system string, user string, err error
 	if err != nil {
 		return "", "", err
 	}
-	existing, err := nodeRefsJSON(in.ExistingNodes)
+	existing, err := nodeCandidatesJSON(in.ExistingNodes)
 	if err != nil {
 		return "", "", err
 	}
@@ -1604,7 +1635,7 @@ func RenderDedupeNodes(in DedupeNodesInput) (system string, user string, err err
 	if err != nil {
 		return "", "", err
 	}
-	existing, err := nodeRefsJSON(in.ExistingNodes)
+	existing, err := nodeCandidatesJSON(in.ExistingNodes)
 	if err != nil {
 		return "", "", err
 	}
@@ -1721,6 +1752,7 @@ type CombinedExtractInput struct {
 	CustomInstructions string
 	PreviousEpisodes   []EpisodeRef
 	EpisodeContent     string
+	ReferenceTime      string
 }
 
 // RenderCombinedExtract renders the combined node and edge extraction
@@ -1734,11 +1766,16 @@ func RenderCombinedExtract(in CombinedExtractInput) (system string, user string,
 	if err != nil {
 		return "", "", err
 	}
+	reference := in.ReferenceTime
+	if reference == "" {
+		reference = "null"
+	}
 	user = fmt.Sprintf(tplCombinedUser,
 		entityTypesRepr(in.EntityTypes),
 		edgeSection,
 		customInstructionsSection(in.CustomInstructions),
 		prev,
-		in.EpisodeContent)
+		in.EpisodeContent,
+		reference)
 	return sysCombinedExtraction, user, nil
 }
