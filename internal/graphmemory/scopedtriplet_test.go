@@ -96,6 +96,7 @@ func TestAddTripletScopedSyntheticSupportSuppressed(t *testing.T) {
 	t.Run("scoped_dedupe_keeps_real_support_only", func(t *testing.T) {
 		t.Parallel()
 		env := newHelpersEnv(t)
+		env.llm.responses["EdgeTimestamps"] = `{"valid_at":"","invalid_at":""}`
 		store := env.store
 		// The submitted endpoints are both new, so they resolve onto the
 		// first two sequence draws and the stored duplicate must carry that
@@ -142,6 +143,7 @@ func TestAddTripletScopedSyntheticSupportSuppressed(t *testing.T) {
 	t.Run("raw_caller_attribution_survives_the_strip", func(t *testing.T) {
 		t.Parallel()
 		env := newHelpersEnv(t)
+		env.llm.responses["EdgeTimestamps"] = `{"valid_at":"","invalid_at":""}`
 		store := env.store
 		helperSeedNode(store, "node-src", "Amsterdam", "stored summary")
 		// The new target endpoint takes the first draw, the generated edge
@@ -273,6 +275,7 @@ func TestAddTripletScopedRetainedIdentity(t *testing.T) {
 	t.Run("reverse_orientation_reports_retained_endpoints", func(t *testing.T) {
 		t.Parallel()
 		env := newHelpersEnv(t)
+		env.llm.responses["EdgeTimestamps"] = `{"valid_at":"","invalid_at":""}`
 		store := env.store
 		// The stored duplicate runs target->source relative to the
 		// submission; the same pair in either orientation may win the dedupe.

@@ -633,6 +633,10 @@ func (g *GraphMemory) AddTriplet(ctx context.Context, source, target models.Enti
 		}
 		existing = append(existing, candidate)
 	}
+	related, existing, err = g.supplementEdgeCandidates(ctx, bound, edge, related, existing)
+	if err != nil {
+		return AddTripletResult{}, err
+	}
 
 	dedupeEpisode, err := g.tripletDedupeEpisode(episode, edge)
 	if err != nil {

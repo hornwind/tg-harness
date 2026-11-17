@@ -23,6 +23,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/graphmemory/llm"
 	"github.com/hornwind/tg-harness/internal/graphmemory/models"
 	"github.com/hornwind/tg-harness/internal/graphmemory/prompts"
+	"github.com/hornwind/tg-harness/internal/graphmemory/utils"
 )
 
 // Bulk ingestion, ported from the pinned add_episode_bulk flow: one
@@ -541,7 +542,7 @@ func (g *GraphMemory) extractCombined(ctx context.Context, episode models.Episod
 	if err != nil {
 		return out, err
 	}
-	if err := g.extractCombinedTimestamps(ctx, op, &out); err != nil {
+	if err := g.extractCombinedTimestamps(ctx, op, episode, &out); err != nil {
 		return out, err
 	}
 
@@ -591,7 +592,7 @@ func (g *GraphMemory) bulkEndpointNode(out *bulkExtraction, nameToNode map[strin
 // one small-tier call retried once, and a group whose calls both fail
 // keeps its facts undated. Timestamp rows pair with facts positionally;
 // a short row list dates only the facts it covers.
-func (g *GraphMemory) extractCombinedTimestamps(ctx context.Context, op string, out *bulkExtraction) error {
+func (g *GraphMemory) extractCombinedTimestamps(ctx context.Context, op string, episode models.EpisodicNode, out *bulkExtraction) error {
 	if len(out.edges) == 0 {
 		return nil
 	}
@@ -606,9 +607,17 @@ func (g *GraphMemory) extractCombinedTimestamps(ctx context.Context, op string, 
 	}
 	_, err := fanout.RunBounded(ctx, g.maxCoroutines, len(groups), func(ctx context.Context, gi int) ([]int, error) {
 		group := groups[gi]
-		facts := make([]string, len(group))
+		facts := make([]prompts.TimestampFact, len(group))
 		for j, i := range group {
-			facts[j] = out.edges[i].Fact
+			edge := out.edges[i]
+			reference := episode.ValidAt
+			if edge.ReferenceTime != nil {
+				reference = *edge.ReferenceTime
+			}
+			facts[j].Fact = edge.Fact
+			if !reference.IsZero() {
+				facts[j].ReferenceTime = utils.FormatPythonISO(reference.UTC())
+			}
 		}
 		var rows []prompts.EdgeTimestamps
 		for attempt := 1; attempt <= bulkTimestampAttempts; attempt++ {
@@ -649,7 +658,7 @@ func (g *GraphMemory) extractCombinedTimestamps(ctx context.Context, op string, 
 		}
 		for j := 0; j < min(len(rows), len(group)); j++ {
 			edge := &out.edges[group[j]]
-			var reference time.Time
+			reference := episode.ValidAt
 			if edge.ReferenceTime != nil {
 				reference = *edge.ReferenceTime
 			}
@@ -860,6 +869,13 @@ func compressUUIDMap(pairs [][2]string) map[string]string {
 func (g *GraphMemory) dedupeEdgesBulk(ctx context.Context, episodes []models.EpisodicNode, edgesBulk [][]models.EntityEdge) ([][]models.EntityEdge, error) {
 	const op = "bulk-dedupe-edges"
 	if _, err := fanout.RunBounded(ctx, g.maxCoroutines, len(edgesBulk), func(ctx context.Context, i int) ([]models.EntityEdge, error) {
+		// The batch timestamp prompt has no episode reference. Facts it
+		// leaves undated get the episode-aware fallback before any union.
+		for j := range edgesBulk[i] {
+			if err := g.extractEdgeTimestamps(ctx, &edgesBulk[i][j], episodes[i]); err != nil {
+				return nil, err
+			}
+		}
 		return nil, g.embedEdgeFacts(ctx, op, edgesBulk[i])
 	}); err != nil {
 		return nil, err
@@ -954,6 +970,11 @@ func edgeDedupCandidates(edge models.EntityEdge, existing []models.EntityEdge) [
 		if other.SourceNodeUUID != edge.SourceNodeUUID || other.TargetNodeUUID != edge.TargetNodeUUID {
 			continue
 		}
+		// Bulk components choose their canonical UUID lexicographically, so
+		// either edge must be safe to retain without losing temporal evidence.
+		if !temporalReuseCompatible(edge, other) || !temporalReuseCompatible(other, edge) {
+			continue
+		}
 		if factsShareWord(edge.Fact, other.Fact) ||
 			cosineSimilarity(edge.FactEmbedding, other.FactEmbedding) >= edgeDedupCosineMinScore {
 			candidates = append(candidates, other)
@@ -999,21 +1020,18 @@ func cosineSimilarity(a, b []float32) float64 {
 // resolveBulkEdgeDuplicate runs the in-batch duplicate resolution for one
 // extracted edge and returns the candidate edges the resolution declared
 // its duplicates. Empty candidate lists short-circuit without an LLM call
-// (the edge is dated instead), as does a verbatim fact match.
+// as does a verbatim fact match; batch timestamp extraction precedes this.
 func (g *GraphMemory) resolveBulkEdgeDuplicate(ctx context.Context, episode models.EpisodicNode, edge models.EntityEdge, candidates []models.EntityEdge) ([]models.EntityEdge, error) {
 	const op = "bulk-resolve-edge"
 	if len(candidates) == 0 {
-		// The pinned empty-candidate early return still dates the edge.
-		if err := g.extractEdgeTimestamps(ctx, &edge, episode); err != nil {
-			return nil, err
-		}
 		return nil, nil
 	}
 	normalizedFact := normalizeNameExact(edge.Fact)
 	for _, candidate := range candidates {
 		if candidate.SourceNodeUUID == edge.SourceNodeUUID &&
 			candidate.TargetNodeUUID == edge.TargetNodeUUID &&
-			normalizeNameExact(candidate.Fact) == normalizedFact {
+			normalizeNameExact(candidate.Fact) == normalizedFact &&
+			temporalReuseCompatible(edge, candidate) && temporalReuseCompatible(candidate, edge) {
 			return nil, nil
 		}
 	}
@@ -1056,7 +1074,8 @@ func (g *GraphMemory) resolveBulkEdgeDuplicate(ctx context.Context, episode mode
 	}
 	var duplicates []models.EntityEdge
 	for _, id := range parsed.DuplicateFacts {
-		if id >= 0 && int(id) < len(candidates) {
+		if id >= 0 && int(id) < len(candidates) &&
+			temporalReuseCompatible(edge, candidates[id]) && temporalReuseCompatible(candidates[id], edge) {
 			duplicates = append(duplicates, candidates[id])
 		}
 	}
@@ -1155,7 +1174,7 @@ func (g *GraphMemory) resolveNodesAndEdgesBulk(ctx context.Context, bound boundS
 		invalidated []models.EntityEdge
 	}
 	edgeResults, err := fanout.RunBounded(ctx, g.maxCoroutines, len(episodes), func(ctx context.Context, i int) (edgePair, error) {
-		resolvedEdges, invalidatedEdges, _, err := g.resolveExtractedEdges(ctx, bound, episodes[i], uniqueEdgesPerEpisode[i], hydrated)
+		resolvedEdges, invalidatedEdges, _, err := g.resolveDatedEdges(ctx, bound, episodes[i], uniqueEdgesPerEpisode[i], hydrated)
 		return edgePair{resolved: resolvedEdges, invalidated: invalidatedEdges}, err
 	})
 	if err != nil {

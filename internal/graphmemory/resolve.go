@@ -722,12 +722,17 @@ func (g *GraphMemory) combinedExtraction(ctx context.Context, episode models.Epi
 		return out, nil
 	}
 	edgeTypes := g.promptEdgeTypes()
+	var referenceTime string
+	if !episode.ValidAt.IsZero() {
+		referenceTime = utils.FormatPythonISO(episode.ValidAt.UTC())
+	}
 	system, user, err := prompts.RenderCombinedExtract(prompts.CombinedExtractInput{
 		EntityTypes:        typesContext,
 		EdgeTypes:          edgeTypes,
 		CustomInstructions: customInstructions,
 		PreviousEpisodes:   episodeRefs(prev),
 		EpisodeContent:     episode.Content,
+		ReferenceTime:      referenceTime,
 	})
 	if err != nil {
 		return out, grapherr.QueryError(op, err)
@@ -1070,6 +1075,22 @@ func (g *GraphMemory) enforceEdgeTypeSignatures(edges []models.EntityEdge, match
 // unfiltered edge searches per edge, dedupe through the LLM, apply
 // temporal invalidation and re-embed the resolved and invalidated sets.
 func (g *GraphMemory) resolveExtractedEdges(ctx context.Context, bound boundStorage, episode models.EpisodicNode, edges []models.EntityEdge, nodes []models.EntityNode) (resolved, invalidated, newEdges []models.EntityEdge, err error) {
+	// Resolve dates before either exact or model-selected reuse can discard
+	// the incoming edge. The bulk path already dates its extracted batch.
+	dated, err := fanout.RunBounded(ctx, g.maxCoroutines, len(edges), func(ctx context.Context, i int) (models.EntityEdge, error) {
+		edge := edges[i]
+		if err := g.extractEdgeTimestamps(ctx, &edge, episode); err != nil {
+			return models.EntityEdge{}, err
+		}
+		return edge, nil
+	})
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return g.resolveDatedEdges(ctx, bound, episode, dated, nodes)
+}
+
+func (g *GraphMemory) resolveDatedEdges(ctx context.Context, bound boundStorage, episode models.EpisodicNode, edges []models.EntityEdge, nodes []models.EntityNode) (resolved, invalidated, newEdges []models.EntityEdge, err error) {
 	const op = "resolve-edges"
 	if len(edges) == 0 {
 		return nil, nil, nil, nil
@@ -1116,18 +1137,28 @@ func (g *GraphMemory) resolveExtractedEdges(ctx context.Context, bound boundStor
 
 	// Same-direction and same-type reverse-direction duplicates collapse
 	// before any embedding or search work.
-	seen := make(map[[3]string]int, len(edges))
+	seen := make(map[[3]string][]int, len(edges))
 	deduplicated := make([]models.EntityEdge, 0, len(edges))
-	for i, edge := range edges {
+	for _, edge := range edges {
 		key := [3]string{edge.SourceNodeUUID, edge.TargetNodeUUID, normalizeNameExact(edge.Fact)}
-		if _, dup := seen[key]; dup {
-			continue
-		}
 		reverse := [3]string{edge.TargetNodeUUID, edge.SourceNodeUUID, normalizeNameExact(edge.Fact)}
-		if prior, dup := seen[reverse]; dup && edges[prior].Name == edge.Name {
+		duplicate := -1
+		for _, prior := range slices.Concat(seen[key], seen[reverse]) {
+			stored := deduplicated[prior]
+			if (stored.SourceNodeUUID == edge.SourceNodeUUID || stored.Name == edge.Name) && temporalReuseCompatible(edge, stored) {
+				duplicate = prior
+				break
+			}
+		}
+		if duplicate >= 0 {
+			for _, uuid := range edge.Episodes {
+				if !slices.Contains(deduplicated[duplicate].Episodes, uuid) {
+					deduplicated[duplicate].Episodes = append(deduplicated[duplicate].Episodes, uuid)
+				}
+			}
 			continue
 		}
-		seen[key] = i
+		seen[key] = append(seen[key], len(deduplicated))
 		deduplicated = append(deduplicated, edge)
 	}
 	edges = deduplicated
@@ -1148,6 +1179,14 @@ func (g *GraphMemory) resolveExtractedEdges(ctx context.Context, bound boundStor
 		if err != nil {
 			return nil, err
 		}
+		// Diagnostic window dump: hydration below keeps only the stored
+		// edges, so the fused scores are observable only here.
+		g.logger.WithString("op", op).
+			WithString("edge_uuid", edges[i].UUID).
+			WithString("search", "pair").
+			WithInt("window_size", len(candidates)).
+			WithAny("window", candidates).
+			Debug("edge resolution candidate window after fusion and limit")
 		return g.hydrateEdgeCandidates(ctx, bound.ops, candidates)
 	})
 	if err != nil {
@@ -1161,6 +1200,12 @@ func (g *GraphMemory) resolveExtractedEdges(ctx context.Context, bound boundStor
 		if err != nil {
 			return nil, err
 		}
+		g.logger.WithString("op", op).
+			WithString("edge_uuid", edges[i].UUID).
+			WithString("search", "invalidation").
+			WithInt("window_size", len(candidates)).
+			WithAny("window", candidates).
+			Debug("edge resolution candidate window after fusion and limit")
 		return g.hydrateEdgeCandidates(ctx, bound.ops, candidates)
 	})
 	if err != nil {
@@ -1184,9 +1229,15 @@ func (g *GraphMemory) resolveExtractedEdges(ctx context.Context, bound boundStor
 			invalidationLists[i] = append(invalidationLists[i], candidate)
 		}
 	}
+	for i, edge := range edges {
+		relatedLists[i], invalidationLists[i], err = g.supplementEdgeCandidates(ctx, bound, edge, relatedLists[i], invalidationLists[i])
+		if err != nil {
+			return nil, nil, nil, err
+		}
+	}
 
 	dedupeResults, err := fanout.RunBounded(ctx, g.maxCoroutines, len(edges), func(ctx context.Context, i int) (edgeDedupeOutcome, error) {
-		return g.dedupeExtractedEdge(ctx, episode, edges[i], relatedLists[i], invalidationLists[i])
+		return g.dedupeDatedEdge(ctx, episode, edges[i], relatedLists[i], invalidationLists[i])
 	})
 	if err != nil {
 		return nil, nil, nil, err
@@ -1197,9 +1248,28 @@ func (g *GraphMemory) resolveExtractedEdges(ctx context.Context, bound boundStor
 		outcome := dedupeResults[i]
 		resolvedEdge := outcome.resolved
 		if !outcome.earlyReturn {
+			priorInvalidAt := resolvedEdge.InvalidAt
+			priorExpiredAt := resolvedEdge.ExpiredAt
 			var outcomeInvalidated []models.EntityEdge
 			resolvedEdge, outcomeInvalidated = applyTemporalInvalidation(resolvedEdge, outcome.candidates, g.clock.Now().UTC())
 			invalidated = append(invalidated, outcomeInvalidated...)
+			invalidatedUUIDs := make([]string, 0, len(outcomeInvalidated))
+			for _, candidate := range outcomeInvalidated {
+				invalidatedUUIDs = append(invalidatedUUIDs, candidate.UUID)
+			}
+			// Every invalidated candidate ends at the resolved edge's
+			// validity start, so resolved_valid_at doubles as their boundary.
+			g.logger.WithString("op", op).
+				WithString("edge_uuid", edge.UUID).
+				WithString("resolved_uuid", resolvedEdge.UUID).
+				WithString("resolved_valid_at", formatOptionalTime(resolvedEdge.ValidAt)).
+				WithInt("candidate_count", len(outcome.candidates)).
+				WithBool("incoming_closed", priorInvalidAt == nil && resolvedEdge.InvalidAt != nil).
+				WithString("invalid_at", formatOptionalTime(resolvedEdge.InvalidAt)).
+				WithString("expired_at", formatOptionalTime(resolvedEdge.ExpiredAt)).
+				WithBool("already_dated_expired", priorInvalidAt != nil && priorExpiredAt == nil && resolvedEdge.ExpiredAt != nil).
+				WithAny("invalidated_uuids", invalidatedUUIDs).
+				Info("temporal invalidation outcome")
 		}
 		resolved = append(resolved, resolvedEdge)
 		if resolvedEdge.UUID == edge.UUID {
@@ -1303,11 +1373,48 @@ type edgeDedupeOutcome struct {
 	earlyReturn bool
 }
 
+// edgeLogRef projects an edge onto the fields the resolution diagnostics
+// carry: identity, fact text and the validity start. Embeddings and the
+// rest of the stored payload stay out of the log.
+type edgeLogRef struct {
+	UUID    string `json:"uuid"`
+	Fact    string `json:"fact"`
+	ValidAt string `json:"valid_at"`
+}
+
+func edgeLogRefs(edges []models.EntityEdge) []edgeLogRef {
+	refs := make([]edgeLogRef, 0, len(edges))
+	for _, edge := range edges {
+		refs = append(refs, edgeLogRef{
+			UUID:    edge.UUID,
+			Fact:    edge.Fact,
+			ValidAt: formatOptionalTime(edge.ValidAt),
+		})
+	}
+	return refs
+}
+
+// formatOptionalTime renders an optional temporal bound for log fields;
+// an absent bound reads as the empty string.
+func formatOptionalTime(t *time.Time) string {
+	if t == nil {
+		return ""
+	}
+	return utils.FormatPythonISO(*t)
+}
+
 // dedupeExtractedEdge resolves one extracted edge against its related and
 // invalidation candidate sets: verbatim fact reuse, the LLM dedupe call,
 // custom attribute extraction for relations carrying a field set, and
 // timestamp extraction for edges new to the graph.
 func (g *GraphMemory) dedupeExtractedEdge(ctx context.Context, episode models.EpisodicNode, extracted models.EntityEdge, related, existing []models.EntityEdge) (edgeDedupeOutcome, error) {
+	if err := g.extractEdgeTimestamps(ctx, &extracted, episode); err != nil {
+		return edgeDedupeOutcome{}, err
+	}
+	return g.dedupeDatedEdge(ctx, episode, extracted, related, existing)
+}
+
+func (g *GraphMemory) dedupeDatedEdge(ctx context.Context, episode models.EpisodicNode, extracted models.EntityEdge, related, existing []models.EntityEdge) (edgeDedupeOutcome, error) {
 	const op = "dedupe-edge"
 
 	appendProvenance := func(resolved *models.EntityEdge) {
@@ -1327,9 +1434,10 @@ func (g *GraphMemory) dedupeExtractedEdge(ctx context.Context, episode models.Ep
 				return edgeDedupeOutcome{}, err
 			}
 		}
-		if err := g.extractEdgeTimestamps(ctx, &extracted, episode); err != nil {
-			return edgeDedupeOutcome{}, err
-		}
+		g.logger.WithString("op", op).
+			WithString("edge_uuid", extracted.UUID).
+			WithString("early_return", "no-candidates").
+			Info("edge dedupe skipped the LLM call")
 		return edgeDedupeOutcome{resolved: extracted, earlyReturn: true}, nil
 	}
 
@@ -1338,9 +1446,14 @@ func (g *GraphMemory) dedupeExtractedEdge(ctx context.Context, episode models.Ep
 	for _, edge := range related {
 		if edge.SourceNodeUUID == extracted.SourceNodeUUID &&
 			edge.TargetNodeUUID == extracted.TargetNodeUUID &&
-			normalizeNameExact(edge.Fact) == normalizedFact {
+			normalizeNameExact(edge.Fact) == normalizedFact && temporalReuseCompatible(extracted, edge) {
 			resolved := edge
 			appendProvenance(&resolved)
+			g.logger.WithString("op", op).
+				WithString("edge_uuid", extracted.UUID).
+				WithString("early_return", "verbatim-reuse").
+				WithString("resolved_uuid", resolved.UUID).
+				Info("edge dedupe skipped the LLM call")
 			return edgeDedupeOutcome{resolved: resolved, earlyReturn: true}, nil
 		}
 	}
@@ -1353,6 +1466,13 @@ func (g *GraphMemory) dedupeExtractedEdge(ctx context.Context, episode models.Ep
 	for i, edge := range existing {
 		invalidationRefs[i] = prompts.FactRef{UUID: edge.UUID, Fact: edge.Fact}
 	}
+	g.logger.WithString("op", op).
+		WithString("edge_uuid", extracted.UUID).
+		WithString("fact", extracted.Fact).
+		WithString("valid_at", formatOptionalTime(extracted.ValidAt)).
+		WithAny("related", edgeLogRefs(related)).
+		WithAny("invalidation_candidates", edgeLogRefs(existing)).
+		Debug("edge dedupe LLM input candidates")
 	system, user, err := prompts.RenderResolveEdge(prompts.ResolveEdgeInput{
 		ExistingEdges:              relatedRefs,
 		EdgeInvalidationCandidates: invalidationRefs,
@@ -1387,7 +1507,7 @@ func (g *GraphMemory) dedupeExtractedEdge(ctx context.Context, episode models.Ep
 	resolved := extracted
 	duplicateFound := false
 	for _, id := range parsed.DuplicateFacts {
-		if id >= 0 && int(id) < len(related) {
+		if id >= 0 && int(id) < len(related) && temporalReuseCompatible(extracted, related[id]) {
 			resolved = related[id]
 			duplicateFound = true
 			break
@@ -1420,6 +1540,17 @@ func (g *GraphMemory) dedupeExtractedEdge(ctx context.Context, episode models.Ep
 			invalidationCandidates = append(invalidationCandidates, existing[id-int64(len(related))])
 		}
 	}
+	// The response ids index related first, then existing; the logged
+	// invalidation_candidates are the filtered subset the ids resolved to.
+	g.logger.WithString("op", op).
+		WithString("edge_uuid", extracted.UUID).
+		WithInt("related_count", len(related)).
+		WithAny("duplicate_fact_ids", parsed.DuplicateFacts).
+		WithAny("contradicted_fact_ids", parsed.ContradictedFacts).
+		WithBool("duplicate_found", duplicateFound).
+		WithString("resolved_uuid", resolved.UUID).
+		WithAny("invalidation_candidates", edgeLogRefs(invalidationCandidates)).
+		Info("edge dedupe LLM verdict")
 
 	// Structured attributes fire between dedupe and dating when the
 	// resolved relation carries a field set; without one, the candidate
@@ -1432,12 +1563,6 @@ func (g *GraphMemory) dedupeExtractedEdge(ctx context.Context, episode models.Ep
 		}
 	} else {
 		resolved.Attributes = models.Attributes{}
-	}
-
-	if resolved.UUID == extracted.UUID {
-		if err := g.extractEdgeTimestamps(ctx, &resolved, episode); err != nil {
-			return edgeDedupeOutcome{}, err
-		}
 	}
 
 	return edgeDedupeOutcome{resolved: resolved, candidates: invalidationCandidates}, nil
