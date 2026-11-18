@@ -372,12 +372,20 @@ func (s *SearchShaper) SearchMemoryFacts(ctx context.Context, group, query strin
 	if err != nil {
 		return "", err
 	}
+	evaluationBasis := "server_time"
+	var evaluatedAt time.Time
+	if temporal != nil && temporal.AsOf != nil && !temporal.IncludeInvalidated {
+		evaluatedAt = temporal.AsOf.UTC()
+		evaluationBasis = "as_of"
+	} else {
+		evaluatedAt = s.now().UTC()
+	}
 	if admission.implicit {
 		var created [][]search.DateFilter
 		if admission.edgeFilter != nil {
 			created = admission.edgeFilter.CreatedAt
 		}
-		validAt, invalidAt := asOfGroups(s.now().UTC())
+		validAt, invalidAt := asOfGroups(evaluatedAt)
 		admission.edgeFilter = factEdgeFilter(validAt, invalidAt, created)
 	}
 	candidateLimit := s.cfg.FactsCap * s.cfg.OverfetchFactor
@@ -410,6 +418,8 @@ func (s *SearchShaper) SearchMemoryFacts(ctx context.Context, group, query strin
 		scanLimited = res.RerankTruncated
 	}
 	env := envelope.FactEnvelope{
+		EvaluatedAt:    evaluatedAt.Format(time.RFC3339Nano),
+		Basis:          evaluationBasis,
 		Results:        make([]envelope.FactResult, 0, min(s.cfg.FactsCap, len(res.Edges))),
 		CandidateLimit: candidateLimit,
 		ScanLimited:    scanLimited,
@@ -420,14 +430,15 @@ func (s *SearchShaper) SearchMemoryFacts(ctx context.Context, group, query strin
 			break
 		}
 		env.Results = append(env.Results, envelope.FactResult{
-			UUID:       edge.UUID,
-			Name:       edge.Name,
-			Text:       edge.Fact,
-			Episodes:   slices.Clone(edge.Episodes),
-			ValidAt:    formatOptionalTime(edge.ValidAt),
-			InvalidAt:  formatOptionalTime(edge.InvalidAt),
-			SourceUUID: edge.SourceNodeUUID,
-			TargetUUID: edge.TargetNodeUUID,
+			UUID:           edge.UUID,
+			Name:           edge.Name,
+			Text:           edge.Fact,
+			Episodes:       slices.Clone(edge.Episodes),
+			ValidAt:        formatOptionalTime(edge.ValidAt),
+			InvalidAt:      formatOptionalTime(edge.InvalidAt),
+			ValidityStatus: factValidityStatus(edge, evaluatedAt),
+			SourceUUID:     edge.SourceNodeUUID,
+			TargetUUID:     edge.TargetNodeUUID,
 		})
 	}
 	env.ComparisonPairs = factComparisonPairs(res.Edges[:len(env.Results)])
@@ -439,6 +450,24 @@ func (s *SearchShaper) SearchMemoryFacts(ctx context.Context, group, query strin
 		return "", err
 	}
 	return string(encoded), nil
+}
+
+// factValidityStatus evaluates stored interval evidence at the response instant.
+// A missing start cannot establish that an otherwise open assertion has begun.
+func factValidityStatus(edge models.EntityEdge, evaluatedAt time.Time) string {
+	if edge.ValidAt != nil && edge.InvalidAt != nil && !edge.InvalidAt.After(*edge.ValidAt) {
+		return "unknown"
+	}
+	if edge.InvalidAt != nil && !edge.InvalidAt.After(evaluatedAt) {
+		return "ended"
+	}
+	if edge.ValidAt == nil {
+		return "unknown"
+	}
+	if edge.ValidAt.After(evaluatedAt) {
+		return "not_started"
+	}
+	return "within_stored_bounds"
 }
 
 // hydrateEndpoints resolves the envelope's endpoint names through ONE
@@ -586,12 +615,12 @@ func sourceDescription(stored string) string {
 	return env.Description
 }
 
-// formatOptionalTime renders an optional engine timestamp as RFC3339
+// formatOptionalTime renders an optional engine timestamp as RFC3339Nano
 // UTC; an unset bound encodes as the empty string, which the envelope's
 // omitempty then omits entirely.
 func formatOptionalTime(t *time.Time) string {
 	if t == nil {
 		return ""
 	}
-	return t.UTC().Format(time.RFC3339)
+	return t.UTC().Format(time.RFC3339Nano)
 }

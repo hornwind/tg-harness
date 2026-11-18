@@ -16,6 +16,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/hornwind/tg-harness/internal/ai/memory/envelope"
 )
@@ -47,10 +48,10 @@ var (
 	nodeTopRequired = []string{"results", "truncated"}
 	nodeRowRequired = []string{"uuid", "name", "type", "summary"}
 
-	factTopRequired    = []string{"results", "candidate_limit", "scan_limited", "truncated"}
+	factTopRequired    = []string{"evaluated_at", "basis", "results", "candidate_limit", "scan_limited", "truncated"}
 	factTopOptional    = []string{"comparison_pairs"}
 	comparisonRequired = []string{"fact_uuids", "temporal_overlap"}
-	factRowRequired    = []string{"uuid", "text", "source", "target"}
+	factRowRequired    = []string{"uuid", "text", "source", "target", "validity_status"}
 	factRowOptional    = []string{"name", "episodes", "valid_at", "invalid_at"}
 	endpointRequired   = []string{"uuid"}
 	endpointOptional   = []string{"name", "name_missing"}
@@ -105,10 +106,10 @@ func CheckAndDecodeNodes(raw string, caps EnvelopeCaps) ([]envelope.NodeResult, 
 
 // CheckAndDecodeFacts validates one raw search_memory_facts envelope against
 // the fact contract and returns its rows in rank order. The contract: valid
-// JSON object; top-level field set exactly {results, candidate_limit,
+// JSON object; top-level field set exactly {evaluated_at, basis, results, candidate_limit,
 // scan_limited, truncated}, optionally with comparison_pairs. Metadata remains
 // present when results is empty; candidate_limit == FactsCap*OverfetchFactor;
-// every row carries {uuid, text, source, target} with optional {name,
+// every row carries {uuid, text, source, target, validity_status} with optional {name,
 // episodes, valid_at, invalid_at} and no unknown keys; each endpoint carries
 // {uuid} with optional {name, name_missing}; len(results) <= FactsCap;
 // len(raw) <= ResultBudgetBytes. No count-to-scan_limited comparison is
@@ -162,6 +163,19 @@ func CheckAndDecodeFacts(raw string, caps EnvelopeCaps) ([]envelope.FactResult, 
 			"%s envelope contract check failed: the payload does not decode into the fact envelope (%s); inspect the raw envelope artifact and report the regression",
 			op, err,
 		)
+	}
+	if _, err := time.Parse(time.RFC3339Nano, env.EvaluatedAt); err != nil {
+		return nil, fmt.Errorf("%s envelope contract check failed: evaluated_at must be an RFC3339 instant; inspect the raw envelope artifact", op)
+	}
+	if env.Basis != "as_of" && env.Basis != "server_time" {
+		return nil, fmt.Errorf("%s envelope contract check failed: basis must be as_of or server_time; inspect the raw envelope artifact", op)
+	}
+	for i, fact := range env.Results {
+		switch fact.ValidityStatus {
+		case "ended", "not_started", "within_stored_bounds", "unknown":
+		default:
+			return nil, fmt.Errorf("%s envelope contract check failed: row %d validity_status is unrecognized; inspect the raw envelope artifact", op, i)
+		}
 	}
 	if pairs, present := top["comparison_pairs"]; present {
 		if err := checkFactComparisons(pairs, env.Results, op); err != nil {

@@ -54,6 +54,8 @@ func NodeType(labels []string) string {
 // count from the candidate window.
 type FactEnvelope struct {
 	ComparisonPairs []FactComparison `json:"comparison_pairs,omitempty"`
+	EvaluatedAt     string           `json:"evaluated_at"`
+	Basis           string           `json:"basis"`
 	Results         []FactResult     `json:"results"`
 	CandidateLimit  int              `json:"candidate_limit"`
 	ScanLimited     bool             `json:"scan_limited"`
@@ -76,6 +78,8 @@ type FactResult struct {
 	Episodes  []string     `json:"episodes,omitempty"`
 	ValidAt   string       `json:"valid_at,omitempty"`
 	InvalidAt string       `json:"invalid_at,omitempty"`
+	// Fact search always sets status; other tools reuse this row without evaluation.
+	ValidityStatus string `json:"validity_status,omitempty"`
 
 	// Pre-serialization working state, never encoded: the endpoint UUIDs
 	// the caller's hydration pass resolves into Source and Target.
@@ -288,7 +292,10 @@ func emptyEncodedLen(e Clippable) int {
 func MinBudgetBytes(factCandidateLimit int) int {
 	return max(
 		emptyEncodedLen(&NodeEnvelope{Results: []NodeResult{}}),
-		emptyEncodedLen(&FactEnvelope{Results: []FactResult{}, CandidateLimit: factCandidateLimit}),
+		emptyEncodedLen(&FactEnvelope{
+			Results: []FactResult{}, CandidateLimit: factCandidateLimit,
+			EvaluatedAt: "9999-12-31T23:59:59.999999999Z", Basis: "server_time",
+		}),
 		emptyEncodedLen(&EpisodeEnvelope{Results: []EpisodeResult{}}),
 		emptyEncodedLen(&EpisodeEntitiesEnvelope{
 			RequestedEpisodes: floorWorstEpisodeRequests,

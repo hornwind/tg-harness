@@ -168,7 +168,7 @@ func TestCheckAndDecodeFacts(t *testing.T) {
 }
 
 func TestCheckAndDecodeFactsComparisonPairs(t *testing.T) {
-	const rows = `[{"uuid":"one","text":"Mira likes tea","source":{"uuid":"mira"},"target":{"uuid":"tea"}},{"uuid":"two","text":"Mira likes coffee","source":{"uuid":"mira"},"target":{"uuid":"coffee"}}]`
+	const rows = `[{"validity_status":"unknown","uuid":"one","text":"Mira likes tea","source":{"uuid":"mira"},"target":{"uuid":"tea"}},{"validity_status":"unknown","uuid":"two","text":"Mira likes coffee","source":{"uuid":"mira"},"target":{"uuid":"coffee"}}]`
 	for _, tc := range []struct {
 		name    string
 		pairs   string
@@ -187,7 +187,7 @@ func TestCheckAndDecodeFactsComparisonPairs(t *testing.T) {
 		{"too many pairs", `[{"fact_uuids":["one","two"],"temporal_overlap":"unknown"},{"fact_uuids":["two","one"],"temporal_overlap":"unknown"}]`, "count"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			raw := fmt.Sprintf(`{"results":%s,"candidate_limit":6,"scan_limited":false,"truncated":false,"comparison_pairs":%s}`, rows, tc.pairs)
+			raw := fmt.Sprintf(`{"evaluated_at":"2026-11-18T00:00:00Z","basis":"server_time","results":%s,"candidate_limit":6,"scan_limited":false,"truncated":false,"comparison_pairs":%s}`, rows, tc.pairs)
 			facts, err := CheckAndDecodeFacts(raw, testCaps)
 			if tc.wantErr == "" {
 				if err != nil || len(facts) != 2 {
@@ -700,6 +700,37 @@ func TestCheckQueryDivergence(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := CheckQueryDivergence(tt.sets); got != tt.want {
 				t.Fatalf("CheckQueryDivergence(%s) = %d, want %d", tt.name, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestCheckAndDecodeFactsValidityMetadata(t *testing.T) {
+	const row = `{"uuid":"fact","text":"assertion","source":{"uuid":"s"},"target":{"uuid":"t"},"validity_status":%q}`
+	for _, status := range []string{"ended", "not_started", "within_stored_bounds", "unknown"} {
+		t.Run(status, func(t *testing.T) {
+			raw := fmt.Sprintf(`{"evaluated_at":"2026-11-18T00:00:00.123456789Z","basis":"as_of","results":[%s],"candidate_limit":6,"scan_limited":false,"truncated":true}`, fmt.Sprintf(row, status))
+			facts, err := CheckAndDecodeFacts(raw, testCaps)
+			if err != nil || len(facts) != 1 || facts[0].ValidityStatus != status {
+				t.Fatalf("validity envelope decoded %v with error %v", facts, err)
+			}
+		})
+	}
+	const valid = `{"evaluated_at":"2026-11-18T00:00:00Z","basis":"server_time","results":[{"uuid":"fact","text":"assertion","source":{"uuid":"s"},"target":{"uuid":"t"},"validity_status":"unknown"}],"candidate_limit":6,"scan_limited":false,"truncated":false}`
+	for _, tc := range []struct {
+		name, from, to, field string
+	}{
+		{"missing evaluation", `"evaluated_at":"2026-11-18T00:00:00Z",`, "", "evaluated_at"},
+		{"bad evaluation", "2026-11-18T00:00:00Z", "yesterday", "evaluated_at"},
+		{"missing basis", `"basis":"server_time",`, "", "basis"},
+		{"bad basis", "server_time", "processing", "basis"},
+		{"missing status", `,"validity_status":"unknown"`, "", "validity_status"},
+		{"bad status", "unknown", "current", "validity_status"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := CheckAndDecodeFacts(strings.Replace(valid, tc.from, tc.to, 1), testCaps)
+			if err == nil || !strings.Contains(err.Error(), tc.field) {
+				t.Fatalf("error = %v, want contract failure naming %s", err, tc.field)
 			}
 		})
 	}

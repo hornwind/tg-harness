@@ -1,1 +1,1 @@
-{"results": [{"uuid": "fact-4", "text": "Ledger note", "source": {"name": "Policy board"}, "target": {"uuid": "node-t"}}], "candidate_limit": 6, "scan_limited": false, "truncated": false}
+{"evaluated_at":"2026-11-18T00:00:00Z","basis":"server_time","results": [{"uuid": "fact-4","validity_status":"unknown", "text": "Ledger note", "source": {"name": "Policy board"}, "target": {"uuid": "node-t"}}], "candidate_limit": 6, "scan_limited": false, "truncated": false}

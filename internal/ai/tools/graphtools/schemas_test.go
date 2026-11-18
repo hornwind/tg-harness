@@ -104,7 +104,7 @@ func TestDescriptions(t *testing.T) {
 	}{
 		{name: ToolNameAddMemory, desc: addMemoryDescription, has: []string{"256", "32768", "2048", "reference_time", "UTC", "does not guarantee a dated fact edge"}},
 		{name: ToolNameSearchNodes, desc: searchNodesDescription, has: []string{"2048"}},
-		{name: ToolNameSearchMemoryFacts, desc: searchMemoryFactsDescription, has: []string{"2048"}},
+		{name: ToolNameSearchMemoryFacts, desc: searchMemoryFactsDescription, has: []string{"2048", "validity_status", "evaluated_at", "basis", "server_time", "ended", "not_started", "within_stored_bounds", "unknown", "include_invalidated=true"}},
 		{name: ToolNameGetEpisodes, desc: getEpisodesDescription, has: []string{"10", "50", "not current facts"}},
 		{name: ToolNameDeleteEntityEdge, desc: deleteEntityEdgeDescription, has: []string{"deleted count", "0 or 1"}},
 		{name: ToolNameGetEpisodeEntities, desc: getEpisodeEntitiesDescription, has: []string{"association", "truncated"}},
