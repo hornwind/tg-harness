@@ -53,10 +53,18 @@ func NodeType(labels []string) string {
 // candidates), because the dynamic rerank window decouples the result
 // count from the candidate window.
 type FactEnvelope struct {
-	Results        []FactResult `json:"results"`
-	CandidateLimit int          `json:"candidate_limit"`
-	ScanLimited    bool         `json:"scan_limited"`
-	Truncated      bool         `json:"truncated"`
+	ComparisonPairs []FactComparison `json:"comparison_pairs,omitempty"`
+	Results         []FactResult     `json:"results"`
+	CandidateLimit  int              `json:"candidate_limit"`
+	ScanLimited     bool             `json:"scan_limited"`
+	Truncated       bool             `json:"truncated"`
+}
+
+// FactComparison identifies returned assertions to compare. Structural similarity
+// alone establishes no contradiction or preference between their sources.
+type FactComparison struct {
+	FactUUIDs       [2]string `json:"fact_uuids"`
+	TemporalOverlap string    `json:"temporal_overlap"`
 }
 
 type FactResult struct {
@@ -172,10 +180,15 @@ func (e *NodeEnvelope) trimStep() bool {
 func (e *FactEnvelope) encode() ([]byte, error) { return json.Marshal(e) }
 func (e *FactEnvelope) markTruncated()          { e.Truncated = true }
 
-// trimStep keeps the highest-ranked facts longest: drop trailing entries
+// trimStep drops optional comparison hints first, then keeps the highest-ranked
+// facts longest: drop trailing entries
 // down to one, halve the last fact's text, drop its supporting-episode
 // UUIDs one whole UUID at a time, then drop the final entry.
 func (e *FactEnvelope) trimStep() bool {
+	if len(e.ComparisonPairs) > 0 {
+		e.ComparisonPairs = nil
+		return true
+	}
 	if len(e.Results) > 1 {
 		e.Results = e.Results[:len(e.Results)-1]
 		return true

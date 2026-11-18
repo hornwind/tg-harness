@@ -26,8 +26,8 @@ type ScoreRecorder func(tool, group string, observation search.ScoreObservation)
 // engine port (no second search seam), clones the engine's default hybrid
 // RRF recipes per call (the only recipe family the port can reach), swaps
 // the clone's reranker to the cross-encoder when the derived enablement
-// carrier is set, captures exactly one UTC clock reading per request,
-// filters ranked facts with the half-open valid-time predicate, hydrates
+// carrier is set, captures one UTC instant for default fact admission,
+// filters fact candidates with the half-open valid-time predicate, hydrates
 // endpoint names inside the one trusted group only, and encodes every
 // complete envelope under the configured encoded-byte budget. Its three
 // public methods match the tool layer's read seams one for one, so a
@@ -129,21 +129,6 @@ func (s *SearchShaper) applyReranker(recipe *search.Recipe) {
 	}
 }
 
-// factCurrentAsOf reports whether a fact is current at asOf under the
-// half-open valid-time rule: it must have begun (valid_at unset or at or
-// before asOf) and not yet ended (invalid_at unset or strictly after
-// asOf). expired_at is wall-clock processing bookkeeping, never a
-// validity bound, so it never alters the outcome.
-func factCurrentAsOf(fact models.EntityEdge, asOf time.Time) bool {
-	if fact.ValidAt != nil && fact.ValidAt.After(asOf) {
-		return false
-	}
-	if fact.InvalidAt != nil && !asOf.Before(*fact.InvalidAt) {
-		return false
-	}
-	return true
-}
-
 // SearchNodes shapes the search_nodes result: a clone of the default node
 // hybrid RRF recipe capped at the configured node cap, run against the
 // trusted group's graph only. The engine returns hydrated, rank-ordered
@@ -186,9 +171,9 @@ func (s *SearchShaper) SearchNodes(ctx context.Context, group, query string) (st
 }
 
 // factAdmission is the resolved validity admission rule of one
-// fact-search call. implicit=true keeps today's post-ranking
-// factCurrentAsOf cut; implicit=false admits via edgeFilter pre-fusion
-// with no post-ranking cut. edgeFilter is nil when no field is filtered
+// fact-search call. implicit=true requires the caller to supply the captured
+// current instant before search. Explicit rules already carry their date groups.
+// edgeFilter is nil when no field is filtered
 // (never empty-but-present: the engine's set-detection treats a non-nil
 // empty group list as a set filter).
 type factAdmission struct {
@@ -322,8 +307,8 @@ func ignoredValidityNames(group *FactSearchTemporal) []string {
 
 // resolveFactAdmission resolves the validity admission rule of one
 // fact-search call from the boundary-validated group: a self-contained
-// rejection, the implicit rule (today's post-ranking current-fact cut,
-// with created_at groups composing pre-fusion), or an explicit rule
+// rejection, the default current rule awaiting the captured clock,
+// with created_at groups composing pre-fusion, or an explicit rule
 // whose groups ride the engine input. A nil group and an all-zero group
 // are the same not-supplied state; presence is per-field, never on the
 // pointer. Branch order is the contract: the always-operative
@@ -379,26 +364,21 @@ func resolveFactAdmission(temporal *FactSearchTemporal) (factAdmission, error) {
 	return factAdmission{implicit: true, edgeFilter: factEdgeFilter(nil, nil, created)}, nil
 }
 
-// SearchMemoryFacts shapes the search_memory_facts result: a clone of the
-// default edge hybrid RRF recipe whose limit is the facts cap times the
-// over-fetch factor, one captured UTC as-of reading, post-ranking
-// valid-time filtering that preserves engine rank order, endpoint
-// hydration through one group-scoped node lookup, and honest sample
-// metadata. The factor-window sample is bounded: it is never an
-// exhaustive current-fact retrieval and never a top-K guarantee, and
-// scan_limited says so whenever the ranked window was full - or, under
-// the cross-encoder, whenever the engine reports the rerank window was
-// truncated by its budget, cap, or floor.
-//
-// temporal is resolved into the validity admission rule before the
-// search runs; explicit-rule groups ride the engine input's EdgeFilter
-// so candidates admit pre-fusion, and the post-ranking current-fact cut
-// below runs only on the implicit rule (default and created_at-only
-// paths) — explicit rules never take a second cut.
+// SearchMemoryFacts admits facts through temporal filters before candidate
+// ranking, preserves engine rank order, hydrates endpoints within the trusted
+// group, and returns a bounded sample with optional comparison hints.
 func (s *SearchShaper) SearchMemoryFacts(ctx context.Context, group, query string, temporal *FactSearchTemporal) (string, error) {
 	admission, err := resolveFactAdmission(temporal)
 	if err != nil {
 		return "", err
+	}
+	if admission.implicit {
+		var created [][]search.DateFilter
+		if admission.edgeFilter != nil {
+			created = admission.edgeFilter.CreatedAt
+		}
+		validAt, invalidAt := asOfGroups(s.now().UTC())
+		admission.edgeFilter = factEdgeFilter(validAt, invalidAt, created)
 	}
 	candidateLimit := s.cfg.FactsCap * s.cfg.OverfetchFactor
 	recipe := search.EdgeHybridRRF.Clone()
@@ -421,32 +401,27 @@ func (s *SearchShaper) SearchMemoryFacts(ctx context.Context, group, query strin
 			"graph fact search failed: %s. The memory graph backend could not serve the query; retry in a moment or rephrase the query",
 			err.Error())
 	}
-	// scan_limited is decided on the full ranked window, before
-	// filtering: a full window with zero survivors is still an honest
-	// "sample filled, nothing current" answer. Under the cross-encoder
-	// the dynamic rerank window makes the count comparison meaningless,
+	// scan_limited describes the temporally eligible ranked window.
+	// Under the cross-encoder the dynamic rerank window makes the count comparison meaningless,
 	// so the engine-set truncation flag decides instead; the disabled
 	// path keeps the legacy count comparison unchanged.
 	scanLimited := len(res.Edges) == candidateLimit
 	if s.cfg.RerankerEnabled {
 		scanLimited = res.RerankTruncated
 	}
-	asOf := s.now().UTC()
 	env := envelope.FactEnvelope{
 		Results:        make([]envelope.FactResult, 0, min(s.cfg.FactsCap, len(res.Edges))),
 		CandidateLimit: candidateLimit,
 		ScanLimited:    scanLimited,
 	}
 	for _, edge := range res.Edges {
-		if admission.implicit && !factCurrentAsOf(edge, asOf) {
-			continue
-		}
 		if len(env.Results) == s.cfg.FactsCap {
 			env.Truncated = true
 			break
 		}
 		env.Results = append(env.Results, envelope.FactResult{
 			UUID:       edge.UUID,
+			Name:       edge.Name,
 			Text:       edge.Fact,
 			Episodes:   slices.Clone(edge.Episodes),
 			ValidAt:    formatOptionalTime(edge.ValidAt),
@@ -455,6 +430,7 @@ func (s *SearchShaper) SearchMemoryFacts(ctx context.Context, group, query strin
 			TargetUUID: edge.TargetNodeUUID,
 		})
 	}
+	env.ComparisonPairs = factComparisonPairs(res.Edges[:len(env.Results)])
 	if err := hydrateEndpoints(ctx, s.port, &env, group); err != nil {
 		return "", err
 	}

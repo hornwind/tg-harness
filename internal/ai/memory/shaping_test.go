@@ -24,6 +24,21 @@ import (
 	"github.com/hornwind/tg-harness/pkg/logging"
 )
 
+// factCurrentAsOf reports whether a fact is current at asOf under the
+// half-open valid-time rule: it must have begun (valid_at unset or at or
+// before asOf) and not yet ended (invalid_at unset or strictly after
+// asOf). expired_at is wall-clock processing bookkeeping, never a
+// validity bound, so it never alters the outcome.
+func factCurrentAsOf(fact models.EntityEdge, asOf time.Time) bool {
+	if fact.ValidAt != nil && fact.ValidAt.After(asOf) {
+		return false
+	}
+	if fact.InvalidAt != nil && !asOf.Before(*fact.InvalidAt) {
+		return false
+	}
+	return true
+}
+
 // shapingTestConfig mirrors the shipped search defaults: node cap 10,
 // facts cap 20 with over-fetch factor 3 (a 60-edge candidate window), and
 // the universal 16 KiB encoded-result budget.
@@ -57,7 +72,7 @@ type episodeEntityCall struct {
 // fakeSearchPort implements EnginePort with canned read data and records
 // every call. The write methods are unreachable on the read paths and
 // fail the test if reached. Read methods are plain recorders: search
-// returns the scripted edges and nodes as-is (the engine's ranking),
+// applies date admission to the scripted ranked edges, returns nodes as-is,
 // episode retrieval ignores filter semantics, and hydration resolves
 // against the scripted UUID map, treating absent keys as misses.
 type fakeSearchPort struct {
@@ -90,7 +105,13 @@ func (f *fakeSearchPort) Search(_ context.Context, in search.SearchInput) (searc
 	if f.searchErr != nil {
 		return search.Results{}, f.searchErr
 	}
-	return search.Results{Nodes: f.nodes, Edges: f.edges, RerankTruncated: f.rerankTruncated}, nil
+	var edges []models.EntityEdge
+	for _, edge := range f.edges {
+		if applyEdgeFilter(in.EdgeFilter, edge) {
+			edges = append(edges, edge)
+		}
+	}
+	return search.Results{Nodes: f.nodes, Edges: edges, RerankTruncated: f.rerankTruncated}, nil
 }
 
 func (f *fakeSearchPort) RetrieveEpisodes(_ context.Context, filter graphmemory.EpisodeFilter) ([]models.EpisodicNode, error) {
@@ -355,7 +376,7 @@ func TestSearchFactsOverfetchWindowAndScanLimited(t *testing.T) {
 	cfg := shapingTestConfig()
 	clock := shapingClock()
 
-	t.Run("scan_limited true with zero survivors", func(t *testing.T) {
+	t.Run("excluded facts do not fill the candidate window", func(t *testing.T) {
 		port := &fakeSearchPort{edges: futureEdges(clock, cfg.FactsCap*cfg.OverfetchFactor)}
 		shaper := NewSearchShaper(port, cfg, func() time.Time { return clock }, nil)
 
@@ -364,7 +385,7 @@ func TestSearchFactsOverfetchWindowAndScanLimited(t *testing.T) {
 		env := decodeFacts(t, out)
 		assert.Empty(t, env.Results, "nothing is current at the captured instant")
 		assert.Equal(t, cfg.FactsCap*cfg.OverfetchFactor, env.CandidateLimit)
-		assert.True(t, env.ScanLimited, "a full ranked window stays scan-limited even with zero survivors")
+		assert.False(t, env.ScanLimited, "excluded facts do not fill the ranked window")
 		assert.False(t, env.Truncated)
 		assert.Empty(t, port.hydrationCalls, "no survivors means nothing to hydrate")
 
@@ -404,7 +425,7 @@ func TestSearchFactsOverfetchWindowAndScanLimited(t *testing.T) {
 		assert.True(t, env.Truncated, "the output cap clipped the ranked survivors")
 	})
 
-	t.Run("scan_limited true with survivors clipped at the facts cap", func(t *testing.T) {
+	t.Run("eligible window below candidate limit exceeds fact cap", func(t *testing.T) {
 		edges := futureEdges(clock, cfg.FactsCap*cfg.OverfetchFactor)
 		// The first 25 ranked edges are current: 25 survivors, cap 20.
 		for i := 0; i < 25; i++ {
@@ -416,7 +437,7 @@ func TestSearchFactsOverfetchWindowAndScanLimited(t *testing.T) {
 		out, err := shaper.SearchMemoryFacts(t.Context(), "7", "anything", nil)
 		require.NoError(t, err)
 		env := decodeFacts(t, out)
-		assert.True(t, env.ScanLimited)
+		assert.False(t, env.ScanLimited)
 		assert.Equal(t, cfg.FactsCap*cfg.OverfetchFactor, env.CandidateLimit)
 		require.Len(t, env.Results, cfg.FactsCap)
 		assert.True(t, env.Truncated)
@@ -1571,20 +1592,20 @@ func TestFactSearchGroupsReachEngineInput(t *testing.T) {
 		assertFilterField(t, in.EdgeFilter.CreatedAt, []string{fmt.Sprintf("<= %s", upper.Format(time.RFC3339Nano))})
 	})
 
-	t.Run("nil group carries no filter", func(t *testing.T) {
+	t.Run("nil group carries current filter", func(t *testing.T) {
 		port.searchInputs = nil
 		_, err := shaper.SearchMemoryFacts(t.Context(), "7", "q", nil)
 		require.NoError(t, err)
 		require.Len(t, port.searchInputs, 1)
-		assert.Nil(t, port.searchInputs[0].EdgeFilter)
+		assert.NotNil(t, port.searchInputs[0].EdgeFilter)
 	})
 
-	t.Run("all-zero group carries no filter", func(t *testing.T) {
+	t.Run("all-zero group carries current filter", func(t *testing.T) {
 		port.searchInputs = nil
 		_, err := shaper.SearchMemoryFacts(t.Context(), "7", "q", &FactSearchTemporal{})
 		require.NoError(t, err)
 		require.Len(t, port.searchInputs, 1)
-		assert.Nil(t, port.searchInputs[0].EdgeFilter)
+		assert.NotNil(t, port.searchInputs[0].EdgeFilter)
 	})
 
 	t.Run("include_invalidated true carries only created groups", func(t *testing.T) {
@@ -1731,7 +1752,7 @@ func TestFactSearchDefaultPathByteIdentical(t *testing.T) {
 		out, err := shaper.SearchMemoryFacts(t.Context(), "7", "anything", nil)
 		require.NoError(t, err)
 		assert.Equal(t, golden, out, "default path stays byte-identical")
-		assert.Nil(t, port.searchInputs[0].EdgeFilter)
+		assert.NotNil(t, port.searchInputs[0].EdgeFilter)
 	})
 
 	t.Run("reranker enabled reads the engine truncation flag", func(t *testing.T) {
@@ -1784,7 +1805,7 @@ func TestFactSearchExplicitFiltersPreFusion(t *testing.T) {
 			fmt.Sprintf(">= %s AND <= %s", began.Format(time.RFC3339Nano), endedLate.Format(time.RFC3339Nano)),
 		})
 		env := decodeFacts(t, out)
-		assert.Equal(t, []string{"e-ended", "e-current"}, resultUUIDs(env),
+		assert.Equal(t, []string{"e-ended"}, resultUUIDs(env),
 			"the ended fact survives: the explicit rule admits pre-fusion and no post-ranking cut runs")
 	})
 
@@ -1806,15 +1827,14 @@ func TestFactSearchExplicitFiltersPreFusion(t *testing.T) {
 	})
 }
 
-// TestFactSearchImplicitCutPlacement pins the implicit placement: the
-// default and created_at-only paths keep the post-ranking current-fact
-// cut, and created_at groups compose pre-fusion beside the kept cut.
-func TestFactSearchImplicitCutPlacement(t *testing.T) {
+// TestFactSearchCurrentFilterPlacement pins current-validity admission
+// before ranking, composed with created_at groups when supplied.
+func TestFactSearchCurrentFilterPlacement(t *testing.T) {
 	clock := shapingClock()
 	corpus := mixedFactCorpus(clock)
 	lower := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
 
-	t.Run("default path cuts non-current facts post-ranking", func(t *testing.T) {
+	t.Run("default path admits current candidates", func(t *testing.T) {
 		port := &fakeSearchPort{edges: corpus}
 		shaper := NewSearchShaper(port, shapingTestConfig(), func() time.Time { return clock }, nil)
 
@@ -1823,10 +1843,10 @@ func TestFactSearchImplicitCutPlacement(t *testing.T) {
 		env := decodeFacts(t, out)
 		assert.Equal(t, []string{"e-current", "e-null", "e-current2"}, resultUUIDs(env),
 			"ended and future-valid facts are removed; unknown-dated facts stay")
-		assert.Nil(t, port.searchInputs[0].EdgeFilter)
+		assert.NotNil(t, port.searchInputs[0].EdgeFilter)
 	})
 
-	t.Run("created_at-only composes pre-fusion beside the kept cut", func(t *testing.T) {
+	t.Run("created_at composes with current validity", func(t *testing.T) {
 		port := &fakeSearchPort{edges: corpus}
 		shaper := NewSearchShaper(port, shapingTestConfig(), func() time.Time { return clock }, nil)
 
@@ -1836,10 +1856,11 @@ func TestFactSearchImplicitCutPlacement(t *testing.T) {
 		filter := port.searchInputs[0].EdgeFilter
 		require.NotNil(t, filter)
 		assertFilterField(t, filter.CreatedAt, []string{fmt.Sprintf(">= %s", lower.Format(time.RFC3339Nano))})
-		assert.Nil(t, filter.ValidAt)
+		assert.NotNil(t, filter.ValidAt)
+		assert.NotNil(t, filter.InvalidAt)
 		env := decodeFacts(t, out)
 		assert.Equal(t, []string{"e-current", "e-null", "e-current2"}, resultUUIDs(env),
-			"the post-ranking cut still runs on the created_at-only path")
+			"current admission also applies on the created_at-only path")
 	})
 }
 

@@ -122,3 +122,46 @@ func TestBatchTimestampFactsReceiveOwnReferences(t *testing.T) {
 		}
 	}
 }
+
+func TestEdgeResolutionReceivesStructuredContext(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	end := start.AddDate(0, 1, 0)
+	for _, bulk := range []bool{false, true} {
+		t.Run(fmt.Sprintf("bulk=%v", bulk), func(t *testing.T) {
+			env := newScriptedEnv(t)
+			env.llm.responses["EdgeDuplicate"] = `{"duplicate_facts":[0],"contradicted_facts":[1]}`
+			incoming := models.EntityEdge{UUID: "incoming", Name: "IS_FOREMAN_OF", SourceNodeUUID: "marta", TargetNodeUUID: "shop", Fact: "Marta remains foreman as of March", ValidAt: &start}
+			related := incoming
+			related.UUID, related.Fact = "related", "Marta served as foreman in March"
+			related.InvalidAt = &end
+			other := models.EntityEdge{UUID: "other", Name: "IS_FOREMAN_OF", SourceNodeUUID: "dmitri", TargetNodeUUID: "shop", Fact: "Dmitri is foreman"}
+			if bulk {
+				_, err := env.g.resolveBulkEdgeDuplicate(t.Context(), models.EpisodicNode{}, incoming, []models.EntityEdge{related, other})
+				requireNoError(t, err)
+			} else {
+				outcome, err := env.g.dedupeDatedEdge(t.Context(), models.EpisodicNode{}, incoming, []models.EntityEdge{related}, []models.EntityEdge{other})
+				requireNoError(t, err)
+				if len(outcome.candidates) != 1 || outcome.candidates[0].UUID != "other" {
+					t.Fatalf("continuous contradiction index mapped to %+v", outcome.candidates)
+				}
+			}
+			calls := env.llm.callList()
+			if len(calls) != 1 {
+				t.Fatalf("got %d calls, want one resolver call", len(calls))
+			}
+			for _, fragment := range []string{
+				"{'idx': 0, 'uuid': 'related', 'fact': 'Marta served as foreman in March', 'relation_type': 'IS_FOREMAN_OF', 'source_node_uuid': 'marta', 'target_node_uuid': 'shop', 'valid_at': '2026-03-01T00:00:00+00:00', 'invalid_at': '2026-04-01T00:00:00+00:00'}",
+				"{'idx': 1, 'uuid': 'other', 'fact': 'Dmitri is foreman', 'relation_type': 'IS_FOREMAN_OF', 'source_node_uuid': 'dmitri', 'target_node_uuid': 'shop', 'valid_at': None, 'invalid_at': None}",
+				"{'uuid': 'incoming', 'fact': 'Marta remains foreman as of March', 'relation_type': 'IS_FOREMAN_OF', 'source_node_uuid': 'marta', 'target_node_uuid': 'shop', 'valid_at': '2026-03-01T00:00:00+00:00', 'invalid_at': None}",
+			} {
+				if !strings.Contains(calls[0].User, fragment) {
+					t.Errorf("actual resolver input missing %s", fragment)
+				}
+			}
+			if bulk && !strings.Contains(calls[0].User, "{'idx': 2, 'uuid': 'related'") {
+				t.Fatal("batch invalidation list did not continue after both duplicate candidates")
+			}
+		})
+	}
+}

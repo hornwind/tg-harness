@@ -252,6 +252,8 @@ func approvedPromptExpectation(t *testing.T, c promptFixture) promptFixture {
 		return encoded
 	}
 	switch c.name {
+	case "extract_edges.edge", "extract_edges.edge@strict_types":
+		c.user += factFidelityInstructions
 	case "extract_edges.extract_timestamps_batch":
 		facts := ctxStrings(t, c.context, "facts")
 		oldItems := make([]any, len(facts))
@@ -279,12 +281,39 @@ func approvedPromptExpectation(t *testing.T, c promptFixture) promptFixture {
 		}
 		replace(end+"\n\n", end+"\n\n"+rule+"\n\n")
 	case "dedupe_edges.resolve_edge":
+		c.system = "You are a fact deduplication assistant. Mark facts as contradicted only with explicit evidence of incompatibility or a confirmed change of state. Preserve historical truth."
+		replace("Only mark a fact as contradicted when the NEW FACT and the existing fact cannot both be true.", "Mark a fact as contradicted only when the NEW FACT explicitly establishes an incompatible state or a confirmed cessation or succession. A confirmed change may end a prior state while that state remains historically true.")
+		replace("2. CONTRADICTION DETECTION:\n", "2. CONTRADICTION DETECTION:\n"+temporalResolutionInstructions)
+		replace("1. DUPLICATE DETECTION:\n", "1. DUPLICATE DETECTION:\n   - Compare asserted meaning, including attribution when it is part of the claim, polarity, uncertainty, questions, conditions, intentions, and quotation framing. A question and an affirmative answer are different information.\n")
+		offset := 0
+		for _, key := range []string{"existing_edges", "edge_invalidation_candidates", "new_edge"} {
+			facts := ctxFactRefs(t, c.context, key)
+			oldItems := make([]any, len(facts))
+			newItems := make([]any, len(facts))
+			for i, fact := range facts {
+				oldItems[i] = utils.Object{{Key: "uuid", Value: fact.UUID}, {Key: "fact", Value: fact.Fact}}
+				fields := utils.Object{{Key: "uuid", Value: fact.UUID}, {Key: "fact", Value: fact.Fact}, {Key: "relation_type", Value: ""}, {Key: "source_node_uuid", Value: ""}, {Key: "target_node_uuid", Value: ""}, {Key: "valid_at", Value: nil}, {Key: "invalid_at", Value: nil}}
+				if key != "new_edge" {
+					fields = append(utils.Object{{Key: "idx", Value: offset + i}}, fields...)
+				}
+				newItems[i] = fields
+			}
+			tag := map[string]string{"existing_edges": "EXISTING FACTS", "edge_invalidation_candidates": "FACT INVALIDATION CANDIDATES", "new_edge": "NEW FACT"}[key]
+			old, new := pyRepr(oldItems), pyRepr(newItems)
+			if key == "new_edge" {
+				old, new = pyRepr(oldItems[0]), pyRepr(newItems[0])
+			}
+			replace("<"+tag+">\n"+old+"\n</"+tag+">", "<"+tag+">\n"+new+"\n</"+tag+">")
+			offset += len(facts)
+		}
 		replace("Result: duplicate_facts=[], contradicted_facts=[1] (same relationship but updated title — contradiction, NOT a duplicate)", "Result: duplicate_facts=[], contradicted_facts=[] (compatible refinement: a senior engineer can also be a software engineer; no termination is stated)")
 		replace("EXISTING FACT: idx=2, \"Bob ran 5 miles on Tuesday\"", "EXISTING FACT: idx=2, \"Alice works at Acme Corp\"\nNEW FACT: \"Alice left Acme Corp on March 1, 2026 and no longer works there\"\nResult: duplicate_facts=[], contradicted_facts=[2] (explicit termination of the existing employment state; the earlier employment remains historically true)\n\nEXISTING FACT: idx=3, \"Bob ran 5 miles on Tuesday\"")
 	case "extract_nodes_and_edges.extract_message", "extract_nodes_and_edges.extract_message@strict":
 		anchor := "- A fact states what the source says. Do not add reasoning, hedges (\"appears to\", \"suggests\"), or commentary."
 		replace(anchor, anchor+"\n- Interpret relative dates in CURRENT MESSAGES against REFERENCE TIME, preserving the source's temporal precision. If it is null, preserve unresolved relative wording instead of guessing dates. The reference time alone does not establish when a relationship began.")
 		replace("</CURRENT MESSAGES>\n", "</CURRENT MESSAGES>\n\n<REFERENCE TIME>\nnull\n</REFERENCE TIME>\n")
+		replace(anchor, "- A fact states what the source says. Do not add reasoning, invented uncertainty, or commentary. Preserve uncertainty expressed by the source.")
+		c.user += factFidelityInstructions
 	}
 	return c
 }

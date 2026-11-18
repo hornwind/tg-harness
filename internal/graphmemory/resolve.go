@@ -1414,6 +1414,18 @@ func (g *GraphMemory) dedupeExtractedEdge(ctx context.Context, episode models.Ep
 	return g.dedupeDatedEdge(ctx, episode, extracted, related, existing)
 }
 
+func edgeFactRef(edge models.EntityEdge) prompts.FactRef {
+	return prompts.FactRef{
+		UUID:           edge.UUID,
+		Fact:           edge.Fact,
+		RelationType:   edge.Name,
+		SourceNodeUUID: edge.SourceNodeUUID,
+		TargetNodeUUID: edge.TargetNodeUUID,
+		ValidAt:        edge.ValidAt,
+		InvalidAt:      edge.InvalidAt,
+	}
+}
+
 func (g *GraphMemory) dedupeDatedEdge(ctx context.Context, episode models.EpisodicNode, extracted models.EntityEdge, related, existing []models.EntityEdge) (edgeDedupeOutcome, error) {
 	const op = "dedupe-edge"
 
@@ -1460,11 +1472,11 @@ func (g *GraphMemory) dedupeDatedEdge(ctx context.Context, episode models.Episod
 
 	relatedRefs := make([]prompts.FactRef, len(related))
 	for i, edge := range related {
-		relatedRefs[i] = prompts.FactRef{UUID: edge.UUID, Fact: edge.Fact}
+		relatedRefs[i] = edgeFactRef(edge)
 	}
 	invalidationRefs := make([]prompts.FactRef, len(existing))
 	for i, edge := range existing {
-		invalidationRefs[i] = prompts.FactRef{UUID: edge.UUID, Fact: edge.Fact}
+		invalidationRefs[i] = edgeFactRef(edge)
 	}
 	g.logger.WithString("op", op).
 		WithString("edge_uuid", extracted.UUID).
@@ -1476,7 +1488,7 @@ func (g *GraphMemory) dedupeDatedEdge(ctx context.Context, episode models.Episod
 	system, user, err := prompts.RenderResolveEdge(prompts.ResolveEdgeInput{
 		ExistingEdges:              relatedRefs,
 		EdgeInvalidationCandidates: invalidationRefs,
-		NewEdge:                    prompts.FactRef{UUID: extracted.UUID, Fact: extracted.Fact},
+		NewEdge:                    edgeFactRef(extracted),
 	})
 	if err != nil {
 		return edgeDedupeOutcome{}, grapherr.QueryError(op, err)

@@ -167,6 +167,41 @@ func TestCheckAndDecodeFacts(t *testing.T) {
 	}
 }
 
+func TestCheckAndDecodeFactsComparisonPairs(t *testing.T) {
+	const rows = `[{"uuid":"one","text":"Mira likes tea","source":{"uuid":"mira"},"target":{"uuid":"tea"}},{"uuid":"two","text":"Mira likes coffee","source":{"uuid":"mira"},"target":{"uuid":"coffee"}}]`
+	for _, tc := range []struct {
+		name    string
+		pairs   string
+		wantErr string
+	}{
+		{"valid unknown overlap", `[{"fact_uuids":["one","two"],"temporal_overlap":"unknown"}]`, ""},
+		{"valid overlap", `[{"fact_uuids":["one","two"],"temporal_overlap":"overlap"}]`, ""},
+		{"missing returned fact", `[{"fact_uuids":["one","absent"],"temporal_overlap":"unknown"}]`, "returned fact"},
+		{"same fact twice", `[{"fact_uuids":["one","one"],"temporal_overlap":"unknown"}]`, "distinct"},
+		{"three identifiers", `[{"fact_uuids":["one","two","one"],"temporal_overlap":"unknown"}]`, "two"},
+		{"one identifier", `[{"fact_uuids":["one"],"temporal_overlap":"unknown"}]`, "two"},
+		{"unrecognized overlap", `[{"fact_uuids":["one","two"],"temporal_overlap":"certain"}]`, "temporal_overlap"},
+		{"extra pair key", `[{"fact_uuids":["one","two"],"temporal_overlap":"unknown","conflict":true}]`, "conflict"},
+		{"missing overlap", `[{"fact_uuids":["one","two"]}]`, "temporal_overlap"},
+		{"null pairs", `null`, "array"},
+		{"too many pairs", `[{"fact_uuids":["one","two"],"temporal_overlap":"unknown"},{"fact_uuids":["two","one"],"temporal_overlap":"unknown"}]`, "count"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := fmt.Sprintf(`{"results":%s,"candidate_limit":6,"scan_limited":false,"truncated":false,"comparison_pairs":%s}`, rows, tc.pairs)
+			facts, err := CheckAndDecodeFacts(raw, testCaps)
+			if tc.wantErr == "" {
+				if err != nil || len(facts) != 2 {
+					t.Fatalf("comparison envelope decoded %d facts with error %v", len(facts), err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) || !strings.Contains(err.Error(), "search_memory_facts") {
+				t.Fatalf("error = %v, want operation and %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 // factRow builds one synthetic fact row; an empty episodes variadic models
 // a row whose provenance the clipping ladder dropped entirely.
 func factRow(text, sourceName, targetName string, episodes ...string) envelope.FactResult {

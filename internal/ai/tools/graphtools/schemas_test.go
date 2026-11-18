@@ -178,7 +178,7 @@ func TestSearchMemoryFactsDescriptionContract(t *testing.T) {
 		{"graph-creation wording", "graph-creation (processing) time"},
 		{"processing follows acceptance", "asynchronously after the episode is accepted"},
 		{"unknown event time caveat", "not evidence the fact was valid in the window"},
-		{"verbatim-recurrence boundary", "keeps its prior ended interval"},
+		{"stored validity intervals", "Temporal filters evaluate the stored validity intervals."},
 		{"ranked sample honesty", "not proof that no matching fact exists"},
 		{"empty result honesty", "an empty result means nothing matched within the returned ranked window"},
 		{"partial result honesty", "a partial result means the window did not surface every match"},
