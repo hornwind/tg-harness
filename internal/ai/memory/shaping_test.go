@@ -175,16 +175,19 @@ func decodeEndpoint(t *testing.T, raw json.RawMessage) decodedEndpoint {
 }
 
 type decodedFact struct {
-	UUID      string          `json:"uuid"`
-	Text      string          `json:"text"`
-	Source    json.RawMessage `json:"source"`
-	Target    json.RawMessage `json:"target"`
-	Episodes  []string        `json:"episodes"`
-	ValidAt   string          `json:"valid_at"`
-	InvalidAt string          `json:"invalid_at"`
+	ValidityStatus string          `json:"validity_status"`
+	UUID           string          `json:"uuid"`
+	Text           string          `json:"text"`
+	Source         json.RawMessage `json:"source"`
+	Target         json.RawMessage `json:"target"`
+	Episodes       []string        `json:"episodes"`
+	ValidAt        string          `json:"valid_at"`
+	InvalidAt      string          `json:"invalid_at"`
 }
 
 type decodedFactEnvelope struct {
+	EvaluatedAt    string        `json:"evaluated_at"`
+	Basis          string        `json:"basis"`
 	Results        []decodedFact `json:"results"`
 	CandidateLimit int           `json:"candidate_limit"`
 	ScanLimited    bool          `json:"scan_limited"`
@@ -515,7 +518,7 @@ func TestSearchFactsHydrationTrustedGroupOnly(t *testing.T) {
 	for _, fact := range rawEnv.Results {
 		for key := range fact {
 			switch key {
-			case "uuid", "text", "source", "target", "episodes", "valid_at", "invalid_at":
+			case "uuid", "text", "source", "target", "episodes", "valid_at", "invalid_at", "validity_status":
 			default:
 				t.Fatalf("fact entry carries unexpected field %q", key)
 			}
@@ -1742,7 +1745,7 @@ func TestFactSearchDefaultPathByteIdentical(t *testing.T) {
 	miss := fmt.Sprintf(`{"uuid":%q,"name_missing":true}`, "src-uuid")
 	missT := fmt.Sprintf(`{"uuid":%q,"name_missing":true}`, "tgt-uuid")
 	golden := fmt.Sprintf(
-		`{"results":[{"uuid":"e-cur-1","text":"fact of e-cur-1","source":%s,"target":%s},{"uuid":"e-cur-2","text":"fact of e-cur-2","source":%s,"target":%s}],"candidate_limit":60,"scan_limited":false,"truncated":false}`,
+		`{"evaluated_at":"2026-11-02T12:00:00Z","basis":"server_time","results":[{"uuid":"e-cur-1","text":"fact of e-cur-1","source":%s,"target":%s,"validity_status":"unknown"},{"uuid":"e-cur-2","text":"fact of e-cur-2","source":%s,"target":%s,"validity_status":"unknown"}],"candidate_limit":60,"scan_limited":false,"truncated":false}`,
 		miss, missT, miss, missT)
 
 	t.Run("reranker disabled keeps the window-count scan_limited", func(t *testing.T) {
@@ -1765,7 +1768,7 @@ func TestFactSearchDefaultPathByteIdentical(t *testing.T) {
 		assert.Equal(t, golden, out, "scan_limited false when the rerank window was not truncated")
 
 		goldenTruncated := fmt.Sprintf(
-			`{"results":[{"uuid":"e-cur-1","text":"fact of e-cur-1","source":%s,"target":%s},{"uuid":"e-cur-2","text":"fact of e-cur-2","source":%s,"target":%s}],"candidate_limit":60,"scan_limited":true,"truncated":false}`,
+			`{"evaluated_at":"2026-11-02T12:00:00Z","basis":"server_time","results":[{"uuid":"e-cur-1","text":"fact of e-cur-1","source":%s,"target":%s,"validity_status":"unknown"},{"uuid":"e-cur-2","text":"fact of e-cur-2","source":%s,"target":%s,"validity_status":"unknown"}],"candidate_limit":60,"scan_limited":true,"truncated":false}`,
 			miss, missT, miss, missT)
 		port2 := &fakeSearchPort{edges: corpus, rerankTruncated: true}
 		shaper2 := NewSearchShaper(port2, cfg, func() time.Time { return clock }, nil)

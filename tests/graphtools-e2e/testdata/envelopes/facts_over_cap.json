@@ -1,6 +1,6 @@
-{"results": [
-  {"uuid": "fact-a", "text": "First note", "source": {"uuid": "node-s"}, "target": {"uuid": "node-t"}},
-  {"uuid": "fact-b", "text": "Second note", "source": {"uuid": "node-s"}, "target": {"uuid": "node-t"}},
-  {"uuid": "fact-c", "text": "Third note", "source": {"uuid": "node-s"}, "target": {"uuid": "node-t"}},
-  {"uuid": "fact-d", "text": "Fourth note", "source": {"uuid": "node-s"}, "target": {"uuid": "node-t"}}
+{"evaluated_at":"2026-11-18T00:00:00Z","basis":"server_time","results": [
+  {"uuid": "fact-a","validity_status":"unknown", "text": "First note", "source": {"uuid": "node-s"}, "target": {"uuid": "node-t"}},
+  {"uuid": "fact-b","validity_status":"unknown", "text": "Second note", "source": {"uuid": "node-s"}, "target": {"uuid": "node-t"}},
+  {"uuid": "fact-c","validity_status":"unknown", "text": "Third note", "source": {"uuid": "node-s"}, "target": {"uuid": "node-t"}},
+  {"uuid": "fact-d","validity_status":"unknown", "text": "Fourth note", "source": {"uuid": "node-s"}, "target": {"uuid": "node-t"}}
 ], "candidate_limit": 6, "scan_limited": true, "truncated": true}

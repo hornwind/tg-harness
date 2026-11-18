@@ -1,14 +1,14 @@
-{
+{"evaluated_at":"2026-11-18T00:00:00Z","basis":"server_time",
   "results": [
     {
-      "uuid": "fact-1",
+      "uuid": "fact-1","validity_status":"unknown",
       "text": "Replaced the rear wheel last spring",
       "source": {"uuid": "node-1", "name": "Maintenance log"},
       "target": {"uuid": "node-2", "name": "Wheel"},
       "episodes": ["ep-uuid-1"]
     },
     {
-      "uuid": "fact-2",
+      "uuid": "fact-2","validity_status":"unknown",
       "text": "Feeds the fish every morning",
       "source": {"uuid": "node-3", "name": "Tank"},
       "target": {"uuid": "node-4", "name": "Schedule"},

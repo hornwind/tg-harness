@@ -81,7 +81,7 @@ func TestMinBudgetBytesNineTools(t *testing.T) {
 			// are limit-independent.
 			want := max(
 				emptyEncodedLen(&NodeEnvelope{Results: []NodeResult{}}),
-				emptyEncodedLen(&FactEnvelope{Results: []FactResult{}, CandidateLimit: tt.candidateLimit}),
+				emptyEncodedLen(&FactEnvelope{Results: []FactResult{}, CandidateLimit: tt.candidateLimit, EvaluatedAt: "9999-12-31T23:59:59.999999999Z", Basis: "server_time"}),
 				emptyEncodedLen(&EpisodeEnvelope{Results: []EpisodeResult{}}),
 				len(floorLiteralEpisodeEntities),
 				len(floorLiteralEpisodeDeletion),

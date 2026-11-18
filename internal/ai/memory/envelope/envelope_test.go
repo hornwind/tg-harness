@@ -179,7 +179,8 @@ func TestMinBudgetBytes(t *testing.T) {
 				emptyEncodedLen(&NodeEnvelope{Results: []NodeResult{}}),
 				"candidate limit %d", candidateLimit)
 			assert.GreaterOrEqual(t, MinBudgetBytes(candidateLimit),
-				emptyEncodedLen(&FactEnvelope{Results: []FactResult{}, CandidateLimit: candidateLimit}),
+				emptyEncodedLen(&FactEnvelope{Results: []FactResult{}, CandidateLimit: candidateLimit,
+					EvaluatedAt: "9999-12-31T23:59:59.999999999Z", Basis: "server_time"}),
 				"candidate limit %d", candidateLimit)
 			assert.GreaterOrEqual(t, MinBudgetBytes(candidateLimit),
 				emptyEncodedLen(&EpisodeEnvelope{Results: []EpisodeResult{}}),
@@ -192,7 +193,7 @@ func TestMinBudgetBytes(t *testing.T) {
 		require.NoError(t, err)
 		assert.Contains(t, string(encoded), `"results":[]`)
 		assert.NotContains(t, string(encoded), `"results":null`)
-		assert.Len(t, encoded, 74)
+		assert.Len(t, encoded, 103)
 	})
 
 	t.Run("fact metadata working UUIDs never encode", func(t *testing.T) {
@@ -200,6 +201,7 @@ func TestMinBudgetBytes(t *testing.T) {
 		require.NoError(t, err)
 		assert.NotContains(t, string(encoded), "src")
 		assert.NotContains(t, string(encoded), "tgt")
+		assert.NotContains(t, string(encoded), "validity_status", "shared fact results omit status outside fact search")
 	})
 
 	t.Run("fact edge name is optional and backward compatible", func(t *testing.T) {
