@@ -148,3 +148,50 @@ func TestDedupeExtractedEdgeReturningHolderCanCloseSuccessor(t *testing.T) {
 		t.Fatal("first tenure's historical end was changed")
 	}
 }
+
+func TestForemanSnapshotAndConfirmedSuccession(t *testing.T) {
+	t.Parallel()
+	march := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	november := time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC)
+	marta := models.EntityEdge{UUID: "marta", GroupID: testGroupID, SourceNodeUUID: "marta", TargetNodeUUID: "shop", Name: "IS_FOREMAN_OF", Fact: "As of March 2026, Marta remains foreman of Peregrine", ValidAt: &march}
+	dmitri := models.EntityEdge{UUID: "dmitri", GroupID: testGroupID, SourceNodeUUID: "dmitri", TargetNodeUUID: "shop", Name: "IS_FOREMAN_OF", Fact: "Dmitri is foreman of Peregrine from November 14, 2026", ValidAt: &november}
+	for _, tc := range []struct {
+		name       string
+		incoming   models.EntityEdge
+		stored     models.EntityEdge
+		verdict    string
+		wantClosed string
+	}{
+		{"historical_snapshot_backfilled_after_later_fact", marta, dmitri, `{"duplicate_facts":[],"contradicted_facts":[]}`, ""},
+		{"explicit_succession_ends_preceding_state", models.EntityEdge{UUID: "dmitri", GroupID: testGroupID, SourceNodeUUID: "dmitri", TargetNodeUUID: "shop", Name: "IS_FOREMAN_OF", Fact: "Dmitri replaced Marta as foreman of Peregrine on November 14, 2026", ValidAt: &november}, marta, `{"duplicate_facts":[],"contradicted_facts":[0]}`, "marta"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newScriptedEnv(t)
+			env.llm.responses["EdgeDuplicate"] = tc.verdict
+			outcome, err := env.g.dedupeDatedEdge(t.Context(), models.EpisodicNode{}, tc.incoming, nil, []models.EntityEdge{tc.stored})
+			requireNoError(t, err)
+			resolved, invalidated := applyTemporalInvalidation(outcome.resolved, outcome.candidates, november.AddDate(0, 0, 1))
+			if resolved.InvalidAt != nil {
+				t.Fatalf("incoming state unexpectedly ended at %v", resolved.InvalidAt)
+			}
+			if tc.wantClosed == "" {
+				if len(invalidated) != 0 {
+					t.Fatalf("compatible snapshot changed stored periods: %+v", invalidated)
+				}
+			} else {
+				if len(invalidated) != 1 {
+					t.Fatalf("confirmed succession invalidated %+v", invalidated)
+				}
+				closed := invalidated[0]
+				if closed.UUID != tc.wantClosed || closed.InvalidAt == nil || !closed.InvalidAt.Equal(november) || closed.ExpiredAt == nil || !closed.ExpiredAt.Equal(november.AddDate(0, 0, 1)) {
+					t.Fatalf("preceding state has incorrect effective or processing end: %+v", closed)
+				}
+			}
+			calls := env.llm.callList()
+			if len(calls) != 1 {
+				t.Fatalf("resolver calls = %d, want 1", len(calls))
+			}
+			t.Logf("candidate=%s scripted_verdict=%s incoming_end=%v invalidated=%v", tc.stored.UUID, tc.verdict, resolved.InvalidAt, invalidated)
+		})
+	}
+}

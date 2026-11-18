@@ -47,11 +47,13 @@ var (
 	nodeTopRequired = []string{"results", "truncated"}
 	nodeRowRequired = []string{"uuid", "name", "type", "summary"}
 
-	factTopRequired  = []string{"results", "candidate_limit", "scan_limited", "truncated"}
-	factRowRequired  = []string{"uuid", "text", "source", "target"}
-	factRowOptional  = []string{"name", "episodes", "valid_at", "invalid_at"}
-	endpointRequired = []string{"uuid"}
-	endpointOptional = []string{"name", "name_missing"}
+	factTopRequired    = []string{"results", "candidate_limit", "scan_limited", "truncated"}
+	factTopOptional    = []string{"comparison_pairs"}
+	comparisonRequired = []string{"fact_uuids", "temporal_overlap"}
+	factRowRequired    = []string{"uuid", "text", "source", "target"}
+	factRowOptional    = []string{"name", "episodes", "valid_at", "invalid_at"}
+	endpointRequired   = []string{"uuid"}
+	endpointOptional   = []string{"name", "name_missing"}
 )
 
 // CheckAndDecodeNodes validates one raw search_nodes envelope against the
@@ -104,8 +106,8 @@ func CheckAndDecodeNodes(raw string, caps EnvelopeCaps) ([]envelope.NodeResult, 
 // CheckAndDecodeFacts validates one raw search_memory_facts envelope against
 // the fact contract and returns its rows in rank order. The contract: valid
 // JSON object; top-level field set exactly {results, candidate_limit,
-// scan_limited, truncated} (the last three are mandatory metadata, present
-// even when results is empty); candidate_limit == FactsCap*OverfetchFactor;
+// scan_limited, truncated}, optionally with comparison_pairs. Metadata remains
+// present when results is empty; candidate_limit == FactsCap*OverfetchFactor;
 // every row carries {uuid, text, source, target} with optional {name,
 // episodes, valid_at, invalid_at} and no unknown keys; each endpoint carries
 // {uuid} with optional {name, name_missing}; len(results) <= FactsCap;
@@ -118,7 +120,7 @@ func CheckAndDecodeFacts(raw string, caps EnvelopeCaps) ([]envelope.FactResult, 
 	if err != nil {
 		return nil, err
 	}
-	if err := checkKeySet(top, factTopRequired, nil, "top level", op); err != nil {
+	if err := checkKeySet(top, factTopRequired, factTopOptional, "top level", op); err != nil {
 		return nil, err
 	}
 	if err := checkBudget(raw, caps.ResultBudgetBytes, op); err != nil {
@@ -161,7 +163,53 @@ func CheckAndDecodeFacts(raw string, caps EnvelopeCaps) ([]envelope.FactResult, 
 			op, err,
 		)
 	}
+	if pairs, present := top["comparison_pairs"]; present {
+		if err := checkFactComparisons(pairs, env.Results, op); err != nil {
+			return nil, err
+		}
+	}
 	return env.Results, nil
+}
+
+func checkFactComparisons(raw json.RawMessage, facts []envelope.FactResult, op string) error {
+	var pairs []json.RawMessage
+	if err := json.Unmarshal(raw, &pairs); err != nil || pairs == nil {
+		return fmt.Errorf("%s envelope contract check failed: comparison_pairs must be an array; inspect the raw envelope artifact and report the regression", op)
+	}
+	if len(pairs) > max(0, len(facts)-1) {
+		return fmt.Errorf("%s envelope contract check failed: comparison_pairs count %d exceeds the returned-fact bound; inspect the raw envelope artifact and report the regression", op, len(pairs))
+	}
+	returned := make(map[string]bool, len(facts))
+	for _, fact := range facts {
+		returned[fact.UUID] = true
+	}
+	for i, pairRaw := range pairs {
+		what := fmt.Sprintf("comparison_pairs row %d", i+1)
+		pair, err := decodeEnvelopeObject(pairRaw, what, op)
+		if err != nil {
+			return err
+		}
+		if err := checkKeySet(pair, comparisonRequired, nil, what, op); err != nil {
+			return err
+		}
+		var ids []string
+		if err := json.Unmarshal(pair["fact_uuids"], &ids); err != nil || len(ids) != 2 {
+			return fmt.Errorf("%s envelope contract check failed: %s fact_uuids must contain two strings; inspect the raw envelope artifact and report the regression", op, what)
+		}
+		if ids[0] == ids[1] {
+			return fmt.Errorf("%s envelope contract check failed: %s must reference distinct facts; inspect the raw envelope artifact and report the regression", op, what)
+		}
+		for _, id := range ids {
+			if id == "" || !returned[id] {
+				return fmt.Errorf("%s envelope contract check failed: %s references %q instead of a returned fact; inspect the raw envelope artifact and report the regression", op, what, id)
+			}
+		}
+		var overlap string
+		if err := json.Unmarshal(pair["temporal_overlap"], &overlap); err != nil || (overlap != "overlap" && overlap != "unknown") {
+			return fmt.Errorf("%s envelope contract check failed: %s temporal_overlap must be overlap or unknown; inspect the raw envelope artifact and report the regression", op, what)
+		}
+	}
+	return nil
 }
 
 // rowWhat names row index i (1-based) in error messages.

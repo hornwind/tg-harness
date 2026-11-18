@@ -105,3 +105,38 @@ func TestCombinedExtractionWithoutReferenceDoesNotInventAnchor(t *testing.T) {
 		t.Fatal("an absent episode reference must be explicit and must not encourage a guessed date")
 	}
 }
+
+func TestFactExtractionPreservesSourceFraming(t *testing.T) {
+	t.Parallel()
+	_, separate, err := RenderEdge(EdgeInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, combined, err := RenderCombinedExtract(CombinedExtractInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, user := range map[string]string{"separate": separate, "combined_and_bulk": combined} {
+		for _, rule := range []string{"Preserve the source's attribution, negation, uncertainty", "both the fact text and relation", "Mira asked whether Leon moved", "quoted speaker", "source's own hedges"} {
+			if !strings.Contains(user, rule) {
+				t.Errorf("%s missing source fidelity rule %q", name, rule)
+			}
+		}
+	}
+}
+
+func TestResolveEdgeTemporalEvidenceRules(t *testing.T) {
+	t.Parallel()
+	system, user, err := RenderResolveEdge(ResolveEdgeInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rule := range []string{"None means missing evidence", "Overlapping represented intervals alone do not prove incompatibility", "An as-of observation does not establish that a state continued indefinitely", "A confirmed change may end a prior state while that state remains historically true", "Unresolved competing accounts", "An attributed assertion can provide evidence of a change"} {
+		if !strings.Contains(user, rule) {
+			t.Errorf("missing temporal decision rule %q", rule)
+		}
+	}
+	if !strings.Contains(system, "confirmed change of state") {
+		t.Fatal("system instructions do not admit confirmed succession")
+	}
+}

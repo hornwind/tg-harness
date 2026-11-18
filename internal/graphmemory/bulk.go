@@ -869,8 +869,8 @@ func compressUUIDMap(pairs [][2]string) map[string]string {
 func (g *GraphMemory) dedupeEdgesBulk(ctx context.Context, episodes []models.EpisodicNode, edgesBulk [][]models.EntityEdge) ([][]models.EntityEdge, error) {
 	const op = "bulk-dedupe-edges"
 	if _, err := fanout.RunBounded(ctx, g.maxCoroutines, len(edgesBulk), func(ctx context.Context, i int) ([]models.EntityEdge, error) {
-		// The batch timestamp prompt has no episode reference. Facts it
-		// leaves undated get the episode-aware fallback before any union.
+		// Facts the batch timestamp prompt leaves undated get the
+		// episode-aware fallback before any union.
 		for j := range edgesBulk[i] {
 			if err := g.extractEdgeTimestamps(ctx, &edgesBulk[i][j], episodes[i]); err != nil {
 				return nil, err
@@ -1041,12 +1041,12 @@ func (g *GraphMemory) resolveBulkEdgeDuplicate(ctx context.Context, episode mode
 	// twice; only the duplicate verdict is consumed here.
 	refs := make([]prompts.FactRef, len(candidates))
 	for i, candidate := range candidates {
-		refs[i] = prompts.FactRef{UUID: candidate.UUID, Fact: candidate.Fact}
+		refs[i] = edgeFactRef(candidate)
 	}
 	system, user, err := prompts.RenderResolveEdge(prompts.ResolveEdgeInput{
 		ExistingEdges:              refs,
 		EdgeInvalidationCandidates: refs,
-		NewEdge:                    prompts.FactRef{UUID: edge.UUID, Fact: edge.Fact},
+		NewEdge:                    edgeFactRef(edge),
 	})
 	if err != nil {
 		return nil, grapherr.QueryError(op, err)

@@ -19,6 +19,7 @@ package prompts
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/hornwind/tg-harness/internal/graphmemory/utils"
 )
@@ -70,11 +71,15 @@ type NodeRef struct {
 	Summary string
 }
 
-// FactRef is one fact entry of the edge dedupe prompt. Rendering emits
-// uuid and fact in that order, in the Python repr dialect.
+// FactRef carries a fact and its available structural and temporal evidence.
 type FactRef struct {
-	UUID string
-	Fact string
+	UUID           string
+	Fact           string
+	RelationType   string
+	SourceNodeUUID string
+	TargetNodeUUID string
+	ValidAt        *time.Time
+	InvalidAt      *time.Time
 }
 
 // SummaryEntity is one entity of the summaries-batch prompt. Rendering
@@ -125,7 +130,7 @@ const (
 
 	sysDedupeNodeList = "You are an entity deduplication assistant that groups duplicate nodes by UUID."
 
-	sysResolveEdge = "You are a fact deduplication assistant. NEVER mark facts as contradicted unless the new fact explicitly makes the old fact false."
+	sysResolveEdge = "You are a fact deduplication assistant. Mark facts as contradicted only with explicit evidence of incompatibility or a confirmed change of state. Preserve historical truth."
 
 	sysSummarizePair = "You are a helpful assistant that combines summaries into a single dense factual summary."
 
@@ -1115,11 +1120,18 @@ Result:
 </EXAMPLE>
 `
 
+const temporalResolutionInstructions = `   - Use relation_type and the directed source_node_uuid/target_node_uuid to identify the relationship being compared. Matching endpoints or relation names alone do not establish exclusivity.
+   - valid_at and invalid_at are available validity bounds. None means missing evidence, not proof of uninterrupted tenure, disjoint periods, or a transition. Overlapping represented intervals alone do not prove incompatibility.
+   - Distinct dated events and compatible historical periods are not contradictions. An as-of observation does not establish that a state continued indefinitely.
+   - Preserve attribution, polarity, uncertainty, questions, conditions, intentions, and quotation framing when comparing meanings. A question about a move does not assert a move. An attributed assertion can provide evidence of a change while retaining its attribution.
+   - Unresolved competing accounts do not establish which state replaced the other. Do not infer a transition or source precedence from a later date alone.
+`
+
 // tplResolveEdgeUser: args in order: [["raw", "existing_edges"], ["raw", "edge_invalidation_candidates"], ["raw", "new_edge"]]
 var tplResolveEdgeUser = `
 NEVER mark facts as duplicates if they have key differences, particularly around numeric values, dates, or key qualifiers.
 
-Only mark a fact as contradicted when the NEW FACT and the existing fact cannot both be true.
+Mark a fact as contradicted only when the NEW FACT explicitly establishes an incompatible state or a confirmed cessation or succession. A confirmed change may end a prior state while that state remains historically true.
 Do NOT treat additional activity, progress, status, or project-update facts as contradictions of role,
 ownership, responsibility, membership, or assignment facts. A person doing work on a project is
 compatible with that person remaining responsible for, owning, leading, or being the DRI for the project.
@@ -1145,11 +1157,12 @@ You will receive TWO lists of facts with CONTINUOUS idx numbering across both li
 EXISTING FACTS are indexed first, followed by FACT INVALIDATION CANDIDATES.
 
 1. DUPLICATE DETECTION:
+   - Compare asserted meaning, including attribution when it is part of the claim, polarity, uncertainty, questions, conditions, intentions, and quotation framing. A question and an affirmative answer are different information.
    - If the NEW FACT represents identical factual information as any fact in EXISTING FACTS, return those idx values in duplicate_facts.
    - If no duplicates, return an empty list for duplicate_facts.
 
 2. CONTRADICTION DETECTION:
-   - Determine which facts the NEW FACT directly contradicts from either list.
+` + temporalResolutionInstructions + `   - Determine which facts the NEW FACT directly contradicts from either list.
    - A contradiction requires explicit evidence that the old fact stopped being true or was replaced,
      such as clear termination, replacement, transfer, or mutually exclusive current-state language.
    - Do NOT infer contradiction from recency alone, episode dates, meeting dates, weekly snapshots,
@@ -1277,7 +1290,7 @@ Turn CURRENT MESSAGES into a knowledge graph: a list of entities and a list of f
 - Use PREVIOUS MESSAGES and [CONTEXT EPISODE] messages to resolve what the current message refers to, and write the resolved fact ("all the hard work paid off" becomes what paid off). [CONTEXT EPISODE] messages are conversation turns between the numbered episodes, shown so you can read the conversation in order.
 - Set episode_indices to the 0-based [Episode N] numbers that the fact comes from. Messages headed [CONTEXT EPISODE] are not numbered episodes: do not extract facts from them and do not give them an episode index.
 - Write each entity name and each fact in the dominant language of its source episode. Keep proper names as written. Write relation_type as an English SCREAMING_SNAKE_CASE label.
-- A fact states what the source says. Do not add reasoning, hedges ("appears to", "suggests"), or commentary.
+- A fact states what the source says. Do not add reasoning, invented uncertainty, or commentary. Preserve uncertainty expressed by the source.
 - Interpret relative dates in CURRENT MESSAGES against REFERENCE TIME, preserving the source's temporal precision. If it is null, preserve unresolved relative wording instead of guessing dates. The reference time alone does not establish when a relationship began.
 
 # Output
@@ -1501,6 +1514,15 @@ type EdgeInput struct {
 	CustomInstructions string
 }
 
+const factFidelityInstructions = `
+
+# SOURCE FIDELITY
+- Preserve the source's attribution, negation, uncertainty, questions, intentions, hypotheses, and conditions in both the fact text and relation. Keep who asserted what, and preserve the source's own hedges without adding guesses or speculation.
+- A question, supposition, plan, or denied claim must retain that meaning. "Mira asked whether Leon moved" describes Mira's question and does not assert that Leon moved.
+- Distinguish the quoted speaker from the person quoting them and from endorsement by that person. Paraphrase attributed quotations while retaining their asserted content and modality. An attributed assertion may support an event or change while preserving who asserted it.
+- Use prior context only to resolve a supported reference. Do not guess an ambiguous antecedent or extract a new assertion solely from prior context. Retain the source episode attribution required by the output schema.
+`
+
 // RenderEdge renders the fact (edge) extraction prompt.
 func RenderEdge(in EdgeInput) (system string, user string, err error) {
 	prev, err := episodesJSON(in.PreviousEpisodes)
@@ -1517,7 +1539,7 @@ func RenderEdge(in EdgeInput) (system string, user string, err error) {
 	}
 	user = fmt.Sprintf(tplEdgeUser,
 		prev, in.EpisodeContent, nodes, in.ReferenceTime, section, in.CustomInstructions)
-	return sysEdge, user, nil
+	return sysEdge, user + factFidelityInstructions, nil
 }
 
 // EdgeAttributesInput carries the context of the edge attribute
@@ -1673,8 +1695,8 @@ type ResolveEdgeInput struct {
 // RenderResolveEdge renders the fact dedupe and invalidation prompt.
 func RenderResolveEdge(in ResolveEdgeInput) (system string, user string, err error) {
 	user = fmt.Sprintf(tplResolveEdgeUser,
-		factRefsRepr(in.ExistingEdges),
-		factRefsRepr(in.EdgeInvalidationCandidates),
+		factRefsRepr(in.ExistingEdges, 0),
+		factRefsRepr(in.EdgeInvalidationCandidates, len(in.ExistingEdges)),
 		pyRepr(factRefObject(in.NewEdge)))
 	return sysResolveEdge, user, nil
 }
@@ -1777,5 +1799,5 @@ func RenderCombinedExtract(in CombinedExtractInput) (system string, user string,
 		prev,
 		in.EpisodeContent,
 		reference)
-	return sysCombinedExtraction, user, nil
+	return sysCombinedExtraction, user + factFidelityInstructions, nil
 }

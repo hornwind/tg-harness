@@ -9,6 +9,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/hornwind/tg-harness/internal/graphmemory/llm"
@@ -249,10 +250,10 @@ func stringsRepr(values []string) string {
 
 // factRefsRepr renders the fact lists of the edge dedupe prompt in the
 // Python repr dialect.
-func factRefsRepr(facts []FactRef) string {
+func factRefsRepr(facts []FactRef, offset int) string {
 	items := make([]any, len(facts))
 	for i, f := range facts {
-		items[i] = factRefObject(f)
+		items[i] = append(utils.Object{{Key: "idx", Value: offset + i}}, factRefObject(f)...)
 	}
 	return pyRepr(items)
 }
@@ -261,7 +262,19 @@ func factRefObject(f FactRef) utils.Object {
 	return utils.Object{
 		{Key: "uuid", Value: f.UUID},
 		{Key: "fact", Value: f.Fact},
+		{Key: "relation_type", Value: f.RelationType},
+		{Key: "source_node_uuid", Value: f.SourceNodeUUID},
+		{Key: "target_node_uuid", Value: f.TargetNodeUUID},
+		{Key: "valid_at", Value: optionalFactTime(f.ValidAt)},
+		{Key: "invalid_at", Value: optionalFactTime(f.InvalidAt)},
 	}
+}
+
+func optionalFactTime(value *time.Time) any {
+	if value == nil {
+		return nil
+	}
+	return utils.FormatPythonISO(value.UTC())
 }
 
 // episodesJSON renders the previous-episode context list as prompt
