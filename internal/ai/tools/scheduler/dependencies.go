@@ -40,6 +40,6 @@ var (
 	ErrInvalidDuration  = fmt.Errorf("invalid duration format")
 	ErrDurationTooLarge = fmt.Errorf("duration exceeds maximum of 8760h (1 year)")
 	ErrNegativeDuration = fmt.Errorf("duration must be positive")
-	ErrEmptyDelay       = fmt.Errorf("delay is required")
-	ErrEmptyMessage     = fmt.Errorf("message is required")
+	ErrEmptyDelay       = fmt.Errorf("missing or empty 'delay' parameter: provide a Go duration string for how long to wait before the reminder fires (e.g. '30m', '2h', '1d'), then retry the call")
+	ErrEmptyMessage     = fmt.Errorf("missing or empty 'message' parameter: provide the reminder text to send when it fires, then retry the call")
 )

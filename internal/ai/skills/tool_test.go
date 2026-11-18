@@ -1024,3 +1024,15 @@ func TestLoadSkillTool_MetricIncrements(t *testing.T) {
 		assert.Equal(t, beforeAll+1, sumLoadSkillCalls(t), "exactly one increment per invocation")
 	})
 }
+
+// Strict structured-output mode also demands additionalProperties:false,
+// which this schema does not declare. With Strict set, a provider that
+// enforces the mode rejects the tool definition on every request, even when
+// the tool is never called.
+func TestLoadSkillTool_OpenAISchema_NotStrict(t *testing.T) {
+	tool := NewLoadSkillTool(nil, nil)
+	schema := tool.GetOpenAISchema()
+
+	require.NotNil(t, schema.Function)
+	assert.False(t, schema.Function.Strict)
+}

@@ -643,3 +643,68 @@ func TestScheduleReminderTool_MetricIncrements(t *testing.T) {
 		assert.Equal(t, beforeAll+1, sumScheduleReminderCalls(t), "exactly one increment per invocation")
 	})
 }
+
+// Strict structured-output mode requires "required" to list every property
+// key, but run_as_subagent is deliberately optional. With Strict set, a
+// provider that enforces the mode rejects the tool definition on every
+// request, even when the tool is never called.
+func TestTool_OpenAISchema_NotStrict(t *testing.T) {
+	tool := NewTool(nil, nil)
+	schema := tool.GetOpenAISchema()
+
+	require.NotNil(t, schema.Function)
+	assert.False(t, schema.Function.Strict)
+}
+
+// The model sees only the error string, so a rejected parameter must name
+// that parameter, show what a valid value looks like, and say to retry.
+func TestTool_MissingParameterErrorGuidance(t *testing.T) {
+	tests := []struct {
+		name         string
+		args         map[string]any
+		sentinel     error
+		wantContains []string
+	}{
+		{
+			name:         "missing delay",
+			args:         map[string]any{"message": "test reminder"},
+			sentinel:     ErrEmptyDelay,
+			wantContains: []string{"delay", "30m", "retry"},
+		},
+		{
+			name:         "empty delay",
+			args:         map[string]any{"delay": "", "message": "test reminder"},
+			sentinel:     ErrEmptyDelay,
+			wantContains: []string{"delay", "30m", "retry"},
+		},
+		{
+			name:         "missing message",
+			args:         map[string]any{"delay": "1h"},
+			sentinel:     ErrEmptyMessage,
+			wantContains: []string{"message", "reminder text", "retry"},
+		},
+		{
+			name:         "empty message",
+			args:         map[string]any{"delay": "1h", "message": ""},
+			sentinel:     ErrEmptyMessage,
+			wantContains: []string{"message", "reminder text", "retry"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tool := NewTool(newMockRepository(), nil)
+			inputJSON, err := json.Marshal(tt.args)
+			require.NoError(t, err)
+
+			result, err := tool.Call(contextWithChatID(12345), string(inputJSON))
+
+			require.Error(t, err)
+			assert.Empty(t, result)
+			assert.ErrorIs(t, err, tt.sentinel)
+			for _, want := range tt.wantContains {
+				assert.Contains(t, err.Error(), want)
+			}
+		})
+	}
+}
