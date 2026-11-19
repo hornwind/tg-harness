@@ -66,6 +66,10 @@ func newFalkorStorage(root *driver.Root, similar similarityQueries) *falkorStora
 				helpers:  bound.Helpers(),
 				removal:  bound.Removal(),
 				deletion: bound.Deletion(),
+				userContext: scopedUserContext{
+					names: lookups.FindUserContextNodes,
+					facts: bound.Edges().ReadUserContextFacts,
+				},
 				community: scopedCommunities{
 					groupEntities: community.GroupEntities,
 					neighborsWithCounts: func(ctx context.Context, nodeUUID string) ([]NeighborCount, error) {
@@ -93,6 +97,19 @@ func newFalkorStorage(root *driver.Root, similar similarityQueries) *falkorStora
 			}
 		},
 	}
+}
+
+type scopedUserContext struct {
+	names func(context.Context, string) ([]string, error)
+	facts func(context.Context, string, time.Time, int, []float32, float64) ([]models.EntityEdge, error)
+}
+
+func (r scopedUserContext) FindUserContextNodes(ctx context.Context, pattern string) ([]string, error) {
+	return r.names(ctx, pattern)
+}
+
+func (r scopedUserContext) ReadUserContextFacts(ctx context.Context, nodeUUID string, at time.Time, limit int, vector []float32, minScore float64) ([]models.EntityEdge, error) {
+	return r.facts(ctx, nodeUUID, at, limit, vector, minScore)
 }
 
 // falkorSearchSeams builds the search collaborator set of one scope over

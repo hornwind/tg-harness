@@ -11,6 +11,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/embedders"
 	"github.com/hornwind/tg-harness/internal/ai/graphwire"
 	"github.com/hornwind/tg-harness/internal/ai/memory"
+	"github.com/hornwind/tg-harness/internal/ai/msghandler"
 	"github.com/hornwind/tg-harness/internal/ai/rerankers"
 	"github.com/hornwind/tg-harness/internal/ai/tools"
 	"github.com/hornwind/tg-harness/internal/ai/tools/graphtools"
@@ -37,10 +38,11 @@ type graphMemoryHandle interface {
 // production closures, so the unit-testable part is the sequence between
 // the steps and no test needs a real engine, backend, or LLM.
 type graphMemoryDeps struct {
-	enabled      func() bool
-	buildService func(ctx context.Context, repo *bboltstor.Repository) (graphMemoryHandle, error)
-	start        func(ctx context.Context, h graphMemoryHandle) error
-	register     func(executor *tools.ToolExecutor, h graphMemoryHandle) error
+	enabled            func() bool
+	buildService       func(ctx context.Context, repo *bboltstor.Repository) (graphMemoryHandle, error)
+	start              func(ctx context.Context, h graphMemoryHandle) error
+	register           func(executor *tools.ToolExecutor, h graphMemoryHandle) error
+	publishUserContext func()
 }
 
 // The concrete service satisfies the handle; the service and one shaper
@@ -70,6 +72,9 @@ var (
 // before the error is returned; the startup policy for that error belongs
 // to the caller.
 func (o *routerOptions) wireGraphMemory(ctx context.Context, executor *tools.ToolExecutor, repo *bboltstor.Repository) (graphMemoryHandle, error) {
+	if handler := msghandler.GetMessageHandler(); handler != nil {
+		handler.SetUserContextReader(nil)
+	}
 	return wireGraphMemoryWith(ctx, executor, repo, graphMemoryProductionDeps(
 		config.GetConfig(), core.GetBackendRegistry(), agentpool.GetManager().Pool()))
 }
@@ -111,6 +116,9 @@ func wireGraphMemoryWith(ctx context.Context, executor *tools.ToolExecutor, repo
 		_ = h.Close()
 		return nil, fmt.Errorf("failed to register graph memory tools: %w", err)
 	}
+	if deps.publishUserContext != nil {
+		deps.publishUserContext()
+	}
 	logging.GetLogger().
 		WithString("component", "graphmemory").
 		Info("graph memory service started and graph tools registered")
@@ -146,6 +154,9 @@ func unregisterGraphTools(executor *tools.ToolExecutor) {
 func (o *routerOptions) closeGraphMemory() {
 	if o.graphMemory == nil {
 		return
+	}
+	if handler := msghandler.GetMessageHandler(); handler != nil {
+		handler.SetUserContextReader(nil)
 	}
 	h := o.graphMemory
 	o.graphMemory = nil
@@ -188,8 +199,9 @@ func graphMemoryProductionDeps(cfg *config.Config, registry *core.BackendRegistr
 	// them into the registration helper without re-deriving them from the
 	// handle interface.
 	var (
-		svc    *memory.Service
-		shaper *memory.SearchShaper
+		svc         *memory.Service
+		shaper      *memory.SearchShaper
+		userContext *memory.UserContextReader
 	)
 	return graphMemoryDeps{
 		enabled: func() bool { return cfg.GetGraphMemoryConfig().Enabled },
@@ -230,6 +242,13 @@ func graphMemoryProductionDeps(cfg *config.Config, registry *core.BackendRegistr
 			})
 			if err != nil {
 				return nil, err
+			}
+			if g.UserContext.Enabled {
+				userContext, err = memory.NewUserContextReader(gm, g.UserContext, g.Search.FactsMinCosineScore)
+				if err != nil {
+					_ = gm.Close()
+					return nil, fmt.Errorf("failed to construct graph user context reader: %w", err)
+				}
 			}
 			enginePort := memory.NewEngineAdapter(gm)
 			// Step 3: the service may reject a duplicate repository owner
@@ -320,6 +339,17 @@ func graphMemoryProductionDeps(cfg *config.Config, registry *core.BackendRegistr
 					},
 				},
 			)
+		},
+		publishUserContext: func() {
+			if handler := msghandler.GetMessageHandler(); handler != nil {
+				// Assign an untyped nil when disabled; a typed nil reader
+				// stored in an interface would still appear available.
+				if userContext == nil {
+					handler.SetUserContextReader(nil)
+				} else {
+					handler.SetUserContextReader(userContext)
+				}
+			}
 		},
 	}
 }

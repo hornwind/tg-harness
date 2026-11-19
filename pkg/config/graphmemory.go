@@ -108,6 +108,22 @@ type GraphMemorySearchConfig struct {
 	RerankerEnabled bool `yaml:"-" mapstructure:"-"`
 }
 
+// GraphMemoryUserContextMinTimeout is the minimum accepted
+// graphmemory.user_context.timeout. Below-floor values fail validation when
+// user context is enabled; the reader constructor enforces the same floor.
+const GraphMemoryUserContextMinTimeout = 5 * time.Second
+
+// GraphMemoryUserContextConfig bounds request-only participant facts.
+type GraphMemoryUserContextConfig struct {
+	Enabled             bool   `yaml:"enabled" mapstructure:"enabled"`
+	UseMessageEmbedding bool   `yaml:"use_message_embedding" mapstructure:"use_message_embedding"`
+	TopN                int    `yaml:"top_n" mapstructure:"top_n"`
+	MessageTopN         int    `yaml:"message_top_n" mapstructure:"message_top_n"`
+	CandidateLimit      int    `yaml:"candidate_limit" mapstructure:"candidate_limit"`
+	MaxContextBytes     int    `yaml:"max_context_bytes" mapstructure:"max_context_bytes"`
+	Timeout             string `yaml:"timeout" mapstructure:"timeout"`
+}
+
 // GraphMemoryBoltConfig is the connection surface for the Bolt-protocol
 // providers (memgraph, neo4j). It is ignored entirely while the resolved
 // provider is falkordb; likewise the FalkorDB addr/username/password are
@@ -196,6 +212,8 @@ type GraphMemoryConfig struct {
 	EntityTypes GraphMemoryEntityTypesConfig `yaml:"entity_types" mapstructure:"entity_types"`
 	// Search caps, episode limits, and the encoded-result budget.
 	Search GraphMemorySearchConfig `yaml:"search" mapstructure:"search"`
+	// Automatic request-only facts; independent from model-facing graph tools.
+	UserContext GraphMemoryUserContextConfig `yaml:"user_context" mapstructure:"user_context"`
 }
 
 // DefaultGraphMemoryConfig returns the disabled-by-default section:
@@ -247,6 +265,14 @@ func DefaultGraphMemoryConfig() GraphMemoryConfig {
 			EpisodesDefaultLimit: 10,
 			EpisodesMaxLimit:     50,
 			ResultBudgetBytes:    16 * 1024,
+		},
+		UserContext: GraphMemoryUserContextConfig{
+			UseMessageEmbedding: true,
+			TopN:                5,
+			MessageTopN:         3,
+			CandidateLimit:      30,
+			MaxContextBytes:     2048,
+			Timeout:             "5s",
 		},
 	}
 }
@@ -357,6 +383,9 @@ func (c *Config) validateGraphMemory() error {
 	if err := validateGraphMemoryExtraction(g); err != nil {
 		return err
 	}
+	if err := validateGraphMemoryUserContext(g); err != nil {
+		return err
+	}
 
 	if !g.Enabled {
 		return nil
@@ -425,6 +454,44 @@ func (c *Config) validateGraphMemory() error {
 		}
 	}
 
+	return nil
+}
+
+func validateGraphMemoryUserContext(g *GraphMemoryConfig) error {
+	if !g.Enabled || !g.UserContext.Enabled {
+		return nil
+	}
+	u := g.UserContext
+	for _, limit := range []struct {
+		field string
+		value int
+	}{
+		{"top_n", u.TopN},
+		{"candidate_limit", u.CandidateLimit},
+		{"max_context_bytes", u.MaxContextBytes},
+	} {
+		if limit.value <= 0 {
+			return fmt.Errorf("graphmemory.user_context.%s must be positive when user context is enabled, got %d", limit.field, limit.value)
+		}
+	}
+	if u.CandidateLimit < u.TopN {
+		return fmt.Errorf("graphmemory.user_context.candidate_limit %d must be greater than or equal to top_n %d", u.CandidateLimit, u.TopN)
+	}
+	if u.UseMessageEmbedding {
+		if u.MessageTopN <= 0 {
+			return fmt.Errorf("graphmemory.user_context.message_top_n must be positive when message embeddings are enabled, got %d", u.MessageTopN)
+		}
+		if u.CandidateLimit < u.MessageTopN {
+			return fmt.Errorf("graphmemory.user_context.candidate_limit %d must be greater than or equal to message_top_n %d", u.CandidateLimit, u.MessageTopN)
+		}
+	}
+	timeout, err := time.ParseDuration(u.Timeout)
+	if err != nil || timeout <= 0 {
+		return fmt.Errorf("graphmemory.user_context.timeout must be a positive duration, got %q", u.Timeout)
+	}
+	if timeout < GraphMemoryUserContextMinTimeout {
+		return fmt.Errorf("graphmemory.user_context.timeout must be at least %s when user context is enabled, got %q", GraphMemoryUserContextMinTimeout, u.Timeout)
+	}
 	return nil
 }
 
