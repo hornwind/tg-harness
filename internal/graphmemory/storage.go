@@ -89,6 +89,7 @@ type scopedStorage struct {
 	removal     pipelineRemoval
 	deletion    pipelineDeletion
 	community   pipelineCommunities
+	userContext participantReader
 	// Search seams supply search.Deps' storage-backed members; the
 	// orchestrator adds its own embedder, reranker, dimension and bound.
 	searchers  search.ScopeSearchers
@@ -96,6 +97,11 @@ type scopedStorage struct {
 	embeddings search.EmbeddingReader
 	distances  search.NodeDistanceRanker
 	mentions   search.MentionCounter
+}
+
+type participantReader interface {
+	FindUserContextNodes(ctx context.Context, namePattern string) ([]string, error)
+	ReadUserContextFacts(ctx context.Context, nodeUUID string, evaluatedAt time.Time, limit int, vector []float32, minScore float64) ([]models.EntityEdge, error)
 }
 
 // storeEpisodes persists and retrieves episodic nodes. Consumer:

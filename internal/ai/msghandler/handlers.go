@@ -43,7 +43,9 @@ type MessageHandler struct {
 	// executor for long-liing tools
 	toolExecutor *tools.ToolExecutor
 	// state manager for request-scoped disposable tools
-	stateManager requeststate.RequestStateManager
+	stateManager      requeststate.RequestStateManager
+	userContextMu     sync.RWMutex
+	userContextReader UserContextReader
 }
 
 func NewMessageHandler(storage models.Repository) *MessageHandler {
@@ -159,6 +161,10 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 	// byte-identical.
 	msgsToStore = append(msgsToStore, *carriage.Msg)
 	lastMsg := bboltstor.ModelToLangchain(enrichedMsg)
+	lastMsg, err = mh.withUserContext(ctx, chatID, carriage, lastMsg)
+	if err != nil {
+		return nil, fmt.Errorf("graph user context canceled: %w", err)
+	}
 	// conversationContext = append(conversationContext, lastMsg)
 	cm := make([]llms.ChatMessage, 0, 1)
 	cm = append(cm, lastMsg)

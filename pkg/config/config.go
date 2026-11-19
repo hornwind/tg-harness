@@ -676,6 +676,13 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("graphmemory.search.result_budget_bytes", defaultConfig.GraphMemory.Search.ResultBudgetBytes)
 	v.SetDefault("graphmemory.search.node_min_bm25_score", defaultConfig.GraphMemory.Search.NodeMinBM25Score)
 	v.SetDefault("graphmemory.search.facts_min_bm25_score", defaultConfig.GraphMemory.Search.FactsMinBM25Score)
+	v.SetDefault("graphmemory.user_context.enabled", defaultConfig.GraphMemory.UserContext.Enabled)
+	v.SetDefault("graphmemory.user_context.use_message_embedding", defaultConfig.GraphMemory.UserContext.UseMessageEmbedding)
+	v.SetDefault("graphmemory.user_context.top_n", defaultConfig.GraphMemory.UserContext.TopN)
+	v.SetDefault("graphmemory.user_context.message_top_n", defaultConfig.GraphMemory.UserContext.MessageTopN)
+	v.SetDefault("graphmemory.user_context.candidate_limit", defaultConfig.GraphMemory.UserContext.CandidateLimit)
+	v.SetDefault("graphmemory.user_context.max_context_bytes", defaultConfig.GraphMemory.UserContext.MaxContextBytes)
+	v.SetDefault("graphmemory.user_context.timeout", defaultConfig.GraphMemory.UserContext.Timeout)
 
 	// Metrics defaults
 	v.SetDefault("metrics.enabled", defaultConfig.Metrics.Enabled)
@@ -772,6 +779,13 @@ func bindEnvironment(v *viper.Viper) error {
 		key string
 		env string
 	}{
+		{"graphmemory.user_context.enabled", "TG_BOT_GRAPHMEMORY_USER_CONTEXT_ENABLED"},
+		{"graphmemory.user_context.use_message_embedding", "TG_BOT_GRAPHMEMORY_USER_CONTEXT_USE_MESSAGE_EMBEDDING"},
+		{"graphmemory.user_context.top_n", "TG_BOT_GRAPHMEMORY_USER_CONTEXT_TOP_N"},
+		{"graphmemory.user_context.message_top_n", "TG_BOT_GRAPHMEMORY_USER_CONTEXT_MESSAGE_TOP_N"},
+		{"graphmemory.user_context.candidate_limit", "TG_BOT_GRAPHMEMORY_USER_CONTEXT_CANDIDATE_LIMIT"},
+		{"graphmemory.user_context.max_context_bytes", "TG_BOT_GRAPHMEMORY_USER_CONTEXT_MAX_CONTEXT_BYTES"},
+		{"graphmemory.user_context.timeout", "TG_BOT_GRAPHMEMORY_USER_CONTEXT_TIMEOUT"},
 		{"graphmemory.search.node_min_cosine_score", "TG_BOT_GRAPHMEMORY_SEARCH_NODE_MIN_COSINE_SCORE"},
 		{"graphmemory.search.fusion.method", "TG_BOT_GRAPHMEMORY_SEARCH_FUSION_METHOD"},
 		{"graphmemory.search.fusion.rank_constant", "TG_BOT_GRAPHMEMORY_SEARCH_FUSION_RANK_CONSTANT"},

@@ -130,6 +130,7 @@ func (s *boltStorage) Scope(groupID *string) scopedStorage {
 		helpers:     helpers,
 		removal:     boltPipelineRemoval{boltPipelineHelpers: helpers},
 		deletion:    boltPipelineDeletion{store: store, group: group},
+		userContext: boltUserContext{store: store, group: group},
 		community: boltPipelineCommunities{
 			store:      store,
 			group:      group,
@@ -144,6 +145,19 @@ func (s *boltStorage) Scope(groupID *string) scopedStorage {
 		distances:  searchers,
 		mentions:   searchers,
 	}
+}
+
+type boltUserContext struct {
+	store *bolt.Store
+	group string
+}
+
+func (r boltUserContext) FindUserContextNodes(ctx context.Context, pattern string) ([]string, error) {
+	return r.store.FindUserContextNodes(ctx, r.group, pattern)
+}
+
+func (r boltUserContext) ReadUserContextFacts(ctx context.Context, nodeUUID string, at time.Time, limit int, vector []float32, minScore float64) ([]models.EntityEdge, error) {
+	return r.store.ReadUserContextFacts(ctx, r.group, nodeUUID, at, limit, vector, minScore)
 }
 
 // VectorDimension reports the transport's configured vector width.
