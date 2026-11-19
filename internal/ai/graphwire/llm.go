@@ -19,6 +19,7 @@ import (
 	"github.com/hornwind/tg-harness/pkg/agentpool"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms/openai"
+	agent "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/hornwind/tg-harness/pkg/logging"
 )
 
@@ -539,14 +540,17 @@ func (a *LLMAdapter) retryRun(
 	return "", fmt.Errorf("generation failed after %d attempts: %w", maxAttempts, lastErr)
 }
 
-// attemptOnce runs exactly one model attempt as a single-shot pool task:
-// submit the private shim, wait for its completion callback (draining it
-// even after caller cancellation), then extract and decode the content.
+// attemptOnce submits an ordinary agent without tools and waits for its
+// completion, draining accepted work even after caller cancellation.
+// GraphMemory orchestration must remain outside this same bounded pool
+// because waiting for a child task from a worker can deadlock.
 func (a *LLMAdapter) attemptOnce(ctx context.Context, backend *core.Backend, prepared []llms.MessageContent, payload json.RawMessage) (string, error) {
 	ch := make(chan attemptResult, 1)
-	history := []llms.MessageContent{}
+	history := slices.Clone(prepared)
 	task := &agentpool.AgentTask{
-		Agent:   &attemptShim{backend: backend, prepared: prepared},
+		// No tools are offered; bound unsolicited tool-call responses so
+		// an invalid provider response cannot occupy a worker indefinitely.
+		Agent:   agent.New(backend.GetLLM(), nil, agent.WithMaxIterations(1)),
 		History: &history,
 		LLMOptions: []llms.CallOption{
 			llms.WithTemperature(float64(backend.GetTemperature())),
@@ -579,58 +583,22 @@ func (a *LLMAdapter) attemptOnce(ctx context.Context, backend *core.Backend, pre
 		res = <-ch
 	}
 	if res.err != nil {
-		return "", res.err
+		return "", mapProviderError(res.err)
 	}
 	return decodeContent(res.resp)
 }
 
-// attemptShim is the private single-shot agent submitted to the pool for
-// each model attempt (FR-4). Execute performs exactly one
-// GenerateContent call on the resolved backend: no agent loop, no tools,
-// no history mutation.
-//
-// The shim runs ONLY as a pool task. GraphMemory orchestration must
-// invoke the adapter from OUTSIDE the shared pool: this adapter blocks
-// waiting for the pool callback, so running it inside a pool worker of
-// the same bounded pool can deadlock (FR-4/FR-17 integration gate).
-type attemptShim struct {
-	backend  *core.Backend
-	prepared []llms.MessageContent
-}
-
-// Execute checks the task context first: a task canceled while queued
-// makes zero model calls (FR-5). After the single call it samples the
-// task context immediately and returns that cancellation if present: the
-// pool cancels the task context as cleanup even after success, so
-// nothing may read the context after Execute returns. The boundary
-// sample also wins over any sanitized provider error (FR-16). A backend
-// panic is recovered as a terminal Query failure so the pool always
-// reaches exactly one completion callback.
-func (s *attemptShim) Execute(ctx context.Context, _ *[]llms.MessageContent, opts ...llms.CallOption) (resp *llms.ContentResponse, err error) {
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return nil, grapherr.NewCancelledError(opGenerate, ctxErr)
-	}
-	defer func() {
-		if r := recover(); r != nil {
-			resp = nil
-			err = grapherr.QueryError(opGenerate, fmt.Errorf("the model call panicked: %v; the attempt is terminal; retry the whole operation", r))
-		}
-	}()
-	resp, err = s.backend.GetLLM().GenerateContent(ctx, s.prepared, opts...)
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return nil, grapherr.NewCancelledError(opGenerate, ctxErr)
-	}
-	if err != nil {
-		return nil, mapProviderError(err)
-	}
-	return resp, nil
-}
-
 // mapProviderError classifies a GenerateContent failure structurally,
-// never by parsing error text (FR-16): 5xx statuses and transport
+// never by parsing error text: 5xx statuses and transport
 // failures are Transport, every other status and unmatched failure is
 // Query.
 func mapProviderError(err error) error {
+	if errors.Is(err, agent.ErrContextCancelled) {
+		return grapherr.NewCancelledError(opGenerate, err)
+	}
+	if errors.Is(err, agent.ErrNoContent) {
+		return grapherr.NewTransportError(opGenerate, errEmptyResponse)
+	}
 	if se, ok := errors.AsType[*openai.APIStatusError](err); ok {
 		if se.StatusCode >= 500 {
 			return grapherr.NewTransportError(opGenerate, err)

@@ -79,7 +79,7 @@ func (a *Agent) toolLoop(
 	}
 
 	// Generate next response with tools
-	nextResp, err := a.llm.GenerateContent(ctx, *history, llmOpts...)
+	nextResp, err := a.generate(ctx, *history, llmOpts...)
 	if err != nil {
 		return nil, err
 	}

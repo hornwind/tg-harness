@@ -25,6 +25,7 @@ import (
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms/openai"
+	agent "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -338,11 +339,17 @@ func TestGenerateNativeAndFallbackWire(t *testing.T) {
 					req.Messages[1].Content)
 			}
 
-			// One single-shot task, fresh empty history per task.
+			// The shared agent receives the prepared request and appends
+			// its answer only to this attempt's private history.
 			tasks := pool.submitted()
 			require.Len(t, tasks, 1)
+			require.IsType(t, (*agent.Agent)(nil), tasks[0].Agent)
 			require.NotNil(t, tasks[0].History)
-			assert.Empty(t, *tasks[0].History)
+			require.Len(t, *tasks[0].History, 3)
+			for i, message := range req.Messages {
+				assert.Equal(t, message.Content, messageText(t, (*tasks[0].History)[i]))
+			}
+			assert.Equal(t, llms.ChatMessageTypeAI, (*tasks[0].History)[2].Role)
 		})
 	}
 }
@@ -1037,14 +1044,17 @@ func TestRetryTableAndBound(t *testing.T) {
 		require.Len(t, waits, 3)
 		assertBounds(t, waits)
 
-		// Four attempts, four single-shot tasks, each with a fresh
-		// empty history pointer.
+		// Failed attempts retain only their own prepared request.
 		tasks := pool.submitted()
 		require.Len(t, tasks, 4)
 		for _, task := range tasks {
+			require.IsType(t, (*agent.Agent)(nil), task.Agent)
 			require.NotNil(t, task.History)
-			assert.Empty(t, *task.History)
+			require.Len(t, *task.History, 2)
+			assert.Equal(t, "system instructions", messageText(t, (*task.History)[0]))
+			assert.Contains(t, messageText(t, (*task.History)[1]), "user input")
 		}
+		assert.NotSame(t, tasks[0].History, tasks[1].History)
 	})
 
 	t.Run("5xx exhaustion is Transport", func(t *testing.T) {
@@ -1464,4 +1474,47 @@ func TestCorrectionIsBoundedAndRuneSafe(t *testing.T) {
 		assert.Equal(t, fmt.Sprintf(correctionFormat, wantQuote), msg)
 		assert.NotContains(t, msg, long, "the unbounded violation must never reach the request")
 	})
+}
+
+type timeoutDoer struct{}
+
+func (timeoutDoer) Do(*http.Request) (*http.Response, error) {
+	return nil, context.DeadlineExceeded
+}
+
+func TestProviderTimeoutIsNotExecutionCancellation(t *testing.T) {
+	gen, err := openai.New(openai.WithToken("test"), openai.WithModel("test"), openai.WithHTTPClient(timeoutDoer{}))
+	require.NoError(t, err)
+	const name = "graphwire-provider-timeout"
+	require.NoError(t, core.GetBackendRegistry().RegisterBackend(name,
+		config.ModelConfig{Name: name}, true, models.ModelPurposeChat, gen))
+	pool := &fakePool{}
+	adapter := newTestAdapter(t, pool, name, name, nil, nil)
+	_, err = adapter.Generate(t.Context(), llm.TierDefault, baseMessages(), testSchema())
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	ge, ok := errors.AsType[*grapherr.Error](err)
+	require.True(t, ok)
+	assert.Equal(t, grapherr.KindTransport, ge.Kind)
+	assert.NotErrorIs(t, err, agent.ErrContextCancelled)
+	assert.Len(t, pool.submitted(), 1)
+}
+
+func TestContextErrorClassification(t *testing.T) {
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+		t.Run(cause.Error(), func(t *testing.T) {
+			// A provider may return a context error while the actual
+			// execution context is still live; that remains Query.
+			providerErr := mapProviderError(cause)
+			ge, ok := errors.AsType[*grapherr.Error](providerErr)
+			require.True(t, ok)
+			assert.Equal(t, grapherr.KindQuery, ge.Kind)
+			assert.ErrorIs(t, providerErr, cause)
+
+			executionErr := mapProviderError(fmt.Errorf("%w: %w", agent.ErrContextCancelled, cause))
+			ge, ok = errors.AsType[*grapherr.Error](executionErr)
+			require.True(t, ok)
+			assert.Equal(t, grapherr.KindCancelled, ge.Kind)
+			assert.ErrorIs(t, executionErr, cause)
+		})
+	}
 }
