@@ -52,7 +52,7 @@ func (a *Agent) Execute(
 	ctx = contextstatus.Bind(ctx, contextstatus.New(a.options.ContextCapacity, contextstatus.InjectOn))
 
 	// Initial LLM call
-	firstResp, err := a.llm.GenerateContent(ctx, *history, llmOpts...)
+	firstResp, err := a.generate(ctx, *history, llmOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -75,4 +75,27 @@ func (a *Agent) Execute(
 	a.mu.Unlock()
 
 	return finalResp, err
+}
+
+// generate keeps model failures inside the execution boundary so callers can
+// finish accepted work before a worker's context is cancelled during cleanup.
+func (a *Agent) generate(ctx context.Context, history []llms.MessageContent, opts ...llms.CallOption) (resp *llms.ContentResponse, err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrContextCancelled, err)
+	}
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			resp = nil
+			err = fmt.Errorf("model call panicked (panic recovered): %v", recovered)
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			resp = nil
+			err = fmt.Errorf("%w: %w", ErrContextCancelled, ctxErr)
+		}
+	}()
+	resp, err = a.llm.GenerateContent(ctx, history, opts...)
+	if err == nil && (resp == nil || len(resp.Choices) == 0 || resp.Choices[0] == nil) {
+		return nil, fmt.Errorf("%w: LLM returned no choices", ErrNoContent)
+	}
+	return resp, err
 }

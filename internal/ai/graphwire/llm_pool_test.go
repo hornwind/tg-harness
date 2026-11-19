@@ -18,6 +18,7 @@ import (
 	"github.com/hornwind/tg-harness/pkg/agentpool"
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
+	agent "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -83,7 +84,7 @@ func TestOneGenerateContentPerExecute(t *testing.T) {
 
 func TestPanicBecomesTerminalQuery(t *testing.T) {
 	// A backend registered with a nil LLM makes the single
-	// GenerateContent call panic (nil receiver dereference); the shim
+	// GenerateContent call panic (nil receiver dereference); the agent
 	// recovers it as a terminal Query error, so the pool still reaches
 	// exactly one completion callback.
 	require.NoError(t, core.GetBackendRegistry().RegisterBackend(
@@ -292,5 +293,58 @@ func TestDrainOnStop(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("adapter did not observe the in-flight attempt's completion after pool Stop")
 	}
+	assert.EqualValues(t, 1, pool.Stats().CompletedTasks)
+}
+
+type emptyResponsePool struct {
+	calls int
+}
+
+func (p *emptyResponsePool) Submit(_ context.Context, task *agentpool.AgentTask) error {
+	p.calls++
+	task.OnComplete(&agentpool.AgentResult{Error: agent.ErrNoContent})
+	return nil
+}
+
+func TestAgentEmptyResponseRetainsRetryBudget(t *testing.T) {
+	const name = "graphwire-agent-empty"
+	require.NoError(t, core.GetBackendRegistry().RegisterBackend(name,
+		config.ModelConfig{Name: name}, true, models.ModelPurposeChat, nil))
+	pool := &emptyResponsePool{}
+	adapter := newTestAdapter(t, pool, name, name,
+		func(context.Context, time.Duration) error { return nil }, func() float64 { return 0 })
+	_, err := adapter.Generate(t.Context(), llm.TierDefault, baseMessages(), testSchema())
+	require.ErrorIs(t, err, errEmptyResponse)
+	ge, ok := errors.AsType[*grapherr.Error](err)
+	require.True(t, ok)
+	assert.Equal(t, grapherr.KindTransport, ge.Kind)
+	assert.Equal(t, maxAttempts, pool.calls)
+}
+
+func TestUnsolicitedToolCallsAreBounded(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		body := chatBody("")
+		choice := body["choices"].([]any)[0].(map[string]any)
+		choice["message"].(map[string]any)["tool_calls"] = []any{map[string]any{
+			"id": "unexpected-call", "type": "function",
+			"function": map[string]any{"name": "unavailable", "arguments": "{}"},
+		}}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(body)
+	}))
+	t.Cleanup(srv.Close)
+	const name = "graphwire-unexpected-tools"
+	registerBackend(t, name, false, srv.URL)
+	pool := newRealPool(t)
+	adapter := newTestAdapter(t, pool, name, name, nil, nil)
+	_, err := adapter.Generate(t.Context(), llm.TierDefault, baseMessages(), testSchema())
+	require.ErrorIs(t, err, agent.ErrMaxIterationsExceeded)
+	ge, ok := errors.AsType[*grapherr.Error](err)
+	require.True(t, ok)
+	assert.Equal(t, grapherr.KindQuery, ge.Kind)
+	assert.EqualValues(t, 2, calls.Load())
+	assert.EqualValues(t, 1, pool.Stats().SubmittedTasks)
 	assert.EqualValues(t, 1, pool.Stats().CompletedTasks)
 }
