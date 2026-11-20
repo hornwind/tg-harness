@@ -134,6 +134,11 @@ type routerOptions struct {
 	// Cron system components (nil if disabled)
 	cronScheduler  *cron.Scheduler
 	cronController *cron.Controller
+	// graphMemory is the router-owned memory service handle: non-nil only
+	// when graphmemory is enabled and the wiring succeeded; nil when the
+	// feature is disabled or startup degraded. The shutdown path closes it
+	// before the bbolt repository.
+	graphMemory graphMemoryHandle
 	// notifyStop ends a chat's typing indicator. nil resolves to the real
 	// notifier singleton inside stopTyping, so every constructor of
 	// routerOptions gets working behavior without explicit wiring; tests
@@ -169,10 +174,11 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 	}
 
 	path := filepath.Join(o.DbPath, "data.db")
-	o.DB, err = bboltstor.OpenOrCreateRepository(path, "contexts")
+	repo, err := bboltstor.OpenOrCreateRepository(path, "contexts")
 	if err != nil {
 		return err
 	}
+	o.DB = repo
 	defer o.DB.Close()
 
 	cfg := config.GetConfig()
@@ -230,6 +236,26 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 	// eliminating the need for manual deferred registration.
 	msghandler.NewMessageHandler(o.DB)
 	logger.Info("Message handler initialized with tool factories")
+
+	// Graph-memory wiring sits between handler construction and the first
+	// registry consumer: the handler's tool executor and its current tools
+	// exist by now, and cron, consumers, and tool-catalog snapshots read
+	// the registry only after this point. Disabled config leaves this a
+	// no-op with zero footprint.
+	o.graphMemory, err = o.wireGraphMemory(egCtx, msghandler.GetMessageHandler().GetToolExecutor(), repo)
+	// A wiring failure degrades: the decision logs the mandated Error line
+	// and returns nil so startup continues without graph memory; a
+	// non-nil return is the abort path.
+	if abortErr := graphMemoryStartupDecision(err); abortErr != nil {
+		return abortErr
+	}
+
+	// Registered after the repository-open defer above, so deferred calls
+	// run in reverse order and the service close (drain plus the owned
+	// engine close) executes BEFORE the bbolt repository close on every
+	// exit path from here on, including the worker-config and supervisor
+	// failures further down. Borrowed resources are never closed here.
+	defer o.closeGraphMemory()
 
 	// Initialize cron system if enabled
 	cronCfg := cfg.GetCronTasksConfig()

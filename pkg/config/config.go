@@ -82,6 +82,17 @@ type ModelConfig struct {
 	// Parameter scaling configuration (optional)
 	// Dynamically adjusts parameters based on context utilization
 	Scaling *ScalingConfig `yaml:"scaling,omitempty"`
+
+	// JSONSchemaResponseFormat is the per-model capability flag for native
+	// json_schema response formats. When true, graphmemory structured calls
+	// to this model send the serialized schema verbatim in the per-call
+	// json_schema response format and append no schema framing to the
+	// messages; when false or omitted, they use the byte-stable
+	// schema-as-prompt fallback (fixed framing plus anti-echo preamble).
+	// Default false keeps ordinary chat behavior unchanged. Flipping this
+	// field per model is the no-code rollback lever when a backend honors
+	// native json_schema poorly.
+	JSONSchemaResponseFormat bool `yaml:"jsonSchemaResponseFormat,omitempty"`
 }
 
 // ScalingRange defines the scaling behavior for a single parameter.
@@ -328,6 +339,15 @@ type Config struct {
 	// ChatWiki configuration
 	ChatWiki ChatWikiConfig `yaml:"chat_wiki" mapstructure:"chat_wiki"`
 
+	// Embedders configuration: one entry per embedding provider
+	Embedders []EmbedderConfig `yaml:"embedders" mapstructure:"embedders"`
+
+	// Rerankers configuration: one entry per cross-encoder reranker provider
+	Rerankers []RerankerConfig `yaml:"rerankers" mapstructure:"rerankers"`
+
+	// GraphMemory configuration (optional; disabled by default)
+	GraphMemory GraphMemoryConfig `yaml:"graphmemory" mapstructure:"graphmemory"`
+
 	// Orchestrator configuration
 	Orchestrator OrchestratorConfig `yaml:"orchestrator" mapstructure:"orchestrator"`
 
@@ -395,6 +415,9 @@ var (
 		Worker:       DefaultWorkerConfig(),
 		CronTasks:    DefaultCronTasksConfig(),
 		ChatWiki:     DefaultChatWikiConfig(),
+		Embedders:    []EmbedderConfig{},
+		Rerankers:    []RerankerConfig{},
+		GraphMemory:  DefaultGraphMemoryConfig(),
 		Orchestrator: DefaultOrchestratorConfig(),
 		DelegateTask: DefaultDelegateTaskConfig(),
 		Metrics:      DefaultMetricsConfig(),
@@ -600,6 +623,67 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("chat_wiki.max_files_per_run", defaultConfig.ChatWiki.MaxFilesPerRun)
 	v.SetDefault("chat_wiki.context_window", defaultConfig.ChatWiki.ContextWindow)
 
+	// Embedders defaults
+	v.SetDefault("embedders", defaultConfig.Embedders)
+
+	// Rerankers defaults
+	v.SetDefault("rerankers", defaultConfig.Rerankers)
+
+	// GraphMemory defaults
+	v.SetDefault("graphmemory.enabled", defaultConfig.GraphMemory.Enabled)
+	v.SetDefault("graphmemory.database_backend", defaultConfig.GraphMemory.DatabaseBackend)
+	v.SetDefault("graphmemory.single_episode_extraction", defaultConfig.GraphMemory.SingleEpisodeExtraction)
+	v.SetDefault("graphmemory.addr", defaultConfig.GraphMemory.Addr)
+	v.SetDefault("graphmemory.connect_timeout", defaultConfig.GraphMemory.ConnectTimeout)
+	v.SetDefault("graphmemory.read_timeout", defaultConfig.GraphMemory.ReadTimeout)
+	v.SetDefault("graphmemory.write_timeout", defaultConfig.GraphMemory.WriteTimeout)
+	v.SetDefault("graphmemory.query_timeout", defaultConfig.GraphMemory.QueryTimeout)
+	v.SetDefault("graphmemory.vector_dimension", defaultConfig.GraphMemory.VectorDimension)
+	v.SetDefault("graphmemory.metric", defaultConfig.GraphMemory.Metric)
+	v.SetDefault("graphmemory.language_instruction", defaultConfig.GraphMemory.LanguageInstruction)
+	v.SetDefault("graphmemory.journal.worker_concurrency", defaultConfig.GraphMemory.Journal.WorkerConcurrency)
+	v.SetDefault("graphmemory.journal.retry_base", defaultConfig.GraphMemory.Journal.RetryBase)
+	v.SetDefault("graphmemory.journal.retry_cap", defaultConfig.GraphMemory.Journal.RetryCap)
+	v.SetDefault("graphmemory.journal.max_attempts", defaultConfig.GraphMemory.Journal.MaxAttempts)
+	v.SetDefault("graphmemory.journal.job_timeout", defaultConfig.GraphMemory.Journal.JobTimeout)
+	v.SetDefault("graphmemory.journal.drain_grace", defaultConfig.GraphMemory.Journal.DrainGrace)
+	v.SetDefault("graphmemory.journal.per_chat_limit", defaultConfig.GraphMemory.Journal.PerChatLimit)
+	v.SetDefault("graphmemory.journal.global_limit", defaultConfig.GraphMemory.Journal.GlobalLimit)
+	v.SetDefault("graphmemory.journal.max_entry_bytes", defaultConfig.GraphMemory.Journal.MaxEntryBytes)
+	v.SetDefault("graphmemory.tools.max_raw_args_bytes", defaultConfig.GraphMemory.Tools.MaxRawArgsBytes)
+	v.SetDefault("graphmemory.tools.max_name_bytes", defaultConfig.GraphMemory.Tools.MaxNameBytes)
+	v.SetDefault("graphmemory.tools.max_text_bytes", defaultConfig.GraphMemory.Tools.MaxTextBytes)
+	v.SetDefault("graphmemory.tools.max_source_description_bytes", defaultConfig.GraphMemory.Tools.MaxSourceDescriptionBytes)
+	v.SetDefault("graphmemory.tools.max_query_bytes", defaultConfig.GraphMemory.Tools.MaxQueryBytes)
+	v.SetDefault("graphmemory.entity_types.custom", defaultConfig.GraphMemory.EntityTypes.Custom)
+	v.SetDefault("graphmemory.entity_types.excluded", defaultConfig.GraphMemory.EntityTypes.Excluded)
+	v.SetDefault("graphmemory.entity_types.max_name_bytes", defaultConfig.GraphMemory.EntityTypes.MaxNameBytes)
+	v.SetDefault("graphmemory.entity_types.max_description_bytes", defaultConfig.GraphMemory.EntityTypes.MaxDescriptionBytes)
+	v.SetDefault("graphmemory.search.node_cap", defaultConfig.GraphMemory.Search.NodeCap)
+	v.SetDefault("graphmemory.search.fusion.method", defaultConfig.GraphMemory.Search.Fusion.Method)
+	v.SetDefault("graphmemory.search.fusion.rank_constant", defaultConfig.GraphMemory.Search.Fusion.RankConstant)
+	v.SetDefault("graphmemory.search.fusion.bm25_weight", defaultConfig.GraphMemory.Search.Fusion.BM25Weight)
+	v.SetDefault("graphmemory.search.fusion.cosine_weight", defaultConfig.GraphMemory.Search.Fusion.CosineWeight)
+	v.SetDefault("graphmemory.search.fusion.bm25_temperature", defaultConfig.GraphMemory.Search.Fusion.BM25Temperature)
+	v.SetDefault("graphmemory.search.fusion.cosine_temperature", defaultConfig.GraphMemory.Search.Fusion.CosineTemperature)
+	v.SetDefault("graphmemory.search.fusion.normalization", defaultConfig.GraphMemory.Search.Fusion.Normalization)
+	v.SetDefault("graphmemory.search.fusion.power", defaultConfig.GraphMemory.Search.Fusion.Power)
+
+	v.SetDefault("graphmemory.search.facts_cap", defaultConfig.GraphMemory.Search.FactsCap)
+	v.SetDefault("graphmemory.search.overfetch_factor", defaultConfig.GraphMemory.Search.OverfetchFactor)
+	v.SetDefault("graphmemory.search.episodes_default_limit", defaultConfig.GraphMemory.Search.EpisodesDefaultLimit)
+	v.SetDefault("graphmemory.search.episodes_max_limit", defaultConfig.GraphMemory.Search.EpisodesMaxLimit)
+	v.SetDefault("graphmemory.search.result_budget_bytes", defaultConfig.GraphMemory.Search.ResultBudgetBytes)
+	v.SetDefault("graphmemory.search.node_min_bm25_score", defaultConfig.GraphMemory.Search.NodeMinBM25Score)
+	v.SetDefault("graphmemory.search.facts_min_bm25_score", defaultConfig.GraphMemory.Search.FactsMinBM25Score)
+	v.SetDefault("graphmemory.user_context.enabled", defaultConfig.GraphMemory.UserContext.Enabled)
+	v.SetDefault("graphmemory.user_context.use_message_embedding", defaultConfig.GraphMemory.UserContext.UseMessageEmbedding)
+	v.SetDefault("graphmemory.user_context.top_n", defaultConfig.GraphMemory.UserContext.TopN)
+	v.SetDefault("graphmemory.user_context.message_top_n", defaultConfig.GraphMemory.UserContext.MessageTopN)
+	v.SetDefault("graphmemory.user_context.candidate_limit", defaultConfig.GraphMemory.UserContext.CandidateLimit)
+	v.SetDefault("graphmemory.user_context.max_context_bytes", defaultConfig.GraphMemory.UserContext.MaxContextBytes)
+	v.SetDefault("graphmemory.user_context.timeout", defaultConfig.GraphMemory.UserContext.Timeout)
+
 	// Metrics defaults
 	v.SetDefault("metrics.enabled", defaultConfig.Metrics.Enabled)
 	v.SetDefault("metrics.addr", defaultConfig.Metrics.Addr)
@@ -690,6 +774,38 @@ func bindEnvironment(v *viper.Viper) error {
 
 	// Enable automatic environment variable binding
 	v.AutomaticEnv()
+	// Bind the search floors to shell-friendly names, including optional keys.
+	for _, binding := range []struct {
+		key string
+		env string
+	}{
+		{"graphmemory.user_context.enabled", "TG_BOT_GRAPHMEMORY_USER_CONTEXT_ENABLED"},
+		{"graphmemory.user_context.use_message_embedding", "TG_BOT_GRAPHMEMORY_USER_CONTEXT_USE_MESSAGE_EMBEDDING"},
+		{"graphmemory.user_context.top_n", "TG_BOT_GRAPHMEMORY_USER_CONTEXT_TOP_N"},
+		{"graphmemory.user_context.message_top_n", "TG_BOT_GRAPHMEMORY_USER_CONTEXT_MESSAGE_TOP_N"},
+		{"graphmemory.user_context.candidate_limit", "TG_BOT_GRAPHMEMORY_USER_CONTEXT_CANDIDATE_LIMIT"},
+		{"graphmemory.user_context.max_context_bytes", "TG_BOT_GRAPHMEMORY_USER_CONTEXT_MAX_CONTEXT_BYTES"},
+		{"graphmemory.user_context.timeout", "TG_BOT_GRAPHMEMORY_USER_CONTEXT_TIMEOUT"},
+		{"graphmemory.search.node_min_cosine_score", "TG_BOT_GRAPHMEMORY_SEARCH_NODE_MIN_COSINE_SCORE"},
+		{"graphmemory.search.fusion.method", "TG_BOT_GRAPHMEMORY_SEARCH_FUSION_METHOD"},
+		{"graphmemory.search.fusion.rank_constant", "TG_BOT_GRAPHMEMORY_SEARCH_FUSION_RANK_CONSTANT"},
+		{"graphmemory.search.fusion.bm25_weight", "TG_BOT_GRAPHMEMORY_SEARCH_FUSION_BM25_WEIGHT"},
+		{"graphmemory.search.fusion.cosine_weight", "TG_BOT_GRAPHMEMORY_SEARCH_FUSION_COSINE_WEIGHT"},
+		{"graphmemory.search.fusion.bm25_temperature", "TG_BOT_GRAPHMEMORY_SEARCH_FUSION_BM25_TEMPERATURE"},
+		{"graphmemory.search.fusion.cosine_temperature", "TG_BOT_GRAPHMEMORY_SEARCH_FUSION_COSINE_TEMPERATURE"},
+		{"graphmemory.search.fusion.normalization", "TG_BOT_GRAPHMEMORY_SEARCH_FUSION_NORMALIZATION"},
+		{"graphmemory.search.fusion.power", "TG_BOT_GRAPHMEMORY_SEARCH_FUSION_POWER"},
+
+		{"graphmemory.search.facts_min_cosine_score", "TG_BOT_GRAPHMEMORY_SEARCH_FACTS_MIN_COSINE_SCORE"},
+		{"graphmemory.search.node_min_bm25_score", "TG_BOT_GRAPHMEMORY_SEARCH_NODE_MIN_BM25_SCORE"},
+		{"graphmemory.search.facts_min_bm25_score", "TG_BOT_GRAPHMEMORY_SEARCH_FACTS_MIN_BM25_SCORE"},
+		{"graphmemory.reranker_name", "TG_BOT_GRAPHMEMORY_RERANKER_NAME"},
+		{"graphmemory.search.reranker_min_score", "TG_BOT_GRAPHMEMORY_SEARCH_RERANKER_MIN_SCORE"},
+	} {
+		if err := v.BindEnv(binding.key, binding.env); err != nil {
+			return fmt.Errorf("failed to bind %s: %w", binding.env, err)
+		}
+	}
 
 	// Explicit bindings for the documented snake-case names. AutomaticEnv only
 	// resolves the uppercased camelCase keys (TG_BOT_LOGLEVEL etc.), which left
@@ -813,6 +929,21 @@ func loadFromViper(v *viper.Viper, cfg *Config) error {
 	// ChatWiki configuration
 	if err := v.UnmarshalKey("chat_wiki", &cfg.ChatWiki); err != nil {
 		return fmt.Errorf("failed to unmarshal chat_wiki: %w", err)
+	}
+
+	// Embedders configuration
+	if err := v.UnmarshalKey("embedders", &cfg.Embedders); err != nil {
+		return fmt.Errorf("failed to unmarshal embedders: %w", err)
+	}
+
+	// Rerankers configuration
+	if err := v.UnmarshalKey("rerankers", &cfg.Rerankers); err != nil {
+		return fmt.Errorf("failed to unmarshal rerankers: %w", err)
+	}
+
+	// GraphMemory configuration
+	if err := v.UnmarshalKey("graphmemory", &cfg.GraphMemory); err != nil {
+		return fmt.Errorf("failed to unmarshal graphmemory: %w", err)
 	}
 
 	// Metrics configuration
@@ -970,6 +1101,43 @@ func (c *Config) validate() error {
 		if interval < time.Minute {
 			return fmt.Errorf("chat_wiki.auto_compile_interval must be at least 1 minute, got: %s", c.ChatWiki.AutoCompileInterval)
 		}
+	}
+
+	// Embedder entries are validated structurally whenever present, even
+	// when no consumer is enabled: a malformed section must fail the load
+	// instead of surfacing later at registry construction. Duplicate names
+	// would collide as registry keys, so they are rejected here.
+	seenEmbedders := make(map[string]struct{})
+	for i := range len(c.Embedders) {
+		e := c.Embedders[i]
+		if err := e.Validate(); err != nil {
+			return fmt.Errorf("embedders configuration error (entry %d): %w", i, err)
+		}
+		if _, dup := seenEmbedders[e.Name]; dup {
+			return fmt.Errorf("embedders configuration error (entry %d): duplicate embedder name %q; embedder names must be unique across entries", i, e.Name)
+		}
+		seenEmbedders[e.Name] = struct{}{}
+	}
+
+	// Reranker entries follow the same rule as embedders: structural
+	// validation whenever present, duplicate names rejected as registry
+	// key collisions.
+	seenRerankers := make(map[string]struct{})
+	for i := range len(c.Rerankers) {
+		r := c.Rerankers[i]
+		if err := r.Validate(); err != nil {
+			return fmt.Errorf("rerankers configuration error (entry %d): %w", i, err)
+		}
+		if _, dup := seenRerankers[r.Name]; dup {
+			return fmt.Errorf("rerankers configuration error (entry %d): duplicate reranker name %q; reranker names must be unique across entries", i, r.Name)
+		}
+		seenRerankers[r.Name] = struct{}{}
+	}
+
+	// GraphMemory section: own value types always, model/embedder
+	// cross-references only when the section is enabled.
+	if err := c.validateGraphMemory(); err != nil {
+		return err
 	}
 
 	// Worker tunables: positive pool numbers and strictly positive

@@ -3,9 +3,9 @@ package tools
 import (
 	"testing"
 
-	"github.com/hornwind/tg-harness/internal/ai/parallel"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/ai/tools/attachfiles"
+	"github.com/hornwind/tg-harness/internal/ai/tools/parallel"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

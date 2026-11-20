@@ -1,6 +1,9 @@
 package llms
 
-import "context"
+import (
+	"context"
+	"encoding/json"
+)
 
 // CallOption is a function that configures a CallOptions.
 type CallOption func(*CallOptions)
@@ -45,6 +48,11 @@ type CallOptions struct {
 
 	// JSONMode is a flag to enable JSON mode.
 	JSONMode bool `json:"json"`
+
+	// RawResponseFormat, when non-empty, is one complete response-format
+	// JSON object sent verbatim as the request's response_format. It takes
+	// precedence over any construction-time format and over JSONMode.
+	RawResponseFormat json.RawMessage `json:"-"`
 
 	// Tools is a list of tools to use. Each tool can be a specific tool or a function.
 	Tools []Tool `json:"tools,omitempty"`
@@ -310,6 +318,15 @@ func WithTools(tools []Tool) CallOption {
 func WithJSONMode() CallOption {
 	return func(o *CallOptions) {
 		o.JSONMode = true
+	}
+}
+
+// WithRawResponseFormat sets a raw response-format JSON payload for one
+// call. The payload is used verbatim; callers must pass one complete
+// JSON object.
+func WithRawResponseFormat(raw json.RawMessage) CallOption {
+	return func(o *CallOptions) {
+		o.RawResponseFormat = raw
 	}
 }
 

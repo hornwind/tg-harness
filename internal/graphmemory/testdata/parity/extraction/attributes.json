@@ -1,0 +1,562 @@
+{
+  "descriptor_model": "OrganizationModel",
+  "descriptor_fields": [
+    "industry",
+    "phones",
+    "sector"
+  ],
+  "per_item_cap": 250,
+  "aggregate_cap": 2000,
+  "aggregate_multiplier": 8,
+  "rule": "overlay keeps prior values for omitted and cap-dropped fields; replace clears omitted fields but restores cap-dropped ones; a required over-cap field is retained; an explicit null keeps a known non-null prior value and stays null without one",
+  "cases": [
+    {
+      "id": "attrs_ok__overlay",
+      "merge_mode": "overlay",
+      "prior": {
+        "industry": "bike shops",
+        "phones": [
+          "+31 20 555 0000"
+        ],
+        "sector": "retail"
+      },
+      "response": {
+        "industry": "cycling logistics",
+        "phones": [
+          "+31 20 555 0100",
+          "+31 20 555 0199"
+        ],
+        "sector": "retail"
+      },
+      "expected_merged": {
+        "industry": "cycling logistics",
+        "phones": [
+          "+31 20 555 0100",
+          "+31 20 555 0199"
+        ],
+        "sector": "retail"
+      },
+      "expected_dropped": []
+    },
+    {
+      "id": "attrs_ok__replace",
+      "merge_mode": "replace",
+      "prior": {
+        "industry": "bike shops",
+        "phones": [
+          "+31 20 555 0000"
+        ],
+        "sector": "retail"
+      },
+      "response": {
+        "industry": "cycling logistics",
+        "phones": [
+          "+31 20 555 0100",
+          "+31 20 555 0199"
+        ],
+        "sector": "retail"
+      },
+      "expected_merged": {
+        "industry": "cycling logistics",
+        "phones": [
+          "+31 20 555 0100",
+          "+31 20 555 0199"
+        ],
+        "sector": "retail"
+      },
+      "expected_dropped": []
+    },
+    {
+      "id": "attrs_per_item_at_cap__overlay",
+      "merge_mode": "overlay",
+      "prior": {
+        "industry": "bike shops",
+        "phones": [
+          "+31 20 555 0000"
+        ],
+        "sector": "retail"
+      },
+      "response": {
+        "industry": "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+        "sector": "retail"
+      },
+      "expected_merged": {
+        "industry": "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+        "phones": [
+          "+31 20 555 0000"
+        ],
+        "sector": "retail"
+      },
+      "expected_dropped": []
+    },
+    {
+      "id": "attrs_per_item_at_cap__replace",
+      "merge_mode": "replace",
+      "prior": {
+        "industry": "bike shops",
+        "phones": [
+          "+31 20 555 0000"
+        ],
+        "sector": "retail"
+      },
+      "response": {
+        "industry": "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+        "sector": "retail"
+      },
+      "expected_merged": {
+        "industry": "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+        "sector": "retail"
+      },
+      "expected_dropped": []
+    },
+    {
+      "id": "attrs_per_item_over_cap__overlay",
+      "merge_mode": "overlay",
+      "prior": {
+        "industry": "bike shops",
+        "phones": [
+          "+31 20 555 0000"
+        ],
+        "sector": "retail"
+      },
+      "response": {
+        "industry": "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+        "sector": "retail"
+      },
+      "expected_merged": {
+        "industry": "bike shops",
+        "phones": [
+          "+31 20 555 0000"
+        ],
+        "sector": "retail"
+      },
+      "expected_dropped": [
+        "industry"
+      ]
+    },
+    {
+      "id": "attrs_per_item_over_cap__replace",
+      "merge_mode": "replace",
+      "prior": {
+        "industry": "bike shops",
+        "phones": [
+          "+31 20 555 0000"
+        ],
+        "sector": "retail"
+      },
+      "response": {
+        "industry": "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+        "sector": "retail"
+      },
+      "expected_merged": {
+        "sector": "retail",
+        "industry": "bike shops"
+      },
+      "expected_dropped": [
+        "industry"
+      ]
+    },
+    {
+      "id": "attrs_aggregate_at_cap__overlay",
+      "merge_mode": "overlay",
+      "prior": {
+        "industry": "bike shops",
+        "phones": [
+          "+31 20 555 0000"
+        ],
+        "sector": "retail"
+      },
+      "response": {
+        "phones": [
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij"
+        ],
+        "sector": "retail"
+      },
+      "expected_merged": {
+        "industry": "bike shops",
+        "phones": [
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij"
+        ],
+        "sector": "retail"
+      },
+      "expected_dropped": []
+    },
+    {
+      "id": "attrs_aggregate_at_cap__replace",
+      "merge_mode": "replace",
+      "prior": {
+        "industry": "bike shops",
+        "phones": [
+          "+31 20 555 0000"
+        ],
+        "sector": "retail"
+      },
+      "response": {
+        "phones": [
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij"
+        ],
+        "sector": "retail"
+      },
+      "expected_merged": {
+        "phones": [
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij"
+        ],
+        "sector": "retail"
+      },
+      "expected_dropped": []
+    },
+    {
+      "id": "attrs_aggregate_over_cap__overlay",
+      "merge_mode": "overlay",
+      "prior": {
+        "industry": "bike shops",
+        "phones": [
+          "+31 20 555 0000"
+        ],
+        "sector": "retail"
+      },
+      "response": {
+        "phones": [
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij"
+        ],
+        "sector": "retail"
+      },
+      "expected_merged": {
+        "industry": "bike shops",
+        "phones": [
+          "+31 20 555 0000"
+        ],
+        "sector": "retail"
+      },
+      "expected_dropped": [
+        "phones"
+      ]
+    },
+    {
+      "id": "attrs_aggregate_over_cap__replace",
+      "merge_mode": "replace",
+      "prior": {
+        "industry": "bike shops",
+        "phones": [
+          "+31 20 555 0000"
+        ],
+        "sector": "retail"
+      },
+      "response": {
+        "phones": [
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij"
+        ],
+        "sector": "retail"
+      },
+      "expected_merged": {
+        "sector": "retail",
+        "phones": [
+          "+31 20 555 0000"
+        ]
+      },
+      "expected_dropped": [
+        "phones"
+      ]
+    },
+    {
+      "id": "attrs_required_over_cap__overlay",
+      "merge_mode": "overlay",
+      "prior": {
+        "industry": "bike shops",
+        "phones": [
+          "+31 20 555 0000"
+        ],
+        "sector": "retail"
+      },
+      "response": {
+        "industry": "cycling logistics",
+        "sector": "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij"
+      },
+      "expected_merged": {
+        "industry": "cycling logistics",
+        "phones": [
+          "+31 20 555 0000"
+        ],
+        "sector": "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij"
+      },
+      "expected_dropped": []
+    },
+    {
+      "id": "attrs_required_over_cap__replace",
+      "merge_mode": "replace",
+      "prior": {
+        "industry": "bike shops",
+        "phones": [
+          "+31 20 555 0000"
+        ],
+        "sector": "retail"
+      },
+      "response": {
+        "industry": "cycling logistics",
+        "sector": "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij"
+      },
+      "expected_merged": {
+        "industry": "cycling logistics",
+        "sector": "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij"
+      },
+      "expected_dropped": []
+    },
+    {
+      "id": "attrs_null_with_prior__overlay",
+      "merge_mode": "overlay",
+      "prior": {
+        "industry": "bike shops",
+        "phones": [
+          "+31 20 555 0000"
+        ],
+        "sector": "retail"
+      },
+      "response": {
+        "industry": null,
+        "phones": null,
+        "sector": "retail"
+      },
+      "expected_merged": {
+        "industry": "bike shops",
+        "phones": [
+          "+31 20 555 0000"
+        ],
+        "sector": "retail"
+      },
+      "expected_dropped": []
+    },
+    {
+      "id": "attrs_null_with_prior__replace",
+      "merge_mode": "replace",
+      "prior": {
+        "industry": "bike shops",
+        "phones": [
+          "+31 20 555 0000"
+        ],
+        "sector": "retail"
+      },
+      "response": {
+        "industry": null,
+        "phones": null,
+        "sector": "retail"
+      },
+      "expected_merged": {
+        "industry": "bike shops",
+        "phones": [
+          "+31 20 555 0000"
+        ],
+        "sector": "retail"
+      },
+      "expected_dropped": []
+    },
+    {
+      "id": "attrs_omits_fields__overlay",
+      "merge_mode": "overlay",
+      "prior": {
+        "industry": "bike shops",
+        "phones": [
+          "+31 20 555 0000"
+        ],
+        "sector": "retail"
+      },
+      "response": {
+        "sector": "wholesale"
+      },
+      "expected_merged": {
+        "industry": "bike shops",
+        "phones": [
+          "+31 20 555 0000"
+        ],
+        "sector": "wholesale"
+      },
+      "expected_dropped": []
+    },
+    {
+      "id": "attrs_omits_fields__replace",
+      "merge_mode": "replace",
+      "prior": {
+        "industry": "bike shops",
+        "phones": [
+          "+31 20 555 0000"
+        ],
+        "sector": "retail"
+      },
+      "response": {
+        "sector": "wholesale"
+      },
+      "expected_merged": {
+        "sector": "wholesale"
+      },
+      "expected_dropped": []
+    },
+    {
+      "id": "attrs_unknown_key__overlay",
+      "merge_mode": "overlay",
+      "prior": {
+        "industry": "bike shops",
+        "phones": [
+          "+31 20 555 0000"
+        ],
+        "sector": "retail"
+      },
+      "response": {
+        "industry": "cycling logistics",
+        "motd": "not a described field",
+        "sector": "retail"
+      },
+      "expected_merged": {
+        "industry": "cycling logistics",
+        "phones": [
+          "+31 20 555 0000"
+        ],
+        "sector": "retail",
+        "motd": "not a described field"
+      },
+      "expected_dropped": []
+    },
+    {
+      "id": "attrs_unknown_key__replace",
+      "merge_mode": "replace",
+      "prior": {
+        "industry": "bike shops",
+        "phones": [
+          "+31 20 555 0000"
+        ],
+        "sector": "retail"
+      },
+      "response": {
+        "industry": "cycling logistics",
+        "motd": "not a described field",
+        "sector": "retail"
+      },
+      "expected_merged": {
+        "industry": "cycling logistics",
+        "motd": "not a described field",
+        "sector": "retail"
+      },
+      "expected_dropped": []
+    },
+    {
+      "id": "attrs_non_string_scalar__overlay",
+      "merge_mode": "overlay",
+      "prior": {
+        "industry": "bike shops",
+        "phones": [
+          "+31 20 555 0000"
+        ],
+        "sector": "retail"
+      },
+      "response": {
+        "industry": "cycling logistics",
+        "founded_year": 2024,
+        "sector": "retail"
+      },
+      "expected_merged": {
+        "industry": "cycling logistics",
+        "phones": [
+          "+31 20 555 0000"
+        ],
+        "sector": "retail",
+        "founded_year": 2024
+      },
+      "expected_dropped": []
+    },
+    {
+      "id": "attrs_non_string_scalar__replace",
+      "merge_mode": "replace",
+      "prior": {
+        "industry": "bike shops",
+        "phones": [
+          "+31 20 555 0000"
+        ],
+        "sector": "retail"
+      },
+      "response": {
+        "industry": "cycling logistics",
+        "founded_year": 2024,
+        "sector": "retail"
+      },
+      "expected_merged": {
+        "industry": "cycling logistics",
+        "founded_year": 2024,
+        "sector": "retail"
+      },
+      "expected_dropped": []
+    },
+    {
+      "id": "attrs_null_with_prior__no_prior",
+      "merge_mode": "overlay",
+      "prior": {},
+      "response": {
+        "industry": null,
+        "phones": null,
+        "sector": "retail"
+      },
+      "expected_merged": {
+        "industry": null,
+        "phones": null,
+        "sector": "retail"
+      },
+      "expected_dropped": []
+    },
+    {
+      "id": "attrs_per_item_over_cap__replace__no_prior",
+      "merge_mode": "replace",
+      "prior": {},
+      "response": {
+        "industry": "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+        "sector": "retail"
+      },
+      "expected_merged": {
+        "sector": "retail"
+      },
+      "expected_dropped": [
+        "industry"
+      ]
+    }
+  ]
+}

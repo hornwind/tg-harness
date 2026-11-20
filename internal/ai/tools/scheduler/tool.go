@@ -113,7 +113,6 @@ func (t *scheduleReminderTool) GetOpenAISchema() llms.Tool {
 				},
 				"required": []string{"delay", "message"},
 			},
-			Strict: true,
 		},
 	}
 }

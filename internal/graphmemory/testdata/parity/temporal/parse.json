@@ -1,0 +1,56 @@
+{
+  "rule": "datetime.fromisoformat with a literal Z replaced by +00:00, then ensure_utc: naive inputs are assumed UTC, non-UTC offsets convert to UTC, zero microseconds serialize without a fractional part, nonzero microseconds serialize with exactly six digits",
+  "cases": [
+    {
+      "input": "2026-01-20T09:30:00Z",
+      "parsed": "2026-01-20T09:30:00+00:00",
+      "naive_input_normalized_as_utc": true
+    },
+    {
+      "input": "2026-02-01",
+      "parsed": "2026-02-01T00:00:00+00:00",
+      "naive_input_normalized_as_utc": true
+    },
+    {
+      "input": "2026-02-01T08:00:00",
+      "parsed": "2026-02-01T08:00:00+00:00",
+      "naive_input_normalized_as_utc": true
+    },
+    {
+      "input": "2026-01-20T11:30:00+02:00",
+      "parsed": "2026-01-20T09:30:00+00:00",
+      "naive_input_normalized_as_utc": true
+    },
+    {
+      "input": "2026-01-20T09:30:00.123456Z",
+      "parsed": "2026-01-20T09:30:00.123456+00:00",
+      "naive_input_normalized_as_utc": true
+    },
+    {
+      "input": "2026-01-20T09:30:00.000000Z",
+      "parsed": "2026-01-20T09:30:00+00:00",
+      "naive_input_normalized_as_utc": true
+    },
+    {
+      "input": "2026-01-20T09:30:00.1+05:30",
+      "parsed": "2026-01-20T04:00:00.100000+00:00",
+      "naive_input_normalized_as_utc": true
+    },
+    {
+      "input": "2026-01-20T09:30:00z",
+      "error": "ValueError: Invalid isoformat string: '2026-01-20T09:30:00z'"
+    },
+    {
+      "input": "2026-13-45T99:99:99Z",
+      "error": "ValueError: month must be in 1..12"
+    },
+    {
+      "input": "not-a-date",
+      "error": "ValueError: Invalid isoformat string: 'not-a-date'"
+    },
+    {
+      "input": "",
+      "error": "ValueError: Invalid isoformat string: ''"
+    }
+  ]
+}

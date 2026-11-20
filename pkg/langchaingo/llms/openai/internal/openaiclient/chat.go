@@ -44,8 +44,9 @@ type ChatRequest struct {
 	PresencePenalty     float64  `json:"presence_penalty,omitempty"`
 	Seed                int      `json:"seed,omitempty"`
 
-	// ResponseFormat is the format of the response.
-	ResponseFormat *ResponseFormat `json:"response_format,omitempty"`
+	// ResponseFormat is the format of the response: a *ResponseFormat
+	// (typed) or a json.RawMessage (verbatim object). nil omits the key.
+	ResponseFormat any `json:"response_format,omitempty"`
 
 	// LogProbs indicates whether to return log probabilities of the output tokens or not.
 	// If true, returns the log probabilities of each output token returned in the content of message.
@@ -572,16 +573,14 @@ func (c *Client) createChat(ctx context.Context, payload *ChatRequest) (*ChatCom
 	defer r.Body.Close()
 
 	if r.StatusCode != http.StatusOK {
-		msg := fmt.Sprintf("API returned unexpected status code: %d", r.StatusCode)
-
 		// No need to check the error here: if it fails, we'll just return the
 		// status code.
 		var errResp errorMessage
 		if err := json.NewDecoder(r.Body).Decode(&errResp); err != nil {
-			return nil, errors.New(msg)
+			return nil, &APIStatusError{StatusCode: r.StatusCode}
 		}
 
-		return nil, fmt.Errorf("%s: %s", msg, errResp.Error.Message)
+		return nil, &APIStatusError{StatusCode: r.StatusCode, Message: errResp.Error.Message}
 	}
 	if payload.StreamingFunc != nil || payload.StreamingReasoningFunc != nil {
 		return parseStreamingChatResponse(ctx, r, payload)

@@ -1,0 +1,570 @@
+{
+  "rule": "Response-model JSON schemas serialized for the schema-append site; the append prefix itself lives in prompts/suffixes.json. Custom descriptor schemas (the last two entries) show the ASCII-mode difference on non-ASCII field descriptions.",
+  "cases": [
+    {
+      "model": "ExtractedEntities",
+      "schema": {
+        "$defs": {
+          "ExtractedEntity": {
+            "properties": {
+              "name": {
+                "description": "Name of the extracted entity",
+                "title": "Name",
+                "type": "string"
+              },
+              "entity_type_id": {
+                "description": "ID of the classified entity type. Must be one of the provided entity_type_id integers.",
+                "title": "Entity Type Id",
+                "type": "integer"
+              },
+              "episode_indices": {
+                "description": "List of episode numbers (0-indexed) this entity was extracted from. When processing a single episode, this should be [0].",
+                "items": {
+                  "type": "integer"
+                },
+                "title": "Episode Indices",
+                "type": "array"
+              }
+            },
+            "required": [
+              "name",
+              "entity_type_id"
+            ],
+            "title": "ExtractedEntity",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "extracted_entities": {
+            "description": "List of extracted entities",
+            "items": {
+              "$ref": "#/$defs/ExtractedEntity"
+            },
+            "title": "Extracted Entities",
+            "type": "array"
+          }
+        },
+        "required": [
+          "extracted_entities"
+        ],
+        "title": "ExtractedEntities",
+        "type": "object"
+      },
+      "ascii_true": "{\"$defs\": {\"ExtractedEntity\": {\"properties\": {\"name\": {\"description\": \"Name of the extracted entity\", \"title\": \"Name\", \"type\": \"string\"}, \"entity_type_id\": {\"description\": \"ID of the classified entity type. Must be one of the provided entity_type_id integers.\", \"title\": \"Entity Type Id\", \"type\": \"integer\"}, \"episode_indices\": {\"description\": \"List of episode numbers (0-indexed) this entity was extracted from. When processing a single episode, this should be [0].\", \"items\": {\"type\": \"integer\"}, \"title\": \"Episode Indices\", \"type\": \"array\"}}, \"required\": [\"name\", \"entity_type_id\"], \"title\": \"ExtractedEntity\", \"type\": \"object\"}}, \"properties\": {\"extracted_entities\": {\"description\": \"List of extracted entities\", \"items\": {\"$ref\": \"#/$defs/ExtractedEntity\"}, \"title\": \"Extracted Entities\", \"type\": \"array\"}}, \"required\": [\"extracted_entities\"], \"title\": \"ExtractedEntities\", \"type\": \"object\"}",
+      "ascii_false": "{\"$defs\": {\"ExtractedEntity\": {\"properties\": {\"name\": {\"description\": \"Name of the extracted entity\", \"title\": \"Name\", \"type\": \"string\"}, \"entity_type_id\": {\"description\": \"ID of the classified entity type. Must be one of the provided entity_type_id integers.\", \"title\": \"Entity Type Id\", \"type\": \"integer\"}, \"episode_indices\": {\"description\": \"List of episode numbers (0-indexed) this entity was extracted from. When processing a single episode, this should be [0].\", \"items\": {\"type\": \"integer\"}, \"title\": \"Episode Indices\", \"type\": \"array\"}}, \"required\": [\"name\", \"entity_type_id\"], \"title\": \"ExtractedEntity\", \"type\": \"object\"}}, \"properties\": {\"extracted_entities\": {\"description\": \"List of extracted entities\", \"items\": {\"$ref\": \"#/$defs/ExtractedEntity\"}, \"title\": \"Extracted Entities\", \"type\": \"array\"}}, \"required\": [\"extracted_entities\"], \"title\": \"ExtractedEntities\", \"type\": \"object\"}"
+    },
+    {
+      "model": "ExtractedEdges",
+      "schema": {
+        "$defs": {
+          "Edge": {
+            "properties": {
+              "source_entity_name": {
+                "description": "The name of the source entity from the ENTITIES list",
+                "title": "Source Entity Name",
+                "type": "string"
+              },
+              "target_entity_name": {
+                "description": "The name of the target entity from the ENTITIES list",
+                "title": "Target Entity Name",
+                "type": "string"
+              },
+              "relation_type": {
+                "description": "The type of relationship between the entities, in SCREAMING_SNAKE_CASE (e.g., WORKS_AT, LIVES_IN, IS_FRIENDS_WITH)",
+                "title": "Relation Type",
+                "type": "string"
+              },
+              "fact": {
+                "description": "A natural language description of the relationship between the entities, paraphrased from the source text",
+                "title": "Fact",
+                "type": "string"
+              },
+              "valid_at": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "The date and time when the relationship or assertion described by the edge fact became true or was established. Future-tense plans/promises use the statement reference time, not the future occurrence date. Use ISO 8601 format (YYYY-MM-DDTHH:MM:SS.SSSSSSZ)",
+                "title": "Valid At"
+              },
+              "invalid_at": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "The date and time when the relationship described by the edge fact stopped being true or ended. Soft deadlines are not invalid_at values. Use ISO 8601 format (YYYY-MM-DDTHH:MM:SS.SSSSSSZ)",
+                "title": "Invalid At"
+              },
+              "episode_indices": {
+                "description": "List of episode numbers (0-indexed) that this fact was derived from. When processing a single episode, this should be [0].",
+                "items": {
+                  "type": "integer"
+                },
+                "title": "Episode Indices",
+                "type": "array"
+              }
+            },
+            "required": [
+              "source_entity_name",
+              "target_entity_name",
+              "relation_type",
+              "fact"
+            ],
+            "title": "Edge",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "edges": {
+            "items": {
+              "$ref": "#/$defs/Edge"
+            },
+            "title": "Edges",
+            "type": "array"
+          }
+        },
+        "required": [
+          "edges"
+        ],
+        "title": "ExtractedEdges",
+        "type": "object"
+      },
+      "ascii_true": "{\"$defs\": {\"Edge\": {\"properties\": {\"source_entity_name\": {\"description\": \"The name of the source entity from the ENTITIES list\", \"title\": \"Source Entity Name\", \"type\": \"string\"}, \"target_entity_name\": {\"description\": \"The name of the target entity from the ENTITIES list\", \"title\": \"Target Entity Name\", \"type\": \"string\"}, \"relation_type\": {\"description\": \"The type of relationship between the entities, in SCREAMING_SNAKE_CASE (e.g., WORKS_AT, LIVES_IN, IS_FRIENDS_WITH)\", \"title\": \"Relation Type\", \"type\": \"string\"}, \"fact\": {\"description\": \"A natural language description of the relationship between the entities, paraphrased from the source text\", \"title\": \"Fact\", \"type\": \"string\"}, \"valid_at\": {\"anyOf\": [{\"type\": \"string\"}, {\"type\": \"null\"}], \"default\": null, \"description\": \"The date and time when the relationship or assertion described by the edge fact became true or was established. Future-tense plans/promises use the statement reference time, not the future occurrence date. Use ISO 8601 format (YYYY-MM-DDTHH:MM:SS.SSSSSSZ)\", \"title\": \"Valid At\"}, \"invalid_at\": {\"anyOf\": [{\"type\": \"string\"}, {\"type\": \"null\"}], \"default\": null, \"description\": \"The date and time when the relationship described by the edge fact stopped being true or ended. Soft deadlines are not invalid_at values. Use ISO 8601 format (YYYY-MM-DDTHH:MM:SS.SSSSSSZ)\", \"title\": \"Invalid At\"}, \"episode_indices\": {\"description\": \"List of episode numbers (0-indexed) that this fact was derived from. When processing a single episode, this should be [0].\", \"items\": {\"type\": \"integer\"}, \"title\": \"Episode Indices\", \"type\": \"array\"}}, \"required\": [\"source_entity_name\", \"target_entity_name\", \"relation_type\", \"fact\"], \"title\": \"Edge\", \"type\": \"object\"}}, \"properties\": {\"edges\": {\"items\": {\"$ref\": \"#/$defs/Edge\"}, \"title\": \"Edges\", \"type\": \"array\"}}, \"required\": [\"edges\"], \"title\": \"ExtractedEdges\", \"type\": \"object\"}",
+      "ascii_false": "{\"$defs\": {\"Edge\": {\"properties\": {\"source_entity_name\": {\"description\": \"The name of the source entity from the ENTITIES list\", \"title\": \"Source Entity Name\", \"type\": \"string\"}, \"target_entity_name\": {\"description\": \"The name of the target entity from the ENTITIES list\", \"title\": \"Target Entity Name\", \"type\": \"string\"}, \"relation_type\": {\"description\": \"The type of relationship between the entities, in SCREAMING_SNAKE_CASE (e.g., WORKS_AT, LIVES_IN, IS_FRIENDS_WITH)\", \"title\": \"Relation Type\", \"type\": \"string\"}, \"fact\": {\"description\": \"A natural language description of the relationship between the entities, paraphrased from the source text\", \"title\": \"Fact\", \"type\": \"string\"}, \"valid_at\": {\"anyOf\": [{\"type\": \"string\"}, {\"type\": \"null\"}], \"default\": null, \"description\": \"The date and time when the relationship or assertion described by the edge fact became true or was established. Future-tense plans/promises use the statement reference time, not the future occurrence date. Use ISO 8601 format (YYYY-MM-DDTHH:MM:SS.SSSSSSZ)\", \"title\": \"Valid At\"}, \"invalid_at\": {\"anyOf\": [{\"type\": \"string\"}, {\"type\": \"null\"}], \"default\": null, \"description\": \"The date and time when the relationship described by the edge fact stopped being true or ended. Soft deadlines are not invalid_at values. Use ISO 8601 format (YYYY-MM-DDTHH:MM:SS.SSSSSSZ)\", \"title\": \"Invalid At\"}, \"episode_indices\": {\"description\": \"List of episode numbers (0-indexed) that this fact was derived from. When processing a single episode, this should be [0].\", \"items\": {\"type\": \"integer\"}, \"title\": \"Episode Indices\", \"type\": \"array\"}}, \"required\": [\"source_entity_name\", \"target_entity_name\", \"relation_type\", \"fact\"], \"title\": \"Edge\", \"type\": \"object\"}}, \"properties\": {\"edges\": {\"items\": {\"$ref\": \"#/$defs/Edge\"}, \"title\": \"Edges\", \"type\": \"array\"}}, \"required\": [\"edges\"], \"title\": \"ExtractedEdges\", \"type\": \"object\"}"
+    },
+    {
+      "model": "CombinedExtraction",
+      "schema": {
+        "$defs": {
+          "CombinedEntity": {
+            "description": "Entity extracted by the combined node+edge extraction prompt.",
+            "properties": {
+              "name": {
+                "description": "Name of the extracted entity",
+                "title": "Name",
+                "type": "string"
+              },
+              "entity_type_id": {
+                "description": "ID of the classified entity type. Must be one of the provided entity_type_id integers.",
+                "title": "Entity Type Id",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "name",
+              "entity_type_id"
+            ],
+            "title": "CombinedEntity",
+            "type": "object"
+          },
+          "CombinedFact": {
+            "description": "Relationship fact extracted by the combined node+edge extraction prompt.",
+            "properties": {
+              "source_entity_name": {
+                "description": "The name of the source entity. MUST exactly match an entity `name` in extracted_entities (including value-like endpoints such as versions).",
+                "title": "Source Entity Name",
+                "type": "string"
+              },
+              "target_entity_name": {
+                "description": "The name of the target entity. MUST exactly match an entity `name` in extracted_entities (including value-like endpoints such as versions).",
+                "title": "Target Entity Name",
+                "type": "string"
+              },
+              "relation_type": {
+                "description": "The type of relationship between the entities, in SCREAMING_SNAKE_CASE (e.g., WORKS_AT, LIVES_IN, IS_FRIENDS_WITH)",
+                "title": "Relation Type",
+                "type": "string"
+              },
+              "fact": {
+                "description": "A self-contained natural language description of the relationship, paraphrased from the source text with all specific details preserved",
+                "title": "Fact",
+                "type": "string"
+              },
+              "episode_indices": {
+                "description": "List of episode numbers (0-indexed) that this fact was derived from. When processing a single episode, this should be [0].",
+                "items": {
+                  "type": "integer"
+                },
+                "title": "Episode Indices",
+                "type": "array"
+              }
+            },
+            "required": [
+              "source_entity_name",
+              "target_entity_name",
+              "relation_type",
+              "fact"
+            ],
+            "title": "CombinedFact",
+            "type": "object"
+          }
+        },
+        "description": "Combined node and edge extraction response.",
+        "properties": {
+          "extracted_entities": {
+            "description": "List of extracted entities",
+            "items": {
+              "$ref": "#/$defs/CombinedEntity"
+            },
+            "title": "Extracted Entities",
+            "type": "array"
+          },
+          "edges": {
+            "description": "List of extracted relationship facts",
+            "items": {
+              "$ref": "#/$defs/CombinedFact"
+            },
+            "title": "Edges",
+            "type": "array"
+          }
+        },
+        "required": [
+          "extracted_entities",
+          "edges"
+        ],
+        "title": "CombinedExtraction",
+        "type": "object"
+      },
+      "ascii_true": "{\"$defs\": {\"CombinedEntity\": {\"description\": \"Entity extracted by the combined node+edge extraction prompt.\", \"properties\": {\"name\": {\"description\": \"Name of the extracted entity\", \"title\": \"Name\", \"type\": \"string\"}, \"entity_type_id\": {\"description\": \"ID of the classified entity type. Must be one of the provided entity_type_id integers.\", \"title\": \"Entity Type Id\", \"type\": \"integer\"}}, \"required\": [\"name\", \"entity_type_id\"], \"title\": \"CombinedEntity\", \"type\": \"object\"}, \"CombinedFact\": {\"description\": \"Relationship fact extracted by the combined node+edge extraction prompt.\", \"properties\": {\"source_entity_name\": {\"description\": \"The name of the source entity. MUST exactly match an entity `name` in extracted_entities (including value-like endpoints such as versions).\", \"title\": \"Source Entity Name\", \"type\": \"string\"}, \"target_entity_name\": {\"description\": \"The name of the target entity. MUST exactly match an entity `name` in extracted_entities (including value-like endpoints such as versions).\", \"title\": \"Target Entity Name\", \"type\": \"string\"}, \"relation_type\": {\"description\": \"The type of relationship between the entities, in SCREAMING_SNAKE_CASE (e.g., WORKS_AT, LIVES_IN, IS_FRIENDS_WITH)\", \"title\": \"Relation Type\", \"type\": \"string\"}, \"fact\": {\"description\": \"A self-contained natural language description of the relationship, paraphrased from the source text with all specific details preserved\", \"title\": \"Fact\", \"type\": \"string\"}, \"episode_indices\": {\"description\": \"List of episode numbers (0-indexed) that this fact was derived from. When processing a single episode, this should be [0].\", \"items\": {\"type\": \"integer\"}, \"title\": \"Episode Indices\", \"type\": \"array\"}}, \"required\": [\"source_entity_name\", \"target_entity_name\", \"relation_type\", \"fact\"], \"title\": \"CombinedFact\", \"type\": \"object\"}}, \"description\": \"Combined node and edge extraction response.\", \"properties\": {\"extracted_entities\": {\"description\": \"List of extracted entities\", \"items\": {\"$ref\": \"#/$defs/CombinedEntity\"}, \"title\": \"Extracted Entities\", \"type\": \"array\"}, \"edges\": {\"description\": \"List of extracted relationship facts\", \"items\": {\"$ref\": \"#/$defs/CombinedFact\"}, \"title\": \"Edges\", \"type\": \"array\"}}, \"required\": [\"extracted_entities\", \"edges\"], \"title\": \"CombinedExtraction\", \"type\": \"object\"}",
+      "ascii_false": "{\"$defs\": {\"CombinedEntity\": {\"description\": \"Entity extracted by the combined node+edge extraction prompt.\", \"properties\": {\"name\": {\"description\": \"Name of the extracted entity\", \"title\": \"Name\", \"type\": \"string\"}, \"entity_type_id\": {\"description\": \"ID of the classified entity type. Must be one of the provided entity_type_id integers.\", \"title\": \"Entity Type Id\", \"type\": \"integer\"}}, \"required\": [\"name\", \"entity_type_id\"], \"title\": \"CombinedEntity\", \"type\": \"object\"}, \"CombinedFact\": {\"description\": \"Relationship fact extracted by the combined node+edge extraction prompt.\", \"properties\": {\"source_entity_name\": {\"description\": \"The name of the source entity. MUST exactly match an entity `name` in extracted_entities (including value-like endpoints such as versions).\", \"title\": \"Source Entity Name\", \"type\": \"string\"}, \"target_entity_name\": {\"description\": \"The name of the target entity. MUST exactly match an entity `name` in extracted_entities (including value-like endpoints such as versions).\", \"title\": \"Target Entity Name\", \"type\": \"string\"}, \"relation_type\": {\"description\": \"The type of relationship between the entities, in SCREAMING_SNAKE_CASE (e.g., WORKS_AT, LIVES_IN, IS_FRIENDS_WITH)\", \"title\": \"Relation Type\", \"type\": \"string\"}, \"fact\": {\"description\": \"A self-contained natural language description of the relationship, paraphrased from the source text with all specific details preserved\", \"title\": \"Fact\", \"type\": \"string\"}, \"episode_indices\": {\"description\": \"List of episode numbers (0-indexed) that this fact was derived from. When processing a single episode, this should be [0].\", \"items\": {\"type\": \"integer\"}, \"title\": \"Episode Indices\", \"type\": \"array\"}}, \"required\": [\"source_entity_name\", \"target_entity_name\", \"relation_type\", \"fact\"], \"title\": \"CombinedFact\", \"type\": \"object\"}}, \"description\": \"Combined node and edge extraction response.\", \"properties\": {\"extracted_entities\": {\"description\": \"List of extracted entities\", \"items\": {\"$ref\": \"#/$defs/CombinedEntity\"}, \"title\": \"Extracted Entities\", \"type\": \"array\"}, \"edges\": {\"description\": \"List of extracted relationship facts\", \"items\": {\"$ref\": \"#/$defs/CombinedFact\"}, \"title\": \"Edges\", \"type\": \"array\"}}, \"required\": [\"extracted_entities\", \"edges\"], \"title\": \"CombinedExtraction\", \"type\": \"object\"}"
+    },
+    {
+      "model": "EdgeTimestamps",
+      "schema": {
+        "description": "Temporal bounds extracted from a fact.",
+        "properties": {
+          "valid_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "When the fact became true. Future-tense plans/promises use the reference time, not the future occurrence date. ISO 8601 with Z suffix (e.g., 2025-04-30T00:00:00Z)",
+            "title": "Valid At"
+          },
+          "invalid_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "When the fact stopped being true. Soft deadlines are not invalid_at values. ISO 8601 with Z suffix (e.g., 2025-04-30T00:00:00Z)",
+            "title": "Invalid At"
+          }
+        },
+        "title": "EdgeTimestamps",
+        "type": "object"
+      },
+      "ascii_true": "{\"description\": \"Temporal bounds extracted from a fact.\", \"properties\": {\"valid_at\": {\"anyOf\": [{\"type\": \"string\"}, {\"type\": \"null\"}], \"default\": null, \"description\": \"When the fact became true. Future-tense plans/promises use the reference time, not the future occurrence date. ISO 8601 with Z suffix (e.g., 2025-04-30T00:00:00Z)\", \"title\": \"Valid At\"}, \"invalid_at\": {\"anyOf\": [{\"type\": \"string\"}, {\"type\": \"null\"}], \"default\": null, \"description\": \"When the fact stopped being true. Soft deadlines are not invalid_at values. ISO 8601 with Z suffix (e.g., 2025-04-30T00:00:00Z)\", \"title\": \"Invalid At\"}}, \"title\": \"EdgeTimestamps\", \"type\": \"object\"}",
+      "ascii_false": "{\"description\": \"Temporal bounds extracted from a fact.\", \"properties\": {\"valid_at\": {\"anyOf\": [{\"type\": \"string\"}, {\"type\": \"null\"}], \"default\": null, \"description\": \"When the fact became true. Future-tense plans/promises use the reference time, not the future occurrence date. ISO 8601 with Z suffix (e.g., 2025-04-30T00:00:00Z)\", \"title\": \"Valid At\"}, \"invalid_at\": {\"anyOf\": [{\"type\": \"string\"}, {\"type\": \"null\"}], \"default\": null, \"description\": \"When the fact stopped being true. Soft deadlines are not invalid_at values. ISO 8601 with Z suffix (e.g., 2025-04-30T00:00:00Z)\", \"title\": \"Invalid At\"}}, \"title\": \"EdgeTimestamps\", \"type\": \"object\"}"
+    },
+    {
+      "model": "BatchEdgeTimestamps",
+      "schema": {
+        "$defs": {
+          "EdgeTimestamps": {
+            "description": "Temporal bounds extracted from a fact.",
+            "properties": {
+              "valid_at": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "When the fact became true. Future-tense plans/promises use the reference time, not the future occurrence date. ISO 8601 with Z suffix (e.g., 2025-04-30T00:00:00Z)",
+                "title": "Valid At"
+              },
+              "invalid_at": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "When the fact stopped being true. Soft deadlines are not invalid_at values. ISO 8601 with Z suffix (e.g., 2025-04-30T00:00:00Z)",
+                "title": "Invalid At"
+              }
+            },
+            "title": "EdgeTimestamps",
+            "type": "object"
+          }
+        },
+        "description": "Temporal bounds for a batch of facts.",
+        "properties": {
+          "timestamps": {
+            "description": "Timestamps for each fact, in the same order as the input facts",
+            "items": {
+              "$ref": "#/$defs/EdgeTimestamps"
+            },
+            "title": "Timestamps",
+            "type": "array"
+          }
+        },
+        "required": [
+          "timestamps"
+        ],
+        "title": "BatchEdgeTimestamps",
+        "type": "object"
+      },
+      "ascii_true": "{\"$defs\": {\"EdgeTimestamps\": {\"description\": \"Temporal bounds extracted from a fact.\", \"properties\": {\"valid_at\": {\"anyOf\": [{\"type\": \"string\"}, {\"type\": \"null\"}], \"default\": null, \"description\": \"When the fact became true. Future-tense plans/promises use the reference time, not the future occurrence date. ISO 8601 with Z suffix (e.g., 2025-04-30T00:00:00Z)\", \"title\": \"Valid At\"}, \"invalid_at\": {\"anyOf\": [{\"type\": \"string\"}, {\"type\": \"null\"}], \"default\": null, \"description\": \"When the fact stopped being true. Soft deadlines are not invalid_at values. ISO 8601 with Z suffix (e.g., 2025-04-30T00:00:00Z)\", \"title\": \"Invalid At\"}}, \"title\": \"EdgeTimestamps\", \"type\": \"object\"}}, \"description\": \"Temporal bounds for a batch of facts.\", \"properties\": {\"timestamps\": {\"description\": \"Timestamps for each fact, in the same order as the input facts\", \"items\": {\"$ref\": \"#/$defs/EdgeTimestamps\"}, \"title\": \"Timestamps\", \"type\": \"array\"}}, \"required\": [\"timestamps\"], \"title\": \"BatchEdgeTimestamps\", \"type\": \"object\"}",
+      "ascii_false": "{\"$defs\": {\"EdgeTimestamps\": {\"description\": \"Temporal bounds extracted from a fact.\", \"properties\": {\"valid_at\": {\"anyOf\": [{\"type\": \"string\"}, {\"type\": \"null\"}], \"default\": null, \"description\": \"When the fact became true. Future-tense plans/promises use the reference time, not the future occurrence date. ISO 8601 with Z suffix (e.g., 2025-04-30T00:00:00Z)\", \"title\": \"Valid At\"}, \"invalid_at\": {\"anyOf\": [{\"type\": \"string\"}, {\"type\": \"null\"}], \"default\": null, \"description\": \"When the fact stopped being true. Soft deadlines are not invalid_at values. ISO 8601 with Z suffix (e.g., 2025-04-30T00:00:00Z)\", \"title\": \"Invalid At\"}}, \"title\": \"EdgeTimestamps\", \"type\": \"object\"}}, \"description\": \"Temporal bounds for a batch of facts.\", \"properties\": {\"timestamps\": {\"description\": \"Timestamps for each fact, in the same order as the input facts\", \"items\": {\"$ref\": \"#/$defs/EdgeTimestamps\"}, \"title\": \"Timestamps\", \"type\": \"array\"}}, \"required\": [\"timestamps\"], \"title\": \"BatchEdgeTimestamps\", \"type\": \"object\"}"
+    },
+    {
+      "model": "NodeResolutions",
+      "schema": {
+        "$defs": {
+          "NodeDuplicate": {
+            "properties": {
+              "id": {
+                "description": "integer id of the entity",
+                "title": "Id",
+                "type": "integer"
+              },
+              "name": {
+                "description": "Name of the entity. Should be the most complete and descriptive name of the entity. Do not include any JSON formatting in the Entity name such as {}.",
+                "title": "Name",
+                "type": "string"
+              },
+              "duplicate_candidate_id": {
+                "description": "candidate_id of the matching EXISTING ENTITY, or -1 if no duplicate exists.",
+                "title": "Duplicate Candidate Id",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "duplicate_candidate_id"
+            ],
+            "title": "NodeDuplicate",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "entity_resolutions": {
+            "description": "List of resolved nodes",
+            "items": {
+              "$ref": "#/$defs/NodeDuplicate"
+            },
+            "title": "Entity Resolutions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "entity_resolutions"
+        ],
+        "title": "NodeResolutions",
+        "type": "object"
+      },
+      "ascii_true": "{\"$defs\": {\"NodeDuplicate\": {\"properties\": {\"id\": {\"description\": \"integer id of the entity\", \"title\": \"Id\", \"type\": \"integer\"}, \"name\": {\"description\": \"Name of the entity. Should be the most complete and descriptive name of the entity. Do not include any JSON formatting in the Entity name such as {}.\", \"title\": \"Name\", \"type\": \"string\"}, \"duplicate_candidate_id\": {\"description\": \"candidate_id of the matching EXISTING ENTITY, or -1 if no duplicate exists.\", \"title\": \"Duplicate Candidate Id\", \"type\": \"integer\"}}, \"required\": [\"id\", \"name\", \"duplicate_candidate_id\"], \"title\": \"NodeDuplicate\", \"type\": \"object\"}}, \"properties\": {\"entity_resolutions\": {\"description\": \"List of resolved nodes\", \"items\": {\"$ref\": \"#/$defs/NodeDuplicate\"}, \"title\": \"Entity Resolutions\", \"type\": \"array\"}}, \"required\": [\"entity_resolutions\"], \"title\": \"NodeResolutions\", \"type\": \"object\"}",
+      "ascii_false": "{\"$defs\": {\"NodeDuplicate\": {\"properties\": {\"id\": {\"description\": \"integer id of the entity\", \"title\": \"Id\", \"type\": \"integer\"}, \"name\": {\"description\": \"Name of the entity. Should be the most complete and descriptive name of the entity. Do not include any JSON formatting in the Entity name such as {}.\", \"title\": \"Name\", \"type\": \"string\"}, \"duplicate_candidate_id\": {\"description\": \"candidate_id of the matching EXISTING ENTITY, or -1 if no duplicate exists.\", \"title\": \"Duplicate Candidate Id\", \"type\": \"integer\"}}, \"required\": [\"id\", \"name\", \"duplicate_candidate_id\"], \"title\": \"NodeDuplicate\", \"type\": \"object\"}}, \"properties\": {\"entity_resolutions\": {\"description\": \"List of resolved nodes\", \"items\": {\"$ref\": \"#/$defs/NodeDuplicate\"}, \"title\": \"Entity Resolutions\", \"type\": \"array\"}}, \"required\": [\"entity_resolutions\"], \"title\": \"NodeResolutions\", \"type\": \"object\"}"
+    },
+    {
+      "model": "EdgeDuplicate",
+      "schema": {
+        "properties": {
+          "duplicate_facts": {
+            "description": "List of idx values of duplicate facts (only from EXISTING FACTS range). Empty list if none.",
+            "items": {
+              "type": "integer"
+            },
+            "title": "Duplicate Facts",
+            "type": "array"
+          },
+          "contradicted_facts": {
+            "description": "List of idx values of contradicted facts (from full idx range). Empty list if none.",
+            "items": {
+              "type": "integer"
+            },
+            "title": "Contradicted Facts",
+            "type": "array"
+          }
+        },
+        "required": [
+          "duplicate_facts",
+          "contradicted_facts"
+        ],
+        "title": "EdgeDuplicate",
+        "type": "object"
+      },
+      "ascii_true": "{\"properties\": {\"duplicate_facts\": {\"description\": \"List of idx values of duplicate facts (only from EXISTING FACTS range). Empty list if none.\", \"items\": {\"type\": \"integer\"}, \"title\": \"Duplicate Facts\", \"type\": \"array\"}, \"contradicted_facts\": {\"description\": \"List of idx values of contradicted facts (from full idx range). Empty list if none.\", \"items\": {\"type\": \"integer\"}, \"title\": \"Contradicted Facts\", \"type\": \"array\"}}, \"required\": [\"duplicate_facts\", \"contradicted_facts\"], \"title\": \"EdgeDuplicate\", \"type\": \"object\"}",
+      "ascii_false": "{\"properties\": {\"duplicate_facts\": {\"description\": \"List of idx values of duplicate facts (only from EXISTING FACTS range). Empty list if none.\", \"items\": {\"type\": \"integer\"}, \"title\": \"Duplicate Facts\", \"type\": \"array\"}, \"contradicted_facts\": {\"description\": \"List of idx values of contradicted facts (from full idx range). Empty list if none.\", \"items\": {\"type\": \"integer\"}, \"title\": \"Contradicted Facts\", \"type\": \"array\"}}, \"required\": [\"duplicate_facts\", \"contradicted_facts\"], \"title\": \"EdgeDuplicate\", \"type\": \"object\"}"
+    },
+    {
+      "model": "SummarizedEntities",
+      "schema": {
+        "$defs": {
+          "SummarizedEntity": {
+            "properties": {
+              "name": {
+                "description": "Name of the entity being summarized",
+                "title": "Name",
+                "type": "string"
+              },
+              "summary": {
+                "description": "Updated summary for the entity",
+                "title": "Summary",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "summary"
+            ],
+            "title": "SummarizedEntity",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "summaries": {
+            "description": "List of entity summaries. Only include entities that need summary updates.",
+            "items": {
+              "$ref": "#/$defs/SummarizedEntity"
+            },
+            "title": "Summaries",
+            "type": "array"
+          }
+        },
+        "required": [
+          "summaries"
+        ],
+        "title": "SummarizedEntities",
+        "type": "object"
+      },
+      "ascii_true": "{\"$defs\": {\"SummarizedEntity\": {\"properties\": {\"name\": {\"description\": \"Name of the entity being summarized\", \"title\": \"Name\", \"type\": \"string\"}, \"summary\": {\"description\": \"Updated summary for the entity\", \"title\": \"Summary\", \"type\": \"string\"}}, \"required\": [\"name\", \"summary\"], \"title\": \"SummarizedEntity\", \"type\": \"object\"}}, \"properties\": {\"summaries\": {\"description\": \"List of entity summaries. Only include entities that need summary updates.\", \"items\": {\"$ref\": \"#/$defs/SummarizedEntity\"}, \"title\": \"Summaries\", \"type\": \"array\"}}, \"required\": [\"summaries\"], \"title\": \"SummarizedEntities\", \"type\": \"object\"}",
+      "ascii_false": "{\"$defs\": {\"SummarizedEntity\": {\"properties\": {\"name\": {\"description\": \"Name of the entity being summarized\", \"title\": \"Name\", \"type\": \"string\"}, \"summary\": {\"description\": \"Updated summary for the entity\", \"title\": \"Summary\", \"type\": \"string\"}}, \"required\": [\"name\", \"summary\"], \"title\": \"SummarizedEntity\", \"type\": \"object\"}}, \"properties\": {\"summaries\": {\"description\": \"List of entity summaries. Only include entities that need summary updates.\", \"items\": {\"$ref\": \"#/$defs/SummarizedEntity\"}, \"title\": \"Summaries\", \"type\": \"array\"}}, \"required\": [\"summaries\"], \"title\": \"SummarizedEntities\", \"type\": \"object\"}"
+    },
+    {
+      "model": "Summary",
+      "schema": {
+        "properties": {
+          "summary": {
+            "description": "Summary containing the important information about the entity. Under 1000 characters",
+            "title": "Summary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "summary"
+        ],
+        "title": "Summary",
+        "type": "object"
+      },
+      "ascii_true": "{\"properties\": {\"summary\": {\"description\": \"Summary containing the important information about the entity. Under 1000 characters\", \"title\": \"Summary\", \"type\": \"string\"}}, \"required\": [\"summary\"], \"title\": \"Summary\", \"type\": \"object\"}",
+      "ascii_false": "{\"properties\": {\"summary\": {\"description\": \"Summary containing the important information about the entity. Under 1000 characters\", \"title\": \"Summary\", \"type\": \"string\"}}, \"required\": [\"summary\"], \"title\": \"Summary\", \"type\": \"object\"}"
+    },
+    {
+      "model": "SummaryDescription",
+      "schema": {
+        "properties": {
+          "description": {
+            "description": "One sentence description of the provided summary",
+            "title": "Description",
+            "type": "string"
+          }
+        },
+        "required": [
+          "description"
+        ],
+        "title": "SummaryDescription",
+        "type": "object"
+      },
+      "ascii_true": "{\"properties\": {\"description\": {\"description\": \"One sentence description of the provided summary\", \"title\": \"Description\", \"type\": \"string\"}}, \"required\": [\"description\"], \"title\": \"SummaryDescription\", \"type\": \"object\"}",
+      "ascii_false": "{\"properties\": {\"description\": {\"description\": \"One sentence description of the provided summary\", \"title\": \"Description\", \"type\": \"string\"}}, \"required\": [\"description\"], \"title\": \"SummaryDescription\", \"type\": \"object\"}"
+    },
+    {
+      "model": "PreferenceModel",
+      "schema": {
+        "description": "A stated preference, habit, or recurring activity of a person.",
+        "properties": {
+          "preferences": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Activities the person repeatedly engages in",
+            "title": "Preferences"
+          }
+        },
+        "title": "PreferenceModel",
+        "type": "object"
+      },
+      "ascii_true": "{\"description\": \"A stated preference, habit, or recurring activity of a person.\", \"properties\": {\"preferences\": {\"anyOf\": [{\"items\": {\"type\": \"string\"}, \"type\": \"array\"}, {\"type\": \"null\"}], \"default\": null, \"description\": \"Activities the person repeatedly engages in\", \"title\": \"Preferences\"}}, \"title\": \"PreferenceModel\", \"type\": \"object\"}",
+      "ascii_false": "{\"description\": \"A stated preference, habit, or recurring activity of a person.\", \"properties\": {\"preferences\": {\"anyOf\": [{\"items\": {\"type\": \"string\"}, \"type\": \"array\"}, {\"type\": \"null\"}], \"default\": null, \"description\": \"Activities the person repeatedly engages in\", \"title\": \"Preferences\"}}, \"title\": \"PreferenceModel\", \"type\": \"object\"}"
+    },
+    {
+      "model": "NonAsciiDescriptionModel",
+      "schema": {
+        "description": "A custom descriptor carrying non-ASCII text in field descriptions.",
+        "properties": {
+          "lieu": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Endroit principal, par exemple «café»",
+            "title": "Lieu"
+          },
+          "annees": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Années couvertes par la fiche",
+            "title": "Annees"
+          }
+        },
+        "title": "NonAsciiDescriptionModel",
+        "type": "object"
+      },
+      "ascii_true": "{\"description\": \"A custom descriptor carrying non-ASCII text in field descriptions.\", \"properties\": {\"lieu\": {\"anyOf\": [{\"type\": \"string\"}, {\"type\": \"null\"}], \"default\": null, \"description\": \"Endroit principal, par exemple \\u00abcaf\\u00e9\\u00bb\", \"title\": \"Lieu\"}, \"annees\": {\"anyOf\": [{\"items\": {\"type\": \"string\"}, \"type\": \"array\"}, {\"type\": \"null\"}], \"default\": null, \"description\": \"Ann\\u00e9es couvertes par la fiche\", \"title\": \"Annees\"}}, \"title\": \"NonAsciiDescriptionModel\", \"type\": \"object\"}",
+      "ascii_false": "{\"description\": \"A custom descriptor carrying non-ASCII text in field descriptions.\", \"properties\": {\"lieu\": {\"anyOf\": [{\"type\": \"string\"}, {\"type\": \"null\"}], \"default\": null, \"description\": \"Endroit principal, par exemple «café»\", \"title\": \"Lieu\"}, \"annees\": {\"anyOf\": [{\"items\": {\"type\": \"string\"}, \"type\": \"array\"}, {\"type\": \"null\"}], \"default\": null, \"description\": \"Années couvertes par la fiche\", \"title\": \"Annees\"}}, \"title\": \"NonAsciiDescriptionModel\", \"type\": \"object\"}"
+    }
+  ]
+}

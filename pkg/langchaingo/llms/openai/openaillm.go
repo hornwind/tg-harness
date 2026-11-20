@@ -3,6 +3,7 @@ package openai
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -335,9 +336,6 @@ func (o *LLM) GenerateContent(ctx context.Context, messages []llms.MessageConten
 		Metadata:             apiMetadata,
 		WebSearchOptions:     webSearchOptionsFromCallOptions(opts.WebSearchOptions),
 	}
-	if opts.JSONMode {
-		req.ResponseFormat = ResponseFormatJSON
-	}
 
 	// since req.Functions is deprecated, we need to use the new Tools API.
 	for _, fn := range opts.Functions {
@@ -364,9 +362,24 @@ func (o *LLM) GenerateContent(ctx context.Context, messages []llms.MessageConten
 		req.Tools = append(req.Tools, t)
 	}
 
-	// if o.client.ResponseFormat is set, use it for the request
-	if o.client.ResponseFormat != nil {
+	// Per-call response format precedence: a raw payload (validated here so
+	// an invalid one can never reach the wire) beats the construction-time
+	// client format, which beats JSONMode. With nothing set the request
+	// carries no response_format, matching the historical wire bytes.
+	switch {
+	case len(opts.RawResponseFormat) > 0:
+		if opts.JSONMode {
+			return nil, errors.New("raw response format and JSONMode are mutually exclusive: pass exactly one per-call response format")
+		}
+		raw, err := validateSingleJSONObject(opts.RawResponseFormat)
+		if err != nil {
+			return nil, fmt.Errorf("invalid raw response format: %w", err)
+		}
+		req.ResponseFormat = raw
+	case o.client.ResponseFormat != nil:
 		req.ResponseFormat = o.client.ResponseFormat
+	case opts.JSONMode:
+		req.ResponseFormat = ResponseFormatJSON
 	}
 
 	result, err := o.client.CreateChat(ctx, req)

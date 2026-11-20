@@ -32,6 +32,7 @@ go.work.sum
 
 # Binaries
 /bin/
+/graphtools-e2e
 
 # Editor/IDE
 .idea/
@@ -87,6 +88,8 @@ package.json
 *.db
 
 /.docker
+
+/gate
 
 # notes
 code-review-notes.md

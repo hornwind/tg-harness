@@ -101,6 +101,9 @@ type LLM interface {
 type ToolExecutor interface {
 	// GetToolSchemas returns all registered tool schemas.
 	GetToolSchemas() []llms.Tool
+	// GetFilteredToolSchemas returns schemas minus the excluded names; the
+	// cron surface uses it to withhold main-conversation-only tools.
+	GetFilteredToolSchemas(excludeTools ...string) []llms.Tool
 	// ProcessToolCall executes a tool call and returns the result.
 	ProcessToolCall(ctx context.Context, toolCall llms.ToolCall) (any, error)
 }
@@ -604,8 +607,10 @@ func (c *Controller) processSubagentFlow(run *models.Run, runBucket models.RunBu
 		agent.WithContextCapacity(int64(backend.ContextLength())),
 	)
 
-	// Build LLM options with tools
-	tools := c.toolExecutor.GetToolSchemas()
+	// Build LLM options with tools. The schema array matches the execution
+	// guard above: both derive from the shared exclusion list, so a tool
+	// that would always be rejected never reaches the cron prompt.
+	tools := c.toolExecutor.GetFilteredToolSchemas(agent.SubagentExcludedTools...)
 	llmOpts := []llms.CallOption{
 		llms.WithTools(tools),
 		llms.WithThinkingBudget(16384),

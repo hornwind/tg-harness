@@ -1,0 +1,16 @@
+{
+  "_comment": [
+    "Hand-checked persisted field sets of each model, derived from the pinned graphiti checkout at 72b5c59 (graphiti_core/nodes.py, graphiti_core/edges.py).",
+    "Episode metadata is not persisted upstream and has no field. Labels exist only on EntityNode (the other node saves never persist labels).",
+    "Replace this hand-derived list with the harness-exported fixture when the parity harness ships."
+  ],
+  "EpisodicNode": ["UUID", "GroupID", "Name", "Content", "Source", "SourceDescription", "ValidAt", "CreatedAt", "EntityEdges"],
+  "EntityNode": ["UUID", "GroupID", "Name", "Summary", "NameEmbedding", "Labels", "Attributes", "CreatedAt"],
+  "CommunityNode": ["UUID", "GroupID", "Name", "Summary", "NameEmbedding", "CreatedAt"],
+  "SagaNode": ["UUID", "GroupID", "Name", "Summary", "CreatedAt", "FirstEpisodeUUID", "LastEpisodeUUID", "LastSummarizedAt", "LastSummarizedEpisodeValidAt"],
+  "EntityEdge": ["UUID", "GroupID", "SourceNodeUUID", "TargetNodeUUID", "Name", "Fact", "FactEmbedding", "Episodes", "ValidAt", "InvalidAt", "ExpiredAt", "ReferenceTime", "Attributes", "CreatedAt"],
+  "MentionsEdge": ["UUID", "GroupID", "SourceNodeUUID", "TargetNodeUUID", "CreatedAt"],
+  "CommunityMembershipEdge": ["UUID", "GroupID", "SourceNodeUUID", "TargetNodeUUID", "CreatedAt"],
+  "HasEpisodeEdge": ["UUID", "GroupID", "SourceNodeUUID", "TargetNodeUUID", "CreatedAt"],
+  "NextEpisodeEdge": ["UUID", "GroupID", "SourceNodeUUID", "TargetNodeUUID", "CreatedAt"]
+}

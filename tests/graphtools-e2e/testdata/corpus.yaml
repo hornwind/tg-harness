@@ -1,0 +1,203 @@
+# Authored synthetic corpus for the graphtools end-to-end verification command.
+# Six deliberately disjoint topics, three Russian and three English episodes.
+# No real user chat content appears here (SEC-7). Query texts and labels follow
+# the experiment protocol's label table; the two single-token probes are
+# on-topic labeled queries, never off-topic controls.
+
+run_chats:
+  primary: 999000000001
+  secondary: 999000000002
+
+episodes:
+  - topic: passwords
+    lang: ru
+    name: e2e-ru-01-passwords
+    body: >-
+      Пароли храню в KeePass, база синхронизируется через Syncthing между
+      ноутбуком и телефоном. Мастер-пароль помню наизусть и нигде не записываю.
+      Резервную копию базы держу на зашифрованной USB-флешке и проверяю её раз
+      в месяц.
+
+  - topic: aquarium
+    lang: ru
+    name: e2e-ru-02-aquarium
+    body: >-
+      Аквариум на шестьдесят литров с креветками вишнями и базальтовым грунтом.
+      Подмена воды раз в неделю, примерно двадцать процентов объёма. Внутренний
+      фильтр чищу раз в месяц, губку полощу в снятой аквариумной воде.
+
+  - topic: bike
+    lang: ru
+    name: e2e-ru-03-bike
+    body: >-
+      Велосипед гравийный с кассетой 11-46. Износ цепи проверяю каждые пятьсот
+      километров штангенциркулем. Смазка мокрая, осенью мою трансмиссию чаще.
+      Тросики переключения меняю раз в сезон.
+
+  - topic: sourdough
+    lang: en
+    name: e2e-en-04-sourdough
+    body: >-
+      I keep a rye sourdough starter in a glass jar on the windowsill. I feed it
+      once a day with rye flour and water in equal parts. In summer it bubbles
+      faster and I move it to a cooler shelf. I bake with it every Saturday.
+
+  - topic: telescope
+    lang: en
+    name: e2e-en-05-telescope
+    body: >-
+      I observe with a 130 mm reflector telescope on a Dobsonian mount. On clear
+      nights I look at Saturn and the Orion nebula. I use a 25 mm eyepiece and
+      sometimes a 2x Barlow for the planets.
+
+  - topic: chess
+    lang: en
+    name: e2e-en-06-chess
+    body: >-
+      I play chess on lichess with a rating of 1600. My main openings are the
+      Sicilian defense and the Queen's gambit. After every tournament I review
+      my games with an engine.
+
+queries:
+  - id: q01
+    text: где я держу пароли
+    lang: ru
+    expect: passwords
+    cross_language: true
+    protocol_a1: true
+    chain_wear_exempt: false
+    pool_documents: {nodes: true, facts: true}
+  - id: q02
+    text: как часто подмениваю воду в аквариуме
+    lang: ru
+    expect: aquarium
+    cross_language: false
+    protocol_a1: false
+    chain_wear_exempt: false
+    pool_documents: {nodes: true, facts: true}
+  - id: q03
+    text: чем кормлю закваску
+    lang: ru
+    expect: sourdough
+    cross_language: true
+    protocol_a1: true
+    chain_wear_exempt: false
+    pool_documents: {nodes: true, facts: true}
+  - id: q04
+    text: что смотрю в телескоп
+    lang: ru
+    expect: telescope
+    cross_language: true
+    protocol_a1: true
+    chain_wear_exempt: false
+    pool_documents: {nodes: true, facts: true}
+  - id: q05
+    text: как проверяю износ цепи
+    lang: ru
+    expect: bike
+    cross_language: false
+    protocol_a1: false
+    chain_wear_exempt: true
+    pool_documents: {nodes: true, facts: true}
+  - id: q06
+    text: на чём смотрю звёзды
+    lang: ru
+    expect: telescope
+    cross_language: true
+    protocol_a1: true
+    chain_wear_exempt: false
+    pool_documents: {nodes: true, facts: true}
+  - id: q07
+    text: where do I keep my passwords
+    lang: en
+    expect: passwords
+    cross_language: true
+    protocol_a1: true
+    chain_wear_exempt: false
+    pool_documents: {nodes: true, facts: true}
+  - id: q08
+    text: how do I feed the sourdough starter
+    lang: en
+    expect: sourdough
+    cross_language: false
+    protocol_a1: true
+    chain_wear_exempt: false
+    pool_documents: {nodes: true, facts: true}
+  - id: q09
+    text: what do I observe through the telescope
+    lang: en
+    expect: telescope
+    cross_language: false
+    protocol_a1: true
+    chain_wear_exempt: false
+    pool_documents: {nodes: true, facts: true}
+  - id: q10
+    text: how often do I change the water in the tank
+    lang: en
+    expect: aquarium
+    cross_language: false
+    protocol_a1: true
+    chain_wear_exempt: false
+    pool_documents: {nodes: true, facts: true}
+  - id: q11
+    text: how do I check chain wear
+    lang: en
+    expect: bike
+    cross_language: false
+    protocol_a1: false
+    chain_wear_exempt: true
+    pool_documents: {nodes: true, facts: true}
+  - id: q12
+    text: where does my password database sync
+    lang: en
+    expect: passwords
+    cross_language: false
+    protocol_a1: true
+    chain_wear_exempt: false
+    pool_documents: {nodes: true, facts: true}
+  - id: c1
+    text: плюшевый дирижабль над вулканом
+    lang: ru
+    expect: NONE
+    cross_language: false
+    protocol_a1: false
+    chain_wear_exempt: false
+    pool_documents: {nodes: false, facts: false}
+  - id: c2
+    text: purple dirigible over a volcano
+    lang: en
+    expect: NONE
+    cross_language: false
+    protocol_a1: false
+    chain_wear_exempt: false
+    pool_documents: {nodes: false, facts: false}
+  - id: p1
+    text: Saturn
+    lang: en
+    expect: telescope
+    cross_language: false
+    protocol_a1: false
+    chain_wear_exempt: false
+    pool_documents: {nodes: true, facts: true}
+  - id: p2
+    text: KeePass
+    lang: en
+    expect: passwords
+    cross_language: false
+    protocol_a1: false
+    chain_wear_exempt: false
+    pool_documents: {nodes: true, facts: true}
+
+# Case-insensitive substring anchors. "water" is deliberately absent: it is
+# shared by the aquarium and sourdough bodies and would mislabel rows.
+anchors:
+  passwords: [keepass, syncthing, passphrase, парол]
+  aquarium: [аквариум, креветк, "подмена воды", базальт, aquarium, shrimp, basalt]
+  bike: [gravel, гравийн, "11-46", cassette, кассет, chain, цеп, износ]
+  sourdough: [sourdough, starter, rye, закваск, ржан]
+  telescope: [telescope, reflector, saturn, сатурн, orion, орион, dobson, телескоп, рефлектор]
+  chess: [chess, lichess, "1600", sicilian, сицилиан, gambit, гамбит, шахмат]
+
+# The queries 5/11 exemption is evaluated by matching one of these against the
+# fact text returned for the bike episode at the extraction gate.
+chain_wear_anchors: [износ, "chain wear", "chain-wear"]

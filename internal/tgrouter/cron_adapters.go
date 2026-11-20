@@ -3,6 +3,7 @@ package tgrouter
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/hornwind/tg-harness/internal/ai/agents"
@@ -14,6 +15,7 @@ import (
 	"github.com/hornwind/tg-harness/pkg/agentpool"
 	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
+	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 )
 
 // =============================================================================
@@ -127,9 +129,26 @@ func newCronToolExecutorAdapter(executor *tools.ToolExecutor) *cronToolExecutorA
 // delegate_task leafs, which must keep the task tools.
 var cronSchemaExcludedTools = tasktool.ToolNames
 
+// cronSchemaExcludeAll composes every schema-side exclusion the cron wire
+// applies: the task tools above plus the shared subagent list, which carries
+// the main-conversation-only tools. Both adapter schema paths filter with
+// this one composed set, so neither path can serve a name the other
+// withholds; a caller passing the subagent list alone must not re-expose
+// the task tools.
+func cronSchemaExcludeAll(extra ...string) []string {
+	return slices.Concat(cronSchemaExcludedTools, lightweight.SubagentExcludedTools, extra)
+}
+
 // GetToolSchemas returns the tool schemas visible to cron agents.
 func (a *cronToolExecutorAdapter) GetToolSchemas() []llms.Tool {
-	return a.executor.GetFilteredToolSchemas(cronSchemaExcludedTools...)
+	return a.executor.GetFilteredToolSchemas(cronSchemaExcludeAll()...)
+}
+
+// GetFilteredToolSchemas applies the cron-side composed exclusions on top of
+// the caller's own, so names withheld from the cron surface stay hidden
+// regardless of what the caller passes.
+func (a *cronToolExecutorAdapter) GetFilteredToolSchemas(excludeTools ...string) []llms.Tool {
+	return a.executor.GetFilteredToolSchemas(cronSchemaExcludeAll(excludeTools...)...)
 }
 
 // ProcessToolCall executes a tool call and returns the result.

@@ -141,7 +141,6 @@ func (t *loadSkillTool) GetOpenAISchema() llms.Tool {
 				},
 				"required": []string{"skill_name"},
 			},
-			Strict: true,
 		},
 	}
 }

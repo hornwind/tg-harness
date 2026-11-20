@@ -3,12 +3,13 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
@@ -532,4 +533,86 @@ func TestMarshalToolResult(t *testing.T) {
 			assert.Equal(t, tt.expected, result)
 		})
 	}
+}
+
+type boundaryLLM struct {
+	mockLLM
+	generate func(context.Context) (*llms.ContentResponse, error)
+}
+
+func (m *boundaryLLM) GenerateContent(ctx context.Context, _ []llms.MessageContent, _ ...llms.CallOption) (*llms.ContentResponse, error) {
+	m.callCount++
+	return m.generate(ctx)
+}
+
+func TestAgent_GenerationBoundary(t *testing.T) {
+	providerErr := errors.New("provider failed")
+	for _, followup := range []bool{false, true} {
+		for _, scenario := range []string{"panic", "nil response", "empty choices", "nil choice", "provider error", "cancelled success", "cancelled error"} {
+			t.Run(fmt.Sprintf("followup=%t/%s", followup, scenario), func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				model := &boundaryLLM{}
+				model.generate = func(context.Context) (*llms.ContentResponse, error) {
+					if followup && model.callCount == 1 {
+						return &llms.ContentResponse{Choices: []*llms.ContentChoice{{ToolCalls: []llms.ToolCall{{ID: "tool-call", FunctionCall: &llms.FunctionCall{Name: "lookup"}}}}}}, nil
+					}
+					switch scenario {
+					case "panic":
+						panic("model failure")
+					case "nil response":
+						return nil, nil
+					case "empty choices":
+						return &llms.ContentResponse{}, nil
+					case "nil choice":
+						return &llms.ContentResponse{Choices: []*llms.ContentChoice{nil}}, nil
+					case "provider error":
+						return nil, providerErr
+					case "cancelled error":
+						cancel()
+						return nil, providerErr
+					default:
+						cancel()
+						return &llms.ContentResponse{Choices: []*llms.ContentChoice{{Content: "late answer"}}}, nil
+					}
+				}
+				history := BuildHistory("system", "user", nil)
+				a := New(model, &mockExecutor{results: map[string]interface{}{"lookup": "found"}})
+				resp, err := a.Execute(ctx, &history)
+				require.Error(t, err)
+				assert.Nil(t, resp)
+				switch scenario {
+				case "panic":
+					assert.ErrorContains(t, err, "model call panicked")
+				case "provider error":
+					assert.ErrorIs(t, err, providerErr)
+				case "cancelled success", "cancelled error":
+					assert.ErrorIs(t, err, context.Canceled)
+					assert.ErrorIs(t, err, ErrContextCancelled)
+					assert.NotErrorIs(t, err, providerErr)
+				default:
+					assert.ErrorIs(t, err, ErrNoContent)
+				}
+				if followup {
+					assert.Equal(t, 2, model.callCount)
+					assert.Len(t, history, 4)
+				} else {
+					assert.Equal(t, 1, model.callCount)
+					assert.Len(t, history, 2)
+				}
+			})
+		}
+	}
+}
+
+func TestAgent_AlreadyCancelledMakesNoModelCall(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	model := &mockLLM{responses: []*llms.ContentResponse{{Choices: []*llms.ContentChoice{{Content: "unused"}}}}}
+	history := BuildHistory("system", "user", nil)
+	_, err := New(model, nil).Execute(ctx, &history)
+	require.ErrorIs(t, err, context.Canceled)
+	require.ErrorIs(t, err, ErrContextCancelled)
+	assert.Zero(t, model.callCount)
+	assert.Len(t, history, 2)
 }

@@ -1,0 +1,154 @@
+{
+  "rule": "json.dumps with default separators (\", \" and \": \") and no indent; floats use the shortest round-trip repr; ensure_ascii=True escapes all non-ASCII, ensure_ascii=False emits UTF-8; nonfinite floats serialize as Infinity/-Infinity/NaN",
+  "cases": [
+    {
+      "id": "separators",
+      "value": {
+        "a": 1,
+        "b": [
+          1,
+          2
+        ]
+      },
+      "ascii_true": "{\"a\": 1, \"b\": [1, 2]}",
+      "ascii_false": "{\"a\": 1, \"b\": [1, 2]}"
+    },
+    {
+      "id": "insertion_order",
+      "value": {
+        "z": 1,
+        "a": 2,
+        "m": {
+          "y": 1,
+          "b": 2
+        }
+      },
+      "ascii_true": "{\"z\": 1, \"a\": 2, \"m\": {\"y\": 1, \"b\": 2}}",
+      "ascii_false": "{\"z\": 1, \"a\": 2, \"m\": {\"y\": 1, \"b\": 2}}"
+    },
+    {
+      "id": "empty_containers",
+      "value": {
+        "obj": {},
+        "arr": []
+      },
+      "ascii_true": "{\"obj\": {}, \"arr\": []}",
+      "ascii_false": "{\"obj\": {}, \"arr\": []}"
+    },
+    {
+      "id": "ints",
+      "value": {
+        "small": 42,
+        "negative": -1,
+        "beyond_float53": 9007199254740993
+      },
+      "ascii_true": "{\"small\": 42, \"negative\": -1, \"beyond_float53\": 9007199254740993}",
+      "ascii_false": "{\"small\": 42, \"negative\": -1, \"beyond_float53\": 9007199254740993}"
+    },
+    {
+      "id": "floats",
+      "value": {
+        "tenth": 0.1,
+        "whole": 1.0,
+        "neg_zero": -0.0,
+        "e_neg": 1e-07,
+        "e_16": 1e+16,
+        "e_17": 1e+17,
+        "subnormal": 5e-324,
+        "max": 1.7976931348623157e+308
+      },
+      "ascii_true": "{\"tenth\": 0.1, \"whole\": 1.0, \"neg_zero\": -0.0, \"e_neg\": 1e-07, \"e_16\": 1e+16, \"e_17\": 1e+17, \"subnormal\": 5e-324, \"max\": 1.7976931348623157e+308}",
+      "ascii_false": "{\"tenth\": 0.1, \"whole\": 1.0, \"neg_zero\": -0.0, \"e_neg\": 1e-07, \"e_16\": 1e+16, \"e_17\": 1e+17, \"subnormal\": 5e-324, \"max\": 1.7976931348623157e+308}"
+    },
+    {
+      "id": "nonfinite",
+      "value": {
+        "inf": "Infinity",
+        "neg_inf": "-Infinity",
+        "nan": "NaN"
+      },
+      "ascii_true": "{\"inf\": Infinity, \"neg_inf\": -Infinity, \"nan\": NaN}",
+      "ascii_false": "{\"inf\": Infinity, \"neg_inf\": -Infinity, \"nan\": NaN}"
+    },
+    {
+      "id": "strings_ascii",
+      "value": {
+        "quote": "a\"b",
+        "backslash": "a\\b",
+        "newline": "a\nb",
+        "tab": "a\tb"
+      },
+      "ascii_true": "{\"quote\": \"a\\\"b\", \"backslash\": \"a\\\\b\", \"newline\": \"a\\nb\", \"tab\": \"a\\tb\"}",
+      "ascii_false": "{\"quote\": \"a\\\"b\", \"backslash\": \"a\\\\b\", \"newline\": \"a\\nb\", \"tab\": \"a\\tb\"}"
+    },
+    {
+      "id": "strings_control",
+      "value": {
+        "ctrl_1": "a\u0001b",
+        "del_7f": "ab"
+      },
+      "ascii_true": "{\"ctrl_1\": \"a\\u0001b\", \"del_7f\": \"a\\u007fb\"}",
+      "ascii_false": "{\"ctrl_1\": \"a\\u0001b\", \"del_7f\": \"ab\"}"
+    },
+    {
+      "id": "strings_non_ascii",
+      "value": {
+        "latin": "café",
+        "cjk": "日本語",
+        "emoji": "🚲 bicycle",
+        "line_separator": "a b",
+        "bom": "a﻿b"
+      },
+      "ascii_true": "{\"latin\": \"caf\\u00e9\", \"cjk\": \"\\u65e5\\u672c\\u8a9e\", \"emoji\": \"\\ud83d\\udeb2 bicycle\", \"line_separator\": \"a\\u2028b\", \"bom\": \"a\\ufeffb\"}",
+      "ascii_false": "{\"latin\": \"café\", \"cjk\": \"日本語\", \"emoji\": \"🚲 bicycle\", \"line_separator\": \"a b\", \"bom\": \"a﻿b\"}"
+    },
+    {
+      "id": "bools_and_null",
+      "value": [
+        true,
+        false,
+        null
+      ],
+      "ascii_true": "[true, false, null]",
+      "ascii_false": "[true, false, null]"
+    },
+    {
+      "id": "tuple_becomes_array",
+      "value": {
+        "pair": [
+          1,
+          2
+        ]
+      },
+      "ascii_true": "{\"pair\": [1, 2]}",
+      "ascii_false": "{\"pair\": [1, 2]}"
+    },
+    {
+      "id": "int_key_becomes_string",
+      "value": {
+        "1": "a",
+        "2": "b"
+      },
+      "ascii_true": "{\"1\": \"a\", \"2\": \"b\"}",
+      "ascii_false": "{\"1\": \"a\", \"2\": \"b\"}"
+    },
+    {
+      "id": "datetime_via_converter",
+      "value": {
+        "naive": "2026-01-20T09:30:00+00:00",
+        "aware": "2026-01-15T10:00:00+00:00",
+        "offset": "2026-01-20T12:30:00+00:00",
+        "nested": [
+          {
+            "at": "2026-02-01T08:30:00.123456+00:00"
+          },
+          [
+            "2026-01-15T10:00:00+00:00"
+          ]
+        ]
+      },
+      "ascii_true": "{\"naive\": \"2026-01-20T09:30:00+00:00\", \"aware\": \"2026-01-15T10:00:00+00:00\", \"offset\": \"2026-01-20T12:30:00+00:00\", \"nested\": [{\"at\": \"2026-02-01T08:30:00.123456+00:00\"}, [\"2026-01-15T10:00:00+00:00\"]]}",
+      "ascii_false": "{\"naive\": \"2026-01-20T09:30:00+00:00\", \"aware\": \"2026-01-15T10:00:00+00:00\", \"offset\": \"2026-01-20T12:30:00+00:00\", \"nested\": [{\"at\": \"2026-02-01T08:30:00.123456+00:00\"}, [\"2026-01-15T10:00:00+00:00\"]]}"
+    }
+  ]
+}

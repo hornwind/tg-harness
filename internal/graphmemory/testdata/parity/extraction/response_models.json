@@ -1,0 +1,1033 @@
+{
+  "rule": "pydantic model_validate over synthetic responses; ok=false entries record the validation error and map to the log-and-skip parser path",
+  "cases": [
+    {
+      "id": "nodes_valid",
+      "model": "ExtractedEntities",
+      "input": {
+        "extracted_entities": [
+          {
+            "name": "Lin Zhao",
+            "entity_type_id": 0,
+            "episode_indices": [
+              0
+            ]
+          },
+          {
+            "name": "Tomás Janssen",
+            "entity_type_id": 1,
+            "episode_indices": [
+              0
+            ]
+          }
+        ]
+      },
+      "ok": true,
+      "parsed": {
+        "extracted_entities": [
+          {
+            "name": "Lin Zhao",
+            "entity_type_id": 0,
+            "episode_indices": [
+              0
+            ]
+          },
+          {
+            "name": "Tomás Janssen",
+            "entity_type_id": 1,
+            "episode_indices": [
+              0
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "nodes_empty",
+      "model": "ExtractedEntities",
+      "input": {
+        "extracted_entities": []
+      },
+      "ok": true,
+      "parsed": {
+        "extracted_entities": []
+      }
+    },
+    {
+      "id": "nodes_default_episode_indices",
+      "model": "ExtractedEntities",
+      "input": {
+        "extracted_entities": [
+          {
+            "name": "Rijksmuseum",
+            "entity_type_id": 0
+          }
+        ]
+      },
+      "ok": true,
+      "parsed": {
+        "extracted_entities": [
+          {
+            "name": "Rijksmuseum",
+            "entity_type_id": 0,
+            "episode_indices": [
+              0
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "nodes_type_id_out_of_range",
+      "model": "ExtractedEntities",
+      "input": {
+        "extracted_entities": [
+          {
+            "name": "Vondelpark",
+            "entity_type_id": 7
+          }
+        ]
+      },
+      "ok": true,
+      "parsed": {
+        "extracted_entities": [
+          {
+            "name": "Vondelpark",
+            "entity_type_id": 7,
+            "episode_indices": [
+              0
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "nodes_missing_name",
+      "model": "ExtractedEntities",
+      "input": {
+        "extracted_entities": [
+          {
+            "entity_type_id": 0
+          }
+        ]
+      },
+      "ok": false,
+      "error": "ValidationError: 1 validation error for ExtractedEntities\nextracted_entities.0.name\n  Field required [type=missing, input_value={'entity_type_id': 0}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.14/v/missing"
+    },
+    {
+      "id": "nodes_name_wrong_type",
+      "model": "ExtractedEntities",
+      "input": {
+        "extracted_entities": [
+          {
+            "name": 42,
+            "entity_type_id": 0
+          }
+        ]
+      },
+      "ok": false,
+      "error": "ValidationError: 1 validation error for ExtractedEntities\nextracted_entities.0.name\n  Input should be a valid string [type=string_type, input_value=42, input_type=int]\n    For further information visit https://errors.pydantic.dev/2.14/v/string_type"
+    },
+    {
+      "id": "nodes_episode_indices_wrong_type",
+      "model": "ExtractedEntities",
+      "input": {
+        "extracted_entities": [
+          {
+            "name": "Belmont Arts Center",
+            "entity_type_id": 0,
+            "episode_indices": "zero"
+          }
+        ]
+      },
+      "ok": false,
+      "error": "ValidationError: 1 validation error for ExtractedEntities\nextracted_entities.0.episode_indices\n  Input should be a valid list [type=list_type, input_value='zero', input_type=str]\n    For further information visit https://errors.pydantic.dev/2.14/v/list_type"
+    },
+    {
+      "id": "nodes_not_a_json_object",
+      "model": "ExtractedEntities",
+      "input": "the model apologizes instead of emitting JSON",
+      "ok": false,
+      "error": "ValueError: the response is a plain string, not a JSON object: 'the model apologizes instead of emitting JSON'"
+    },
+    {
+      "id": "edges_valid",
+      "model": "ExtractedEdges",
+      "input": {
+        "edges": [
+          {
+            "source_entity_name": "Lin Zhao",
+            "target_entity_name": "Vondelpark",
+            "relation_type": "PARKED_AT",
+            "fact": "Lin Zhao parked her bicycle at Vondelpark",
+            "valid_at": "2026-01-20T09:30:00Z",
+            "invalid_at": null,
+            "episode_indices": [
+              0
+            ]
+          },
+          {
+            "source_entity_name": "Tomás Janssen",
+            "target_entity_name": "Rijksmuseum",
+            "relation_type": "VISITED",
+            "fact": "Tomás Janssen visited the Rijksmuseum on a borrowed bicycle",
+            "valid_at": "2026-02-01",
+            "invalid_at": null,
+            "episode_indices": [
+              0
+            ]
+          }
+        ]
+      },
+      "ok": true,
+      "parsed": {
+        "edges": [
+          {
+            "source_entity_name": "Lin Zhao",
+            "target_entity_name": "Vondelpark",
+            "relation_type": "PARKED_AT",
+            "fact": "Lin Zhao parked her bicycle at Vondelpark",
+            "valid_at": "2026-01-20T09:30:00Z",
+            "invalid_at": null,
+            "episode_indices": [
+              0
+            ]
+          },
+          {
+            "source_entity_name": "Tomás Janssen",
+            "target_entity_name": "Rijksmuseum",
+            "relation_type": "VISITED",
+            "fact": "Tomás Janssen visited the Rijksmuseum on a borrowed bicycle",
+            "valid_at": "2026-02-01",
+            "invalid_at": null,
+            "episode_indices": [
+              0
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "edges_empty",
+      "model": "ExtractedEdges",
+      "input": {
+        "edges": []
+      },
+      "ok": true,
+      "parsed": {
+        "edges": []
+      }
+    },
+    {
+      "id": "edges_offset_timestamp",
+      "model": "ExtractedEdges",
+      "input": {
+        "edges": [
+          {
+            "source_entity_name": "Lin Zhao",
+            "target_entity_name": "Tomás Janssen",
+            "relation_type": "LENT_TO",
+            "fact": "Lin Zhao lent her bicycle to Tomás Janssen",
+            "valid_at": "2026-01-20T11:30:00+02:00",
+            "invalid_at": "2026-02-15T00:00:00.500000Z",
+            "episode_indices": [
+              0,
+              1
+            ]
+          }
+        ]
+      },
+      "ok": true,
+      "parsed": {
+        "edges": [
+          {
+            "source_entity_name": "Lin Zhao",
+            "target_entity_name": "Tomás Janssen",
+            "relation_type": "LENT_TO",
+            "fact": "Lin Zhao lent her bicycle to Tomás Janssen",
+            "valid_at": "2026-01-20T11:30:00+02:00",
+            "invalid_at": "2026-02-15T00:00:00.500000Z",
+            "episode_indices": [
+              0,
+              1
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "edges_unparseable_timestamp",
+      "model": "ExtractedEdges",
+      "input": {
+        "edges": [
+          {
+            "source_entity_name": "Marisol Beckett",
+            "target_entity_name": "Belmont Arts Center",
+            "relation_type": "TEACHES_AT",
+            "fact": "Marisol Beckett teaches a ceramics workshop at Belmont Arts Center",
+            "valid_at": "sometime next spring",
+            "invalid_at": null,
+            "episode_indices": [
+              0
+            ]
+          }
+        ]
+      },
+      "ok": true,
+      "parsed": {
+        "edges": [
+          {
+            "source_entity_name": "Marisol Beckett",
+            "target_entity_name": "Belmont Arts Center",
+            "relation_type": "TEACHES_AT",
+            "fact": "Marisol Beckett teaches a ceramics workshop at Belmont Arts Center",
+            "valid_at": "sometime next spring",
+            "invalid_at": null,
+            "episode_indices": [
+              0
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "edges_endpoint_not_in_entity_list",
+      "model": "ExtractedEdges",
+      "input": {
+        "edges": [
+          {
+            "source_entity_name": "Lin Zhao",
+            "target_entity_name": "Amsterdam Noord",
+            "relation_type": "LIVES_IN",
+            "fact": "Lin Zhao lives in Amsterdam Noord",
+            "valid_at": null,
+            "invalid_at": null,
+            "episode_indices": [
+              0
+            ]
+          }
+        ]
+      },
+      "ok": true,
+      "parsed": {
+        "edges": [
+          {
+            "source_entity_name": "Lin Zhao",
+            "target_entity_name": "Amsterdam Noord",
+            "relation_type": "LIVES_IN",
+            "fact": "Lin Zhao lives in Amsterdam Noord",
+            "valid_at": null,
+            "invalid_at": null,
+            "episode_indices": [
+              0
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "edges_missing_fact",
+      "model": "ExtractedEdges",
+      "input": {
+        "edges": [
+          {
+            "source_entity_name": "Lin Zhao",
+            "target_entity_name": "Vondelpark",
+            "relation_type": "PARKED_AT"
+          }
+        ]
+      },
+      "ok": false,
+      "error": "ValidationError: 1 validation error for ExtractedEdges\nedges.0.fact\n  Field required [type=missing, input_value={'source_entity_name': 'L...tion_type': 'PARKED_AT'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.14/v/missing"
+    },
+    {
+      "id": "edges_relation_type_wrong_type",
+      "model": "ExtractedEdges",
+      "input": {
+        "edges": [
+          {
+            "source_entity_name": "Lin Zhao",
+            "target_entity_name": "Vondelpark",
+            "relation_type": 5,
+            "fact": "Lin Zhao parked her bicycle at Vondelpark"
+          }
+        ]
+      },
+      "ok": false,
+      "error": "ValidationError: 1 validation error for ExtractedEdges\nedges.0.relation_type\n  Input should be a valid string [type=string_type, input_value=5, input_type=int]\n    For further information visit https://errors.pydantic.dev/2.14/v/string_type"
+    },
+    {
+      "id": "combined_valid",
+      "model": "CombinedExtraction",
+      "input": {
+        "extracted_entities": [
+          {
+            "name": "Lin Zhao",
+            "entity_type_id": 0
+          },
+          {
+            "name": "Vondelpark",
+            "entity_type_id": 0
+          },
+          {
+            "name": "Tomás Janssen",
+            "entity_type_id": 0
+          }
+        ],
+        "edges": [
+          {
+            "source_entity_name": "Lin Zhao",
+            "target_entity_name": "Vondelpark",
+            "relation_type": "PARKED_AT",
+            "fact": "Lin Zhao parked her bicycle at Vondelpark",
+            "episode_indices": [
+              0
+            ]
+          },
+          {
+            "source_entity_name": "Tomás Janssen",
+            "target_entity_name": "Lin Zhao",
+            "relation_type": "BORROWED_FROM",
+            "fact": "Tomás Janssen borrowed a bicycle from Lin Zhao",
+            "episode_indices": [
+              1
+            ]
+          }
+        ]
+      },
+      "ok": true,
+      "parsed": {
+        "extracted_entities": [
+          {
+            "name": "Lin Zhao",
+            "entity_type_id": 0
+          },
+          {
+            "name": "Vondelpark",
+            "entity_type_id": 0
+          },
+          {
+            "name": "Tomás Janssen",
+            "entity_type_id": 0
+          }
+        ],
+        "edges": [
+          {
+            "source_entity_name": "Lin Zhao",
+            "target_entity_name": "Vondelpark",
+            "relation_type": "PARKED_AT",
+            "fact": "Lin Zhao parked her bicycle at Vondelpark",
+            "episode_indices": [
+              0
+            ]
+          },
+          {
+            "source_entity_name": "Tomás Janssen",
+            "target_entity_name": "Lin Zhao",
+            "relation_type": "BORROWED_FROM",
+            "fact": "Tomás Janssen borrowed a bicycle from Lin Zhao",
+            "episode_indices": [
+              1
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "combined_orphan_edge",
+      "model": "CombinedExtraction",
+      "input": {
+        "extracted_entities": [
+          {
+            "name": "Lin Zhao",
+            "entity_type_id": 0
+          }
+        ],
+        "edges": [
+          {
+            "source_entity_name": "Lin Zhao",
+            "target_entity_name": "Amsterdam Noord",
+            "relation_type": "LIVES_IN",
+            "fact": "Lin Zhao lives in Amsterdam Noord",
+            "episode_indices": [
+              0
+            ]
+          }
+        ]
+      },
+      "ok": true,
+      "parsed": {
+        "extracted_entities": [
+          {
+            "name": "Lin Zhao",
+            "entity_type_id": 0
+          }
+        ],
+        "edges": [
+          {
+            "source_entity_name": "Lin Zhao",
+            "target_entity_name": "Amsterdam Noord",
+            "relation_type": "LIVES_IN",
+            "fact": "Lin Zhao lives in Amsterdam Noord",
+            "episode_indices": [
+              0
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "combined_episode_indices_out_of_range",
+      "model": "CombinedExtraction",
+      "input": {
+        "extracted_entities": [
+          {
+            "name": "Marisol Beckett",
+            "entity_type_id": 1
+          }
+        ],
+        "edges": [
+          {
+            "source_entity_name": "Marisol Beckett",
+            "target_entity_name": "Marisol Beckett",
+            "relation_type": "TEACHES_CERAMICS",
+            "fact": "Marisol Beckett teaches a ceramics workshop",
+            "episode_indices": [
+              5
+            ]
+          }
+        ]
+      },
+      "ok": true,
+      "parsed": {
+        "extracted_entities": [
+          {
+            "name": "Marisol Beckett",
+            "entity_type_id": 1
+          }
+        ],
+        "edges": [
+          {
+            "source_entity_name": "Marisol Beckett",
+            "target_entity_name": "Marisol Beckett",
+            "relation_type": "TEACHES_CERAMICS",
+            "fact": "Marisol Beckett teaches a ceramics workshop",
+            "episode_indices": [
+              5
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "combined_negative_episode_index",
+      "model": "CombinedExtraction",
+      "input": {
+        "extracted_entities": [
+          {
+            "name": "Marisol Beckett",
+            "entity_type_id": 1
+          }
+        ],
+        "edges": [
+          {
+            "source_entity_name": "Marisol Beckett",
+            "target_entity_name": "Marisol Beckett",
+            "relation_type": "TEACHES_CERAMICS",
+            "fact": "Marisol Beckett teaches a ceramics workshop",
+            "episode_indices": [
+              -1
+            ]
+          }
+        ]
+      },
+      "ok": true,
+      "parsed": {
+        "extracted_entities": [
+          {
+            "name": "Marisol Beckett",
+            "entity_type_id": 1
+          }
+        ],
+        "edges": [
+          {
+            "source_entity_name": "Marisol Beckett",
+            "target_entity_name": "Marisol Beckett",
+            "relation_type": "TEACHES_CERAMICS",
+            "fact": "Marisol Beckett teaches a ceramics workshop",
+            "episode_indices": [
+              -1
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "combined_missing_edges_key",
+      "model": "CombinedExtraction",
+      "input": {
+        "extracted_entities": [
+          {
+            "name": "Lin Zhao",
+            "entity_type_id": 0
+          }
+        ]
+      },
+      "ok": false,
+      "error": "ValidationError: 1 validation error for CombinedExtraction\nedges\n  Field required [type=missing, input_value={'extracted_entities': [{..., 'entity_type_id': 0}]}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.14/v/missing"
+    },
+    {
+      "id": "dedupe_nodes_valid",
+      "model": "NodeResolutions",
+      "input": {
+        "entity_resolutions": [
+          {
+            "id": 0,
+            "name": "Lin Zhao",
+            "duplicate_candidate_id": -1
+          },
+          {
+            "id": 1,
+            "name": "Lin Z.",
+            "duplicate_candidate_id": 0
+          },
+          {
+            "id": 2,
+            "name": "Rijksmuseum",
+            "duplicate_candidate_id": -1
+          }
+        ]
+      },
+      "ok": true,
+      "parsed": {
+        "entity_resolutions": [
+          {
+            "id": 0,
+            "name": "Lin Zhao",
+            "duplicate_candidate_id": -1
+          },
+          {
+            "id": 1,
+            "name": "Lin Z.",
+            "duplicate_candidate_id": 0
+          },
+          {
+            "id": 2,
+            "name": "Rijksmuseum",
+            "duplicate_candidate_id": -1
+          }
+        ]
+      }
+    },
+    {
+      "id": "dedupe_nodes_no_duplicates",
+      "model": "NodeResolutions",
+      "input": {
+        "entity_resolutions": [
+          {
+            "id": 0,
+            "name": "Vondelpark",
+            "duplicate_candidate_id": -1
+          }
+        ]
+      },
+      "ok": true,
+      "parsed": {
+        "entity_resolutions": [
+          {
+            "id": 0,
+            "name": "Vondelpark",
+            "duplicate_candidate_id": -1
+          }
+        ]
+      }
+    },
+    {
+      "id": "dedupe_nodes_candidate_out_of_range",
+      "model": "NodeResolutions",
+      "input": {
+        "entity_resolutions": [
+          {
+            "id": 0,
+            "name": "Lin Zhao",
+            "duplicate_candidate_id": 99
+          }
+        ]
+      },
+      "ok": true,
+      "parsed": {
+        "entity_resolutions": [
+          {
+            "id": 0,
+            "name": "Lin Zhao",
+            "duplicate_candidate_id": 99
+          }
+        ]
+      }
+    },
+    {
+      "id": "dedupe_nodes_missing_duplicate_candidate_id",
+      "model": "NodeResolutions",
+      "input": {
+        "entity_resolutions": [
+          {
+            "id": 0,
+            "name": "Lin Zhao"
+          }
+        ]
+      },
+      "ok": false,
+      "error": "ValidationError: 1 validation error for NodeResolutions\nentity_resolutions.0.duplicate_candidate_id\n  Field required [type=missing, input_value={'id': 0, 'name': 'Lin Zhao'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.14/v/missing"
+    },
+    {
+      "id": "dedupe_nodes_id_wrong_type",
+      "model": "NodeResolutions",
+      "input": {
+        "entity_resolutions": [
+          {
+            "id": "zero",
+            "name": "Lin Zhao",
+            "duplicate_candidate_id": -1
+          }
+        ]
+      },
+      "ok": false,
+      "error": "ValidationError: 1 validation error for NodeResolutions\nentity_resolutions.0.id\n  Input should be a valid integer, unable to parse string as an integer [type=int_parsing, input_value='zero', input_type=str]\n    For further information visit https://errors.pydantic.dev/2.14/v/int_parsing"
+    },
+    {
+      "id": "dedupe_edges_valid",
+      "model": "EdgeDuplicate",
+      "input": {
+        "duplicate_facts": [
+          0,
+          1
+        ],
+        "contradicted_facts": [
+          3
+        ]
+      },
+      "ok": true,
+      "parsed": {
+        "duplicate_facts": [
+          0,
+          1
+        ],
+        "contradicted_facts": [
+          3
+        ]
+      }
+    },
+    {
+      "id": "dedupe_edges_none",
+      "model": "EdgeDuplicate",
+      "input": {
+        "duplicate_facts": [],
+        "contradicted_facts": []
+      },
+      "ok": true,
+      "parsed": {
+        "duplicate_facts": [],
+        "contradicted_facts": []
+      }
+    },
+    {
+      "id": "dedupe_edges_out_of_range_index",
+      "model": "EdgeDuplicate",
+      "input": {
+        "duplicate_facts": [
+          11
+        ],
+        "contradicted_facts": [
+          12
+        ]
+      },
+      "ok": true,
+      "parsed": {
+        "duplicate_facts": [
+          11
+        ],
+        "contradicted_facts": [
+          12
+        ]
+      }
+    },
+    {
+      "id": "dedupe_edges_missing_contradicted_facts",
+      "model": "EdgeDuplicate",
+      "input": {
+        "duplicate_facts": [
+          0
+        ]
+      },
+      "ok": false,
+      "error": "ValidationError: 1 validation error for EdgeDuplicate\ncontradicted_facts\n  Field required [type=missing, input_value={'duplicate_facts': [0]}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.14/v/missing"
+    },
+    {
+      "id": "dedupe_edges_wrong_element_type",
+      "model": "EdgeDuplicate",
+      "input": {
+        "duplicate_facts": [
+          0,
+          "one"
+        ],
+        "contradicted_facts": []
+      },
+      "ok": false,
+      "error": "ValidationError: 1 validation error for EdgeDuplicate\nduplicate_facts.1\n  Input should be a valid integer, unable to parse string as an integer [type=int_parsing, input_value='one', input_type=str]\n    For further information visit https://errors.pydantic.dev/2.14/v/int_parsing"
+    },
+    {
+      "id": "ts_z_suffix",
+      "model": "EdgeTimestamps",
+      "input": {
+        "valid_at": "2026-01-20T09:30:00Z",
+        "invalid_at": null
+      },
+      "ok": true,
+      "parsed": {
+        "valid_at": "2026-01-20T09:30:00Z",
+        "invalid_at": null
+      }
+    },
+    {
+      "id": "ts_naive",
+      "model": "EdgeTimestamps",
+      "input": {
+        "valid_at": "2026-02-01",
+        "invalid_at": null
+      },
+      "ok": true,
+      "parsed": {
+        "valid_at": "2026-02-01",
+        "invalid_at": null
+      }
+    },
+    {
+      "id": "ts_offset",
+      "model": "EdgeTimestamps",
+      "input": {
+        "valid_at": "2026-01-20T11:30:00+02:00",
+        "invalid_at": null
+      },
+      "ok": true,
+      "parsed": {
+        "valid_at": "2026-01-20T11:30:00+02:00",
+        "invalid_at": null
+      }
+    },
+    {
+      "id": "ts_microseconds",
+      "model": "EdgeTimestamps",
+      "input": {
+        "valid_at": "2026-01-20T09:30:00.123456Z",
+        "invalid_at": "2026-03-01T00:00:00.000001Z"
+      },
+      "ok": true,
+      "parsed": {
+        "valid_at": "2026-01-20T09:30:00.123456Z",
+        "invalid_at": "2026-03-01T00:00:00.000001Z"
+      }
+    },
+    {
+      "id": "ts_zero_microseconds",
+      "model": "EdgeTimestamps",
+      "input": {
+        "valid_at": "2026-01-20T09:30:00.000000Z",
+        "invalid_at": null
+      },
+      "ok": true,
+      "parsed": {
+        "valid_at": "2026-01-20T09:30:00.000000Z",
+        "invalid_at": null
+      }
+    },
+    {
+      "id": "ts_unparseable",
+      "model": "EdgeTimestamps",
+      "input": {
+        "valid_at": "later that week",
+        "invalid_at": "eventually"
+      },
+      "ok": true,
+      "parsed": {
+        "valid_at": "later that week",
+        "invalid_at": "eventually"
+      }
+    },
+    {
+      "id": "ts_both_null",
+      "model": "EdgeTimestamps",
+      "input": {
+        "valid_at": null,
+        "invalid_at": null
+      },
+      "ok": true,
+      "parsed": {
+        "valid_at": null,
+        "invalid_at": null
+      }
+    },
+    {
+      "id": "ts_valid_at_missing",
+      "model": "EdgeTimestamps",
+      "input": {
+        "invalid_at": null
+      },
+      "ok": true,
+      "parsed": {
+        "valid_at": null,
+        "invalid_at": null
+      }
+    },
+    {
+      "id": "ts_batch",
+      "model": "BatchEdgeTimestamps",
+      "input": {
+        "timestamps": [
+          {
+            "valid_at": "2026-01-20T09:30:00Z",
+            "invalid_at": null
+          },
+          {
+            "valid_at": null,
+            "invalid_at": "2026-02-15T00:00:00Z"
+          },
+          {
+            "valid_at": "around mid-January",
+            "invalid_at": null
+          }
+        ]
+      },
+      "ok": true,
+      "parsed": {
+        "timestamps": [
+          {
+            "valid_at": "2026-01-20T09:30:00Z",
+            "invalid_at": null
+          },
+          {
+            "valid_at": null,
+            "invalid_at": "2026-02-15T00:00:00Z"
+          },
+          {
+            "valid_at": "around mid-January",
+            "invalid_at": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "ts_batch_count_mismatch_ok",
+      "model": "BatchEdgeTimestamps",
+      "input": {
+        "timestamps": [
+          {
+            "valid_at": "2026-01-20T09:30:00Z",
+            "invalid_at": null
+          }
+        ]
+      },
+      "ok": true,
+      "parsed": {
+        "timestamps": [
+          {
+            "valid_at": "2026-01-20T09:30:00Z",
+            "invalid_at": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "summaries_valid",
+      "model": "SummarizedEntities",
+      "input": {
+        "summaries": [
+          {
+            "name": "Lin Zhao",
+            "summary": "Lin Zhao parks her bicycle at Vondelpark and lends it to Tomás Janssen."
+          },
+          {
+            "name": "Rijksmuseum",
+            "summary": "The Rijksmuseum was visited by Tomás Janssen in February 2026."
+          }
+        ]
+      },
+      "ok": true,
+      "parsed": {
+        "summaries": [
+          {
+            "name": "Lin Zhao",
+            "summary": "Lin Zhao parks her bicycle at Vondelpark and lends it to Tomás Janssen."
+          },
+          {
+            "name": "Rijksmuseum",
+            "summary": "The Rijksmuseum was visited by Tomás Janssen in February 2026."
+          }
+        ]
+      }
+    },
+    {
+      "id": "summaries_empty",
+      "model": "SummarizedEntities",
+      "input": {
+        "summaries": []
+      },
+      "ok": true,
+      "parsed": {
+        "summaries": []
+      }
+    },
+    {
+      "id": "summaries_missing_summary_field",
+      "model": "SummarizedEntities",
+      "input": {
+        "summaries": [
+          {
+            "name": "Lin Zhao"
+          }
+        ]
+      },
+      "ok": false,
+      "error": "ValidationError: 1 validation error for SummarizedEntities\nsummaries.0.summary\n  Field required [type=missing, input_value={'name': 'Lin Zhao'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.14/v/missing"
+    },
+    {
+      "id": "summary_single",
+      "model": "Summary",
+      "input": {
+        "summary": "Lin Zhao parks her bicycle at Vondelpark and lends it to Tomás Janssen."
+      },
+      "ok": true,
+      "parsed": {
+        "summary": "Lin Zhao parks her bicycle at Vondelpark and lends it to Tomás Janssen."
+      }
+    },
+    {
+      "id": "summary_single_empty_string",
+      "model": "Summary",
+      "input": {
+        "summary": ""
+      },
+      "ok": true,
+      "parsed": {
+        "summary": ""
+      }
+    },
+    {
+      "id": "summary_description",
+      "model": "SummaryDescription",
+      "input": {
+        "description": "Personal transport and museum visiting habits of two Amsterdam residents."
+      },
+      "ok": true,
+      "parsed": {
+        "description": "Personal transport and museum visiting habits of two Amsterdam residents."
+      }
+    },
+    {
+      "id": "summary_description_missing",
+      "model": "SummaryDescription",
+      "input": {},
+      "ok": false,
+      "error": "ValidationError: 1 validation error for SummaryDescription\ndescription\n  Field required [type=missing, input_value={}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.14/v/missing"
+    }
+  ]
+}
