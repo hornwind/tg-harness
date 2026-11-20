@@ -91,6 +91,12 @@ Telegram → tgrouter → queuepool (chat-isolated) → worker/consumer → msgh
 - **Thread-Safe Registries**: `sync.RWMutex` protected maps for backend/tool registration
 - **Structured Logging**: Fluent interface with typed field methods (`.WithString()`, `.WithInt()`, `.WithError()`)
 
+### Required LLM Integration
+
+- **Shared Agents**: All application LLM generation, including tool-free and structured calls, MUST use concrete agents from `pkg/lightweight-agent` through the existing `pkg/agentpool`. If a requirement is unsupported, extend these shared implementations compatibly; do not create task-specific substitutes, custom `Agent`-compatible implementations, or direct feature-level model-call bypasses.
+- **Configured Backends**: Backend selection, model, provider, and generation settings MUST come from the existing configuration and configured backend registry. Consume the configured values; do not hardcode backend/model names or generation options, or silently override configured settings in application code.
+- **Model API Client**: Model API clients MUST use `pkg/langchaingo`; extend it when needed instead of implementing clients throughout application code. Code may be imported or ported from the original upstream langchaingo only after asking for and receiving user approval, then customized locally.
+
 ---
 
 ## Context Preservation Rules (CRITICAL)
@@ -117,7 +123,7 @@ Telegram → tgrouter → queuepool (chat-isolated) → worker/consumer → msgh
 
 **Contains:** `Repository`, `ContextBucket`, `Message`, `Carriage` - core interfaces and data structures.
 
-**Policy:** Changes require full architectural review via `solution-architect` agent.
+**Policy:** Changes require full architectural review from user.
 
 ---
 
@@ -157,20 +163,6 @@ The copy includes critical changes for **reasoning model support** (DeepSeek Rea
 - For assistant messages with `ToolCalls`, `ReasoningContent` MUST be preserved in history
 
 ---
-
-## Hints - Delegation-First Approach
-
-**CRITICAL: NEVER implement directly** - Always delegate via Agent tool to preserve context.
-
-| Task | Delegate to | Via |
-|------|-------------|-----|
-| Implementation | `go-expert-developer` | `Agent` tool |
-| Code review | `code-review` | `Agent` tool |
-| Architecture exploration | `Explore` | `Agent` tool |
-| Planning/design | `solution-architect` | `Agent` tool |
-| Debugging | `deep-debugger` | `Agent` tool |
-| Refactoring | `refactorer` | `Agent` tool |
-| Evaluation | `agent-critic` | `Agent` tool |
 
 **Other resources:**
 - Use `context7` MCP for library docs
