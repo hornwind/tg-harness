@@ -1,0 +1,1 @@
+{"model": "bge-reranker-v2-m3-q8_0", "object": "list", "usage": {"prompt_tokens": 63, "total_tokens": 63}, "results": [{"index": 0, "relevance_score": -5.325409889221191}, {"index": 1, "relevance_score": -5.7206878662109375}]}

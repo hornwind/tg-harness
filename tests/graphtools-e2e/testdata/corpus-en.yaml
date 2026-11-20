@@ -1,0 +1,221 @@
+# Authored synthetic corpus for the English retrieval gate.
+# Seven deliberately disjoint English topics. No real user chat content appears
+# here. Every label, statement count, entity count, and proper-name declaration
+# below is authored from this file's prose before any extraction run exists.
+
+run_chats:
+  primary: 999000000001
+  secondary: 999000000002
+
+episodes:
+  - topic: pottery
+    lang: en
+    name: e2e-en-01-pottery
+    body: >-
+      I throw stoneware cups on a kick wheel in my garage studio. Each cup dries
+      under a damp cloth for two days. I fire the pieces in an electric kiln on
+      Sundays. A Гжель-inspired blue glaze goes on the rim before the second
+      firing.
+    expected_statements: 4
+    expected_entities: 8
+    proper_names: [Гжель]
+
+  - topic: apiary
+    lang: en
+    name: e2e-en-02-apiary
+    body: >-
+      I keep four hives behind the shed near the village of Сосновка. In spring
+      I add a shallow super so the colony has room. I use a smoker only when the
+      bees get agitated. I harvest honey once in late August and leave the
+      frames for winter.
+    expected_statements: 5
+    expected_entities: 9
+    proper_names: [Сосновка]
+
+  - topic: climbing
+    lang: en
+    name: e2e-en-03-climbing
+    body: >-
+      I climb at a limestone crag every weekend. My harness hangs by the door
+      with two locking carabiners. My partner belays me with a tube device. We
+      always check the knot before the first move.
+    expected_statements: 4
+    expected_entities: 8
+
+  - topic: espresso
+    lang: en
+    name: e2e-en-04-espresso
+    body: >-
+      I pull two espressos every morning on a lever machine. The grinder is set
+      to seventeen clicks for a dark roast. I weigh eighteen grams of beans into
+      the portafilter. A good shot drips thirty grams in twenty-five seconds.
+    expected_statements: 4
+    expected_entities: 8
+
+  - topic: sailing
+    lang: en
+    name: e2e-en-05-sailing
+    body: >-
+      My sailboat sleeps on a mooring in the harbor. I hoist the main halyard
+      and then the jib. On a port tack it heels hard. I reef the mainsail early
+      when the forecast turns.
+    expected_statements: 5
+    expected_entities: 8
+
+  - topic: orchids
+    lang: en
+    name: e2e-en-06-orchids
+    body: >-
+      My phalaenopsis orchid sits in a clear pot with coarse bark. I soak the
+      roots every ten days and let the pot drain. New spikes appear in November
+      under a south window. I mist the aerial roots on dry mornings.
+    expected_statements: 4
+    expected_entities: 8
+
+  - topic: violin
+    lang: en
+    name: e2e-en-07-violin
+    body: >-
+      My violin came from a shop in Кремона. I rosin the bow before every
+      lesson. The strings are old and need replacing. I practice scales for
+      twenty minutes each evening.
+    expected_statements: 4
+    expected_entities: 8
+    proper_names: [Кремона]
+
+queries:
+  - id: a01
+    text: which glaze goes on the rim
+    lang: en
+    expect: pottery
+    cross_language: false
+    protocol_a1: false
+    chain_wear_exempt: false
+    pool_documents: {nodes: true, facts: true}
+  - id: a02
+    text: where do the hives sit
+    lang: en
+    expect: apiary
+    cross_language: false
+    protocol_a1: false
+    chain_wear_exempt: false
+    pool_documents: {nodes: true, facts: true}
+  - id: a03
+    text: what is the crag made of
+    lang: en
+    expect: climbing
+    cross_language: false
+    protocol_a1: false
+    chain_wear_exempt: false
+    pool_documents: {nodes: true, facts: true}
+  - id: a04
+    text: how many clicks on the grinder
+    lang: en
+    expect: espresso
+    cross_language: false
+    protocol_a1: false
+    chain_wear_exempt: false
+    pool_documents: {nodes: true, facts: true}
+  - id: a05
+    text: when do I reef the mainsail
+    lang: en
+    expect: sailing
+    cross_language: false
+    protocol_a1: false
+    chain_wear_exempt: false
+    pool_documents: {nodes: true, facts: true}
+  - id: a06
+    text: when do new spikes appear
+    lang: en
+    expect: orchids
+    cross_language: false
+    protocol_a1: false
+    chain_wear_exempt: false
+    pool_documents: {nodes: true, facts: true}
+  - id: a07
+    text: how often do I rosin the bow
+    lang: en
+    expect: violin
+    cross_language: false
+    protocol_a1: false
+    chain_wear_exempt: false
+    pool_documents: {nodes: true, facts: true}
+  - id: s1
+    text: which day do I fire the pieces
+    lang: en
+    expect: pottery
+    cross_language: false
+    protocol_a1: false
+    chain_wear_exempt: false
+    pool_documents: {nodes: true, facts: true}
+    semantic_summary: true
+  - id: s2
+    text: when do I leave the frames
+    lang: en
+    expect: apiary
+    cross_language: false
+    protocol_a1: false
+    chain_wear_exempt: false
+    pool_documents: {nodes: true, facts: true}
+    semantic_summary: true
+  - id: s3
+    text: how much do I weigh for one shot
+    lang: en
+    expect: espresso
+    cross_language: false
+    protocol_a1: false
+    chain_wear_exempt: false
+    pool_documents: {nodes: true, facts: true}
+    semantic_summary: true
+  - id: s4
+    text: what holds the mooring
+    lang: en
+    expect: sailing
+    cross_language: false
+    protocol_a1: false
+    chain_wear_exempt: false
+    pool_documents: {nodes: true, facts: true}
+    semantic_summary: true
+  - id: c1
+    text: a velvet accordion on the moon
+    lang: en
+    expect: NONE
+    cross_language: false
+    protocol_a1: false
+    chain_wear_exempt: false
+    pool_documents: {nodes: false, facts: false}
+  - id: c2
+    text: who plays the glass harmonica
+    lang: en
+    expect: NONE
+    cross_language: false
+    protocol_a1: false
+    chain_wear_exempt: false
+    pool_documents: {nodes: false, facts: false}
+  - id: p1
+    text: stoneware
+    lang: en
+    expect: pottery
+    cross_language: false
+    protocol_a1: false
+    chain_wear_exempt: false
+    pool_documents: {nodes: true, facts: true}
+  - id: p2
+    text: halyard
+    lang: en
+    expect: sailing
+    cross_language: false
+    protocol_a1: false
+    chain_wear_exempt: false
+    pool_documents: {nodes: true, facts: true}
+
+# Case-insensitive substring anchors, disjoint across topics and absent from
+# every other topic's episode body.
+anchors:
+  pottery: [pottery, wheel, kiln, stoneware, glaze]
+  apiary: [hive, smoker, honey, colony, super]
+  climbing: [climbing, crag, harness, belay, carabiner]
+  espresso: [espresso, grinder, portafilter, roast, lever]
+  sailing: [sailboat, halyard, jib, tack, mainsail]
+  orchids: [orchid, phalaenopsis, bark, spike, mist]
+  violin: [violin, luthier, rosin, bow, strings]

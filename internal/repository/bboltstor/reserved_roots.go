@@ -11,6 +11,7 @@ import (
 // never initialize context state inside them.
 var reservedApplicationRoots = []string{
 	toolsearch.ToolSummariesBucket,
+	JournalTargetBucketName,
 }
 
 // IsReservedApplicationRoot reports whether the top-level bucket name

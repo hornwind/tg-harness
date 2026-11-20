@@ -7,7 +7,7 @@ import (
 )
 
 // TestExcludedToolsAccessor pins the exported exclusion-set accessor: it
-// returns the exact seven-name set as a clone, so a caller mutating the
+// returns the exact sixteen-name set as a clone, so a caller mutating the
 // returned slice cannot change the package state.
 func TestExcludedToolsAccessor(t *testing.T) {
 	want := []string{
@@ -18,6 +18,15 @@ func TestExcludedToolsAccessor(t *testing.T) {
 		"orchestrator_status",
 		"orchestrator_stop",
 		"attach_files",
+		"add_memory",
+		"search_nodes",
+		"search_memory_facts",
+		"get_episodes",
+		"delete_entity_edge",
+		"get_episode_entities",
+		"delete_episode",
+		"add_triplet",
+		"delete_entity_node",
 	}
 
 	got := ExcludedTools()

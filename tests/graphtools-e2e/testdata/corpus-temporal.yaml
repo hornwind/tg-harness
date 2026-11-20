@@ -1,0 +1,120 @@
+# Dated synthetic corpus for the temporal-filter end-to-end smoke.
+# Three authored English episodes carry explicit reference times: two in the
+# past and one deliberately far in the future. No real user chat content
+# appears here. The episodes are ingested through add_memory like every other
+# corpus, so nothing is seeded behind the tools.
+#
+# The future-dated reference is pinned verbatim in temporalProfile(); editing
+# the date here without updating the profile fails the corpus load instead of
+# silently losing the future-reference coverage.
+#
+# Every temporal argument below is forwarded to the tools as written. The tool
+# boundary owns the timestamp grammar and the interaction rules, so this file
+# never decides what a valid instant looks like.
+
+run_chats:
+  primary: 999000000001
+  secondary: 999000000002
+
+# Upper bound that reaches every reference authored below, used verbatim by the
+# corpus-wide listing checks. A default listing window closes at the current
+# moment, so without this bound the far-future episode would be legitimately
+# absent and a store-loss check could not tell that apart from a lost row.
+listing_cover_before: "2100-01-01T00:00:00Z"
+
+episodes:
+  - topic: orchard
+    lang: en
+    name: e2e-temporal-01-orchard
+    reference_time: "2024-03-01T09:00:00Z"
+    body: >-
+      The orchard rows were planted along the eastern fence. The cider press
+      arrived in the barn last week. A late frost damaged half the blossom in
+      April.
+
+  - topic: ferry
+    lang: en
+    name: e2e-temporal-02-ferry
+    reference_time: "2025-06-15T12:00:00Z"
+    body: >-
+      The harbor ferry runs twice a day across the channel. The diesel engine
+      was rebuilt over the winter. A new gangway was fitted at the north pier.
+
+  - topic: kiln
+    lang: en
+    name: e2e-temporal-03-kiln
+    reference_time: "2099-01-01T00:00:00Z"
+    body: >-
+      The kiln shelf cracked during the cone six firing. A replacement shelf
+      was ordered from the ceramics supplier. The glaze buckets were sealed for
+      the season.
+
+queries:
+  - id: t01
+    text: orchard cider press
+    lang: en
+    expect: orchard
+    valid_at_after: "2024-04-01T00:00:00Z"
+    pool_documents: {nodes: true, facts: true}
+  - id: t02
+    text: harbor ferry channel
+    lang: en
+    expect: ferry
+    valid_at_before: "2025-12-31T23:59:59Z"
+    pool_documents: {nodes: true, facts: true}
+  - id: t03
+    text: orchard blossom frost
+    lang: en
+    expect: orchard
+    invalid_at_after: "2024-01-01T00:00:00Z"
+    pool_documents: {nodes: true, facts: true}
+  - id: t04
+    text: ferry gangway pier
+    lang: en
+    expect: ferry
+    invalid_at_before: "2026-01-01T00:00:00Z"
+    pool_documents: {nodes: true, facts: true}
+  - id: t05
+    text: kiln firing shelf
+    lang: en
+    expect: kiln
+    created_at_after: "2020-01-01T00:00:00Z"
+    pool_documents: {nodes: true, facts: true}
+  - id: t06
+    text: kiln glaze buckets
+    lang: en
+    expect: kiln
+    created_at_before: "2100-01-01T00:00:00Z"
+    pool_documents: {nodes: true, facts: true}
+  - id: t07
+    text: orchard cider barn
+    lang: en
+    expect: orchard
+    as_of: "2024-06-01T00:00:00Z"
+    pool_documents: {nodes: true, facts: true}
+  - id: t08
+    text: kiln glaze season
+    lang: en
+    expect: kiln
+    include_invalidated: true
+    pool_documents: {nodes: true, facts: true}
+
+episode_windows:
+  # All three authored references fall inside this range.
+  - id: w01
+    before: "2100-01-01T00:00:00Z"
+    after: "2024-01-01T00:00:00Z"
+  # Only the far-future reference reaches this range: the default listing
+  # window closes at the current moment, so a future-referenced episode needs
+  # an explicit upper bound beyond its reference to be listed.
+  - id: w02
+    before: "2100-01-01T00:00:00Z"
+    after: "2026-01-01T00:00:00Z"
+  # Upper bound only: every episode referenced after this instant stays out.
+  - id: w03
+    before: "2025-01-01T00:00:00Z"
+
+anchors:
+  orchard: [orchard, cider, blossom]
+  ferry: [ferry, channel, gangway]
+  kiln: [kiln, glaze, firing]

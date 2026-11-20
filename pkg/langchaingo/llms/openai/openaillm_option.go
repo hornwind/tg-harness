@@ -1,7 +1,14 @@
 package openai
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+
 	"github.com/hornwind/tg-harness/pkg/langchaingo/callbacks"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms/openai/internal/openaiclient"
 )
 
@@ -55,8 +62,20 @@ type ResponseFormatJSONSchema = openaiclient.ResponseFormatJSONSchema
 // ResponseFormatJSONSchemaProperty is the JSON Schema property in structured output.
 type ResponseFormatJSONSchemaProperty = openaiclient.ResponseFormatJSONSchemaProperty
 
+// APIStatusError carries a non-2xx HTTP status from chat and embedding
+// calls; HTTPStatusCode is the classification surface.
+type APIStatusError = openaiclient.APIStatusError
+
+// TransportError is a sanitized network failure preserving structural
+// classification: Unwrap keeps errors.Is working, Timeout distinguishes
+// timeout-class failures.
+type TransportError = openaiclient.TransportError
+
 // ResponseFormatJSON is the JSON response format.
 var ResponseFormatJSON = &ResponseFormat{Type: "json_object"} //nolint:gochecknoglobals
+
+// ErrInvalidEmbeddingIndex signals corrupt embedding response index metadata.
+var ErrInvalidEmbeddingIndex = openaiclient.ErrInvalidEmbeddingIndex //nolint:gochecknoglobals
 
 // WithToken passes the OpenAI API token to the client. If not set, the token
 // is read from the OPENAI_API_KEY environment variable.
@@ -145,4 +164,33 @@ func WithResponseFormat(responseFormat *ResponseFormat) Option {
 	return func(opts *options) {
 		opts.responseFormat = responseFormat
 	}
+}
+
+// WithRawResponseFormat returns a per-call option carrying a raw
+// response-format JSON object. The bytes are copied and validated as one
+// complete JSON object (not an array, scalar, or fragment with trailing
+// content); setting both this and JSONMode on one call is rejected at
+// call time.
+func WithRawResponseFormat(raw json.RawMessage) llms.CallOption {
+	return llms.WithRawResponseFormat(append(json.RawMessage(nil), raw...))
+}
+
+// validateSingleJSONObject checks that raw holds exactly one complete JSON
+// object and returns a defensive copy safe to attach to a request. Anything
+// else (array, scalar, null, truncated bytes, trailing content) is rejected
+// here so it can never reach the wire.
+func validateSingleJSONObject(raw json.RawMessage) (json.RawMessage, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	var obj map[string]any
+	if err := dec.Decode(&obj); err != nil {
+		return nil, fmt.Errorf("expected exactly one JSON object: %w", err)
+	}
+	if obj == nil {
+		return nil, errors.New("expected exactly one JSON object: got null")
+	}
+	var extra map[string]any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return nil, errors.New("expected exactly one JSON object: trailing content after the object")
+	}
+	return append(json.RawMessage(nil), raw...), nil
 }

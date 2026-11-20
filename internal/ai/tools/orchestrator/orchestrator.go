@@ -47,6 +47,17 @@ var orchestratorExcludedTools = []string{
 	"orchestrator_status",
 	"orchestrator_stop",
 	"attach_files",
+	// Graph memory tools run only in the main conversation; the session
+	// surface's scope is non-main, so their schemas stay off the wire too.
+	"add_memory",
+	"search_nodes",
+	"search_memory_facts",
+	"get_episodes",
+	"delete_entity_edge",
+	"get_episode_entities",
+	"delete_episode",
+	"add_triplet",
+	"delete_entity_node",
 }
 
 // ExcludedTools returns a clone of the session toolset exclusion list. The

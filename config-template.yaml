@@ -374,6 +374,28 @@ aletheia:
   # Environment variable: TG_BOT_ALETHEIA_REVISER_BACKEND
   reviser_backend: "default"
 
+# Automatic participant facts in the current user request only.
+# The graphmemory master switch and this independent switch must both be true.
+# Configure the graph backend separately before enabling graphmemory.
+graphmemory:
+  enabled: false
+  user_context:
+    # Environment variables: TG_BOT_GRAPHMEMORY_USER_CONTEXT_<KEY>
+    enabled: false
+    # Add topical facts with the configured graph embedder for messages over five words.
+    # Disable for exact graph reads without model calls.
+    use_message_embedding: true
+    # Keep up to five nickname facts and add up to three distinct topical facts.
+    # Both pools share the same total byte budget below.
+    top_n: 5
+    message_top_n: 3
+    # Maximum candidates per pool, not their combined count.
+    candidate_limit: 30
+    # Complete added XML and its separator, measured in UTF-8 bytes.
+    max_context_bytes: 2048
+    # End-to-end retrieval deadline; 5s is the minimum when enabled.
+    timeout: "5s"
+
 # Cron-Task System Configuration
 # Enables scheduling of AI-generated prompts to be sent to Telegram chats at defined intervals.
 # Environment variables: TG_BOT_CRON_TASKS_* (e.g., TG_BOT_CRON_TASKS_ENABLED)

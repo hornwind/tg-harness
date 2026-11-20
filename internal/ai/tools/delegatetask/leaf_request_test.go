@@ -65,16 +65,25 @@ func toolNames(tools []llms.Tool) []string {
 // emission.
 func seededSortedTools() []llms.Tool {
 	names := []string{
+		"add_memory",
+		"add_triplet",
 		"agent",
 		"aletheia_solve",
 		"attach_files",
 		"context_compaction",
 		"delegate_task",
+		"delete_entity_edge",
+		"delete_entity_node",
+		"delete_episode",
+		"get_episode_entities",
+		"get_episodes",
 		"get_weather",
 		"image_generation",
 		"orchestrator_status",
 		"orchestrator_stop",
 		"read_file",
+		"search_memory_facts",
+		"search_nodes",
 	}
 	tools := make([]llms.Tool, 0, len(names))
 	for _, name := range names {

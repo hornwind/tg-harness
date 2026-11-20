@@ -134,6 +134,39 @@ func (a *langchaingoToolAdapter) GetOpenAISchema() llms.Tool {
 	return a.tool.GetOpenAISchema()
 }
 
+// aletheiaExcludedToolNames are withheld from Aletheia agents at the tool
+// provider boundary: the graph memory tools execute only in the main
+// conversation, and the verification loop runs a non-main scope.
+var aletheiaExcludedToolNames = []string{
+	"add_memory",
+	"search_nodes",
+	"search_memory_facts",
+	"get_episodes",
+	"delete_entity_edge",
+	"get_episode_entities",
+	"delete_episode",
+	"add_triplet",
+	"delete_entity_node",
+}
+
+// aletheiaTools adapts the live registry for the Aletheia tool provider,
+// skipping excluded names before lazy factories are resolved.
+func (te *ToolExecutor) aletheiaTools() []toolstmc.Tool {
+	toolNames := te.registry.ListTools()
+	result := make([]toolstmc.Tool, 0, len(toolNames))
+	for _, name := range toolNames {
+		if slices.Contains(aletheiaExcludedToolNames, name) {
+			continue
+		}
+		tool, err := te.registry.GetTool(name)
+		if err != nil {
+			continue
+		}
+		result = append(result, &langchaingoToolAdapter{tool})
+	}
+	return result
+}
+
 var (
 	// Global LangChain tool registry instance
 	globalLangChainToolRegistry *LangChainToolRegistry
@@ -916,21 +949,9 @@ func (te *ToolExecutor) initializeTools() error {
 			Info("Registered MCP tools")
 	}
 
-	// Set up tool provider for aletheia agents
-	// This enables aletheia agents to access tools via GetAllTools()
-	aletheia.SetToolProvider(func() []toolstmc.Tool {
-		toolNames := te.registry.ListTools()
-		tools := make([]toolstmc.Tool, 0, len(toolNames))
-		for _, name := range toolNames {
-			tool, err := te.registry.GetTool(name)
-			if err != nil {
-				continue
-			}
-			// Adapt LangChainTool to langchaingo's tools.Tool interface
-			tools = append(tools, &langchaingoToolAdapter{tool})
-		}
-		return tools
-	})
+	// Tool provider for aletheia agents: the live registry minus the
+	// main-conversation-only tools, accessed via GetAllTools().
+	aletheia.SetToolProvider(te.aletheiaTools)
 	log.Info("tool provider configured for aletheia agents")
 
 	// Register wiki tools
@@ -1223,6 +1244,14 @@ func (te *ToolExecutor) ListTools() []string {
 // RegisterTool registers a new LangChain tool with the executor's registry
 func (te *ToolExecutor) RegisterTool(tool LangChainTool) error {
 	return te.registry.RegisterTool(tool)
+}
+
+// RemoveTool removes a registered tool from the executor's registry.
+// Startup-failure cleanup uses it to withdraw exactly the tools a failed
+// feature registered; removing an absent name reports the registry's
+// not-found error, which such callers treat as success.
+func (te *ToolExecutor) RemoveTool(name string) error {
+	return te.registry.RemoveTool(name)
 }
 
 // Close closes the ToolExecutor and cleans up MCP server connections

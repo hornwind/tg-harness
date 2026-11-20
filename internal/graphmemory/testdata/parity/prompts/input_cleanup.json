@@ -1,0 +1,16 @@
+{
+  "cases": [
+    {
+      "cleaned": "zerowidthjoiners",
+      "input": "zero​width﻿joiners⁠"
+    },
+    {
+      "cleaned": "controlcharskept\nnewlines\ttabs",
+      "input": "control\u0007chars\u001fkept\nnewlines\ttabs"
+    },
+    {
+      "cleaned": "lonesurrogate",
+      "input_description": "lone UTF-16 surrogate between \"lone\" and \"surrogate\""
+    }
+  ]
+}

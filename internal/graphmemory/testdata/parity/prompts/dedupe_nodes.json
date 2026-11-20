@@ -1,0 +1,91 @@
+{
+  "cases": [
+    {
+      "name": "dedupe_nodes.node",
+      "context": {
+        "previous_episodes": [
+          {
+            "name": "episode-0",
+            "content": "Lin: I parked my bicycle at Vondelpark last Tuesday."
+          },
+          {
+            "name": "episode-1",
+            "content": "Marisol Beckett: El café de la esquina ya abre a las ocho."
+          }
+        ],
+        "episode_content": "Lin: My neighbor Tomás borrowed my bicycle to visit the Rijksmuseum.",
+        "extracted_node": {
+          "uuid": "11111111-1111-4111-8111-111111111111",
+          "name": "Lin Zhao",
+          "summary": ""
+        },
+        "entity_type_description": "Default Entity Type",
+        "existing_nodes": [
+          {
+            "uuid": "22222222-2222-4222-8222-222222222222",
+            "name": "Tomás Janssen",
+            "summary": ""
+          }
+        ]
+      },
+      "system": "You are an entity deduplication assistant. NEVER fabricate entity names or mark distinct entities as duplicates.",
+      "user": "\n<PREVIOUS MESSAGES>\n[{\"name\": \"episode-0\", \"content\": \"Lin: I parked my bicycle at Vondelpark last Tuesday.\"}, {\"name\": \"episode-1\", \"content\": \"Marisol Beckett: El café de la esquina ya abre a las ocho.\"}]\n</PREVIOUS MESSAGES>\n\n<CURRENT MESSAGE>\nLin: My neighbor Tomás borrowed my bicycle to visit the Rijksmuseum.\n</CURRENT MESSAGE>\n\n<NEW ENTITY>\n{\"uuid\": \"11111111-1111-4111-8111-111111111111\", \"name\": \"Lin Zhao\", \"summary\": \"\"}\n</NEW ENTITY>\n\n<ENTITY TYPE DESCRIPTION>\n\"Default Entity Type\"\n</ENTITY TYPE DESCRIPTION>\n\n<EXISTING ENTITIES>\n[{\"uuid\": \"22222222-2222-4222-8222-222222222222\", \"name\": \"Tomás Janssen\", \"summary\": \"\"}]\n</EXISTING ENTITIES>\n\nEntities should only be considered duplicates if they refer to the *same real-world object or concept*.\nSemantic Equivalence: if a descriptive label in EXISTING ENTITIES clearly refers to a named entity in context, treat them as duplicates.\n\nNEVER mark entities as duplicates if:\n- They are related but distinct.\n- They have similar names or purposes but refer to separate instances or concepts.\n\nTask:\n1. Compare the NEW ENTITY against each EXISTING ENTITY (identified by `candidate_id`).\n2. If it refers to the same real-world object or concept, return the `candidate_id` of that match.\n3. Return `duplicate_candidate_id = -1` when there is no match or you are unsure.\n\n<EXAMPLE>\nNEW ENTITY: \"Sam\" (Person)\nEXISTING ENTITIES: [{\"candidate_id\": 0, \"name\": \"Sam\", \"entity_types\": [\"Person\"], \"summary\": \"Sam enjoys hiking and photography\"}]\nResult: duplicate_candidate_id = 0 (same person referenced in conversation)\n\nNEW ENTITY: \"NYC\"\nEXISTING ENTITIES: [{\"candidate_id\": 0, \"name\": \"New York City\", \"entity_types\": [\"Location\"]}, {\"candidate_id\": 1, \"name\": \"New York Knicks\", \"entity_types\": [\"Organization\"]}]\nResult: duplicate_candidate_id = 0 (same location, abbreviated name)\n\nNEW ENTITY: \"Java\" (programming language)\nEXISTING ENTITIES: [{\"candidate_id\": 0, \"name\": \"Java\", \"entity_types\": [\"Location\"], \"summary\": \"An island in Indonesia\"}]\nResult: duplicate_candidate_id = -1 (same name but distinct real-world things)\n\nNEW ENTITY: \"Marco's car\"\nEXISTING ENTITIES: [{\"candidate_id\": 0, \"name\": \"Marco's vehicle\", \"entity_types\": [\"Entity\"], \"summary\": \"Marco drives a red sedan.\"}]\nResult: duplicate_candidate_id = 0 (synonym — \"car\" and \"vehicle\" refer to the same thing, same possessor)\n</EXAMPLE>\n"
+    },
+    {
+      "name": "dedupe_nodes.nodes",
+      "context": {
+        "previous_episodes": [
+          {
+            "name": "episode-0",
+            "content": "Lin: I parked my bicycle at Vondelpark last Tuesday."
+          },
+          {
+            "name": "episode-1",
+            "content": "Marisol Beckett: El café de la esquina ya abre a las ocho."
+          }
+        ],
+        "episode_content": "Lin: My neighbor Tomás borrowed my bicycle to visit the Rijksmuseum.",
+        "extracted_nodes": [
+          {
+            "uuid": "11111111-1111-4111-8111-111111111111",
+            "name": "Lin Zhao",
+            "summary": ""
+          },
+          {
+            "uuid": "22222222-2222-4222-8222-222222222222",
+            "name": "Lin  zhao",
+            "summary": ""
+          }
+        ],
+        "existing_nodes": [
+          {
+            "uuid": "33333333-3333-4333-8333-333333333333",
+            "name": "Lin Zhao",
+            "summary": "Cyclist."
+          }
+        ]
+      },
+      "system": "You are an entity deduplication assistant. NEVER fabricate entity names or mark distinct entities as duplicates.",
+      "user": "\n<PREVIOUS MESSAGES>\n[{\"name\": \"episode-0\", \"content\": \"Lin: I parked my bicycle at Vondelpark last Tuesday.\"}, {\"name\": \"episode-1\", \"content\": \"Marisol Beckett: El café de la esquina ya abre a las ocho.\"}]\n</PREVIOUS MESSAGES>\n\n<CURRENT MESSAGE>\nLin: My neighbor Tomás borrowed my bicycle to visit the Rijksmuseum.\n</CURRENT MESSAGE>\n\n<ENTITIES>\n[{\"uuid\": \"11111111-1111-4111-8111-111111111111\", \"name\": \"Lin Zhao\", \"summary\": \"\"}, {\"uuid\": \"22222222-2222-4222-8222-222222222222\", \"name\": \"Lin  zhao\", \"summary\": \"\"}]\n</ENTITIES>\n\n<EXISTING ENTITIES>\n[{\"uuid\": \"33333333-3333-4333-8333-333333333333\", \"name\": \"Lin Zhao\", \"summary\": \"Cyclist.\"}]\n</EXISTING ENTITIES>\n\nEach of the above ENTITIES was extracted from the CURRENT MESSAGE.\nFor each entity, determine if it is a duplicate of any EXISTING ENTITY.\nEntities should only be considered duplicates if they refer to the *same real-world object or concept*.\n\nNEVER mark entities as duplicates if:\n- They are related but distinct.\n- They have similar names or purposes but refer to separate instances or concepts.\n\nTask:\nENTITIES contains 2 entities with IDs 0 through 1.\nYour response MUST include EXACTLY 2 resolutions with IDs 0 through 1. Do not skip or add IDs.\n\nFor every entity, provide:\n- `id`: integer id from ENTITIES\n- `name`: the best full name for the entity (preserve the original name unless a duplicate has a more complete name)\n- `duplicate_candidate_id`: the `candidate_id` of the EXISTING ENTITY that is the best duplicate match, or -1 if there is no duplicate\n\n<EXAMPLE>\nENTITY: \"Sam\" (Person)\nEXISTING ENTITIES: [{\"candidate_id\": 0, \"name\": \"Sam\", \"entity_types\": [\"Person\"], \"summary\": \"Sam enjoys hiking and photography\"}]\nResult: duplicate_candidate_id = 0 (same person referenced in conversation)\n\nENTITY: \"NYC\"\nEXISTING ENTITIES: [{\"candidate_id\": 0, \"name\": \"New York City\", \"entity_types\": [\"Location\"]}, {\"candidate_id\": 1, \"name\": \"New York Knicks\", \"entity_types\": [\"Organization\"]}]\nResult: duplicate_candidate_id = 0 (same location, abbreviated name)\n\nENTITY: \"Java\" (programming language)\nEXISTING ENTITIES: [{\"candidate_id\": 0, \"name\": \"Java\", \"entity_types\": [\"Location\"], \"summary\": \"An island in Indonesia\"}]\nResult: duplicate_candidate_id = -1 (same name but distinct real-world things)\n\nENTITY: \"Marco's car\"\nEXISTING ENTITIES: [{\"candidate_id\": 0, \"name\": \"Marco's vehicle\", \"entity_types\": [\"Entity\"], \"summary\": \"Marco drives a red sedan.\"}]\nResult: duplicate_candidate_id = 0 (synonym — \"car\" and \"vehicle\" refer to the same thing, same possessor)\n</EXAMPLE>\n"
+    },
+    {
+      "name": "dedupe_nodes.node_list",
+      "context": {
+        "nodes": [
+          {
+            "uuid": "11111111-1111-4111-8111-111111111111",
+            "name": "Lin Zhao",
+            "summary": "Cyclist."
+          },
+          {
+            "uuid": "33333333-3333-4333-8333-333333333333",
+            "name": "Vondelpark",
+            "summary": "A park."
+          }
+        ]
+      },
+      "system": "You are an entity deduplication assistant that groups duplicate nodes by UUID.",
+      "user": "\nGiven the following context, deduplicate a list of nodes:\n\n<NODES>\n[{\"uuid\": \"11111111-1111-4111-8111-111111111111\", \"name\": \"Lin Zhao\", \"summary\": \"Cyclist.\"}, {\"uuid\": \"33333333-3333-4333-8333-333333333333\", \"name\": \"Vondelpark\", \"summary\": \"A park.\"}]\n</NODES>\n\nTask:\n1. Group nodes together such that all duplicate nodes are in the same list of uuids.\n2. All duplicate uuids should be grouped together in the same list.\n3. Also return a new summary that synthesizes the summaries into a new short summary.\n\nGuidelines:\n1. Each uuid from the list of nodes should appear EXACTLY once in your response.\n2. If a node has no duplicates, it should appear in the response in a list of only one uuid.\n\n<EXAMPLE>\nInput nodes:\n[\n  {\"uuid\": \"a1\", \"name\": \"NYC\", \"summary\": \"New York City\"},\n  {\"uuid\": \"b2\", \"name\": \"New York City\", \"summary\": \"The city of New York\"},\n  {\"uuid\": \"c3\", \"name\": \"Los Angeles\", \"summary\": \"City in California\"}\n]\n\nResult:\n[\n  {\"uuids\": [\"a1\", \"b2\"], \"summary\": \"New York City, also known as NYC\"},\n  {\"uuids\": [\"c3\"], \"summary\": \"City in California\"}\n]\n</EXAMPLE>\n"
+    }
+  ]
+}

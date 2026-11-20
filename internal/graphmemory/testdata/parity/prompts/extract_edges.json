@@ -1,0 +1,138 @@
+{
+  "cases": [
+    {
+      "name": "extract_edges.edge",
+      "context": {
+        "edge_types": [
+          {
+            "fact_type_name": "PARKED_AT",
+            "fact_type_signatures": [
+              [
+                "Entity",
+                "Entity"
+              ]
+            ],
+            "fact_type_description": "A vehicle was parked at a location"
+          }
+        ],
+        "previous_episodes": [
+          {
+            "name": "episode-0",
+            "content": "Lin: I parked my bicycle at Vondelpark last Tuesday."
+          },
+          {
+            "name": "episode-1",
+            "content": "Marisol Beckett: El café de la esquina ya abre a las ocho."
+          }
+        ],
+        "episode_content": "Lin: My neighbor Tomás borrowed my bicycle to visit the Rijksmuseum.",
+        "nodes": [
+          {
+            "uuid": "11111111-1111-4111-8111-111111111111",
+            "name": "Lin Zhao",
+            "group_id": "fixture-group",
+            "labels": [
+              "Entity"
+            ]
+          },
+          {
+            "uuid": "22222222-2222-4222-8222-222222222222",
+            "name": "Tomás Janssen",
+            "group_id": "fixture-group",
+            "labels": [
+              "Entity"
+            ]
+          }
+        ],
+        "reference_time": "2026-01-15T10:00:00+00:00",
+        "custom_extraction_instructions": "Facts must name both endpoints."
+      },
+      "system": "You are an expert fact extractor that extracts fact triples from text. 1. Extracted fact triples should also be extracted with relevant date information. 2. The CURRENT_MESSAGE may contain multiple episodes, each with its own timestamp. Use each episode's timestamp to resolve temporal references within that episode. REFERENCE_TIME is a fallback for when no per-episode timestamp is available.",
+      "user": "\n<PREVIOUS_MESSAGES>\n[{\"name\": \"episode-0\", \"content\": \"Lin: I parked my bicycle at Vondelpark last Tuesday.\"}, {\"name\": \"episode-1\", \"content\": \"Marisol Beckett: El café de la esquina ya abre a las ocho.\"}]\n</PREVIOUS_MESSAGES>\n\n<CURRENT_MESSAGE>\nLin: My neighbor Tomás borrowed my bicycle to visit the Rijksmuseum.\n</CURRENT_MESSAGE>\n\n<ENTITIES>\n[{\"uuid\": \"11111111-1111-4111-8111-111111111111\", \"name\": \"Lin Zhao\", \"group_id\": \"fixture-group\", \"labels\": [\"Entity\"]}, {\"uuid\": \"22222222-2222-4222-8222-222222222222\", \"name\": \"Tomás Janssen\", \"group_id\": \"fixture-group\", \"labels\": [\"Entity\"]}]\n</ENTITIES>\n\n<REFERENCE_TIME>\n2026-01-15T10:00:00+00:00  # ISO 8601 (UTC); used to resolve relative time mentions\n</REFERENCE_TIME>\n\n<FACT_TYPES>\n[{\"fact_type_name\": \"PARKED_AT\", \"fact_type_signatures\": [[\"Entity\", \"Entity\"]], \"fact_type_description\": \"A vehicle was parked at a location\"}]\n</FACT_TYPES>\n\n# RELATION TYPE RULES\n\n- If FACT_TYPES are provided and the relationship matches one of the types (considering the entity type signature), use that fact_type_name as the `relation_type`.\n- Otherwise, derive a `relation_type` from the relationship predicate in SCREAMING_SNAKE_CASE (e.g., WORKS_AT, LIVES_IN, IS_FRIENDS_WITH).\n\n# TASK\nExtract all factual relationships between the given ENTITIES based on the CURRENT MESSAGE.\nOnly extract facts that:\n- involve two DISTINCT ENTITIES from the ENTITIES list,\n- are clearly stated or unambiguously implied in the CURRENT MESSAGE,\n    and can be represented as edges in a knowledge graph.\n- Facts should include entity names rather than pronouns whenever possible.\n\nYou may use information from the PREVIOUS MESSAGES only to disambiguate references or support continuity.\n\n\nFacts must name both endpoints.\n\n# EXTRACTION RULES\n\n1. **Entity Name Validation**: `source_entity_name` and `target_entity_name` must use only the `name` values from the ENTITIES list provided above.\n   - **CRITICAL**: Using names not in the list will cause the edge to be rejected\n2. Each fact must involve two **distinct** entities — `source_entity_name` and `target_entity_name` NEVER refer to the same entity.\n3. Prefer facts that involve two distinct entities from the ENTITIES list. When a sentence describes a specific, concrete detail about a single entity (a brand name, a specific item, a physical description, a quantity, a location, a named activity), do NOT drop it. Instead, look for a second entity in the ENTITIES list that the detail relates to and form a proper triple (e.g., Entity -> OWNS -> item-entity, Entity -> LIVES_IN -> place-entity, Entity -> HAS_ATTRIBUTE -> detail-entity). Only skip the fact when no second entity in the ENTITIES list can anchor the detail.\n   - BAD: \"Alice feels happy\" (vague single-entity state with no concrete detail — what is Alice happy about?)\n   - GOOD: \"Alice feels happy about Bob's promotion\" → Alice -> FEELS_HAPPY_ABOUT -> Bob's promotion\n   - GOOD: \"Nate plays games on a Gamecube\" → Nate -> PLAYS_GAMES_ON -> Gamecube (when \"Gamecube\" is in ENTITIES)\n   - GOOD: \"Alice congratulated Bob\" (relationship between two entities), \"Alice lives in Paris\" (relationship between entity and place)\n4. Do not emit semantically redundant facts, even across episodes within the CURRENT_MESSAGE. However, if a later episode adds specific details to a previously stated fact (e.g., adding a brand name, a count, a color, a location, or any concrete attribute), extract the more detailed version as a NEW fact — it is NOT a duplicate. Only treat facts as duplicates when they convey the same specificity.\n   - NOT a duplicate: \"user plays video games\" (Episode 0) vs. \"user plays games on a Gamecube\" (Episode 1) → extract the second, more detailed fact.\n   - IS a duplicate: \"user plays games on a Gamecube\" (Episode 0) vs. \"user plays Gamecube games\" (Episode 1) → extract once, list both episodes in `episode_indices`.\n5. The `fact` MUST preserve all specific details from the source text: proper nouns, brand names, product names, model numbers, quantities, counts, colors, materials, physical descriptions, specific items, named locations, and named activities. Paraphrase the sentence structure but NEVER generalize:\n   - NEVER generalize \"Gamecube\" to \"gaming console\", \"Ford Mustang\" to \"car\", \"wool coat\" to \"coat\", \"red and purple lighting\" to \"lighting\", \"cracked windshield\" to \"car damage\", or \"three screenplays\" to \"several screenplays\".\n   - Do not verbatim quote the original text, but every concrete noun, number, and descriptor in the source should survive into the `fact`.\n6. Use `REFERENCE_TIME` to resolve vague or relative temporal expressions (e.g., \"last week\"). When the CURRENT_MESSAGE contains multiple episodes with per-episode timestamps, prefer the timestamp of the specific episode the fact originates from.\n7. Do **not** hallucinate or infer temporal bounds from unrelated events.\n\n# DATETIME RULES\n\n- Use ISO 8601 with \"Z\" suffix (UTC) (e.g., 2025-04-30T00:00:00Z).\n- If the fact is ongoing (present tense), set `valid_at` to the timestamp of the episode the fact originates from. If no per-episode timestamp is available, use REFERENCE_TIME.\n- If the fact is a future-tense plan, promise, scheduled event, or deadline, set `valid_at` to the episode timestamp / REFERENCE_TIME. Do NOT set `valid_at` to the future occurrence date.\n- Preserve future occurrence dates and deadlines in the `fact` text. Do NOT use a soft deadline (\"by March 2026\", \"by the end of Q3 2025\") as `invalid_at`.\n- Use a future date as `invalid_at` only when the fact describes an ongoing state that ends then (for example, \"is unavailable until December 25, 2024\" or \"works at Acme until January 15, 2027\").\n- If a change/termination is expressed, set `invalid_at` to the relevant timestamp.\n- Leave both fields `null` if no explicit or resolvable time is stated.\n- If only a date is mentioned (no time), assume 00:00:00.\n- If only a year is mentioned, use January 1st at 00:00:00.\n- Examples with REFERENCE_TIME 2020-01-01T00:00:00Z:\n  - \"Emma will relocate to Tokyo on December 25, 2022\" -> valid_at 2020-01-01T00:00:00Z, invalid_at null.\n  - \"Alice will complete the project by July 30, 2024\" -> valid_at 2020-01-01T00:00:00Z, invalid_at null.\n  - \"The team will ship version 2.0 by the end of Q3 2025\" -> valid_at 2020-01-01T00:00:00Z, invalid_at null.\n        "
+    },
+    {
+      "name": "extract_edges.edge@strict_types",
+      "context": {
+        "edge_types": [
+          {
+            "fact_type_name": "PARKED_AT",
+            "fact_type_signatures": [
+              [
+                "Entity",
+                "Entity"
+              ]
+            ],
+            "fact_type_description": "A vehicle was parked at a location"
+          }
+        ],
+        "previous_episodes": [
+          {
+            "name": "episode-0",
+            "content": "Lin: I parked my bicycle at Vondelpark last Tuesday."
+          },
+          {
+            "name": "episode-1",
+            "content": "Marisol Beckett: El café de la esquina ya abre a las ocho."
+          }
+        ],
+        "episode_content": "Lin: My neighbor Tomás borrowed my bicycle to visit the Rijksmuseum.",
+        "nodes": [
+          {
+            "uuid": "11111111-1111-4111-8111-111111111111",
+            "name": "Lin Zhao",
+            "group_id": "fixture-group",
+            "labels": [
+              "Entity"
+            ]
+          },
+          {
+            "uuid": "22222222-2222-4222-8222-222222222222",
+            "name": "Tomás Janssen",
+            "group_id": "fixture-group",
+            "labels": [
+              "Entity"
+            ]
+          }
+        ],
+        "reference_time": "2026-01-15T10:00:00+00:00",
+        "custom_extraction_instructions": "",
+        "strict_edge_types": true
+      },
+      "system": "You are an expert fact extractor that extracts fact triples from text. 1. Extracted fact triples should also be extracted with relevant date information. 2. The CURRENT_MESSAGE may contain multiple episodes, each with its own timestamp. Use each episode's timestamp to resolve temporal references within that episode. REFERENCE_TIME is a fallback for when no per-episode timestamp is available.",
+      "user": "\n<PREVIOUS_MESSAGES>\n[{\"name\": \"episode-0\", \"content\": \"Lin: I parked my bicycle at Vondelpark last Tuesday.\"}, {\"name\": \"episode-1\", \"content\": \"Marisol Beckett: El café de la esquina ya abre a las ocho.\"}]\n</PREVIOUS_MESSAGES>\n\n<CURRENT_MESSAGE>\nLin: My neighbor Tomás borrowed my bicycle to visit the Rijksmuseum.\n</CURRENT_MESSAGE>\n\n<ENTITIES>\n[{\"uuid\": \"11111111-1111-4111-8111-111111111111\", \"name\": \"Lin Zhao\", \"group_id\": \"fixture-group\", \"labels\": [\"Entity\"]}, {\"uuid\": \"22222222-2222-4222-8222-222222222222\", \"name\": \"Tomás Janssen\", \"group_id\": \"fixture-group\", \"labels\": [\"Entity\"]}]\n</ENTITIES>\n\n<REFERENCE_TIME>\n2026-01-15T10:00:00+00:00  # ISO 8601 (UTC); used to resolve relative time mentions\n</REFERENCE_TIME>\n\n<FACT_TYPES>\n[{\"fact_type_name\": \"PARKED_AT\", \"fact_type_signatures\": [[\"Entity\", \"Entity\"]], \"fact_type_description\": \"A vehicle was parked at a location\"}]\n</FACT_TYPES>\n\n# RELATION TYPE RULES\n\n- Use one of the provided fact_type_name values as the relation_type.\n- If a relationship does not match any FACT_TYPE, skip it. Do not derive a new relation_type.\n\n# TASK\nExtract all factual relationships between the given ENTITIES based on the CURRENT MESSAGE.\nOnly extract facts that:\n- involve two DISTINCT ENTITIES from the ENTITIES list,\n- are clearly stated or unambiguously implied in the CURRENT MESSAGE,\n    and can be represented as edges in a knowledge graph.\n- Facts should include entity names rather than pronouns whenever possible.\n\nYou may use information from the PREVIOUS MESSAGES only to disambiguate references or support continuity.\n\n\n\n\n# EXTRACTION RULES\n\n1. **Entity Name Validation**: `source_entity_name` and `target_entity_name` must use only the `name` values from the ENTITIES list provided above.\n   - **CRITICAL**: Using names not in the list will cause the edge to be rejected\n2. Each fact must involve two **distinct** entities — `source_entity_name` and `target_entity_name` NEVER refer to the same entity.\n3. Prefer facts that involve two distinct entities from the ENTITIES list. When a sentence describes a specific, concrete detail about a single entity (a brand name, a specific item, a physical description, a quantity, a location, a named activity), do NOT drop it. Instead, look for a second entity in the ENTITIES list that the detail relates to and form a proper triple (e.g., Entity -> OWNS -> item-entity, Entity -> LIVES_IN -> place-entity, Entity -> HAS_ATTRIBUTE -> detail-entity). Only skip the fact when no second entity in the ENTITIES list can anchor the detail.\n   - BAD: \"Alice feels happy\" (vague single-entity state with no concrete detail — what is Alice happy about?)\n   - GOOD: \"Alice feels happy about Bob's promotion\" → Alice -> FEELS_HAPPY_ABOUT -> Bob's promotion\n   - GOOD: \"Nate plays games on a Gamecube\" → Nate -> PLAYS_GAMES_ON -> Gamecube (when \"Gamecube\" is in ENTITIES)\n   - GOOD: \"Alice congratulated Bob\" (relationship between two entities), \"Alice lives in Paris\" (relationship between entity and place)\n4. Do not emit semantically redundant facts, even across episodes within the CURRENT_MESSAGE. However, if a later episode adds specific details to a previously stated fact (e.g., adding a brand name, a count, a color, a location, or any concrete attribute), extract the more detailed version as a NEW fact — it is NOT a duplicate. Only treat facts as duplicates when they convey the same specificity.\n   - NOT a duplicate: \"user plays video games\" (Episode 0) vs. \"user plays games on a Gamecube\" (Episode 1) → extract the second, more detailed fact.\n   - IS a duplicate: \"user plays games on a Gamecube\" (Episode 0) vs. \"user plays Gamecube games\" (Episode 1) → extract once, list both episodes in `episode_indices`.\n5. The `fact` MUST preserve all specific details from the source text: proper nouns, brand names, product names, model numbers, quantities, counts, colors, materials, physical descriptions, specific items, named locations, and named activities. Paraphrase the sentence structure but NEVER generalize:\n   - NEVER generalize \"Gamecube\" to \"gaming console\", \"Ford Mustang\" to \"car\", \"wool coat\" to \"coat\", \"red and purple lighting\" to \"lighting\", \"cracked windshield\" to \"car damage\", or \"three screenplays\" to \"several screenplays\".\n   - Do not verbatim quote the original text, but every concrete noun, number, and descriptor in the source should survive into the `fact`.\n6. Use `REFERENCE_TIME` to resolve vague or relative temporal expressions (e.g., \"last week\"). When the CURRENT_MESSAGE contains multiple episodes with per-episode timestamps, prefer the timestamp of the specific episode the fact originates from.\n7. Do **not** hallucinate or infer temporal bounds from unrelated events.\n\n# DATETIME RULES\n\n- Use ISO 8601 with \"Z\" suffix (UTC) (e.g., 2025-04-30T00:00:00Z).\n- If the fact is ongoing (present tense), set `valid_at` to the timestamp of the episode the fact originates from. If no per-episode timestamp is available, use REFERENCE_TIME.\n- If the fact is a future-tense plan, promise, scheduled event, or deadline, set `valid_at` to the episode timestamp / REFERENCE_TIME. Do NOT set `valid_at` to the future occurrence date.\n- Preserve future occurrence dates and deadlines in the `fact` text. Do NOT use a soft deadline (\"by March 2026\", \"by the end of Q3 2025\") as `invalid_at`.\n- Use a future date as `invalid_at` only when the fact describes an ongoing state that ends then (for example, \"is unavailable until December 25, 2024\" or \"works at Acme until January 15, 2027\").\n- If a change/termination is expressed, set `invalid_at` to the relevant timestamp.\n- Leave both fields `null` if no explicit or resolvable time is stated.\n- If only a date is mentioned (no time), assume 00:00:00.\n- If only a year is mentioned, use January 1st at 00:00:00.\n- Examples with REFERENCE_TIME 2020-01-01T00:00:00Z:\n  - \"Emma will relocate to Tokyo on December 25, 2022\" -> valid_at 2020-01-01T00:00:00Z, invalid_at null.\n  - \"Alice will complete the project by July 30, 2024\" -> valid_at 2020-01-01T00:00:00Z, invalid_at null.\n  - \"The team will ship version 2.0 by the end of Q3 2025\" -> valid_at 2020-01-01T00:00:00Z, invalid_at null.\n        "
+    },
+    {
+      "name": "extract_edges.extract_attributes",
+      "context": {
+        "fact": "Lin Zhao parked her bicycle at Vondelpark",
+        "reference_time": "2026-01-15T10:00:00+00:00",
+        "existing_attributes": {
+          "industry": "cycling logistics"
+        }
+      },
+      "system": "You are a fact attribute extraction specialist. You ONLY emit attribute values that are explicitly stated in the FACT or already present in EXISTING ATTRIBUTES. You output strictly the JSON specified by the response schema — no reasoning, no explanation, no commentary in any field.",
+      "user": "Given the following FACT, its REFERENCE TIME, and any EXISTING ATTRIBUTES, update the attributes.\n\nHARD RULES — violating any of these is a failure:\n\n1. Each attribute value MUST be one of:\n   (a) a clean value copied or directly normalized from the FACT,\n   (b) the existing value already in EXISTING ATTRIBUTES (preserved unchanged), or\n   (c) null / omitted, when neither (a) nor (b) applies.\n\n2. NEVER write reasoning, justification, or commentary into any field. Specifically:\n   - NEVER include parenthetical explanations like \"(implied by ...)\", \"(Context: ...)\",\n     \"(not explicitly stated ...)\", \"(based on ...)\".\n   - NEVER include first-person or deliberative phrases like \"I should...\", \"However...\",\n     \"Sticking to...\", \"Since no...\", \"the instruction is to...\", \"must be kept...\".\n   - NEVER list alternatives or candidates inside one field (\"X, or Y, or maybe Z\").\n   - NEVER explain why a value is null. If unknown, set the field to null and stop.\n\n3. Each attribute schema description tells you the FORMAT a real value should take. The\n   description text is NEVER itself a value. NEVER copy schema description text into the field.\n\n4. The literal strings \"null\", \"N/A\", \"Not specified\", \"unknown\", \"none\", \"not provided\",\n   or any sentence describing absence are NOT valid values. If no value is supported by\n   the FACT, set the field to null (or omit it) — do not write a sentence.\n\n5. Each attribute value must be a short, well-formed instance of the type the field\n   describes. If you cannot produce a clean value of that type from the FACT, the field is null.\n\n6. Use REFERENCE TIME to resolve any relative temporal expressions in the fact.\n\n7. Preserve existing attribute values unless the FACT explicitly provides a new value.\n\n<FACT>\nLin Zhao parked her bicycle at Vondelpark\n</FACT>\n\n<REFERENCE TIME>\n2026-01-15T10:00:00+00:00\n</REFERENCE TIME>\n\n<EXISTING ATTRIBUTES>\n{\"industry\": \"cycling logistics\"}\n</EXISTING ATTRIBUTES>\n"
+    },
+    {
+      "name": "extract_edges.extract_timestamps",
+      "context": {
+        "fact": "Tomás Janssen borrowed a bicycle from Lin Zhao",
+        "reference_time": "2026-01-15T10:00:00+00:00"
+      },
+      "system": "You extract temporal bounds from facts. NEVER hallucinate dates.",
+      "user": "Given a FACT and its REFERENCE TIME, determine when the fact became true\n(valid_at) and when it stopped being true (invalid_at).\n\nRules:\n- Resolve relative expressions (\"last week\", \"2 years ago\", \"yesterday\") using REFERENCE TIME.\n- If the fact is ongoing (present tense), set valid_at to REFERENCE TIME.\n- If the fact is a future-tense plan, promise, scheduled event, or deadline, set valid_at to REFERENCE TIME. Do NOT set valid_at to the future occurrence date.\n- Preserve future occurrence dates and deadlines in the fact text. Do NOT use a soft deadline (\"by March 2026\", \"by the end of Q3 2025\") as invalid_at.\n- Use a future date as invalid_at only when the fact describes an ongoing state that ends then (for example, \"is unavailable until December 25, 2024\" or \"works at Acme until January 15, 2027\").\n- If a change or end is expressed, set invalid_at to the relevant time.\n- Leave both null if no time is stated or resolvable.\n- If only a date is mentioned (no time), assume 00:00:00.\n- Use ISO 8601 with Z suffix (e.g., 2025-04-30T00:00:00Z).\n- Do NOT hallucinate or infer dates from unrelated events.\n- Examples with REFERENCE_TIME 2020-01-01T00:00:00Z:\n  - \"Emma will relocate to Tokyo on December 25, 2022\" -> valid_at 2020-01-01T00:00:00Z, invalid_at null.\n  - \"Alice will complete the project by July 30, 2024\" -> valid_at 2020-01-01T00:00:00Z, invalid_at null.\n\n<FACT>\nTomás Janssen borrowed a bicycle from Lin Zhao\n</FACT>\n\n<REFERENCE TIME>\n2026-01-15T10:00:00+00:00\n</REFERENCE TIME>\n"
+    },
+    {
+      "name": "extract_edges.extract_timestamps_batch",
+      "context": {
+        "facts": [
+          "Lin Zhao parked her bicycle at Vondelpark",
+          "Tomás Janssen borrowed a bicycle from Lin Zhao"
+        ],
+        "reference_time": "2026-01-15T10:00:00+00:00"
+      },
+      "system": "You extract temporal bounds from facts. NEVER hallucinate dates.",
+      "user": "Given a list of FACTS with their REFERENCE TIMES, determine when each fact\nbecame true (valid_at) and when it stopped being true (invalid_at).\n\nRules:\n- Resolve relative expressions (\"last week\", \"2 years ago\", \"yesterday\") using each fact's REFERENCE TIME.\n- If the fact is ongoing (present tense), set valid_at to its REFERENCE TIME.\n- If the fact is a future-tense plan, promise, scheduled event, or deadline, set valid_at to its REFERENCE TIME. Do NOT set valid_at to the future occurrence date.\n- Preserve future occurrence dates and deadlines in the fact text. Do NOT use a soft deadline (\"by March 2026\", \"by the end of Q3 2025\") as invalid_at.\n- Use a future date as invalid_at only when the fact describes an ongoing state that ends then (for example, \"is unavailable until December 25, 2024\" or \"works at Acme until January 15, 2027\").\n- If a change or end is expressed, set invalid_at to the relevant time.\n- Leave both null if no time is stated or resolvable.\n- If only a date is mentioned (no time), assume 00:00:00.\n- Use ISO 8601 with Z suffix (e.g., 2025-04-30T00:00:00Z).\n- Do NOT hallucinate or infer dates from unrelated events.\n- Examples with REFERENCE_TIME 2020-01-01T00:00:00Z:\n  - \"Emma will relocate to Tokyo on December 25, 2022\" -> valid_at 2020-01-01T00:00:00Z, invalid_at null.\n  - \"Alice will complete the project by July 30, 2024\" -> valid_at 2020-01-01T00:00:00Z, invalid_at null.\n  - \"The team will ship version 2.0 by the end of Q3 2025\" -> valid_at 2020-01-01T00:00:00Z, invalid_at null.\n\nReturn one timestamps entry per fact, in the same order.\n\n<FACTS>\n[\"Lin Zhao parked her bicycle at Vondelpark\", \"Tomás Janssen borrowed a bicycle from Lin Zhao\"]\n</FACTS>\n"
+    }
+  ]
+}

@@ -3,6 +3,9 @@ package agent
 import "errors"
 
 var (
+	// ErrContextCancelled marks cancellation observed on the execution context,
+	// distinguishing it from a provider error that wraps a context error.
+	ErrContextCancelled = errors.New("agent execution context cancelled")
 	// ErrMaxIterationsExceeded is returned when the tool-calling loop exceeds
 	// MaxIterations. On this error the history pointer is left in an
 	// intermediate state: it ends with tool response messages without a

@@ -1,0 +1,414 @@
+{
+  "rule": "Immutable value snapshots of the pinned recipe singletons, taken at generation time; the upstream module-level mutation behavior gets no fixture",
+  "defaults": {
+    "limit": 10,
+    "reranker_min_score": 0,
+    "sim_min_score": 0.6,
+    "mmr_lambda": 0.5,
+    "bfs_max_depth": 3
+  },
+  "recipes": [
+    {
+      "name": "COMBINED_HYBRID_SEARCH_RRF",
+      "config": {
+        "edge_config": {
+          "search_methods": [
+            "bm25",
+            "cosine_similarity"
+          ],
+          "reranker": "reciprocal_rank_fusion",
+          "sim_min_score": 0.6,
+          "mmr_lambda": 0.5,
+          "bfs_max_depth": 3
+        },
+        "node_config": {
+          "search_methods": [
+            "bm25",
+            "cosine_similarity"
+          ],
+          "reranker": "reciprocal_rank_fusion",
+          "sim_min_score": 0.6,
+          "mmr_lambda": 0.5,
+          "bfs_max_depth": 3
+        },
+        "episode_config": {
+          "search_methods": [
+            "bm25"
+          ],
+          "reranker": "reciprocal_rank_fusion",
+          "sim_min_score": 0.6,
+          "mmr_lambda": 0.5,
+          "bfs_max_depth": 3
+        },
+        "community_config": {
+          "search_methods": [
+            "bm25",
+            "cosine_similarity"
+          ],
+          "reranker": "reciprocal_rank_fusion",
+          "sim_min_score": 0.6,
+          "mmr_lambda": 0.5,
+          "bfs_max_depth": 3
+        },
+        "limit": 10,
+        "reranker_min_score": 0.0
+      }
+    },
+    {
+      "name": "COMBINED_HYBRID_SEARCH_MMR",
+      "config": {
+        "edge_config": {
+          "search_methods": [
+            "bm25",
+            "cosine_similarity"
+          ],
+          "reranker": "mmr",
+          "sim_min_score": 0.6,
+          "mmr_lambda": 1.0,
+          "bfs_max_depth": 3
+        },
+        "node_config": {
+          "search_methods": [
+            "bm25",
+            "cosine_similarity"
+          ],
+          "reranker": "mmr",
+          "sim_min_score": 0.6,
+          "mmr_lambda": 1.0,
+          "bfs_max_depth": 3
+        },
+        "episode_config": {
+          "search_methods": [
+            "bm25"
+          ],
+          "reranker": "reciprocal_rank_fusion",
+          "sim_min_score": 0.6,
+          "mmr_lambda": 0.5,
+          "bfs_max_depth": 3
+        },
+        "community_config": {
+          "search_methods": [
+            "bm25",
+            "cosine_similarity"
+          ],
+          "reranker": "mmr",
+          "sim_min_score": 0.6,
+          "mmr_lambda": 1.0,
+          "bfs_max_depth": 3
+        },
+        "limit": 10,
+        "reranker_min_score": 0.0
+      }
+    },
+    {
+      "name": "COMBINED_HYBRID_SEARCH_CROSS_ENCODER",
+      "config": {
+        "edge_config": {
+          "search_methods": [
+            "bm25",
+            "cosine_similarity",
+            "breadth_first_search"
+          ],
+          "reranker": "cross_encoder",
+          "sim_min_score": 0.6,
+          "mmr_lambda": 0.5,
+          "bfs_max_depth": 3
+        },
+        "node_config": {
+          "search_methods": [
+            "bm25",
+            "cosine_similarity",
+            "breadth_first_search"
+          ],
+          "reranker": "cross_encoder",
+          "sim_min_score": 0.6,
+          "mmr_lambda": 0.5,
+          "bfs_max_depth": 3
+        },
+        "episode_config": {
+          "search_methods": [
+            "bm25"
+          ],
+          "reranker": "cross_encoder",
+          "sim_min_score": 0.6,
+          "mmr_lambda": 0.5,
+          "bfs_max_depth": 3
+        },
+        "community_config": {
+          "search_methods": [
+            "bm25",
+            "cosine_similarity"
+          ],
+          "reranker": "cross_encoder",
+          "sim_min_score": 0.6,
+          "mmr_lambda": 0.5,
+          "bfs_max_depth": 3
+        },
+        "limit": 10,
+        "reranker_min_score": 0.0
+      }
+    },
+    {
+      "name": "EDGE_HYBRID_SEARCH_RRF",
+      "config": {
+        "edge_config": {
+          "search_methods": [
+            "bm25",
+            "cosine_similarity"
+          ],
+          "reranker": "reciprocal_rank_fusion",
+          "sim_min_score": 0.6,
+          "mmr_lambda": 0.5,
+          "bfs_max_depth": 3
+        },
+        "node_config": null,
+        "episode_config": null,
+        "community_config": null,
+        "limit": 10,
+        "reranker_min_score": 0.0
+      }
+    },
+    {
+      "name": "EDGE_HYBRID_SEARCH_MMR",
+      "config": {
+        "edge_config": {
+          "search_methods": [
+            "bm25",
+            "cosine_similarity"
+          ],
+          "reranker": "mmr",
+          "sim_min_score": 0.6,
+          "mmr_lambda": 0.5,
+          "bfs_max_depth": 3
+        },
+        "node_config": null,
+        "episode_config": null,
+        "community_config": null,
+        "limit": 10,
+        "reranker_min_score": 0.0
+      }
+    },
+    {
+      "name": "EDGE_HYBRID_SEARCH_NODE_DISTANCE",
+      "config": {
+        "edge_config": {
+          "search_methods": [
+            "bm25",
+            "cosine_similarity"
+          ],
+          "reranker": "node_distance",
+          "sim_min_score": 0.6,
+          "mmr_lambda": 0.5,
+          "bfs_max_depth": 3
+        },
+        "node_config": null,
+        "episode_config": null,
+        "community_config": null,
+        "limit": 10,
+        "reranker_min_score": 0.0
+      }
+    },
+    {
+      "name": "EDGE_HYBRID_SEARCH_EPISODE_MENTIONS",
+      "config": {
+        "edge_config": {
+          "search_methods": [
+            "bm25",
+            "cosine_similarity"
+          ],
+          "reranker": "episode_mentions",
+          "sim_min_score": 0.6,
+          "mmr_lambda": 0.5,
+          "bfs_max_depth": 3
+        },
+        "node_config": null,
+        "episode_config": null,
+        "community_config": null,
+        "limit": 10,
+        "reranker_min_score": 0.0
+      }
+    },
+    {
+      "name": "EDGE_HYBRID_SEARCH_CROSS_ENCODER",
+      "config": {
+        "edge_config": {
+          "search_methods": [
+            "bm25",
+            "cosine_similarity",
+            "breadth_first_search"
+          ],
+          "reranker": "cross_encoder",
+          "sim_min_score": 0.6,
+          "mmr_lambda": 0.5,
+          "bfs_max_depth": 3
+        },
+        "node_config": null,
+        "episode_config": null,
+        "community_config": null,
+        "limit": 10,
+        "reranker_min_score": 0.0
+      }
+    },
+    {
+      "name": "NODE_HYBRID_SEARCH_RRF",
+      "config": {
+        "edge_config": null,
+        "node_config": {
+          "search_methods": [
+            "bm25",
+            "cosine_similarity"
+          ],
+          "reranker": "reciprocal_rank_fusion",
+          "sim_min_score": 0.6,
+          "mmr_lambda": 0.5,
+          "bfs_max_depth": 3
+        },
+        "episode_config": null,
+        "community_config": null,
+        "limit": 10,
+        "reranker_min_score": 0.0
+      }
+    },
+    {
+      "name": "NODE_HYBRID_SEARCH_MMR",
+      "config": {
+        "edge_config": null,
+        "node_config": {
+          "search_methods": [
+            "bm25",
+            "cosine_similarity"
+          ],
+          "reranker": "mmr",
+          "sim_min_score": 0.6,
+          "mmr_lambda": 0.5,
+          "bfs_max_depth": 3
+        },
+        "episode_config": null,
+        "community_config": null,
+        "limit": 10,
+        "reranker_min_score": 0.0
+      }
+    },
+    {
+      "name": "NODE_HYBRID_SEARCH_NODE_DISTANCE",
+      "config": {
+        "edge_config": null,
+        "node_config": {
+          "search_methods": [
+            "bm25",
+            "cosine_similarity"
+          ],
+          "reranker": "node_distance",
+          "sim_min_score": 0.6,
+          "mmr_lambda": 0.5,
+          "bfs_max_depth": 3
+        },
+        "episode_config": null,
+        "community_config": null,
+        "limit": 10,
+        "reranker_min_score": 0.0
+      }
+    },
+    {
+      "name": "NODE_HYBRID_SEARCH_EPISODE_MENTIONS",
+      "config": {
+        "edge_config": null,
+        "node_config": {
+          "search_methods": [
+            "bm25",
+            "cosine_similarity"
+          ],
+          "reranker": "episode_mentions",
+          "sim_min_score": 0.6,
+          "mmr_lambda": 0.5,
+          "bfs_max_depth": 3
+        },
+        "episode_config": null,
+        "community_config": null,
+        "limit": 10,
+        "reranker_min_score": 0.0
+      }
+    },
+    {
+      "name": "NODE_HYBRID_SEARCH_CROSS_ENCODER",
+      "config": {
+        "edge_config": null,
+        "node_config": {
+          "search_methods": [
+            "bm25",
+            "cosine_similarity",
+            "breadth_first_search"
+          ],
+          "reranker": "cross_encoder",
+          "sim_min_score": 0.6,
+          "mmr_lambda": 0.5,
+          "bfs_max_depth": 3
+        },
+        "episode_config": null,
+        "community_config": null,
+        "limit": 10,
+        "reranker_min_score": 0.0
+      }
+    },
+    {
+      "name": "COMMUNITY_HYBRID_SEARCH_RRF",
+      "config": {
+        "edge_config": null,
+        "node_config": null,
+        "episode_config": null,
+        "community_config": {
+          "search_methods": [
+            "bm25",
+            "cosine_similarity"
+          ],
+          "reranker": "reciprocal_rank_fusion",
+          "sim_min_score": 0.6,
+          "mmr_lambda": 0.5,
+          "bfs_max_depth": 3
+        },
+        "limit": 10,
+        "reranker_min_score": 0.0
+      }
+    },
+    {
+      "name": "COMMUNITY_HYBRID_SEARCH_MMR",
+      "config": {
+        "edge_config": null,
+        "node_config": null,
+        "episode_config": null,
+        "community_config": {
+          "search_methods": [
+            "bm25",
+            "cosine_similarity"
+          ],
+          "reranker": "mmr",
+          "sim_min_score": 0.6,
+          "mmr_lambda": 0.5,
+          "bfs_max_depth": 3
+        },
+        "limit": 10,
+        "reranker_min_score": 0.0
+      }
+    },
+    {
+      "name": "COMMUNITY_HYBRID_SEARCH_CROSS_ENCODER",
+      "config": {
+        "edge_config": null,
+        "node_config": null,
+        "episode_config": null,
+        "community_config": {
+          "search_methods": [
+            "bm25",
+            "cosine_similarity"
+          ],
+          "reranker": "cross_encoder",
+          "sim_min_score": 0.6,
+          "mmr_lambda": 0.5,
+          "bfs_max_depth": 3
+        },
+        "limit": 3,
+        "reranker_min_score": 0.0
+      }
+    }
+  ]
+}

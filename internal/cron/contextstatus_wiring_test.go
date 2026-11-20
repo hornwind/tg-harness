@@ -33,6 +33,8 @@ type capacityExecutor struct {
 
 func (e *capacityExecutor) GetToolSchemas() []llms.Tool { return nil }
 
+func (e *capacityExecutor) GetFilteredToolSchemas(excludeTools ...string) []llms.Tool { return nil }
+
 func (e *capacityExecutor) ProcessToolCall(ctx context.Context, tc llms.ToolCall) (any, error) {
 	if tr, ok := contextstatus.FromContext(ctx); ok {
 		e.mu.Lock()

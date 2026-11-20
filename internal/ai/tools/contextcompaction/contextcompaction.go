@@ -99,7 +99,6 @@ func (t *contextCompactionTool) GetOpenAISchema() llms.Tool {
 				},
 				"required": []string{"memoryBlock"},
 			},
-			Strict: true,
 		},
 	}
 }

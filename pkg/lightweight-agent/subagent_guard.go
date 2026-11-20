@@ -10,10 +10,10 @@ import (
 
 // SubagentExcludedTools is the canonical list of tool names that must not be
 // executable inside a subagent session: control tools that would let a leaf
-// spawn sub-agents or stop its own orchestration, and resource-heavy tools
-// reserved for the main conversation. Schema filtering and execution
-// enforcement both derive from this single list so wire visibility and
-// executability can never drift apart.
+// spawn sub-agents or stop its own orchestration, resource-heavy tools
+// reserved for the main conversation, and the main-conversation-only memory
+// tools. Schema filtering and execution enforcement both derive from this
+// single list so wire visibility and executability can never drift apart.
 var SubagentExcludedTools = []string{
 	"delegate_task",
 	"agent",
@@ -23,6 +23,17 @@ var SubagentExcludedTools = []string{
 	"image_generation",
 	"context_compaction",
 	"attach_files",
+	// Main-conversation-only graph memory tools: the main chat is their
+	// execution scope; leaf and cron surfaces never see their schemas.
+	"add_memory",
+	"search_nodes",
+	"search_memory_facts",
+	"get_episodes",
+	"delete_entity_edge",
+	"get_episode_entities",
+	"delete_episode",
+	"add_triplet",
+	"delete_entity_node",
 }
 
 // subagentGuard rejects calls to excluded tool names before they reach the

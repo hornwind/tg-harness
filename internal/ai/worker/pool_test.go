@@ -2,11 +2,13 @@ package worker
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/alitto/pond/v2"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/queuepool"
 	"github.com/stretchr/testify/assert"
@@ -387,6 +389,95 @@ func TestPool_ParkedEpisodeLogged_WhileAdmissionUnresolved(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("parked submit never proceeded after release")
 	}
+}
+
+// P7: the classifier gates the deadline arm on the governing context. A
+// deadline exceeded while the actor context lives is a turn failure (a
+// provider stall past the HTTP client timeout); the same error under a
+// dying context is shutdown-class, and canceled or pool-stopped errors are
+// shutdown-class regardless of the context.
+func TestPool_IsCancellationClass(t *testing.T) {
+	canceledCtx, cancelCanceled := context.WithCancel(t.Context())
+	cancelCanceled()
+	expiredCtx, cancelExpired := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancelExpired()
+
+	tests := []struct {
+		name string
+		ctx  context.Context
+		err  error
+		want bool
+	}{
+		{"nil error", t.Context(), nil, false},
+		{"deadline exceeded with live context", t.Context(), context.DeadlineExceeded, false},
+		{"wrapped deadline exceeded with live context", t.Context(), fmt.Errorf("provider stalled: %w", context.DeadlineExceeded), false},
+		{"deadline exceeded with canceled context", canceledCtx, context.DeadlineExceeded, true},
+		{"deadline exceeded with expired context", expiredCtx, context.DeadlineExceeded, true},
+		{"canceled with live context", t.Context(), context.Canceled, true},
+		{"canceled with canceled context", canceledCtx, context.Canceled, true},
+		{"pool stopped with live context", t.Context(), pond.ErrPoolStopped, true},
+		{"unrelated error", t.Context(), assert.AnError, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, isCancellationClass(tc.ctx, tc.err))
+		})
+	}
+}
+
+// P8: dispatchTurn applies the same gate. A turn error wrapping
+// context.DeadlineExceeded under a live actor context flows to the failure
+// path (the error itself is returned, failure history stays reachable);
+// genuine mid-turn cancellation stays shutdown-class and surfaces as
+// context.Canceled.
+func TestPool_DispatchTurn_DeadlineClassification(t *testing.T) {
+	t.Run("turn deadline with live actor context is a turn failure", func(t *testing.T) {
+		ctx := t.Context()
+		pool := newExpensivePool(ctx, 1, 1)
+		t.Cleanup(pool.StopAndWait)
+
+		stallErr := fmt.Errorf("provider stalled past the HTTP client timeout: %w", context.DeadlineExceeded)
+		a := newIdleTestActor(-9500000091, nil)
+		a.pool = pool
+		err := a.dispatchTurn(ctx, func() error { return stallErr })
+		require.Error(t, err)
+		assert.Equal(t, stallErr, err, "the turn's own error must flow to the failure path")
+		assert.NotErrorIs(t, err, context.Canceled)
+	})
+
+	t.Run("genuine mid-turn cancellation stays shutdown-class", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		pool := newExpensivePool(ctx, 1, 1)
+		t.Cleanup(pool.StopAndWait)
+
+		entered := make(chan struct{}, 1)
+		a := newIdleTestActor(-9500000092, nil)
+		a.pool = pool
+		done := make(chan error, 1)
+		go func() {
+			// The HTTP client timeout fires exactly as shutdown lands: the
+			// turn error wraps DeadlineExceeded, but the actor context is
+			// already dead when it surfaces. Whichever select branch wins,
+			// the dispatch must report shutdown, never a turn failure.
+			done <- a.dispatchTurn(ctx, func() error {
+				entered <- struct{}{}
+				<-ctx.Done()
+				return fmt.Errorf("provider stalled: %w", context.DeadlineExceeded)
+			})
+		}()
+		select {
+		case <-entered:
+		case <-time.After(3 * time.Second):
+			t.Fatal("turn never started")
+		}
+		cancel()
+		select {
+		case err := <-done:
+			assert.ErrorIs(t, err, context.Canceled)
+		case <-time.After(3 * time.Second):
+			t.Fatal("dispatch never returned after cancellation")
+		}
+	})
 }
 
 // Serialization preservation: an actor canceled mid-turn must not deliver
