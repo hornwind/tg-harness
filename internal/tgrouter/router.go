@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -110,6 +111,30 @@ func (o *routerOptions) ChatWhitelist() tele.MiddlewareFunc {
 	}
 }
 
+// AdminOnly returns a middleware that admits only senders in the admin
+// user set. A denial drops the update silently after an audit record; it
+// never replies. The preceding ChatWhitelist has already rejected nil
+// senders, so the sender is dereferenced without a nil check here.
+func (o *routerOptions) AdminOnly(command string) tele.MiddlewareFunc {
+	return func(next tele.HandlerFunc) tele.HandlerFunc {
+		return func(c tele.Context) error {
+			sender := c.Sender()
+			o.mu.RLock()
+			_, ok := o.adminUserMap[sender.ID]
+			o.mu.RUnlock()
+			if ok {
+				return next(c)
+			}
+			logger.WithString("component", "tgrouter").
+				WithInt64("chatID", c.Chat().ID).
+				WithInt64("senderID", sender.ID).
+				WithString("command", command).
+				Warn("admin command denied")
+			return nil
+		}
+	}
+}
+
 type routerOptions struct {
 	mu                       sync.RWMutex // Mutex to protect messages slice
 	TgToken                  string
@@ -122,6 +147,17 @@ type routerOptions struct {
 	greetInstruction         string
 	allowUserMap             map[int64]struct{}
 	allowChatMap             map[int64]struct{}
+	// adminUserMap holds the configured admin senders; admin command
+	// endpoints consult it (read lock only) at dispatch time. adminIDs is
+	// the deduplicated, sorted view of the configured admin users the
+	// startup menu pass iterates; adminGroupIDs is the deduplicated,
+	// sorted view of the allow-groups configuration (every group, not an
+	// admin subset); botUserID is the bot's own user ID the menu
+	// inventory is keyed by.
+	adminUserMap  map[int64]struct{}
+	adminIDs      []int64
+	adminGroupIDs []int64
+	botUserID     int64
 	// New fields for QueuePool integration
 	queueIntegration *QueueIntegration
 	// downloader abstracts Telegram file download for testability (TASK-006).
@@ -164,6 +200,13 @@ func getTelegramParseMode() tele.ParseMode {
 	}
 }
 
+// dedupSortedIDs returns ids deduplicated and sorted ascending; nil stays nil.
+func dedupSortedIDs(ids []int64) []int64 {
+	out := slices.Clone(ids)
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
 func (o *routerOptions) Run(ctx context.Context) (err error) {
 	// Queue depth metrics register unconditionally, before any early
 	// return and before the metrics server gate, so series availability
@@ -190,6 +233,9 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 	o.mu.Lock()
 	o.allowUserMap = utils.ListToMap(cfg.AllowUsers)
 	o.allowChatMap = utils.ListToMap(cfg.AllowGroups)
+	o.adminUserMap = utils.ListToMap(cfg.AdminUsers)
+	o.adminIDs = dedupSortedIDs(cfg.AdminUsers)
+	o.adminGroupIDs = dedupSortedIDs(cfg.AllowGroups)
 	o.mu.Unlock()
 
 	settings := tele.Settings{
@@ -211,6 +257,13 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 
 	o.Bot = bot
 	logger.Info("Bot created")
+
+	// The bot identity needs the created bot, so it cannot join the allow
+	// map snapshot earlier in Run; it takes the same mutex as that
+	// snapshot. bot.Me is populated by the bot constructor's getMe.
+	o.mu.Lock()
+	o.botUserID = bot.Me.ID
+	o.mu.Unlock()
 
 	// Initialize queue integration
 	o.queueIntegration = NewQueueIntegration()
@@ -474,11 +527,6 @@ func (o *routerOptions) botKeeper(ctx context.Context, supervisor *worker.Superv
 // before Bot.Start so the poller sees the handlers; native-dispatch tests
 // call it directly against a bot whose poller never starts.
 func (o *routerOptions) registerHandlers(ctx context.Context) {
-	logger.Debug("Adding ping handler")
-	o.Bot.Handle("/ping", func(c tele.Context) error {
-		return c.Reply("pong")
-	})
-
 	logger.Debug("Adding handler for text messages")
 	o.Bot.Handle(tele.OnText, func(c tele.Context) error {
 		return o.aiStoreHandler(ctx, c)
@@ -506,7 +554,7 @@ func (o *routerOptions) registerHandlers(ctx context.Context) {
 
 	logger.Debug("Registering slash command endpoints")
 	o.registerCommandEndpoints(ctx)
-	o.registerCommandMenu()
+	o.runStartupMenuPass(ctx)
 }
 
 // initCronSystem initializes the cron scheduler and controller.
@@ -1001,16 +1049,23 @@ func (o *routerOptions) aiReplyHandler(ctx context.Context, c tele.Context) erro
 }
 
 // registerCommandEndpoints wires every registry command as a telebot
-// endpoint wrapped in the chat whitelist. Registry names are stored
-// slash-less; the endpoint literal is built here. Must be called before
-// Bot.Start so the poller sees the handlers.
+// endpoint wrapped in the chat whitelist; admin-flagged commands
+// additionally carry the AdminOnly privilege gate behind the whitelist
+// (first-registered middleware runs outermost, so the chat gate precedes
+// the privilege gate). Registry names are stored slash-less; the endpoint
+// literal is built here. Must be called before Bot.Start so the poller
+// sees the handlers.
 func (o *routerOptions) registerCommandEndpoints(ctx context.Context) {
 	for _, cmd := range commands.List() {
 		name := cmd.Name()
 		endpoint := fmt.Sprintf("/%s", name)
+		mws := []tele.MiddlewareFunc{o.ChatWhitelist()}
+		if commands.IsAdmin(name) {
+			mws = append(mws, o.AdminOnly(name))
+		}
 		o.Bot.Handle(endpoint, func(c tele.Context) error {
 			return o.commandIntakeHandler(ctx, c, name)
-		}, o.ChatWhitelist())
+		}, mws...)
 	}
 }
 
@@ -1042,29 +1097,22 @@ func (o *routerOptions) commandIntakeHandler(ctx context.Context, c tele.Context
 	return nil
 }
 
-// buildCommandMenu maps the registry contents to Telegram menu entries.
-// Names are slash-less per the Bot API contract; the charset was already
-// enforced at registration time, so the resulting menu is always
-// acceptable to the atomic setMyCommands call.
-func buildCommandMenu() []tele.Command {
-	list := commands.List()
-	menu := make([]tele.Command, 0, len(list))
-	for _, cmd := range list {
-		menu = append(menu, tele.Command{
-			Text:        cmd.Name(),
-			Description: cmd.Description(),
-		})
-	}
-	return menu
-}
-
-// registerCommandMenu publishes the bot's command menu once at startup.
-// Must run before Bot.Start (code after Start executes only at shutdown).
-// Failure is warn-only: the menu is cosmetic and must never block startup.
-func (o *routerOptions) registerCommandMenu() {
-	if err := o.Bot.SetCommands(buildCommandMenu()); err != nil {
-		logger.WithError(err).Warn("failed to register Telegram command menu; continuing without it")
-	}
+// runStartupMenuPass builds the pass parameters from the router state Run
+// snapshotted and reconciles the command menus before Bot.Start. Failures
+// inside the pass warn and continue; they never block startup.
+func (o *routerOptions) runStartupMenuPass(ctx context.Context) {
+	o.mu.RLock()
+	adminIDs := o.adminIDs
+	groupIDs := o.adminGroupIDs
+	botID := o.botUserID
+	o.mu.RUnlock()
+	runMenuPass(ctx, menuPassParams{
+		AdminIDs: adminIDs,
+		GroupIDs: groupIDs,
+		BotID:    botID,
+		Uploader: newTeleMenuUploader(o.Bot),
+		Path:     menuInventoryPath,
+	})
 }
 
 // renderForMode converts text to the markup the configured parse mode

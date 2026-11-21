@@ -58,7 +58,9 @@ func newDispatchRouter(t *testing.T) (*tele.Bot, *albumCapture) {
 		queueIntegration: qi,
 		allowUserMap:     map[int64]struct{}{allowedUserID: {}},
 		allowChatMap:     map[int64]struct{}{groupChatID: {}},
+		adminUserMap:     map[int64]struct{}{allowedUserID: {}},
 	}
+	withMenuInventoryPath(t)
 	o.registerHandlers(t.Context())
 	return bot, cap
 }
@@ -148,6 +150,52 @@ func TestProcessUpdate_CommandAsReply_CommandWins(t *testing.T) {
 	cars := cap.snapshot()
 	require.Len(t, cars, 1)
 	assert.Equal(t, models.MsgTypeCommand, cars[0].MsgType)
+}
+
+// TestProcessUpdate_PingCommand_EnqueuesCommandCarriage pins that /ping is a
+// registry command: dispatch must produce a command carriage through the
+// intake handler, never a direct reply. When the admin gate middleware lands
+// on admin-flagged endpoints, this file's router helper gains an
+// adminUserMap entry for allowedUserID (a single fixture line) so the sender
+// counts as an admin and this test stays green; the carriage then appears
+// only for admin senders.
+func TestProcessUpdate_PingCommand_EnqueuesCommandCarriage(t *testing.T) {
+	bot, cap := newDispatchRouter(t)
+
+	bot.ProcessUpdate(tele.Update{
+		Message: &tele.Message{
+			ID:     56,
+			Text:   "/ping probe",
+			Sender: dispatchUser(allowedUserID, "alice"),
+			Chat:   &tele.Chat{ID: privateChatID, Type: tele.ChatPrivate},
+		},
+	})
+
+	cars := cap.snapshot()
+	require.Len(t, cars, 1, "/ping must enqueue exactly one command carriage")
+	assert.Equal(t, models.MsgTypeCommand, cars[0].MsgType)
+	assert.Equal(t, privateChatID, cars[0].ChatID)
+	require.NotNil(t, cars[0].Msg)
+	assert.Equal(t, "ping", cars[0].Msg.Text, "carriage text is the slash-less command name")
+	assert.Equal(t, "probe", cars[0].Msg.Instructions, "payload rides in Instructions")
+}
+
+// TestProcessUpdate_PingCommand_NonAllowedGroup_Dropped pins that /ping sent
+// in a group outside the chat allow list is silently dropped: the whitelist
+// rejects it before any carriage exists.
+func TestProcessUpdate_PingCommand_NonAllowedGroup_Dropped(t *testing.T) {
+	bot, cap := newDispatchRouter(t)
+
+	bot.ProcessUpdate(tele.Update{
+		Message: &tele.Message{
+			ID:     57,
+			Text:   "/ping",
+			Sender: dispatchUser(allowedUserID, "alice"),
+			Chat:   &tele.Chat{ID: -100999, Type: tele.ChatGroup},
+		},
+	})
+
+	assert.Empty(t, cap.snapshot(), "a command from a non-allowed chat must produce no carriage")
 }
 
 // TestProcessUpdate_ReplyToOtherUser_StoredOnce pins that a reply to anyone

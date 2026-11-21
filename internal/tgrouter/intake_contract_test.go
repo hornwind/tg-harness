@@ -49,6 +49,7 @@ func newNativeIntakeRouter(t *testing.T, dl imageDownloader) (*routerOptions, *f
 		downloader:       dl,
 	}
 	o.albumBuffer = newAlbumBuffer(o)
+	withMenuInventoryPath(t)
 	o.registerHandlers(t.Context())
 	return o, api, cap
 }
