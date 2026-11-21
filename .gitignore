@@ -94,6 +94,8 @@ package.json
 # notes
 code-review-notes.md
 
+# graphify
+/graphify-out
 
 dashboards/*
 !dashboards/tg-harness.json
