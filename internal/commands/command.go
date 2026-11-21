@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"regexp"
-	"slices"
 )
 
 // Request carries everything a command needs from the incoming carriage.
@@ -31,19 +30,23 @@ type Command interface {
 // validation therefore fails fast at init.
 var validName = regexp.MustCompile(`^[a-z0-9_]{1,32}$`)
 
+// registryEntry couples a command with its admin flag. The flag is
+// registry metadata: the Command interface stays privilege-free.
+type registryEntry struct {
+	cmd   Command
+	admin bool
+}
+
 var (
-	byName  = make(map[string]Command)
-	ordered []Command
+	byName  = make(map[string]registryEntry)
+	ordered []registryEntry
 )
 
-// Register adds a command to the package-level registry. It must be called
-// only from init-time code: the registry is deliberately mutex-free and is
-// treated as frozen once the program starts, because dispatch reads it
-// concurrently. Panics on an invalid or duplicate name - both are
-// programming errors better caught at startup than served broken.
-func Register(cmd Command) {
+// register is the shared body of Register and RegisterAdmin so the
+// validation and panic behavior cannot drift between the variants.
+func register(cmd Command, admin bool) {
 	if cmd == nil {
-		panic("commands: Register called with nil command")
+		panic("commands: Register/RegisterAdmin called with nil command")
 	}
 	name := cmd.Name()
 	if !validName.MatchString(name) {
@@ -52,19 +55,49 @@ func Register(cmd Command) {
 	if _, dup := byName[name]; dup {
 		panic(fmt.Sprintf("commands: command %q registered twice", name))
 	}
-	byName[name] = cmd
-	ordered = append(ordered, cmd)
+	entry := registryEntry{cmd: cmd, admin: admin}
+	byName[name] = entry
+	ordered = append(ordered, entry)
+}
+
+// Register adds a command to the package-level registry. It must be called
+// only from init-time code: the registry is deliberately mutex-free and is
+// treated as frozen once the program starts, because dispatch reads it
+// concurrently. Panics on an invalid or duplicate name - both are
+// programming errors better caught at startup than served broken.
+func Register(cmd Command) {
+	register(cmd, false)
+}
+
+// RegisterAdmin adds a command flagged admin-only to the package-level
+// registry. Validation, panics, and insertion are identical to Register;
+// the entry is additionally marked admin. Init-time only, like Register.
+func RegisterAdmin(cmd Command) {
+	register(cmd, true)
 }
 
 // Lookup resolves a slash-less command name. ok is false for unknown or
 // empty names; callers treat a miss as "warn and drop".
 func Lookup(name string) (Command, bool) {
-	cmd, ok := byName[name]
-	return cmd, ok
+	entry, ok := byName[name]
+	return entry.cmd, ok
+}
+
+// IsAdmin reports whether the named command was registered through
+// RegisterAdmin. Unknown and empty names report false, mirroring
+// Lookup's miss convention: callers attach the privilege gate only
+// for known, admin-flagged entries.
+func IsAdmin(name string) bool {
+	entry, ok := byName[name]
+	return ok && entry.admin
 }
 
 // List returns the registered commands in registration order. Returns a
 // copy so callers cannot mutate the frozen registry through it.
 func List() []Command {
-	return slices.Clone(ordered)
+	cmds := make([]Command, len(ordered))
+	for i, entry := range ordered {
+		cmds[i] = entry.cmd
+	}
+	return cmds
 }

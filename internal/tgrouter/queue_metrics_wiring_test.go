@@ -52,34 +52,34 @@ func TestQueueMetricsWiring_ConcurrentOfferGet_DuringCollect(t *testing.T) {
 	reg := prometheus.NewPedanticRegistry()
 	reg.MustRegister(collector)
 
-	var wg sync.WaitGroup
 	// Writers and readers on both queues; Offer ignores ErrQueueIsFull and
 	// Get ignores ErrNoElementsAvailable: the point is churn, not delivery.
+	// A returned Offer proves its queue non-empty (success appends, full
+	// means capacity), and until the readers start nothing can drain it,
+	// so the first gather below observes the chat's series deterministically
+	// instead of racing the churn goroutines' scheduling.
+	firstOfferDone := make(chan struct{})
+	signalFirstOffer := sync.OnceFunc(func() { close(firstOfferDone) })
+
+	var writers, readers sync.WaitGroup
 	for range 2 {
-		wg.Go(func() {
+		writers.Go(func() {
 			for range 2000 {
 				_ = cq.Inputs.Offer(&models.Carriage{ChatID: chatID})
+				signalFirstOffer()
 			}
 		})
-		wg.Go(func() {
-			for range 2000 {
-				_, _ = cq.Inputs.Get()
-			}
-		})
-		wg.Go(func() {
+		writers.Go(func() {
 			for range 2000 {
 				_ = cq.Outputs.Offer(&models.Carriage{ChatID: chatID})
-			}
-		})
-		wg.Go(func() {
-			for range 2000 {
-				_, _ = cq.Outputs.Get()
+				signalFirstOffer()
 			}
 		})
 	}
+	<-firstOfferDone
 
 	var observed []float64
-	for range 300 {
+	gather := func() {
 		families, err := reg.Gather()
 		require.NoError(t, err)
 		for _, mf := range families {
@@ -95,7 +95,27 @@ func TestQueueMetricsWiring_ConcurrentOfferGet_DuringCollect(t *testing.T) {
 			}
 		}
 	}
-	wg.Wait()
+	gather()
+
+	// Readers join after the guaranteed observation, so every remaining
+	// gather runs while Offer and Get churn both queues concurrently.
+	for range 2 {
+		readers.Go(func() {
+			for range 2000 {
+				_, _ = cq.Inputs.Get()
+			}
+		})
+		readers.Go(func() {
+			for range 2000 {
+				_, _ = cq.Outputs.Get()
+			}
+		})
+	}
+	for range 299 {
+		gather()
+	}
+	writers.Wait()
+	readers.Wait()
 
 	require.NotEmpty(t, observed, "the churn chat must have produced at least one series observation")
 	for _, v := range observed {

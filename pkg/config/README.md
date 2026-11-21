@@ -129,6 +129,24 @@ type Config struct {
 }
 ```
 
+## Admin Users Configuration (`adminUsers`)
+
+`adminUsers` lists the Telegram user IDs that may run admin-only commands. It is a sibling of `allowUsers` and is loaded from the configuration file exactly like the allow lists: there is no command-line flag and no dedicated environment-variable binding. An absent key yields an empty list.
+
+Every entry must be a positive integer (Telegram user IDs are positive). Every entry must also appear in `allowUsers`; a configured admin outside `allowUsers` is a configuration error, and the bot refuses to start, naming the offending IDs and the violated rule. A non-positive entry refuses startup the same way.
+
+```yaml
+allowUsers:
+  - 123456789
+  - 987654321
+adminUsers:
+  - 123456789
+```
+
+An absent or empty `adminUsers` is a valid configuration, but every admin command is then denied for every sender: with `/ping` currently the only admin command, an empty list leaves the health probe unreachable by anyone. Keep at least one admin configured while you rely on that probe.
+
+Changes take effect only after a process restart; there is no runtime reload. Admin IDs appear in the startup configuration dump alongside the allowed users and groups. Command-menu reconciliation, group migration, and rollback procedures are covered in `features/admin-commands/docs/operator-notes.md`.
+
 ## Graph Memory Configuration (`graphmemory`)
 
 The `graphmemory` section configures the durable graph-memory journal and the five main-conversation graph tools. It is disabled by default. When `graphmemory.enabled` is false, the bot constructs no memory service, registers no graph tools, scans no journal buckets, and creates none; existing journal data is preserved untouched. Enabling the section requires the selected provider's endpoint (`addr` for FalkorDB, `bolt.uri` for a Bolt provider), both backend tier names, and an embedder reference to resolve against the rest of the configuration. FalkorDB is the default provider, so a pre-existing configuration needs no new keys.

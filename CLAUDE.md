@@ -2,7 +2,13 @@
 
 Enterprise-grade Telegram bot application with AI-powered conversation capabilities. Provides OpenAI/LangChain integration, MCP (Model Context Protocol) support, and multi-agent verification systems (Aletheia).
 
+Contributor code standards: [CODE_STANDARDS.md](CODE_STANDARDS.md).
+
 ---
+
+### Go diagnostics
+
+gopls `unused`/`unusedfunc` hints contradict `.golangci.yml`, which explicitly disables `unused`: dismiss them as false positives, since a symbol may be test-consumed or consumed by a later task. Trust `golangci-lint` plus compiled `go build`/`go vet`/`go test` results. Genuine modern-go hints such as `mapsloop` and `errorsastype` remain actionable.
 
 ## Tech Stack
 
@@ -10,7 +16,7 @@ Enterprise-grade Telegram bot application with AI-powered conversation capabilit
 
 | Category | Library | Version | Purpose |
 |----------|---------|---------|---------|
-| **Language** | Go | 1.26 | Modern language features, enterprise patterns |
+| **Language** | Go | see `go.mod` | Modern language features, enterprise patterns |
 | **AI/LLM** | go-openai | v1.41.2 | OpenAI API client |
 | **AI/LLM** | langchaingo | in-tree copy | LangChain framework for AI pipelines (`pkg/langchaingo/`, vendored copy of the former local fork; provenance in `pkg/langchaingo/README.md`) |
 | **AI/LLM** | mcp-go | v0.43.2 | Model Context Protocol server |
@@ -134,6 +140,7 @@ Telegram → tgrouter → queuepool (chat-isolated) → worker/consumer → msgh
 - DO NOT edit more code than necessary
 - DO NOT WASTE TOKENS - be succinct and concise
 - NEVER pass nil Context - use `context.TODO()` if unsure
+- Target the `go.mod` Go version when writing Go. The modern-go skill sometimes reports the version as "unknown" inside subagents; use the go.mod version anyway (`maps.Copy`, `errors.AsType`, and similar) so modern idioms are not missed.
 
 ### In-Tree langchaingo Copy
 

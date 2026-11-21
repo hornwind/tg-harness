@@ -289,6 +289,11 @@ type Config struct {
 	AllowUsers []int64 `yaml:"allowUsers"`
 	// Allowed groups configuration
 	AllowGroups []int64 `yaml:"allowGroups"`
+	// Admin users configuration: senders allowed to run admin-only
+	// commands. Must be a subset of allowUsers; startup validation
+	// rejects an admin ID that allowUsers does not contain, and a
+	// non-positive ID. Absent key means no admins (fail-closed).
+	AdminUsers []int64 `yaml:"adminUsers"`
 
 	ImageGenerationEndpoint string `yaml:"imageGenerationEndpoint"`
 
@@ -1103,6 +1108,32 @@ func (c *Config) validate() error {
 		}
 	}
 
+	// Admin IDs must be positive Telegram user IDs and must also be
+	// allowed users; a violation is a privilege misconfiguration that
+	// must stop startup rather than silently degrade enforcement.
+	if len(c.AdminUsers) > 0 {
+		allowSet := make(map[int64]struct{}, len(c.AllowUsers))
+		for _, id := range c.AllowUsers {
+			allowSet[id] = struct{}{}
+		}
+		var nonPositive, notAllowed []int64
+		for _, id := range c.AdminUsers {
+			if id <= 0 {
+				nonPositive = append(nonPositive, id)
+				continue
+			}
+			if _, ok := allowSet[id]; !ok {
+				notAllowed = append(notAllowed, id)
+			}
+		}
+		if len(nonPositive) > 0 {
+			return fmt.Errorf("adminUsers contains non-positive IDs %v; Telegram user IDs are positive, remove or fix them", nonPositive)
+		}
+		if len(notAllowed) > 0 {
+			return fmt.Errorf("adminUsers contains IDs %v that are not in allowUsers; every adminUsers entry must also appear in allowUsers", notAllowed)
+		}
+	}
+
 	// Embedder entries are validated structurally whenever present, even
 	// when no consumer is enabled: a malformed section must fail the load
 	// instead of surfacing later at registry construction. Duplicate names
@@ -1269,6 +1300,11 @@ func (c *Config) String() string {
 	sb.WriteString("Allowed groups:\n")
 	for _, group := range c.AllowGroups {
 		fmt.Fprintf(&sb, "  %v\n", group)
+	}
+
+	sb.WriteString("Admin users:\n")
+	for _, admin := range c.AdminUsers {
+		fmt.Fprintf(&sb, "  %v\n", admin)
 	}
 
 	return sb.String()
