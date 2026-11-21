@@ -7,6 +7,7 @@ import (
 
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/spf13/cobra"
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
@@ -2694,4 +2695,136 @@ topP: 0.9`
 func TestConfig_EnableMerkleCompaction_Default(t *testing.T) {
 	var cfg Config
 	assert.False(t, cfg.EnableMerkleCompaction, "EnableMerkleCompaction must default to false")
+}
+
+// decodeViaInitConfigSequence mirrors the production decode sequence:
+// viper reads the YAML, defaults and the explicit loader run, and the
+// blanket Unmarshal decodes every remaining field. The allow lists ride
+// the blanket Unmarshal only, so a helper that stops at loadFromViper
+// cannot see them.
+func decodeViaInitConfigSequence(t *testing.T, yamlStr string) *Config {
+	t.Helper()
+	v := viper.New()
+	v.SetConfigType("yaml")
+	require.NoError(t, v.ReadConfig(strings.NewReader(yamlStr)))
+	setDefaults(v)
+	cfg := &Config{}
+	require.NoError(t, loadFromViper(v, cfg))
+	require.NoError(t, v.Unmarshal(cfg))
+	return cfg
+}
+
+func TestAdminUsers_ViperDecode(t *testing.T) {
+	t.Run("present_list_decodes", func(t *testing.T) {
+		cfg := decodeViaInitConfigSequence(t, `
+tgToken: t
+allowUsers: [111222]
+adminUsers: [111222, 333444]
+`)
+		assert.Equal(t, []int64{111222, 333444}, cfg.AdminUsers)
+	})
+
+	t.Run("absent_key_yields_nil", func(t *testing.T) {
+		cfg := decodeViaInitConfigSequence(t, `
+tgToken: t
+`)
+		assert.Nil(t, cfg.AdminUsers)
+		assert.Len(t, cfg.AdminUsers, 0)
+	})
+}
+
+func TestValidate_AdminUsers_NilAndEmptyPass(t *testing.T) {
+	base := func(admins []int64) *Config {
+		return &Config{
+			TgToken:    "token",
+			ChatWiki:   DefaultChatWikiConfig(),
+			Worker:     DefaultWorkerConfig(),
+			AllowUsers: []int64{111222},
+			AdminUsers: admins,
+		}
+	}
+	assert.NoError(t, base(nil).validate())
+	assert.NoError(t, base([]int64{}).validate())
+}
+
+func TestValidate_AdminUsers_SubsetViolationNamesOffenders(t *testing.T) {
+	t.Run("single", func(t *testing.T) {
+		cfg := &Config{
+			TgToken:    "token",
+			ChatWiki:   DefaultChatWikiConfig(),
+			Worker:     DefaultWorkerConfig(),
+			AllowUsers: []int64{111222},
+			AdminUsers: []int64{111222, 333444},
+		}
+		err := cfg.validate()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "333444")
+		assert.Contains(t, err.Error(), "allowUsers")
+	})
+
+	t.Run("multiple", func(t *testing.T) {
+		cfg := &Config{
+			TgToken:    "token",
+			ChatWiki:   DefaultChatWikiConfig(),
+			Worker:     DefaultWorkerConfig(),
+			AllowUsers: []int64{111222},
+			AdminUsers: []int64{333444, 555666},
+		}
+		err := cfg.validate()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "333444")
+		assert.Contains(t, err.Error(), "555666")
+		assert.Contains(t, err.Error(), "allowUsers")
+	})
+}
+
+func TestValidate_AdminUsers_NonPositiveNamesOffenders(t *testing.T) {
+	// The offender also appears in allowUsers so that only the
+	// positive-ID rule can fire and the subset rule stays silent.
+	t.Run("negative_id", func(t *testing.T) {
+		cfg := &Config{
+			TgToken:    "token",
+			ChatWiki:   DefaultChatWikiConfig(),
+			Worker:     DefaultWorkerConfig(),
+			AllowUsers: []int64{111222, -42},
+			AdminUsers: []int64{-42},
+		}
+		err := cfg.validate()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "-42")
+		assert.Contains(t, err.Error(), "non-positive")
+		assert.NotContains(t, err.Error(), "allowUsers")
+	})
+
+	t.Run("zero_id", func(t *testing.T) {
+		cfg := &Config{
+			TgToken:    "token",
+			ChatWiki:   DefaultChatWikiConfig(),
+			Worker:     DefaultWorkerConfig(),
+			AllowUsers: []int64{111222, 0},
+			AdminUsers: []int64{0},
+		}
+		err := cfg.validate()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "0")
+		assert.Contains(t, err.Error(), "non-positive")
+		assert.NotContains(t, err.Error(), "allowUsers")
+	})
+}
+
+func TestConfigString_AdminUsersListed(t *testing.T) {
+	cfg := &Config{
+		TgToken:    "test-token-12345",
+		AdminUsers: []int64{111222, 333444},
+	}
+
+	str := cfg.String()
+	assert.Contains(t, str, "Admin users:")
+	assert.Contains(t, str, "111222")
+	assert.Contains(t, str, "333444")
+
+	// A nil list prints the heading but no ID lines and must not panic.
+	nilAdmins := (&Config{TgToken: "test-token-12345"}).String()
+	assert.Contains(t, nilAdmins, "Admin users:")
+	assert.NotContains(t, nilAdmins, "111222")
 }

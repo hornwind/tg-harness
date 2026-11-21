@@ -19,10 +19,12 @@ func (f *fakeCommand) Execute(_ context.Context, _ Request) (string, error) { re
 
 // The registry is package-global and frozen after init; init-time
 // registration in the test binary is exactly what the freeze contract
-// permits. Two fixtures so registration order is observable.
+// permits. Three fixtures so registration order is observable across
+// both registration variants.
 func init() {
 	Register(&fakeCommand{name: "registrytest"})
 	Register(&fakeCommand{name: "registrytest2"})
+	RegisterAdmin(&fakeCommand{name: "registrytestadmin"})
 }
 
 func TestRegisterLookupRoundTrip(t *testing.T) {
@@ -77,5 +79,62 @@ func expectPanic(t *testing.T, name string) {
 	t.Helper()
 	t.Run(name, func(t *testing.T) {
 		require.Panics(t, func() { Register(&fakeCommand{name: name}) })
+	})
+}
+
+func TestRegisterAdminLookupRoundTrip(t *testing.T) {
+	cmd, ok := Lookup("registrytestadmin")
+	require.True(t, ok)
+	assert.Equal(t, "registrytestadmin", cmd.Name())
+	assert.True(t, IsAdmin("registrytestadmin"))
+}
+
+func TestIsAdmin(t *testing.T) {
+	assert.False(t, IsAdmin("registrytest"))
+	assert.True(t, IsAdmin("registrytestadmin"))
+	assert.False(t, IsAdmin("nosuchcommand"))
+	assert.False(t, IsAdmin(""))
+}
+
+func TestRegisterAdminDuplicatePanics(t *testing.T) {
+	t.Run("admin variant over public name", func(t *testing.T) {
+		require.Panics(t, func() { RegisterAdmin(&fakeCommand{name: "registrytest"}) })
+	})
+	t.Run("public variant over admin name", func(t *testing.T) {
+		require.Panics(t, func() { Register(&fakeCommand{name: "registrytestadmin"}) })
+	})
+}
+
+func TestRegisterAdminInvalidNamePanics(t *testing.T) {
+	tests := []string{"Compact", "my-command", "/compact", "", "co mpact"}
+	for _, name := range tests {
+		expectAdminPanic(t, name)
+	}
+	expectAdminPanic(t, strings.Repeat("a", 33)) // over the 32-char limit
+	require.Panics(t, func() { RegisterAdmin(nil) })
+}
+
+// Count-independent: only the relative order of this file's fixtures is
+// asserted; later init-time registrations must not break it.
+func TestListPreservesRegistrationOrderAcrossVariants(t *testing.T) {
+	var names []string
+	for _, cmd := range List() {
+		names = append(names, cmd.Name())
+	}
+	first := slices.Index(names, "registrytest")
+	second := slices.Index(names, "registrytest2")
+	third := slices.Index(names, "registrytestadmin")
+	require.GreaterOrEqual(t, first, 0)
+	require.GreaterOrEqual(t, second, 0)
+	require.GreaterOrEqual(t, third, 0)
+	assert.Less(t, first, second)
+	assert.Less(t, second, third)
+}
+
+// expectAdminPanic asserts RegisterAdmin(cmd) panics for the given name.
+func expectAdminPanic(t *testing.T, name string) {
+	t.Helper()
+	t.Run(name, func(t *testing.T) {
+		require.Panics(t, func() { RegisterAdmin(&fakeCommand{name: name}) })
 	})
 }

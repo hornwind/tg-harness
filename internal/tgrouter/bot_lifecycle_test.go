@@ -98,6 +98,7 @@ func newLifecycleRouter(t *testing.T) (*routerOptions, chan struct{}) {
 		allowChatMap:     map[int64]struct{}{},
 	}
 	o.albumBuffer = newAlbumBuffer(o)
+	withMenuInventoryPath(t)
 	return o, ready
 }
 
