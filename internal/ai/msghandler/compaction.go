@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hornwind/tg-harness/internal/ai/agents"
@@ -25,6 +26,34 @@ import (
 var (
 	compactionPercentage = 82
 )
+
+// dreamingCaptureMu guards dreamingCapture, the callback published by
+// SetDreamingCaptureFunc. Package-level state keeps the MessageHandler
+// struct unchanged; the handler is a process-wide singleton, so there is
+// exactly one capture callback per process.
+var (
+	dreamingCaptureMu sync.RWMutex
+	dreamingCapture   ctxbuild.CaptureFunc
+)
+
+// SetDreamingCaptureFunc publishes or withdraws the dreaming capture
+// callback applied to every manager newCtxManager constructs, reaching
+// every msghandler compaction path that commits. Called at router wiring
+// with a closure over the dreaming buffer and config; the compaction
+// commit invokes the callback and never fails on its error.
+func (mh *MessageHandler) SetDreamingCaptureFunc(fn ctxbuild.CaptureFunc) {
+	dreamingCaptureMu.Lock()
+	defer dreamingCaptureMu.Unlock()
+	dreamingCapture = fn
+}
+
+// currentDreamingCapture returns the published callback, or nil when none
+// is set (compaction managers then behave exactly as before).
+func currentDreamingCapture() ctxbuild.CaptureFunc {
+	dreamingCaptureMu.RLock()
+	defer dreamingCaptureMu.RUnlock()
+	return dreamingCapture
+}
 
 // filterToolCallMessages removes tool role messages and messages with tool calls
 // from the slice. Used before summarization to avoid sending incomplete tool call
@@ -60,13 +89,18 @@ func trimLeadingToolResponses(messages []*models.Message) []*models.Message {
 // character name (kept for consistency with ctxBuild; it is inert on the
 // compaction path because only Build reads it) and the archive
 // base directory. ctxbuild appends the per-chat context_<chatID> segment
-// internally, so the common base is all that is needed here.
+// internally, so the common base is all that is needed here. The dreaming
+// capture callback, when published via SetDreamingCaptureFunc, is applied
+// so every commit through this constructor captures.
 func (mh *MessageHandler) newCtxManager() ctxbuild.Manager {
-	return ctxbuild.New(
-		mh.storage,
+	opts := []ctxbuild.Option{
 		ctxbuild.WithCharacterName(config.GetConfig().CharacterName),
 		ctxbuild.WithArchiveDir("./archive"),
-	)
+	}
+	if capture := currentDreamingCapture(); capture != nil {
+		opts = append(opts, ctxbuild.WithCompactionCapture(capture))
+	}
+	return ctxbuild.New(mh.storage, opts...)
 }
 
 // summarizeAndCommit runs the shared post-split tail of a compaction:

@@ -523,3 +523,47 @@ cron_tasks:
 #                   When true, response is processed but not displayed to user.
 #                   Useful for background tasks that store results internally.
 #                   Default: false
+
+# Dreaming Configuration (optional; nightly per-chat graph-memory repair)
+# Dreaming is enabled for a chat only when a per-chat job is listed below AND
+# cron_tasks.enabled is true. With no jobs configured dreaming is fully
+# disabled: nothing is registered, captured, or run, and no warnings fire.
+dreaming:
+  # model: named backend for the dreaming graph agent
+  # Accepts a models[].name entry, the implicit "default" alias, or empty
+  # for the chat default backend (default: "").
+  model: ""
+
+  # word_budget: nightly consolidator input window budget in
+  # whitespace-separated words (default: 100000, provisional).
+  # A config-load warning fires when a conservative token estimate
+  # (2 tokens per word) exceeds the summarization backend's declared
+  # contextLength. The estimate is advisory only; it bounds nothing.
+  word_budget: 100000
+
+  # run_timeout: cooperative deadline for one dreaming run as a duration
+  # string (default: "2h"). It requests cancellation across all phases;
+  # it does not guarantee elapsed completion time.
+  run_timeout: "2h"
+
+  # graph_agent_max_iterations: outer iteration cap for the dreaming graph
+  # agent tool loop (default: 64).
+  graph_agent_max_iterations: 64
+
+  # buffer_dir: root directory holding one dreaming buffer folder per chat
+  # (default: "./dreaming_buffer").
+  buffer_dir: "./dreaming_buffer"
+
+  # jobs: per-chat dreaming jobs. Presence of a job enables dreaming for
+  # that chat. chat_id must be the exact canonical decimal Telegram chat ID
+  # (no prefixes, leading zeros, plus sign, or whitespace); at most one job
+  # per chat. Each schedule must carry its own explicit TZ= or CRON_TZ=
+  # timezone prefix - there is no global dreaming schedule to inherit one
+  # from. Malformed jobs are rejected at config load.
+  jobs: []
+  # Example: nightly repair at 03:00 Moscow time for one chat
+  #  - chat_id: "123456789"
+  #    schedule: "TZ=Europe/Moscow 0 3 * * *"
+  # Example: nightly repair at 02:30 UTC for a group chat (negative ID)
+  #  - chat_id: "-1001234567890"
+  #    schedule: "CRON_TZ=UTC 30 2 * * *"

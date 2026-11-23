@@ -17,11 +17,12 @@ type trustedScope struct {
 
 // requireMainScope enforces the execution precondition shared by all graph
 // tools: a ToolScope marker explicitly present on the request context AND
-// equal to ScopeMain, plus a nonzero chat ID from trusted host state.
-// ScopeMain is the zero value of ToolScope, so a missing marker is NOT
-// main and is rejected; other packages treat absence as a permissive
-// fallback, this one must not. The group is the canonical base-10 chat ID
-// string and is never taken from tool arguments.
+// naming a host-trusted surface, ScopeMain or ScopeDreaming, plus a nonzero
+// chat ID from trusted host state. ScopeMain is the zero value of
+// ToolScope, so a missing marker is NOT main and is rejected; other
+// packages treat absence as a permissive fallback, this one must not. The
+// group is the canonical base-10 chat ID string and is never taken from
+// tool arguments.
 func requireMainScope(ctx context.Context, operation string) (trustedScope, error) {
 	scope, present := requeststate.ToolScopeFromContext(ctx)
 	if !present {
@@ -30,9 +31,9 @@ func requireMainScope(ctx context.Context, operation string) (trustedScope, erro
 			operation,
 		)
 	}
-	if scope != requeststate.ScopeMain {
+	if scope != requeststate.ScopeMain && scope != requeststate.ScopeDreaming {
 		return trustedScope{}, fmt.Errorf(
-			"%s rejected: graph memory tools run only in the main conversation, but this request carries the %s execution scope. Run the tool from the main conversation instead",
+			"%s rejected: graph memory tools run only in the main conversation and the dreaming maintenance pass, but this request carries the %s execution scope. Run the tool from the main conversation instead",
 			operation, scopeLabel(scope),
 		)
 	}
@@ -58,6 +59,8 @@ func scopeLabel(scope requeststate.ToolScope) string {
 		return "cron"
 	case requeststate.ScopeWiki:
 		return "wiki"
+	case requeststate.ScopeDreaming:
+		return "dreaming"
 	default:
 		return "non-main"
 	}

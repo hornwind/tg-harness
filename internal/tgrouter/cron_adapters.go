@@ -203,6 +203,27 @@ func (a *cronAgentAdapter) Execute(ctx context.Context, history *[]llms.MessageC
 }
 
 // =============================================================================
+// Dreaming Handler Adapter
+// =============================================================================
+
+// cronDreamingHandlerAdapter adapts a DreamingHandler implementation to the
+// cron-side dreaming dispatch interface. The wrapped handler is injected by
+// the caller so the router wiring site alone decides what backs dreaming
+// dispatch, mirroring how the other cron adapters keep construction at the
+// wiring.
+type cronDreamingHandlerAdapter struct {
+	handler cron.DreamingHandler
+}
+
+func newCronDreamingHandlerAdapter(handler cron.DreamingHandler) *cronDreamingHandlerAdapter {
+	return &cronDreamingHandlerAdapter{handler: handler}
+}
+
+func (a *cronDreamingHandlerAdapter) RunDreaming(ctx context.Context, chatID int64, jobName string) models.RunStatus {
+	return a.handler.RunDreaming(ctx, chatID, jobName)
+}
+
+// =============================================================================
 // Response Sender Adapter
 // =============================================================================
 
