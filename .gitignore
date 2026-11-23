@@ -12,6 +12,7 @@
 *.test
 pkg/ctxbuild/archive/*
 internal/ai/msghandler/archive/*
+internal/ai/dreaming/archive/*
 
 # Code coverage profiles and other test artifacts
 *.out
