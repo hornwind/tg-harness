@@ -102,6 +102,20 @@ func (m *manager) CommitCompaction(ctx context.Context, chatID int64, summary st
 		}
 	}
 
+	// Dreaming capture: hand the committed summary to the configured
+	// callback between the merkle write above and the archive step below.
+	// An empty summary never captures. The callback cannot fail this
+	// commit: its error is logged as a capture coverage loss and dropped,
+	// so the missed output is visible without endangering the live chat.
+	// Compactions that never reach this point (a write without a switch)
+	// never capture.
+	if summary != "" && m.opts.CompactionCapture != nil {
+		if err := m.opts.CompactionCapture(chatID, summary); err != nil {
+			m.logger.WithError(err).WithInt64("chatID", chatID).
+				Warn("dreaming capture failed; the compaction summary is absent from the dreaming buffer (coverage loss)")
+		}
+	}
+
 	// Step 5: Archive head (non-fatal; errors logged inside the helper).
 	if plan != nil {
 		m.archiveContextMessages(chatID, plan.Head)

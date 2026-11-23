@@ -12,6 +12,10 @@ const (
 	ScopeOrchestrator
 	ScopeCron
 	ScopeWiki
+	// ScopeDreaming marks the nightly graph-memory maintenance pass. It is
+	// appended after every existing value so their numeric identity is
+	// preserved; a missing scope marker still means Main to consumers.
+	ScopeDreaming
 )
 
 type toolScopeKeyType struct{}
