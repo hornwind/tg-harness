@@ -251,3 +251,34 @@ func TestServiceSyncOpsOutcomeRouting(t *testing.T) {
 		})
 	}
 }
+
+// TestDeleteEpisodeAcceptsNegativeChat pins the tenant sign: a supergroup's
+// negative chat ID is a trusted identity and reaches the removal seam as the
+// canonical group.
+func TestDeleteEpisodeAcceptsNegativeChat(t *testing.T) {
+	const negChat = int64(-1001234567890)
+	const episodeUUID = "99999999-9999-9999-9999-999999999999"
+	env := newSyncOpsEnv(t, fastCfg(2), 0)
+
+	res, err := env.svc.DeleteEpisode(t.Context(), negChat, episodeUUID)
+	require.NoError(t, err)
+	assert.Equal(t, scriptedRemovalSuccess(), res)
+	require.Equal(t, 1, env.eng.removeCalls())
+	env.eng.mu.Lock()
+	got := env.eng.removes[0]
+	env.eng.mu.Unlock()
+	assert.False(t, got.GroupNil)
+	assert.Equal(t, "-1001234567890", got.Group, "the engine must receive the canonical negative group")
+	assert.Equal(t, episodeUUID, got.EpisodeUUID)
+}
+
+// TestDeleteEpisodeRefusesZeroChat keeps the zero identity refused while the
+// negative chat ID is accepted.
+func TestDeleteEpisodeRefusesZeroChat(t *testing.T) {
+	env := newSyncOpsEnv(t, fastCfg(2), 0)
+
+	_, err := env.svc.DeleteEpisode(t.Context(), 0, "99999999-9999-9999-9999-999999999999")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "is not a trusted nonzero chat")
+	assert.Zero(t, env.eng.removeCalls(), "a refused chat identity must reach no engine seam")
+}
