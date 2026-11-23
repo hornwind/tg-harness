@@ -134,3 +134,32 @@ func TestServiceGetEpisodeEntitiesCallerCancellation(t *testing.T) {
 		}
 	})
 }
+
+// TestGetEpisodeEntitiesAcceptsNegativeChat pins the tenant sign: a
+// supergroup's negative chat ID is a trusted identity, and the engine result
+// crosses the service verbatim.
+func TestGetEpisodeEntitiesAcceptsNegativeChat(t *testing.T) {
+	const negChat = int64(-1001234567890)
+	env := newSyncOpsEnv(t, fastCfg(2), 0)
+
+	res, err := env.svc.GetEpisodeEntities(t.Context(), negChat, []string{"ep-1", "ep-2"})
+	require.NoError(t, err)
+	assert.Equal(t, scriptedEpisodeContents(), res)
+	require.Equal(t, 1, env.eng.readCalls())
+	env.eng.mu.Lock()
+	got := env.eng.reads[0]
+	env.eng.mu.Unlock()
+	assert.Equal(t, "-1001234567890", got.Group, "the engine must receive the canonical negative group")
+	assert.Equal(t, []string{"ep-1", "ep-2"}, got.EpisodeUUIDs)
+}
+
+// TestGetEpisodeEntitiesRefusesZeroChat keeps the zero identity refused while
+// the negative chat ID is accepted.
+func TestGetEpisodeEntitiesRefusesZeroChat(t *testing.T) {
+	env := newSyncOpsEnv(t, fastCfg(2), 0)
+
+	_, err := env.svc.GetEpisodeEntities(t.Context(), 0, []string{"ep-1"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "is not a trusted nonzero chat")
+	assert.Zero(t, env.eng.readCalls(), "a refused chat identity must reach no engine seam")
+}

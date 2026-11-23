@@ -21,7 +21,7 @@ import (
 // layer; the engine's result crosses verbatim. An empty batch is a
 // caller bug refused here without admission.
 func (svc *Service) GetEpisodeEntities(ctx context.Context, chatID int64, episodeUUIDs []string) (graphmemory.EpisodeContents, error) {
-	if chatID <= 0 {
+	if chatID == 0 {
 		return graphmemory.EpisodeContents{}, fmt.Errorf(
 			"episode entity lookup was refused: chat ID %d is not a trusted nonzero chat; the caller must supply the request's chat identity",
 			chatID)
