@@ -78,7 +78,7 @@ func (a *Agent) Execute(
 }
 
 // generate keeps model failures inside the execution boundary so callers can
-// finish accepted work before a worker's context is cancelled during cleanup.
+// finish accepted work before a worker's context is canceled during cleanup.
 func (a *Agent) generate(ctx context.Context, history []llms.MessageContent, opts ...llms.CallOption) (resp *llms.ContentResponse, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrContextCancelled, err)

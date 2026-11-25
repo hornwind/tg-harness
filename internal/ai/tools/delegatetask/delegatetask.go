@@ -31,6 +31,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/ctxwiring"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/ai/skills"
+	"github.com/hornwind/tg-harness/internal/ai/tools/graphtools"
 	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/agentpool"
@@ -129,18 +130,31 @@ func withLeafActor(ctx context.Context, subagentType string) context.Context {
 	return requeststate.WithActor(ctx, cmp.Or(subagentType, "general_purpose"))
 }
 
+// leafExcludedTools returns the tool names withheld from delegate_task
+// leaves. The shared subagent exclusion list is the base; the graph memory
+// tools leave it only when the configuration allows them on delegated
+// surfaces. The result must be treated as read-only: with the switch off it
+// is the shared package list itself, with the switch on a fresh copy of it.
+func leafExcludedTools(graphToolsAllowed bool) []string {
+	if !graphToolsAllowed {
+		return lightweight.SubagentExcludedTools
+	}
+	return graphtools.WithoutGraphTools(lightweight.SubagentExcludedTools)
+}
+
 // leafExecutorFor picks the executor handed to the leaf agent: runs on a
-// real fork construction get the guard that rejects subagent-excluded tool
-// names at execution time, isolated runs (requested or fallback) get the
-// plain shared executor, exactly as before the guard existed. Keying on the
+// real fork construction get the guard that rejects the names in excluded
+// at execution time, isolated runs (requested or fallback) get the plain
+// shared executor, exactly as before the guard existed. excluded is the
+// leaf's effective exclusion list (see leafExcludedTools). Keying on the
 // reported mode means a fork request that degraded to the isolated
 // construction is treated as isolated. identity labels rejection logs with
 // the originating run.
-func leafExecutorFor(mode constructionMode, inner lightweight.ToolExecutor, identity string) lightweight.ToolExecutor {
+func leafExecutorFor(mode constructionMode, inner lightweight.ToolExecutor, excluded []string, identity string) lightweight.ToolExecutor {
 	if mode != constructionFork {
 		return inner
 	}
-	return lightweight.NewSubagentGuard(inner, lightweight.SubagentExcludedTools, identity)
+	return lightweight.NewSubagentGuard(inner, excluded, identity)
 }
 
 // leafBackend is everything the leaf construction and its observability need
@@ -194,16 +208,18 @@ type leafRequest struct {
 // tools block is identical to the main conversation's (the tools array
 // renders as the first prompt block, so any membership difference would
 // invalidate the shared token prefix regardless of message equality). Every
-// isolated construction keeps the filtered subset so the model never sees
-// excluded tools there. Both paths resolve the backend by agent purpose and
-// set the thinking mode from that backend's configuration, so the wire
-// value is operator-controlled.
-func buildLeafRequest(mode constructionMode, schemas toolSchemaProvider, resolveBackend backendAccessor) (leafRequest, error) {
+// isolated construction keeps the filtered subset, minus excluded, so the
+// model never sees an excluded tool there. Both paths resolve the backend by
+// agent purpose and set the thinking mode from that backend's configuration,
+// so the wire value is operator-controlled.
+func buildLeafRequest(mode constructionMode, schemas toolSchemaProvider, resolveBackend backendAccessor, excluded []string) (leafRequest, error) {
 	var tools []llms.Tool
 	if mode == constructionFork {
 		tools = schemas.GetFilteredToolSchemas()
 	} else {
-		tools = schemas.GetFilteredToolSchemas(lightweight.SubagentExcludedTools...)
+		// Variadic: an empty list would arrive as zero arguments, which the
+		// provider reads as "exclude nothing".
+		tools = schemas.GetFilteredToolSchemas(excluded...)
 	}
 
 	backend, err := resolveBackend()
@@ -323,8 +339,9 @@ func (t *delegateTaskTool) Name() string {
 }
 
 // Description returns the tool description for AI understanding. The
-// excluded-tools sentence is derived from the shared exclusion list so the
-// prose the model reads can never drift from the names actually excluded.
+// excluded-tools sentence is derived from the exclusion list actually in
+// effect, so the prose the model reads can never drift from the names
+// actually excluded.
 func (t *delegateTaskTool) Description() string {
 	return fmt.Sprintf(`Delegate a single quick subtask to a specialized sub-agent and WAIT for its result synchronously.
 This call blocks the conversation until the sub-agent finishes, so use it for short, well-scoped work where you need the result before continuing (a lookup, a focused analysis, a single conversion).
@@ -338,13 +355,15 @@ You MUST include:
 2. The exact objective and specific steps you want the sub-agent to take.
 3. Precisely what information or format it should return to you.
 Optionally specify 'subagent_type' to use a specialized agent (e.g., 'agent-critic', 'go-expert-developer').
-The sub-agent has access to most tools (except %s).`, strings.Join(lightweight.SubagentExcludedTools, ", "))
+The sub-agent has access to most tools (except %s).`, strings.Join(leafExcludedTools(graphtools.DelegatedAllowed()), ", "))
 }
 
 // DelegateTaskInput defines the parameters for creating a subagent.
 // Note: the toolset and execution timeout are not input fields - tools come
-// from the registry minus the package-level exclusion list, and the timeout
-// is resolved from the delegate_task config.
+// from the registry minus the leaf's exclusion list (the shared subagent
+// exclusion list, without the graph memory tools when the configuration
+// allows them on delegated surfaces), and the timeout is resolved from the
+// delegate_task config.
 type DelegateTaskInput struct {
 	// Prompt describes what the subagent should accomplish.
 	Prompt string `json:"prompt"`
@@ -492,12 +511,18 @@ func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, erro
 		history = buildIsolatedContext(ctxManager, systemPromptToUse, skillsToLoad, prompt)
 	}
 
+	// One read of the graph-tools switch per call. Every per-run effect that
+	// depends on it (the isolated schema filter, the fork execution guard and
+	// the context grant below) derives from this single value.
+	graphToolsAllowed := graphtools.DelegatedAllowed()
+	excluded := leafExcludedTools(graphToolsAllowed)
+
 	// 6. Build the outgoing leaf request (tools, options, backend) through
 	// the single construction helper, keyed on the effective mode: a real
 	// fork sends the full registry tools array so the rendered tools block
 	// matches the main conversation's; every isolated construction sends
 	// the filtered subset.
-	req, err := buildLeafRequest(mode, t.executor, agentPurposeBackend)
+	req, err := buildLeafRequest(mode, t.executor, agentPurposeBackend, excluded)
 	if err != nil {
 		log.WithError(err).Error("failed to get backend")
 		return "", err
@@ -511,6 +536,7 @@ func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, erro
 	leafExecutor := leafExecutorFor(
 		mode,
 		t.executor,
+		excluded,
 		fmt.Sprintf("delegate_task chat %d", chatID),
 	)
 	agentOpts := []lightweight.Option{
@@ -549,6 +575,12 @@ func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, erro
 	// Leaf spawn boundary: the subagent's own tool calls run on the leaf
 	// surface, overwriting the scope of whichever surface dispatched it.
 	ctx = requeststate.WithToolScope(ctx, requeststate.ScopeSubagentLeaf)
+	// The graph-tools grant follows the scope stamp on purpose: stamping a
+	// scope withdraws any earlier grant, so a grant issued first would be
+	// silently lost.
+	if graphToolsAllowed {
+		ctx = requeststate.WithGraphToolsGrant(ctx)
+	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 

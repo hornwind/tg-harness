@@ -1,6 +1,7 @@
 package graphtools
 
 import (
+	"context"
 	"fmt"
 	"testing"
 
@@ -62,6 +63,54 @@ func TestGraphToolsScopeMatrix(t *testing.T) {
 					assert.Contains(t, err.Error(), fmt.Sprintf("%s rejected", name))
 				})
 			}
+		})
+	}
+}
+
+// TestGraphToolsScopeMatrix_DelegatedGrant extends the matrix with the
+// graph-tools grant: for every canonical graph-tool name, a delegated scope
+// (subagent leaf or orchestrator) that holds the grant passes with the same
+// canonical group as main, while the grant never rescues a zero chat, a
+// scope that is never delegated (cron, wiki), a missing scope marker, or a
+// scope stamped after the grant.
+func TestGraphToolsScopeMatrix_DelegatedGrant(t *testing.T) {
+	const chatID int64 = 123456789
+	delegated := []requeststate.ToolScope{requeststate.ScopeSubagentLeaf, requeststate.ScopeOrchestrator}
+	refuses := func(t *testing.T, name string, ctx context.Context) {
+		t.Helper()
+		_, err := requireMainScope(ctx, name)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), fmt.Sprintf("%s rejected", name))
+	}
+	for _, name := range ToolNames() {
+		t.Run(name, func(t *testing.T) {
+			for _, scope := range delegated {
+				t.Run(fmt.Sprintf("%s scope with grant passes", scopeLabel(scope)), func(t *testing.T) {
+					got, err := requireMainScope(grantedScopeCtx(t, chatID, scope), name)
+					require.NoError(t, err)
+					assert.Equal(t, chatID, got.chatID)
+					assert.Equal(t, "123456789", got.group)
+				})
+				t.Run(fmt.Sprintf("%s scope with grant and zero chat refuses", scopeLabel(scope)), func(t *testing.T) {
+					refuses(t, name, grantedScopeCtx(t, 0, scope))
+				})
+			}
+			for _, granted := range delegated {
+				for _, reStamp := range delegated {
+					t.Run(fmt.Sprintf("grant on %s then %s re-stamp refuses", scopeLabel(granted), scopeLabel(reStamp)), func(t *testing.T) {
+						refuses(t, name, requeststate.WithToolScope(grantedScopeCtx(t, chatID, granted), reStamp))
+					})
+				}
+			}
+			for _, scope := range []requeststate.ToolScope{requeststate.ScopeCron, requeststate.ScopeWiki} {
+				t.Run(fmt.Sprintf("%s scope with grant refuses", scopeLabel(scope)), func(t *testing.T) {
+					refuses(t, name, grantedScopeCtx(t, chatID, scope))
+				})
+			}
+			t.Run("absent scope marker with grant refuses", func(t *testing.T) {
+				ctx := requeststate.WithGraphToolsGrant(requeststate.SetRequestIDInContext(t.Context(), requeststate.GenerateRequestID(chatID)))
+				refuses(t, name, ctx)
+			})
 		})
 	}
 }

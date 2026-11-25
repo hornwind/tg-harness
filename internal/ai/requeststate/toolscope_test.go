@@ -33,3 +33,29 @@ func TestToolScopeOverwritesInnermost(t *testing.T) {
 	assert.True(t, ok)
 	assert.Equal(t, ScopeSubagentLeaf, got)
 }
+
+// TestToolScopeWithdrawsGraphToolsGrant pins the ownership rule of the
+// graph-tools grant: it belongs to the surface that issued it, so stamping a
+// scope (the same one or another) withdraws it. A surface that re-stamps the
+// scope of a context never inherits the grant.
+func TestToolScopeWithdrawsGraphToolsGrant(t *testing.T) {
+	granted := WithGraphToolsGrant(WithToolScope(t.Context(), ScopeOrchestrator))
+	assert.True(t, GraphToolsGrantFromContext(granted))
+
+	for _, tc := range []struct {
+		name  string
+		scope ToolScope
+	}{
+		{name: "different scope", scope: ScopeSubagentLeaf},
+		{name: "same scope", scope: ScopeOrchestrator},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := WithToolScope(granted, tc.scope)
+
+			assert.False(t, GraphToolsGrantFromContext(ctx))
+			got, ok := ToolScopeFromContext(ctx)
+			assert.True(t, ok)
+			assert.Equal(t, tc.scope, got)
+		})
+	}
+}

@@ -648,6 +648,7 @@ func setDefaults(v *viper.Viper) {
 
 	// GraphMemory defaults
 	v.SetDefault("graphmemory.enabled", defaultConfig.GraphMemory.Enabled)
+	v.SetDefault("graphmemory.allow_delegated", defaultConfig.GraphMemory.AllowDelegated)
 	v.SetDefault("graphmemory.database_backend", defaultConfig.GraphMemory.DatabaseBackend)
 	v.SetDefault("graphmemory.single_episode_extraction", defaultConfig.GraphMemory.SingleEpisodeExtraction)
 	v.SetDefault("graphmemory.addr", defaultConfig.GraphMemory.Addr)
