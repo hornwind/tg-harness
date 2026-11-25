@@ -4,12 +4,13 @@ import (
 	"testing"
 
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
+	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// graphToolNames are the main-conversation-only graph memory tool names;
-// every visibility assertion below iterates this exact set.
+// graphToolNames are the graph memory tool names; every visibility assertion
+// below iterates this exact set.
 var graphToolNames = []string{
 	"add_memory",
 	"search_nodes",
@@ -29,7 +30,7 @@ var graphToolNames = []string{
 func TestGraphTools_ForkKeepsSchemasForPrefixParity(t *testing.T) {
 	schemas := &mockSchemaProvider{tools: seededSortedTools()}
 
-	req, err := buildLeafRequest(constructionFork, schemas, okBackendAccessor())
+	req, err := buildLeafRequest(constructionFork, schemas, okBackendAccessor(), lightweight.SubagentExcludedTools)
 
 	require.NoError(t, err)
 	assert.Equal(t, toolNames(schemas.GetFilteredToolSchemas()), toolNames(req.Tools),
@@ -45,7 +46,7 @@ func TestGraphTools_ForkKeepsSchemasForPrefixParity(t *testing.T) {
 func TestGraphTools_IsolatedLeafOmitsSchemas(t *testing.T) {
 	schemas := &mockSchemaProvider{tools: seededSortedTools()}
 
-	req, err := buildLeafRequest(constructionIsolated, schemas, okBackendAccessor())
+	req, err := buildLeafRequest(constructionIsolated, schemas, okBackendAccessor(), lightweight.SubagentExcludedTools)
 
 	require.NoError(t, err)
 	got := toolNames(req.Tools)
@@ -62,7 +63,7 @@ func TestGraphTools_IsolatedLeafOmitsSchemas(t *testing.T) {
 // before the wrapped executor runs.
 func TestGraphTools_ForkGuardRejectsEveryCall(t *testing.T) {
 	inner := &guardRecordingExecutor{}
-	got := leafExecutorFor(constructionFork, inner, "delegate_task chat 42")
+	got := leafExecutorFor(constructionFork, inner, lightweight.SubagentExcludedTools, "delegate_task chat 42")
 
 	for _, name := range graphToolNames {
 		_, err := got.ProcessToolCall(t.Context(), llms.ToolCall{

@@ -296,7 +296,8 @@ Tools for knowledge graph operations (entity management).
 
 ### 4. Graph Memory Tools (`graphtools`)
 
-Five main-conversation-only tools over the durable graph-memory journal:
+Five tools over the durable graph-memory journal, main-conversation-only by
+default:
 
 - `add_memory`: store one character-authored episode; acceptance is durable journaling only
 - `search_nodes`: text search of entity nodes in the chat's graph memory
@@ -306,7 +307,7 @@ Five main-conversation-only tools over the durable graph-memory journal:
 
 **Key Features:**
 - Registered eagerly into the live tool executor by the router when `graphmemory.enabled` is true; a failed registration withdraws all five names and startup continues without graph tools
-- Every Call requires an explicitly present main execution scope and a trusted nonzero chat ID; an absent scope marker is not main, and all non-main scopes (subagent leaf, orchestrator, cron, wiki, Aletheia) are rejected even where a schema is visible
+- Every Call requires an explicitly present execution scope and a trusted nonzero chat ID; an absent scope marker is not main. The main and dreaming scopes are always accepted; the subagent-leaf and orchestrator scopes are accepted only with the host-trusted grant that `delegate_task` and the orchestrator stamp when `graphmemory.allow_delegated` is true (default false). Cron, wiki and the Aletheia verification loop are rejected even where a schema is visible
 - Tool descriptions state mechanics, caps, and honest result limits; they never tell the character when to recall or write
 - Byte caps bound input size; results serialize as complete JSON envelopes under the configured encoded-byte budget
 

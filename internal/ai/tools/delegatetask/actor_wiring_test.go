@@ -64,14 +64,14 @@ func TestTaskToolsSurviveLeafFiltering(t *testing.T) {
 	}
 	schemas := &mockSchemaProvider{tools: seeded}
 
-	isolated, err := buildLeafRequest(constructionIsolated, schemas, okBackendAccessor())
+	isolated, err := buildLeafRequest(constructionIsolated, schemas, okBackendAccessor(), lightweight.SubagentExcludedTools)
 	require.NoError(t, err)
 	isolatedNames := toolNames(isolated.Tools)
 	for _, name := range tasktool.ToolNames {
 		assert.Contains(t, isolatedNames, name)
 	}
 
-	fork, err := buildLeafRequest(constructionFork, schemas, okBackendAccessor())
+	fork, err := buildLeafRequest(constructionFork, schemas, okBackendAccessor(), lightweight.SubagentExcludedTools)
 	require.NoError(t, err)
 	forkNames := toolNames(fork.Tools)
 	for _, name := range tasktool.ToolNames {

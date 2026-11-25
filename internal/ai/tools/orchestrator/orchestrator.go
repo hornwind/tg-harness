@@ -16,6 +16,7 @@ import (
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/internal/ai/tools/graphtools"
 	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/config"
@@ -47,8 +48,10 @@ var orchestratorExcludedTools = []string{
 	"orchestrator_status",
 	"orchestrator_stop",
 	"attach_files",
-	// Graph memory tools run only in the main conversation; the session
+	// Graph memory tools are main-conversation-only by default: the session
 	// surface's scope is non-main, so their schemas stay off the wire too.
+	// graphmemory.allow_delegated removes them from the session's effective
+	// exclusion (see excludedToolsFor) and lets the session run them.
 	"add_memory",
 	"search_nodes",
 	"search_memory_facts",
@@ -60,11 +63,21 @@ var orchestratorExcludedTools = []string{
 	"delete_entity_node",
 }
 
-// ExcludedTools returns a clone of the session toolset exclusion list. The
-// deferred-tool scope helper consumes it; the clone keeps callers from
-// mutating the package state.
+// excludedToolsFor returns the session toolset exclusion for the given
+// graph-tools policy: the package list, without the graph memory tools when
+// the configuration allows them on delegated surfaces. The result never
+// aliases the package list.
+func excludedToolsFor(graphToolsAllowed bool) []string {
+	if !graphToolsAllowed {
+		return slices.Clone(orchestratorExcludedTools)
+	}
+	return graphtools.WithoutGraphTools(orchestratorExcludedTools)
+}
+
+// ExcludedTools returns a clone of the session toolset exclusion for the
+// current configuration. The deferred-tool scope helper consumes it.
 func ExcludedTools() []string {
-	return slices.Clone(orchestratorExcludedTools)
+	return excludedToolsFor(graphtools.DelegatedAllowed())
 }
 
 // orchestratorFileReadTools backs the containment warning when the session

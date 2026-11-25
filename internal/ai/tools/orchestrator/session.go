@@ -14,6 +14,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/ai/ctxwiring"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/internal/ai/tools/graphtools"
 	"github.com/hornwind/tg-harness/internal/ai/tools/parallel"
 	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/internal/models"
@@ -143,6 +144,15 @@ func (t *Tool) runSession(ctx context.Context, s *Session, taskPrompt string, cf
 	// the orchestrator surface; a dispatched leaf overwrites the scope with
 	// its own.
 	ctx = requeststate.WithToolScope(ctx, requeststate.ScopeOrchestrator)
+	// One read of the graph-tools switch per session; every per-run effect
+	// that depends on it (the toolset exclusion and the grant) derives from
+	// this value. The grant is stamped after the scope on purpose: stamping a
+	// scope withdraws any earlier grant, so one issued first would be
+	// silently lost (schemas visible, every graph call rejected).
+	graphToolsAllowed := graphtools.DelegatedAllowed()
+	if graphToolsAllowed {
+		ctx = requeststate.WithGraphToolsGrant(ctx)
+	}
 
 	// Orchestrator identity: the prompt file plus rule files in sorted
 	// order; an unreadable prompt degrades to the built-in default.
@@ -171,7 +181,7 @@ func (t *Tool) runSession(ctx context.Context, s *Session, taskPrompt string, cf
 
 	// Session toolset: everything except the orchestrator itself, the
 	// control tools, and the resource-heavy tools; delegate_task stays.
-	filteredTools := t.bridge.GetFilteredToolSchemas(orchestratorExcludedTools...)
+	filteredTools := t.bridge.GetFilteredToolSchemas(excludedToolsFor(graphToolsAllowed)...)
 	if !toolsetCanReadFiles(filteredTools) {
 		t.log.WithInt64("chat_id", s.ChatID).
 			WithString("session_id", s.Key).
