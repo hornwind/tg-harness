@@ -69,7 +69,7 @@ func (p *Pipeline) TriggerWikiPipeline(chatID int64) {
 	}
 
 	// Config gate: both toggles must be true.
-	if !cfg.ChatWiki.Enabled {
+	if !cfg.ChatWiki.Enabled || !cfg.ChatWiki.AutoCompile {
 		return
 	}
 
