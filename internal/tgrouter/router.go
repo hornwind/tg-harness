@@ -15,6 +15,8 @@ import (
 
 	"github.com/hornwind/tg-harness/internal/ai/agents"
 	"github.com/hornwind/tg-harness/internal/ai/core"
+	"github.com/hornwind/tg-harness/internal/ai/ctxwiring"
+	"github.com/hornwind/tg-harness/internal/ai/dreaming"
 	"github.com/hornwind/tg-harness/internal/ai/msghandler"
 	"github.com/hornwind/tg-harness/internal/ai/notifier"
 	"github.com/hornwind/tg-harness/internal/ai/worker"
@@ -23,6 +25,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
+	"github.com/hornwind/tg-harness/pkg/agentpool"
 	"github.com/hornwind/tg-harness/pkg/config"
 	tgmd "github.com/hornwind/tg-harness/pkg/goldmark-tgmd"
 	"github.com/hornwind/tg-harness/pkg/logging"
@@ -175,6 +178,11 @@ type routerOptions struct {
 	// feature is disabled or startup degraded. The shutdown path closes it
 	// before the bbolt repository.
 	graphMemory graphMemoryHandle
+	// dreamingBuffer is the single dreaming buffer instance: the capture
+	// closure wired during Run and the later coordinator construction must
+	// share one buffer so captures and runs observe the same files. nil
+	// only before Run wires it.
+	dreamingBuffer *dreaming.Buffer
 	// notifyStop ends a chat's typing indicator. nil resolves to the real
 	// notifier singleton inside stopTyping, so every constructor of
 	// routerOptions gets working behavior without explicit wiring; tests
@@ -309,6 +317,19 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 	// exit path from here on, including the worker-config and supervisor
 	// failures further down. Borrowed resources are never closed here.
 	defer o.closeGraphMemory()
+
+	// Dreaming capture seam: one closure over one buffer instance reaches
+	// both manager construction paths that commit compactions. The
+	// MessageHandler setter feeds newCtxManager (the tool, pinned-memory,
+	// and on-demand compaction paths); the package-level ctxwiring setter
+	// feeds NewManager (the static-context path). Enablement is decided
+	// inside the closure at capture time from the dreaming config, so a
+	// chat without a dreaming job captures nothing and a chat enabled
+	// later starts from its next compaction with no backfill.
+	o.dreamingBuffer = dreaming.NewBuffer(cfg.GetDreamingConfig().BufferDir)
+	dreamingCapture := o.dreamingBuffer.CaptureFunc()
+	msghandler.GetMessageHandler().SetDreamingCaptureFunc(dreamingCapture)
+	ctxwiring.SetCaptureFunc(dreamingCapture)
 
 	// Initialize cron system if enabled
 	cronCfg := cfg.GetCronTasksConfig()
@@ -592,6 +613,30 @@ func (o *routerOptions) initCronSystem(ctx context.Context, cfg *config.CronTask
 	agentResolver := newCronAgentResolverAdapter(agents.GetLoader())
 	responseSender := newCronResponseSenderAdapter(o.queueIntegration)
 	promptSubmitter := newCronPromptSubmitterAdapter(o.queueIntegration)
+	// Dreaming coordinator, constructed here post-startup so tool
+	// registration is already finalized when it captures the executor. It
+	// borrows the shared agent pool for the process lifetime and never
+	// stops it; the mutation gate rides the wired graph-memory service,
+	// and without graph memory the coordinator refuses runs truthfully.
+	dreamingGate, _ := o.graphMemory.(dreaming.MutationGate)
+	poolTaskTimeout, timeoutErr := config.GetConfig().GetAgentPoolConfig().GetTaskTimeout()
+	if timeoutErr != nil || poolTaskTimeout <= 0 {
+		logger.WithError(timeoutErr).
+			Warn("agent pool task timeout is unparsable; dreaming per-task timeouts fall back to the 60m default")
+		poolTaskTimeout = 60 * time.Minute
+	}
+	dreamingCoordinator := dreaming.NewCoordinator(dreaming.CoordinatorDeps{
+		Config:          config.GetConfig().GetDreamingConfig(),
+		Buffer:          o.dreamingBuffer,
+		Pool:            agentpool.GetManager().Pool(),
+		Gate:            dreamingGate,
+		Registry:        backendRegistry,
+		Repo:            o.DB,
+		Executor:        toolExecutor,
+		Lifecycle:       ctx,
+		PoolTaskTimeout: poolTaskTimeout,
+	})
+	dreamingHandler := newCronDreamingHandlerAdapter(dreamingCoordinator)
 
 	// Create controller (must start before scheduler)
 	controller, err := cron.NewController(
@@ -610,6 +655,9 @@ func (o *routerOptions) initCronSystem(ctx context.Context, cfg *config.CronTask
 	}
 	o.cronController = controller
 
+	// Injected before Start so no dreaming run can be processed unwired.
+	controller.SetDreamingHandler(dreamingHandler)
+
 	// Create scheduler with repo adapter
 	schedulerRepo := newCronSchedulerRepoAdapter(o.DB)
 	scheduler, err := cron.NewScheduler(cfg, schedulerRepo, triggerCh)
@@ -617,6 +665,16 @@ func (o *routerOptions) initCronSystem(ctx context.Context, cfg *config.CronTask
 		return fmt.Errorf("failed to create cron scheduler: %w", err)
 	}
 	o.cronScheduler = scheduler
+
+	// Dreaming rides the same scheduler and the same cron_tasks.enabled
+	// gate that brought us here: non-empty jobs means registration, with
+	// malformed jobs already rejected at config load. Registered before
+	// Start so the first occurrence is scheduled from startup.
+	if dreamingCfg := config.GetConfig().GetDreamingConfig(); len(dreamingCfg.Jobs) > 0 {
+		if err := scheduler.RegisterDreamingJobs(dreamingCfg.Jobs); err != nil {
+			return fmt.Errorf("failed to register dreaming jobs: %w", err)
+		}
+	}
 
 	// Start controller first (processes runs as soon as they're created)
 	if err := controller.Start(ctx); err != nil {

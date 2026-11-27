@@ -348,14 +348,15 @@ func TestDedupeExtractedEdgeUndatedRepeatDoesNotReopen(t *testing.T) {
 				ValidAt: &start, InvalidAt: &end}
 			incoming := models.EntityEdge{UUID: "repeat", Fact: old.Fact, SourceNodeUUID: "a", TargetNodeUUID: "shop"}
 			env.llm.responses["EdgeTimestamps"] = `{"valid_at":"","invalid_at":""}`
-			if mode == "failure" {
+			switch mode {
+			case "failure":
 				env.llm.fail = func(call llmCall, _ int) error {
 					if call.Schema == "EdgeTimestamps" {
 						return errors.New("timestamp model unavailable")
 					}
 					return nil
 				}
-			} else if mode == "malformed" {
+			case "malformed":
 				env.llm.responses["EdgeTimestamps"] = "not JSON"
 			}
 			outcome, err := env.g.dedupeExtractedEdge(t.Context(), models.EpisodicNode{UUID: "ep", ValidAt: fixedNow},

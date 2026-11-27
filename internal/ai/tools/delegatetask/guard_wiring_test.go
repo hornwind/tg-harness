@@ -23,7 +23,7 @@ func (r *guardRecordingExecutor) ProcessToolCall(ctx context.Context, tc llms.To
 
 func TestLeafExecutorFor_ForkWrapsGuard(t *testing.T) {
 	inner := &guardRecordingExecutor{}
-	got := leafExecutorFor(constructionFork, inner, "delegate_task chat 42")
+	got := leafExecutorFor(constructionFork, inner, lightweight.SubagentExcludedTools, "delegate_task chat 42")
 
 	for _, name := range lightweight.SubagentExcludedTools {
 		_, err := got.ProcessToolCall(t.Context(), llms.ToolCall{
@@ -47,6 +47,6 @@ func TestLeafExecutorFor_ForkWrapsGuard(t *testing.T) {
 
 func TestLeafExecutorFor_IsolatedReturnsExecutorUnchanged(t *testing.T) {
 	inner := &mockSchemaProvider{}
-	got := leafExecutorFor(constructionIsolated, inner, "delegate_task chat 42")
+	got := leafExecutorFor(constructionIsolated, inner, lightweight.SubagentExcludedTools, "delegate_task chat 42")
 	assert.Same(t, lightweight.ToolExecutor(inner), got)
 }

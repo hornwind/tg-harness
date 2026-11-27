@@ -239,7 +239,6 @@ func TestFusionEntryNodeFactAndCEWindow(t *testing.T) {
 			require.True(t, res.RerankTruncated)
 		})
 	}
-
 }
 
 func TestFusionRejectedBeforeRetrieval(t *testing.T) {

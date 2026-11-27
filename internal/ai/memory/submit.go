@@ -201,6 +201,9 @@ func (s *Submitter) Submit(ctx context.Context, req SubmitRequest) SubmitResult 
 		}
 	}
 
+	if _, full := errors.AsType[*bboltstor.JournalQuotaFullError](err); full {
+		return SubmitResult{Outcome: SubmitNotAccepted, Err: err}
+	}
 	return s.refuse(req, err)
 }
 

@@ -12,6 +12,10 @@ const (
 	ScopeOrchestrator
 	ScopeCron
 	ScopeWiki
+	// ScopeDreaming marks the nightly graph-memory maintenance pass. It is
+	// appended after every existing value so their numeric identity is
+	// preserved; a missing scope marker still means Main to consumers.
+	ScopeDreaming
 )
 
 type toolScopeKeyType struct{}
@@ -20,9 +24,12 @@ var toolScopeKey toolScopeKeyType
 
 // WithToolScope returns a context carrying the caller's execution scope.
 // Setting always overwrites any previous scope, so a nested spawn reports
-// the innermost surface.
+// the innermost surface. It also withdraws any graph-tools grant: the grant
+// belongs to the surface that issued it, so a surface that re-stamps the
+// scope has to issue its own.
 func WithToolScope(ctx context.Context, scope ToolScope) context.Context {
-	return context.WithValue(ctx, toolScopeKey, scope)
+	ctx = context.WithValue(ctx, toolScopeKey, scope)
+	return context.WithValue(ctx, graphToolsGrantKey, false)
 }
 
 // ToolScopeFromContext extracts the execution scope. ok=false means no

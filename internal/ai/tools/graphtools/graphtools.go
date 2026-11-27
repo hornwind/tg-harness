@@ -3,13 +3,14 @@
 // graph memory (search_nodes, search_memory_facts, get_episodes), and
 // single-edge and single-node deletion (delete_entity_edge,
 // delete_entity_node). Every Call guards on an
-// explicitly present main execution scope plus a trusted nonzero chat ID
+// explicitly present trusted execution scope plus a trusted nonzero chat ID
 // and validates raw arguments strictly before any memory seam runs.
 package graphtools
 
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/hornwind/tg-harness/internal/ai/memory"
 	"github.com/hornwind/tg-harness/pkg/config"
@@ -43,6 +44,15 @@ func ToolNames() []string {
 		ToolNameAddTriplet,
 		ToolNameDeleteEntityNode,
 	}
+}
+
+// WithoutGraphTools returns a copy of excluded with every graph tool name
+// removed, preserving the order of the remaining names. The result never
+// aliases the input.
+func WithoutGraphTools(excluded []string) []string {
+	graphToolNames := ToolNames()
+	isGraphTool := func(name string) bool { return slices.Contains(graphToolNames, name) }
+	return slices.DeleteFunc(slices.Clone(excluded), isGraphTool)
 }
 
 // Tool is the registration surface every graph tool implements: exactly

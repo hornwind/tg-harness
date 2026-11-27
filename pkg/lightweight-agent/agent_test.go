@@ -548,7 +548,7 @@ func (m *boundaryLLM) GenerateContent(ctx context.Context, _ []llms.MessageConte
 func TestAgent_GenerationBoundary(t *testing.T) {
 	providerErr := errors.New("provider failed")
 	for _, followup := range []bool{false, true} {
-		for _, scenario := range []string{"panic", "nil response", "empty choices", "nil choice", "provider error", "cancelled success", "cancelled error"} {
+		for _, scenario := range []string{"panic", "nil response", "empty choices", "nil choice", "provider error", "canceled success", "canceled error"} {
 			t.Run(fmt.Sprintf("followup=%t/%s", followup, scenario), func(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
@@ -561,14 +561,14 @@ func TestAgent_GenerationBoundary(t *testing.T) {
 					case "panic":
 						panic("model failure")
 					case "nil response":
-						return nil, nil
+						return nil, nil //nolint:nilnil // the scenario under test is a provider that returns no response and no error
 					case "empty choices":
 						return &llms.ContentResponse{}, nil
 					case "nil choice":
 						return &llms.ContentResponse{Choices: []*llms.ContentChoice{nil}}, nil
 					case "provider error":
 						return nil, providerErr
-					case "cancelled error":
+					case "canceled error":
 						cancel()
 						return nil, providerErr
 					default:
@@ -586,7 +586,7 @@ func TestAgent_GenerationBoundary(t *testing.T) {
 					assert.ErrorContains(t, err, "model call panicked")
 				case "provider error":
 					assert.ErrorIs(t, err, providerErr)
-				case "cancelled success", "cancelled error":
+				case "canceled success", "canceled error":
 					assert.ErrorIs(t, err, context.Canceled)
 					assert.ErrorIs(t, err, ErrContextCancelled)
 					assert.NotErrorIs(t, err, providerErr)

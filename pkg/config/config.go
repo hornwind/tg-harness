@@ -359,6 +359,9 @@ type Config struct {
 	// DelegateTask tool configuration
 	DelegateTask DelegateTaskConfig `yaml:"delegate_task" mapstructure:"delegate_task"`
 
+	// Dreaming configuration (optional; an empty jobs list disables it)
+	Dreaming DreamingConfig `yaml:"dreaming" mapstructure:"dreaming"`
+
 	// Metrics endpoint configuration (Prometheus /metrics).
 	// Disabled by default; when enabled, requires network-layer protection.
 	Metrics MetricsConfig `yaml:"metrics" mapstructure:"metrics"`
@@ -425,6 +428,7 @@ var (
 		GraphMemory:  DefaultGraphMemoryConfig(),
 		Orchestrator: DefaultOrchestratorConfig(),
 		DelegateTask: DefaultDelegateTaskConfig(),
+		Dreaming:     DefaultDreamingConfig(),
 		Metrics:      DefaultMetricsConfig(),
 		ToolSearch:   DefaultToolSearchConfig(),
 	}
@@ -608,6 +612,14 @@ func setDefaults(v *viper.Viper) {
 	// DelegateTask defaults
 	v.SetDefault("delegate_task.timeout", defaultConfig.DelegateTask.Timeout)
 
+	// Dreaming defaults
+	v.SetDefault("dreaming.model", defaultConfig.Dreaming.Model)
+	v.SetDefault("dreaming.word_budget", defaultConfig.Dreaming.WordBudget)
+	v.SetDefault("dreaming.run_timeout", defaultConfig.Dreaming.RunTimeout)
+	v.SetDefault("dreaming.graph_agent_max_iterations", defaultConfig.Dreaming.GraphAgentMaxIterations)
+	v.SetDefault("dreaming.buffer_dir", defaultConfig.Dreaming.BufferDir)
+	v.SetDefault("dreaming.jobs", defaultConfig.Dreaming.Jobs)
+
 	// CronTasks defaults
 	v.SetDefault("cron_tasks.enabled", defaultConfig.CronTasks.Enabled)
 	v.SetDefault("cron_tasks.timezone", defaultConfig.CronTasks.Timezone)
@@ -636,6 +648,7 @@ func setDefaults(v *viper.Viper) {
 
 	// GraphMemory defaults
 	v.SetDefault("graphmemory.enabled", defaultConfig.GraphMemory.Enabled)
+	v.SetDefault("graphmemory.allow_delegated", defaultConfig.GraphMemory.AllowDelegated)
 	v.SetDefault("graphmemory.database_backend", defaultConfig.GraphMemory.DatabaseBackend)
 	v.SetDefault("graphmemory.single_episode_extraction", defaultConfig.GraphMemory.SingleEpisodeExtraction)
 	v.SetDefault("graphmemory.addr", defaultConfig.GraphMemory.Addr)
@@ -1054,6 +1067,13 @@ func (c *Config) validate() error {
 	// Validate CronTasks configuration
 	if err := c.CronTasks.Validate(); err != nil {
 		return fmt.Errorf("cron_tasks configuration error: %w", err)
+	}
+
+	// Dreaming section: own value types and job well-formedness always; the
+	// cron-enabled cross-check and the advisory warnings fire only when
+	// jobs are configured.
+	if err := c.validateDreaming(); err != nil {
+		return err
 	}
 
 	// Validate Metrics path when the endpoint is enabled. Defense in depth:

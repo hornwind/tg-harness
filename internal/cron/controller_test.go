@@ -99,14 +99,16 @@ func (m *mockControllerRepo) setCtxBucketError(err error) {
 
 // mockControllerRunBucket implements models.RunBucket for controller testing
 type mockControllerRunBucket struct {
-	mu         sync.RWMutex
-	runs       map[string]*models.Run
+	mu sync.RWMutex
+	// Stored values stay independent of the controller's mutable run until
+	// UpdateRun publishes them, matching the serialized repository boundary.
+	runs       map[string]models.Run
 	updateCall int
 }
 
 func newMockControllerRunBucket() *mockControllerRunBucket {
 	return &mockControllerRunBucket{
-		runs:       make(map[string]*models.Run),
+		runs:       make(map[string]models.Run),
 		updateCall: 0,
 	}
 }
@@ -114,7 +116,7 @@ func newMockControllerRunBucket() *mockControllerRunBucket {
 func (m *mockControllerRunBucket) CreateRun(run *models.Run) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.runs[run.ID] = run
+	m.runs[run.ID] = *run
 	return nil
 }
 
@@ -125,7 +127,7 @@ func (m *mockControllerRunBucket) GetRun(runID string) (*models.Run, error) {
 	if !exists {
 		return nil, models.ErrRunNotFound
 	}
-	return run, nil
+	return &run, nil
 }
 
 func (m *mockControllerRunBucket) UpdateRun(run *models.Run) error {
@@ -135,7 +137,7 @@ func (m *mockControllerRunBucket) UpdateRun(run *models.Run) error {
 		return models.ErrRunNotFound
 	}
 	m.updateCall++
-	m.runs[run.ID] = run
+	m.runs[run.ID] = *run
 	return nil
 }
 
@@ -160,7 +162,7 @@ func (m *mockControllerRunBucket) ListAllRuns() ([]*models.Run, error) {
 	defer m.mu.RUnlock()
 	var allRuns []*models.Run
 	for _, run := range m.runs {
-		allRuns = append(allRuns, run)
+		allRuns = append(allRuns, &run)
 	}
 	return allRuns, nil
 }
@@ -168,13 +170,17 @@ func (m *mockControllerRunBucket) ListAllRuns() ([]*models.Run, error) {
 func (m *mockControllerRunBucket) addRun(run *models.Run) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.runs[run.ID] = run
+	m.runs[run.ID] = *run
 }
 
 func (m *mockControllerRunBucket) getRun(id string) *models.Run {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return m.runs[id]
+	run, exists := m.runs[id]
+	if !exists {
+		return nil
+	}
+	return &run
 }
 
 // mockBackendRegistry implements BackendRegistry

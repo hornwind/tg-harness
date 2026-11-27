@@ -3,6 +3,7 @@ package cron
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"sync"
 	"time"
 
@@ -146,6 +147,53 @@ func (s *Scheduler) registerJobs(jobs []config.JobConfig) {
 			WithString("schedule", job.Schedule).
 			Info("job registered")
 	}
+}
+
+// RegisterDreamingJobs registers one cron entry per configured dreaming job
+// with the deterministic dreaming:<chatID> job name, riding the same
+// AddFunc/createTriggerCallback path as ordinary jobs. Chat IDs arrive
+// canonical and schedules carry their own TZ, both enforced at config load;
+// a violation here is a startup error surfaced through the caller's error
+// path rather than a silently skipped entry.
+func (s *Scheduler) RegisterDreamingJobs(jobs []config.DreamingJobConfig) error {
+	for _, job := range jobs {
+		jobConfig, err := dreamingJobConfig(job)
+		if err != nil {
+			return err
+		}
+		callback := s.createTriggerCallback(jobConfig)
+		entryID, err := s.cron.AddFunc(jobConfig.Schedule, callback)
+		if err != nil {
+			return fmt.Errorf("failed to register dreaming job %q: %w", jobConfig.Name, err)
+		}
+		s.mu.Lock()
+		s.entryIDs[jobConfig.Name] = entryID
+		s.mu.Unlock()
+
+		log.WithString("job", jobConfig.Name).
+			WithString("schedule", jobConfig.Schedule).
+			Info("dreaming job registered")
+	}
+	return nil
+}
+
+// dreamingJobConfig maps one dreaming job to the scheduler's job shape. The
+// run is silent and marked RunAsSubagent so dispatch reaches the fork where
+// dreaming runs are routed; the dreaming coordinator owns its own timeout,
+// so no job timeout is set.
+func dreamingJobConfig(job config.DreamingJobConfig) (config.JobConfig, error) {
+	chatID, err := strconv.ParseInt(job.ChatID, 10, 64)
+	if err != nil {
+		return config.JobConfig{}, fmt.Errorf("dreaming job chat ID %q is not a decimal int64: %w", job.ChatID, err)
+	}
+	return config.JobConfig{
+		Enabled:       true,
+		RunAsSubagent: true,
+		Silent:        true,
+		ChatID:        chatID,
+		Name:          config.DreamingJobName(job.ChatID),
+		Schedule:      job.Schedule,
+	}, nil
 }
 
 // createTriggerCallback returns a function that creates a pending Run

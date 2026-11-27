@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -126,13 +127,17 @@ var (
 	_ EpisodeSubmitter = (*Submitter)(nil)
 )
 
-// Submit refuses a shutting-down service and blocked chats with
+const admissionRetryInterval = time.Second
+
+// Submit waits for journal capacity and refuses a shutting-down service and blocked chats with
 // actionable errors, delegates to the admission transaction, and on a
 // confirmed commit the admission notifier signals the scheduler; an
 // unknown commit outcome is routed into reconciliation before returning.
-// Acceptance classification is the admission layer's; this wrapper adds
-// the close-time admission refusal and the blocked-chat refusal.
+// Acceptance classification is the admission layer's.
 func (svc *Service) Submit(ctx context.Context, req SubmitRequest) SubmitResult {
+	if ctx == nil {
+		ctx = context.TODO()
+	}
 	if err := svc.life.BeginCall(); err != nil {
 		logging.GetLogger().
 			WithString("component", "graphmemory-scheduler").
@@ -142,22 +147,39 @@ func (svc *Service) Submit(ctx context.Context, req SubmitRequest) SubmitResult 
 		return SubmitResult{Outcome: SubmitNotAccepted, UUID: req.UUID, Err: err}
 	}
 	defer svc.life.EndCall()
-	if svc.sched.MutationsBlocked(req.ChatID) {
-		err := fmt.Errorf(
-			"memory submit for episode %s was refused: chat %d is blocked by a journal row awaiting manual reconciliation; an operator must resolve the blocked row before new memory writes for this chat are accepted",
-			req.UUID, req.ChatID)
-		logging.GetLogger().
-			WithString("component", "graphmemory-scheduler").
-			WithInt64("chat_id", req.ChatID).
-			WithString("uuid", req.UUID).
-			Warn("submit refused: chat is blocked pending reconciliation")
-		return SubmitResult{Outcome: SubmitNotAccepted, UUID: req.UUID, Err: err}
+	for {
+		if err := svc.life.authorizeSubmit(); err != nil {
+			return SubmitResult{Outcome: SubmitNotAccepted, Err: err}
+		}
+		if svc.sched.MutationsBlocked(req.ChatID) {
+			err := fmt.Errorf(
+				"memory submit for episode %s was refused: chat %d is blocked by a journal row awaiting manual reconciliation; an operator must resolve the blocked row before new memory writes for this chat are accepted",
+				req.UUID, req.ChatID)
+			logging.GetLogger().
+				WithString("component", "graphmemory-scheduler").
+				WithInt64("chat_id", req.ChatID).
+				WithString("uuid", req.UUID).
+				Warn("submit refused: chat is blocked pending reconciliation")
+			return SubmitResult{Outcome: SubmitNotAccepted, UUID: req.UUID, Err: err}
+		}
+		result := svc.submitter.Submit(ctx, req)
+		if result.Outcome == SubmitOutcomeUnknown {
+			return svc.reconcileUnknownCommit(req, result)
+		}
+		if _, full := errors.AsType[*bboltstor.JournalQuotaFullError](result.Err); result.Outcome != SubmitNotAccepted || !full {
+			return result
+		}
+		timer := time.NewTimer(admissionRetryInterval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return SubmitResult{Outcome: SubmitNotAccepted, Err: fmt.Errorf("memory submit was canceled while waiting for journal capacity: %w; this attempt was not recorded, retry from an active caller", ctx.Err())}
+		case <-svc.life.admissionStopped:
+			timer.Stop()
+			return SubmitResult{Outcome: SubmitNotAccepted, Err: fmt.Errorf("memory service is shutting down while waiting for journal capacity; this attempt was not recorded, retry after the service restarts")}
+		case <-timer.C:
+		}
 	}
-	result := svc.submitter.Submit(ctx, req)
-	if result.Outcome == SubmitOutcomeUnknown {
-		return svc.reconcileUnknownCommit(req, result)
-	}
-	return result
 }
 
 // Start runs the one authoritative startup scan: re-verify the storage

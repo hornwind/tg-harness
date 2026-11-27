@@ -99,7 +99,7 @@ func TestBuildLeafRequest_ForkModeSendsFullToolArray(t *testing.T) {
 	seeded := seededSortedTools()
 	schemas := &mockSchemaProvider{tools: seeded}
 
-	req, err := buildLeafRequest(constructionFork, schemas, okBackendAccessor())
+	req, err := buildLeafRequest(constructionFork, schemas, okBackendAccessor(), lightweight.SubagentExcludedTools)
 
 	require.NoError(t, err)
 	assert.Equal(t, toolNames(seeded), toolNames(req.Tools),
@@ -112,7 +112,7 @@ func TestBuildLeafRequest_ForkModeSendsFullToolArray(t *testing.T) {
 func TestBuildLeafRequest_IsolatedModeSendsFilteredToolArray(t *testing.T) {
 	schemas := &mockSchemaProvider{tools: seededSortedTools()}
 
-	req, err := buildLeafRequest(constructionIsolated, schemas, okBackendAccessor())
+	req, err := buildLeafRequest(constructionIsolated, schemas, okBackendAccessor(), lightweight.SubagentExcludedTools)
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"get_weather", "read_file"}, toolNames(req.Tools),
@@ -127,7 +127,7 @@ func TestBuildLeafRequest_SetsBackendThinkingMode(t *testing.T) {
 	backend := mockLeafBackend{name: "default", contextLength: 128000, thinkingMode: llms.ThinkingModeLow}
 	resolve := func() (leafBackend, error) { return backend, nil }
 
-	req, err := buildLeafRequest(constructionFork, schemas, resolve)
+	req, err := buildLeafRequest(constructionFork, schemas, resolve, lightweight.SubagentExcludedTools)
 
 	require.NoError(t, err)
 	holder := materializeOptions(req.Options)
@@ -149,7 +149,7 @@ func TestBuildLeafRequest_ResolvesBackendByAgentPurpose(t *testing.T) {
 		return mockLeafBackend{name: "agent-purpose", contextLength: 64000}, nil
 	}
 
-	req, err := buildLeafRequest(constructionFork, schemas, accessor)
+	req, err := buildLeafRequest(constructionFork, schemas, accessor, lightweight.SubagentExcludedTools)
 
 	require.NoError(t, err)
 	assert.True(t, invoked, "backend resolution must go through the accessor")
@@ -162,7 +162,7 @@ func TestBuildLeafRequest_BackendErrorIsWrapped(t *testing.T) {
 
 	_, err := buildLeafRequest(constructionFork, schemas, func() (leafBackend, error) {
 		return nil, errors.New("registry unavailable")
-	})
+	}, lightweight.SubagentExcludedTools)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to get AI backend")
@@ -186,13 +186,13 @@ func TestBuildLeafRequest_FallbackParity(t *testing.T) {
 	require.Equal(t, constructionIsolated, mode)
 	require.NotEmpty(t, history)
 
-	req, err := buildLeafRequest(mode, tool.executor, okBackendAccessor())
+	req, err := buildLeafRequest(mode, tool.executor, okBackendAccessor(), lightweight.SubagentExcludedTools)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"get_weather", "read_file"}, toolNames(req.Tools),
 		"fallback: filtered array, exactly like a requested isolated run")
 
 	inner := &mockSchemaProvider{}
-	got := leafExecutorFor(mode, inner, "delegate_task chat 42")
+	got := leafExecutorFor(mode, inner, lightweight.SubagentExcludedTools, "delegate_task chat 42")
 	assert.Same(t, lightweight.ToolExecutor(inner), got,
 		"fallback: the executor is handed to the leaf unwrapped")
 }
@@ -210,7 +210,7 @@ func TestBuildLeafRequest_ForkModeMatchesMainPath(t *testing.T) {
 	resolve := func() (leafBackend, error) { return defaultBackend, nil }
 
 	// Fork-mode helper output.
-	req, err := buildLeafRequest(constructionFork, schemas, resolve)
+	req, err := buildLeafRequest(constructionFork, schemas, resolve, lightweight.SubagentExcludedTools)
 	require.NoError(t, err)
 
 	// Main-path values through the same accessors the main handler uses:
@@ -258,7 +258,7 @@ func TestBuildLeafRequest_IsolatedModeRegressionPin(t *testing.T) {
 	schemas := &mockSchemaProvider{tools: seededSortedTools()}
 	req, err := buildLeafRequest(constructionIsolated, schemas, func() (leafBackend, error) {
 		return mockLeafBackend{name: "default"}, nil
-	})
+	}, lightweight.SubagentExcludedTools)
 	require.NoError(t, err)
 
 	todayTools := schemas.GetFilteredToolSchemas(lightweight.SubagentExcludedTools...)
@@ -271,5 +271,5 @@ func TestBuildLeafRequest_IsolatedModeRegressionPin(t *testing.T) {
 	// Executor parity for the isolated mode: the plain executor is
 	// returned unwrapped.
 	inner := lightweight.ToolExecutor(schemas)
-	assert.Same(t, inner, leafExecutorFor(constructionIsolated, inner, "delegate_task chat 1"))
+	assert.Same(t, inner, leafExecutorFor(constructionIsolated, inner, lightweight.SubagentExcludedTools, "delegate_task chat 1"))
 }

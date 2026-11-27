@@ -151,3 +151,33 @@ func TestServiceSyncOpsOutsideBoundedWorkersNoDeadlock(t *testing.T) {
 		assert.Equal(t, 1, env.eng.peakFor(fmt.Sprintf("%d", 200+i)), "each chat held exactly one mutation")
 	}
 }
+
+// TestAddTripletAcceptsNegativeChat pins the tenant sign: a supergroup's
+// negative chat ID is a trusted identity, so the write reaches the engine
+// with the canonical group string.
+func TestAddTripletAcceptsNegativeChat(t *testing.T) {
+	const negChat = int64(-1001234567890)
+	env := newSyncOpsEnv(t, fastCfg(2), 0)
+	req := TripletRequest{SourceNodeName: "alpha", EdgeName: "likes", Fact: "alpha likes beta", TargetNodeName: "beta"}
+
+	res, err := env.svc.AddTriplet(t.Context(), negChat, req)
+	require.NoError(t, err)
+	assert.Equal(t, scriptedTripletSuccess(), res)
+	require.Equal(t, 1, env.eng.tripletCalls())
+	env.eng.mu.Lock()
+	got := env.eng.triplets[0].Input.GroupID
+	env.eng.mu.Unlock()
+	assert.Equal(t, "-1001234567890", got, "the engine must receive the canonical negative group")
+}
+
+// TestAddTripletRefusesZeroChat keeps the zero identity refused while the
+// negative chat ID is accepted.
+func TestAddTripletRefusesZeroChat(t *testing.T) {
+	env := newSyncOpsEnv(t, fastCfg(2), 0)
+	req := TripletRequest{SourceNodeName: "alpha", EdgeName: "likes", Fact: "alpha likes beta", TargetNodeName: "beta"}
+
+	_, err := env.svc.AddTriplet(t.Context(), 0, req)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "is not a trusted nonzero chat")
+	assert.Zero(t, env.eng.tripletCalls(), "a refused chat identity must reach no engine seam")
+}

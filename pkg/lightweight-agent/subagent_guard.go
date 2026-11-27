@@ -4,16 +4,18 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/logging"
 )
 
 // SubagentExcludedTools is the canonical list of tool names that must not be
 // executable inside a subagent session: control tools that would let a leaf
 // spawn sub-agents or stop its own orchestration, resource-heavy tools
-// reserved for the main conversation, and the main-conversation-only memory
-// tools. Schema filtering and execution enforcement both derive from this
-// single list so wire visibility and executability can never drift apart.
+// reserved for the main conversation, and the memory tools, which are
+// main-conversation-only by default. Schema filtering and execution
+// enforcement both derive from this single list so wire visibility and
+// executability can never drift apart. With graphmemory.allow_delegated set,
+// delegate_task derives both from this list without the graph memory tools.
 var SubagentExcludedTools = []string{
 	"delegate_task",
 	"agent",
@@ -23,8 +25,11 @@ var SubagentExcludedTools = []string{
 	"image_generation",
 	"context_compaction",
 	"attach_files",
-	// Main-conversation-only graph memory tools: the main chat is their
-	// execution scope; leaf and cron surfaces never see their schemas.
+	// Graph memory tools: the main chat is their execution scope by default.
+	// Cron surfaces never see their schemas; delegate_task leaves see them
+	// only when graphmemory.allow_delegated is set. That switch is applied
+	// where delegate_task consumes this list, so the list itself stays the
+	// same for every consumer.
 	"add_memory",
 	"search_nodes",
 	"search_memory_facts",

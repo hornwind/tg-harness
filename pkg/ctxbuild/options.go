@@ -42,6 +42,13 @@ type Options struct {
 	// envelope reads/writes and no PendingCompaction from static-context
 	// changes.
 	EnableMerkleCompaction bool
+
+	// CompactionCapture, when set, receives every committed non-empty
+	// compaction summary between the merkle write and the archive step.
+	// Its error is only logged (as a capture coverage loss) and can never
+	// fail the compaction commit. Nil (the default) leaves compaction
+	// behavior unchanged.
+	CompactionCapture CaptureFunc
 }
 
 // Option is a functional setter that mutates Options in place.
@@ -231,5 +238,23 @@ func WithLogger(l *logging.Logger) Option {
 func WithEnableMerkleCompaction(enabled bool) Option {
 	return func(o *Options) {
 		o.EnableMerkleCompaction = enabled
+	}
+}
+
+// CaptureFunc receives a committed compaction summary for one chat. It is
+// invoked inside CommitCompaction after the summary write, the history
+// switch, and the merkle envelope write, and before the archive step.
+// Returning an error only reports the failure for logging; it can never
+// fail the compaction commit. The plain function type keeps this package
+// independent of any capture consumer.
+type CaptureFunc func(chatID int64, summary string) error
+
+// WithCompactionCapture sets the callback that receives each committed
+// non-empty compaction summary. A nil callback is ignored.
+func WithCompactionCapture(fn CaptureFunc) Option {
+	return func(o *Options) {
+		if fn != nil {
+			o.CompactionCapture = fn
+		}
 	}
 }
