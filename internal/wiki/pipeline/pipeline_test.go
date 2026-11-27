@@ -212,9 +212,10 @@ func TestTriggerWikiPipeline_PostCompileCallback(t *testing.T) {
 
 		config.SetConfig(&config.Config{
 			ChatWiki: config.ChatWikiConfig{
-				Enabled: true,
-				WikiDir: wikiDir,
-				Timeout: "60s",
+				Enabled:     true,
+				AutoCompile: true,
+				WikiDir:     wikiDir,
+				Timeout:     "60s",
 			},
 		})
 		defer config.SetConfig(nil)
@@ -246,9 +247,10 @@ func TestTriggerWikiPipeline_PostCompileCallback(t *testing.T) {
 		// because it cannot create subdirs under /proc.
 		config.SetConfig(&config.Config{
 			ChatWiki: config.ChatWikiConfig{
-				Enabled: true,
-				WikiDir: "/proc/nonexistent/impossible/wiki",
-				Timeout: "60s",
+				Enabled:     true,
+				AutoCompile: true,
+				WikiDir:     "/proc/nonexistent/impossible/wiki",
+				Timeout:     "60s",
 			},
 		})
 		defer config.SetConfig(nil)
@@ -278,9 +280,10 @@ func TestTriggerWikiPipeline_PostCompileCallback(t *testing.T) {
 
 		config.SetConfig(&config.Config{
 			ChatWiki: config.ChatWikiConfig{
-				Enabled: true,
-				WikiDir: wikiDir,
-				Timeout: "60s",
+				Enabled:     true,
+				AutoCompile: true,
+				WikiDir:     wikiDir,
+				Timeout:     "60s",
 			},
 		})
 		defer config.SetConfig(nil)
@@ -295,6 +298,44 @@ func TestTriggerWikiPipeline_PostCompileCallback(t *testing.T) {
 			p.TriggerWikiPipeline(112233)
 		})
 	})
+}
+
+// TestTriggerWikiPipeline_AutoCompileDisabledSkips verifies that with the
+// wiki enabled but auto-compile off, a trigger performs no work at all:
+// no compilation, no PostCompileFunc call, and no cooldown entry recorded.
+func TestTriggerWikiPipeline_AutoCompileDisabledSkips(t *testing.T) {
+	tmpDir := t.TempDir()
+	origDir, err := os.Getwd()
+	require.NoError(t, err)
+	require.NoError(t, os.Chdir(tmpDir))
+	defer func() { _ = os.Chdir(origDir) }()
+
+	wikiDir := filepath.Join(tmpDir, "wiki")
+	require.NoError(t, os.MkdirAll(wikiDir, 0o755))
+
+	config.SetConfig(&config.Config{
+		ChatWiki: config.ChatWikiConfig{
+			Enabled:     true,
+			AutoCompile: false,
+			WikiDir:     wikiDir,
+			Timeout:     "60s",
+		},
+	})
+	defer config.SetConfig(nil)
+
+	var callbackCalled atomic.Bool
+	p := &Pipeline{
+		done: make(chan struct{}),
+		PostCompileFunc: func(chatID int64) {
+			callbackCalled.Store(true)
+		},
+	}
+
+	p.TriggerWikiPipeline(445566)
+
+	assert.False(t, callbackCalled.Load(), "PostCompileFunc should NOT be called when AutoCompile is false")
+	_, recorded := p.lastRun.Load(int64(445566))
+	assert.False(t, recorded, "cooldown must not be recorded when AutoCompile is false")
 }
 
 // resetPipelineSingleton resets the package-level singleton so tests

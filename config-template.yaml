@@ -379,6 +379,10 @@ aletheia:
 # Configure the graph backend separately before enabling graphmemory.
 graphmemory:
   enabled: false
+  # Let delegate_task subagents and orchestrator sessions see and run the graph memory tools.
+  # Off keeps them in the main conversation and the nightly maintenance pass; cron and wiki
+  # agents are never included.
+  allow_delegated: false
   user_context:
     # Environment variables: TG_BOT_GRAPHMEMORY_USER_CONTEXT_<KEY>
     enabled: false
