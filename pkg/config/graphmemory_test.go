@@ -509,6 +509,38 @@ func TestGraphMemoryNumericDefaults(t *testing.T) {
 	assert.Equal(t, 16*1024, g.Search.ResultBudgetBytes)
 }
 
+// TestGraphMemoryAllowDelegated pins the delegated-surface switch: it is off
+// in the built-in defaults and in a section that omits the key, so the graph
+// tools stay main-conversation-only until an operator sets the key, and the
+// documented key spelling decodes.
+func TestGraphMemoryAllowDelegated(t *testing.T) {
+	assert.False(t, DefaultGraphMemoryConfig().AllowDelegated,
+		"delegated graph tools must be opt-in")
+
+	t.Run("omitted key decodes to off", func(t *testing.T) {
+		cfg, err := loadGraphMemoryYAML(t, `
+tgToken: "test-token"
+graphmemory:
+  enabled: false
+`)
+		require.NoError(t, err)
+		assert.False(t, cfg.GraphMemory.AllowDelegated)
+		assert.NoError(t, cfg.validate())
+	})
+
+	t.Run("explicit true decodes", func(t *testing.T) {
+		cfg, err := loadGraphMemoryYAML(t, `
+tgToken: "test-token"
+graphmemory:
+  enabled: false
+  allow_delegated: true
+`)
+		require.NoError(t, err)
+		assert.True(t, cfg.GraphMemory.AllowDelegated)
+		assert.NoError(t, cfg.validate())
+	})
+}
+
 // TestGraphMemoryNewKeysHaveDefaults proves every new key carries a viper
 // default: a minimal section decodes to the default values, and overriding
 // one nested key leaves every sibling at its default. A key missing its

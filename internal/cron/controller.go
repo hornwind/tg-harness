@@ -225,6 +225,10 @@ type Controller struct {
 	// Agent resolver for system prompt and metadata (avoids importing agents package)
 	agentResolver AgentResolver
 
+	// Dreaming dispatch handler; nil until injected, and a dreaming run
+	// arriving before injection fails truthfully instead of stranding.
+	dreamingHandler DreamingHandler
+
 	// Lifecycle management
 	ctx     context.Context
 	cancel  context.CancelFunc
@@ -283,6 +287,16 @@ func NewController(
 		agentExecutor:   agentExecutor,
 		agentResolver:   agentResolver,
 	}, nil
+}
+
+// SetDreamingHandler injects the dreaming dispatch handler. It must be
+// called before Start: run-processing goroutines read the field without a
+// lock, and the pre-start ordering under the controller mutex makes the
+// write visible to them.
+func (c *Controller) SetDreamingHandler(handler DreamingHandler) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.dreamingHandler = handler
 }
 
 // recoverRunningRuns finds and recovers runs left in 'running' status
@@ -487,7 +501,16 @@ func (c *Controller) processRun(run *models.Run, runBucket models.RunBucket) {
 		return
 	}
 
-	// Route based on execution mode
+	// Route based on execution mode. Dreaming runs branch off ahead of the
+	// subagent fork on the JobName prefix alone: a dreaming run must never
+	// fall through to the generic or subagent flows, whose silent path
+	// stores replies in the live chat context. A malformed chat suffix is
+	// handled inside the dreaming flow as a failed run.
+	if strings.HasPrefix(run.JobName, dreamingJobPrefix) {
+		go c.processDreamingFlow(run, runBucket)
+		return
+	}
+
 	if run.RunAsSubagent {
 		go c.processSubagentFlow(run, runBucket)
 	} else {
@@ -541,6 +564,93 @@ func (c *Controller) processDirectMessageFlow(run *models.Run, runBucket models.
 		WithString("job_name", run.JobName).
 		WithInt("prompt_length", len(run.Prompt)).
 		Info("direct message flow submitted")
+}
+
+// processDreamingFlow routes a dreaming run to the injected handler and
+// persists the returned terminal status through the shared Run-update path.
+// The handler runs synchronously in this per-run goroutine. The flow mirrors
+// only the status-persistence half of the other flows: a dreaming run never
+// delivers a reply to the chat and never writes live context, so there is
+// deliberately no response-sending step here regardless of the run's Silent
+// flag.
+func (c *Controller) processDreamingFlow(run *models.Run, runBucket models.RunBucket) {
+	defer func() {
+		if r := recover(); r != nil {
+			controllerLog.WithString("run_id", run.ID).WithAny("panic", r).
+				Error("panic in dreaming flow")
+			c.failDreamingRun(run, runBucket, fmt.Sprintf("panic: %v", r))
+		}
+	}()
+
+	chatID, err := parseDreamingChatID(run.JobName)
+	if err != nil {
+		controllerLog.WithString("run_id", run.ID).
+			WithString("job_name", run.JobName).
+			WithError(err).
+			Warn("malformed dreaming job name, failing run")
+		c.failDreamingRun(run, runBucket, err.Error())
+		return
+	}
+
+	if c.dreamingHandler == nil {
+		controllerLog.WithString("run_id", run.ID).
+			WithInt64("chat_id", chatID).
+			WithString("job_name", run.JobName).
+			Warn("dreaming handler not configured, failing run")
+		c.failDreamingRun(run, runBucket, "dreaming handler not configured")
+		return
+	}
+
+	status := c.dreamingHandler.RunDreaming(c.ctx, chatID, run.JobName)
+
+	switch status {
+	case models.StatusCompleted:
+		if err := run.MarkCompleted(""); err != nil {
+			controllerLog.WithString("run_id", run.ID).WithError(err).
+				Warn("failed to mark dreaming run completed")
+		}
+	case models.StatusFailed:
+		if err := run.MarkFailed("dreaming run failed"); err != nil {
+			controllerLog.WithString("run_id", run.ID).WithError(err).
+				Warn("failed to mark dreaming run failed")
+		}
+	default:
+		// The handler contract allows only the two terminal statuses; any
+		// other value still terminates the run so it is never left running.
+		controllerLog.WithString("run_id", run.ID).
+			WithString("returned_status", string(status)).
+			Warn("dreaming handler returned a non-terminal status, failing run")
+		if err := run.MarkFailed(fmt.Sprintf("dreaming handler returned non-terminal status %q", status)); err != nil {
+			controllerLog.WithString("run_id", run.ID).WithError(err).
+				Warn("failed to mark dreaming run failed")
+		}
+	}
+
+	if err := runBucket.UpdateRun(run); err != nil {
+		controllerLog.WithString("run_id", run.ID).WithError(err).
+			Warn("failed to update run after dreaming completion")
+	}
+
+	controllerLog.
+		WithString("run_id", run.ID).
+		WithString("job_name", run.JobName).
+		WithInt64("chat_id", chatID).
+		WithString("status", string(run.Status)).
+		Info("dreaming flow complete")
+}
+
+// failDreamingRun marks a dreaming run failed and persists it. It covers the
+// paths where the handler was never invoked (malformed job name, missing
+// handler, panic), so no dreaming run is ever left stranded in running.
+func (c *Controller) failDreamingRun(run *models.Run, runBucket models.RunBucket, reason string) {
+	if err := run.MarkFailed(reason); err != nil {
+		controllerLog.WithString("run_id", run.ID).WithError(err).
+			Warn("failed to mark dreaming run failed")
+	}
+	if err := runBucket.UpdateRun(run); err != nil {
+		controllerLog.WithString("run_id", run.ID).WithError(err).
+			Warn("failed to update run status")
+	}
 }
 
 // processSubagentFlow handles runs that execute via lightweight-agent.

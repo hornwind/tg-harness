@@ -1,6 +1,8 @@
 package config
 
 import (
+	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -57,6 +59,23 @@ func validateDuration(fl validator.FieldLevel) bool {
 
 	_, err := time.ParseDuration(value)
 	return err == nil
+}
+
+// validateDreamingSchedule enforces the dreaming job schedule rules: the
+// expression must carry an explicit leading TZ= or CRON_TZ= timezone (there
+// is no global dreaming schedule to inherit one from) and must parse as a
+// standard 5-field cron expression, which also validates the timezone name
+// itself. The error text starts with "schedule" so callers can prefix the
+// field path.
+func validateDreamingSchedule(schedule string) error {
+	if !strings.HasPrefix(schedule, "TZ=") && !strings.HasPrefix(schedule, "CRON_TZ=") {
+		return fmt.Errorf("schedule %q must start with an explicit TZ= or CRON_TZ= timezone, e.g. \"TZ=Europe/Moscow 0 3 * * *\"; dreaming jobs do not inherit a global schedule", schedule)
+	}
+	parser := cron.MustNewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
+	if _, err := parser.Parse(schedule); err != nil {
+		return fmt.Errorf("schedule %q is not a valid 5-field cron expression with a leading timezone: %w", schedule, err)
+	}
+	return nil
 }
 
 // validateTimezone validates that a field is a valid IANA timezone identifier.

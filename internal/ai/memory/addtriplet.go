@@ -45,7 +45,7 @@ type TripletRequest struct {
 // remote command, and it does not order durable FIFO positions of already
 // accepted journal jobs against this synchronous call.
 func (svc *Service) AddTriplet(ctx context.Context, chatID int64, req TripletRequest) (graphmemory.ScopedTripletResult, error) {
-	if chatID <= 0 {
+	if chatID == 0 {
 		return graphmemory.ScopedTripletResult{}, fmt.Errorf(
 			"add_triplet was refused: chat ID %d is not a trusted nonzero chat; the caller must supply the request's chat identity",
 			chatID)

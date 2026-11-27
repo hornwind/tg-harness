@@ -51,11 +51,12 @@ var _ EngineDrainer = (*scheduler)(nil)
 //   - once makes Close idempotent; closeErr is written inside once.Do
 //     before any concurrent second Close returns it.
 type serviceLifecycle struct {
-	mu       sync.Mutex
-	closed   bool
-	active   sync.WaitGroup  // admitted tool callers (reads and deletes)
-	opCtx    context.Context // canceled when the drain grace expires
-	cancelOp context.CancelFunc
+	mu               sync.Mutex
+	closed           bool
+	admissionStopped chan struct{}
+	active           sync.WaitGroup  // admitted tool callers (reads and deletes)
+	opCtx            context.Context // canceled when the drain grace expires
+	cancelOp         context.CancelFunc
 
 	activeCalls atomic.Int64
 
@@ -77,14 +78,15 @@ type serviceLifecycle struct {
 func newServiceLifecycle(drainGrace time.Duration, gate *mutationGate, sched EngineDrainer, cancelJobs func(), engineCloser io.Closer, releaseOwner func()) *serviceLifecycle {
 	opCtx, cancel := context.WithCancel(context.Background())
 	return &serviceLifecycle{
-		drainGrace:   drainGrace,
-		gate:         gate,
-		sched:        sched,
-		cancelJobs:   cancelJobs,
-		engineCloser: engineCloser,
-		releaseOwner: releaseOwner,
-		opCtx:        opCtx,
-		cancelOp:     cancel,
+		drainGrace:       drainGrace,
+		gate:             gate,
+		sched:            sched,
+		cancelJobs:       cancelJobs,
+		engineCloser:     engineCloser,
+		releaseOwner:     releaseOwner,
+		opCtx:            opCtx,
+		cancelOp:         cancel,
+		admissionStopped: make(chan struct{}),
 	}
 }
 
@@ -108,6 +110,17 @@ func (l *serviceLifecycle) BeginCall() error {
 func (l *serviceLifecycle) EndCall() {
 	l.activeCalls.Add(-1)
 	l.active.Done()
+}
+
+// authorizeSubmit orders each admission attempt against the start of close.
+// An authorized transaction may finish after close starts.
+func (l *serviceLifecycle) authorizeSubmit() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed {
+		return fmt.Errorf("memory service is shutting down; this call is refused, retry after the service restarts")
+	}
+	return nil
 }
 
 // OpContext returns the operation context callers run under. It is
@@ -136,6 +149,7 @@ func (l *serviceLifecycle) closeOrdered() error {
 
 	l.mu.Lock()
 	l.closed = true
+	close(l.admissionStopped)
 	l.mu.Unlock()
 	l.gate.Close()
 	log.WithString("stage", "admissions-closed").

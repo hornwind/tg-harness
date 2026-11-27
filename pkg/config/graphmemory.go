@@ -155,6 +155,10 @@ const DefaultLanguageInstruction = "\n\nWrite ALL extracted information - entity
 // omitted, it has no required references and constructs nothing.
 type GraphMemoryConfig struct {
 	Enabled bool `yaml:"enabled" mapstructure:"enabled"`
+	// AllowDelegated lets delegate_task subagents and orchestrator sessions see
+	// and run the graph memory tools. It is off by default, which keeps them
+	// main-conversation-only (plus the dreaming maintenance pass).
+	AllowDelegated bool `yaml:"allow_delegated" mapstructure:"allow_delegated"`
 	// DatabaseBackend selects the storage provider: exactly "falkordb",
 	// "memgraph" or "neo4j" (case-sensitive). Empty is the legacy
 	// default and resolves to falkordb.
@@ -223,6 +227,7 @@ type GraphMemoryConfig struct {
 func DefaultGraphMemoryConfig() GraphMemoryConfig {
 	return GraphMemoryConfig{
 		Enabled:                 false,
+		AllowDelegated:          false,
 		DatabaseBackend:         GraphMemoryBackendFalkorDB,
 		SingleEpisodeExtraction: GraphMemoryExtractionSeparate,
 		Addr:                    "localhost:6379",

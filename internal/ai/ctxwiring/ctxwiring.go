@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/hornwind/tg-harness/internal/ai/agents"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
@@ -24,6 +25,35 @@ import (
 	"github.com/hornwind/tg-harness/pkg/ctxbuild"
 	"github.com/hornwind/tg-harness/pkg/logging"
 )
+
+// captureMu guards captureFn. NewManager has no option parameter, yet the
+// static-context compaction path commits on a manager built here, so the
+// capture callback reaches that path through this package-level seam
+// populated at router wiring. An unset callback leaves every constructed
+// manager unchanged.
+var (
+	captureMu sync.RWMutex
+	captureFn ctxbuild.CaptureFunc
+)
+
+// SetCaptureFunc publishes the compaction capture callback applied by
+// every manager this package constructs. Call it once at router wiring
+// with the same closure handed to the MessageHandler setter, so both
+// manager construction paths that commit compactions capture through one
+// buffer.
+func SetCaptureFunc(fn ctxbuild.CaptureFunc) {
+	captureMu.Lock()
+	defer captureMu.Unlock()
+	captureFn = fn
+}
+
+// currentCaptureFunc returns the published callback, or nil when none is
+// set.
+func currentCaptureFunc() ctxbuild.CaptureFunc {
+	captureMu.RLock()
+	defer captureMu.RUnlock()
+	return captureFn
+}
 
 // DefaultOrchestratorPrompt is the built-in orchestrator identity used when
 // the configured prompt file is unreadable or empty. It is the single
@@ -124,9 +154,9 @@ func newManager(repo models.Repository, enableMerkleCompaction bool, systemPromp
 	forkCatalog := set.Catalog(requeststate.ScopeMain)
 	isolatedCatalog := set.Catalog(scope)
 
-	// Step 5: construct with the option set identical to the main path.
-	return ctxbuild.New(
-		repo,
+	// Step 5: construct with the option set identical to the main path,
+	// plus the published capture callback when one is set.
+	opts := []ctxbuild.Option{
 		ctxbuild.WithArchiveDir("./archive"),
 		ctxbuild.WithSystemPromptPath(systemPromptPath),
 		ctxbuild.WithCharacterName(config.GetConfig().CharacterName),
@@ -137,7 +167,11 @@ func newManager(repo models.Repository, enableMerkleCompaction bool, systemPromp
 		ctxbuild.WithEnableMerkleCompaction(enableMerkleCompaction),
 		ctxbuild.WithForkToolCatalog(forkCatalog),
 		ctxbuild.WithIsolatedToolCatalog(isolatedCatalog),
-	)
+	}
+	if capture := currentCaptureFunc(); capture != nil {
+		opts = append(opts, ctxbuild.WithCompactionCapture(capture))
+	}
+	return ctxbuild.New(repo, opts...)
 }
 
 // AssembleSystemPrompt builds the orchestrator's identity string for

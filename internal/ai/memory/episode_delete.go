@@ -32,7 +32,7 @@ var ErrDeleteEpisodeUnknownOutcome = errors.New(
 // remote command, and it does not order durable FIFO positions of already
 // accepted journal jobs against this synchronous call.
 func (svc *Service) DeleteEpisode(ctx context.Context, chatID int64, episodeUUID string) (graphmemory.ScopedEpisodeRemovalResult, error) {
-	if chatID <= 0 {
+	if chatID == 0 {
 		return graphmemory.ScopedEpisodeRemovalResult{}, fmt.Errorf(
 			"episode deletion was refused: chat ID %d is not a trusted nonzero chat; the caller must supply the request's chat identity",
 			chatID)

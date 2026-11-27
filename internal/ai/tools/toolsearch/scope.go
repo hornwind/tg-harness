@@ -20,6 +20,19 @@ func ScopeExclusions(scope requeststate.ToolScope, orchestratorExclusions []stri
 		return orchestratorExclusions
 	case requeststate.ScopeWiki:
 		return wikiScopeExclusions
+	case requeststate.ScopeDreaming:
+		// The dreaming envelope is allowlist-only, so no deferred tool may
+		// be eligible on it. The excluded corpus is read from the live FINAL
+		// set — Main has no exclusions, so Eligible(ScopeMain) is exactly
+		// the complete deferred corpus — instead of a hand-copied mcp_* list
+		// that would drift when MCP servers change. Without this case the
+		// silent default below would leave every deferred MCP tool eligible
+		// for a dreaming caller. A nil active set means the deferred feature
+		// is disabled and there is nothing to exclude.
+		if d := ActiveSet(); d != nil {
+			return d.Eligible(requeststate.ScopeMain)
+		}
+		return nil
 	default:
 		return nil
 	}

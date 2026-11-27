@@ -26,6 +26,21 @@ func TestWithAletheiaScope_MarksBareContext(t *testing.T) {
 	assert.Equal(t, requeststate.ScopeSubagentLeaf, scope)
 }
 
+// TestWithAletheiaScope_WithdrawsGraphToolsGrant: the verification loop's
+// boundary re-stamps the leaf scope, and stamping a scope withdraws the
+// graph-tools grant, so a context that arrives carrying a dispatching
+// surface's grant cannot carry it into the loop's tool calls.
+func TestWithAletheiaScope_WithdrawsGraphToolsGrant(t *testing.T) {
+	granted := requeststate.WithGraphToolsGrant(requeststate.WithToolScope(t.Context(), requeststate.ScopeSubagentLeaf))
+	assert.True(t, requeststate.GraphToolsGrantFromContext(granted))
+
+	ctx := withAletheiaScope(granted)
+	scope, ok := requeststate.ToolScopeFromContext(ctx)
+	assert.True(t, ok)
+	assert.Equal(t, requeststate.ScopeSubagentLeaf, scope)
+	assert.False(t, requeststate.GraphToolsGrantFromContext(ctx))
+}
+
 // TestWrapContext_SetsNoToolScope: the request-ID wrapper stays scope-free;
 // scope annotations live only at execution-boundary sites.
 func TestWrapContext_SetsNoToolScope(t *testing.T) {

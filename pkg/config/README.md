@@ -149,7 +149,7 @@ Changes take effect only after a process restart; there is no runtime reload. Ad
 
 ## Graph Memory Configuration (`graphmemory`)
 
-The `graphmemory` section configures the durable graph-memory journal and the five main-conversation graph tools. It is disabled by default. When `graphmemory.enabled` is false, the bot constructs no memory service, registers no graph tools, scans no journal buckets, and creates none; existing journal data is preserved untouched. Enabling the section requires the selected provider's endpoint (`addr` for FalkorDB, `bolt.uri` for a Bolt provider), both backend tier names, and an embedder reference to resolve against the rest of the configuration. FalkorDB is the default provider, so a pre-existing configuration needs no new keys.
+The `graphmemory` section configures the durable graph-memory journal and the five graph tools. It is disabled by default, and the tools are main-conversation-only by default: set `graphmemory.allow_delegated` to let `delegate_task` subagents and orchestrator sessions see and run them too. When `graphmemory.enabled` is false, the bot constructs no memory service, registers no graph tools, scans no journal buckets, and creates none; existing journal data is preserved untouched. Enabling the section requires the selected provider's endpoint (`addr` for FalkorDB, `bolt.uri` for a Bolt provider), both backend tier names, and an embedder reference to resolve against the rest of the configuration. FalkorDB is the default provider, so a pre-existing configuration needs no new keys.
 
 ```yaml
 graphmemory:
@@ -178,6 +178,7 @@ The example overrides two journal keys and one entity-type group; every other se
 | Key | Type | Default | Meaning |
 |-----|------|---------|---------|
 | `graphmemory.enabled` | bool | `false` | Master switch; when false nothing is constructed or scanned |
+| `graphmemory.allow_delegated` | bool | `false` | When true, `delegate_task` subagents and orchestrator sessions also see and run the graph tools; when false they run only in the main conversation and the nightly maintenance pass. Cron and wiki agents are never included. While `graphmemory.enabled` is false no graph tools are registered, so the key changes nothing the model can call |
 | `graphmemory.database_backend` | string | `falkordb` | Storage provider: exactly `falkordb`, `memgraph`, or `neo4j` (case-sensitive); empty means the legacy default `falkordb` |
 | `graphmemory.single_episode_extraction` | string | `separate` | Single-episode extraction mode: exactly `separate` or `combined_english` (case-sensitive); empty resolves to `separate`. Experimental — see the extraction-mode note below. |
 | `graphmemory.addr` | string | `localhost:6379` | FalkorDB address; used only by the `falkordb` provider |

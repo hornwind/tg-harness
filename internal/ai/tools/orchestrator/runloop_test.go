@@ -716,3 +716,28 @@ func TestRunLoop_ToolsetExclusion(t *testing.T) {
 	assert.ElementsMatch(t, want, h.bridge.exclusion)
 	assert.NotContains(t, h.bridge.exclusion, "delegate_task")
 }
+
+// TestRunLoop_ToolsetExclusion_DelegatedGraphTools: with the graph-tools
+// switch on, the exclusion the run loop passes to the bridge lacks the nine
+// graph names and keeps the other seven.
+func TestRunLoop_ToolsetExclusion_DelegatedGraphTools(t *testing.T) {
+	const chatID int64 = 217
+	llm := &runLLM{responses: []*llms.ContentResponse{finalAnswer("done")}}
+	h := newRunHarness(t, chatID, llm)
+	// Installed after the harness: the harness installs its own root config
+	// and would reset the switch to off if it ran later.
+	setAllowDelegated(t, true)
+
+	_, err := h.tool.Call(controlCtx(t, chatID), `{"prompt": "p"}`)
+	require.NoError(t, err)
+	waitEnvelopes(t, h.rec)
+
+	h.bridge.mu.Lock()
+	defer h.bridge.mu.Unlock()
+	assert.ElementsMatch(t, []string{
+		"agent", "aletheia_solve", "image_generation",
+		"context_compaction", "orchestrator_status", "orchestrator_stop",
+		"attach_files",
+	}, h.bridge.exclusion)
+	assert.NotContains(t, h.bridge.exclusion, "delegate_task")
+}
