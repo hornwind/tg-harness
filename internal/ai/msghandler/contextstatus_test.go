@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/hornwind/tg-harness/internal/ai/tools/sendmessage"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -472,6 +473,7 @@ func TestHelperLoopsIsolated(t *testing.T) {
 
 	t.Run("summarization helper binds its own backend capacity", func(t *testing.T) {
 		mh := newStatusTestHandler(t)
+		require.NoError(t, mh.toolExecutor.RegisterTool(sendmessage.New()))
 		server, requests := newStatusCaptureServer(t,
 			statusToolCallScript("null", "s1", 180000),
 			fmt.Sprintf(statusPlainBody, "summary text", 181000),
@@ -486,6 +488,9 @@ func TestHelperLoopsIsolated(t *testing.T) {
 
 		bodies := requests()
 		require.Len(t, bodies, 2)
+		for _, body := range bodies {
+			require.NotContains(t, body, `"name":"send_message"`)
+		}
 		results := statusResults(parseWireMessages(t, bodies[1]))
 		require.Len(t, results, 1)
 		assert.Contains(t, results[0], "Context usage: 90.0% (180,000 / 200,000 tokens)",
@@ -494,6 +499,7 @@ func TestHelperLoopsIsolated(t *testing.T) {
 
 	t.Run("compaction helper shadows the outer binding", func(t *testing.T) {
 		mh := newStatusTestHandler(t)
+		require.NoError(t, mh.toolExecutor.RegisterTool(sendmessage.New()))
 		server, requests := newStatusCaptureServer(t,
 			statusToolCallScript("null", "k1", 160000),
 			fmt.Sprintf(statusPlainBody, "cleaned context", 161000),
@@ -512,6 +518,9 @@ func TestHelperLoopsIsolated(t *testing.T) {
 
 		bodies := requests()
 		require.Len(t, bodies, 2)
+		for _, body := range bodies {
+			require.NotContains(t, body, `"name":"send_message"`)
+		}
 		results := statusResults(parseWireMessages(t, bodies[1]))
 		require.Len(t, results, 1, "the helper's fresh tracker injected where the inherited one could not")
 		assert.Contains(t, results[0], "Context usage: 80.0% (160,000 / 200,000 tokens)")

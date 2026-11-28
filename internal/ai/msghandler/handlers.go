@@ -13,9 +13,11 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/ai/notifier"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/internal/ai/steering"
 	"github.com/hornwind/tg-harness/internal/ai/tools"
 	"github.com/hornwind/tg-harness/internal/ai/tools/attachfiles"
 	"github.com/hornwind/tg-harness/internal/ai/tools/contextcompaction"
+	"github.com/hornwind/tg-harness/internal/ai/tools/sendmessage"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/hornwind/tg-harness/pkg/config"
@@ -112,6 +114,12 @@ func CloseToolExecutor() error {
 }
 
 func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID int64, carriage *models.Carriage) (*models.Carriage, error) {
+	ctx, poll := steering.Consume(ctx)
+	ctx, sender := sendmessage.Consume(ctx)
+	var steeringRun *chatSteeringRun
+	if poll != nil || sender != nil {
+		steeringRun = &chatSteeringRun{poll: poll, sender: sender, accumulationOwned: ctx.Value(accumulationOwnerKey{}) == true}
+	}
 	// Extract request ID from context and setup cleanup when the entire request completes
 	requestID, hasRequestID := requeststate.GetRequestIDFromContext(ctx)
 	if hasRequestID {
@@ -153,17 +161,16 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 	// 	return nil, err
 	// }
 
-	// Don't forget to add the last message!
-	enrichedMsg := carriage.Msg
-	enrichedMsg.Instructions = carriage.Msg.Instructions + "\n" + config.GetConfig().ReplyAnswerPrompt
-	// Store the same enriched value the outgoing history carries: the copy is
-	// taken after enrichment so send-time and replayed representations are
-	// byte-identical.
-	msgsToStore = append(msgsToStore, *carriage.Msg)
-	lastMsg := bboltstor.ModelToLangchain(enrichedMsg)
-	lastMsg, err = mh.withUserContext(ctx, chatID, carriage, lastMsg)
+	lastMsg, err := mh.prepareIncoming(ctx, chatID, carriage)
 	if err != nil {
-		return nil, fmt.Errorf("graph user context canceled: %w", err)
+		return nil, err
+	}
+	if steeringRun != nil && steeringRun.poll != nil {
+		if err := mh.persistIncoming(chatID, carriage.Msg); err != nil {
+			return nil, err
+		}
+	} else {
+		msgsToStore = append(msgsToStore, *carriage.Msg)
 	}
 	// conversationContext = append(conversationContext, lastMsg)
 	cm := make([]llms.ChatMessage, 0, 1)
@@ -201,6 +208,15 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 	var toolsList []llms.Tool
 	if mh.toolExecutor != nil {
 		toolsList = mh.toolExecutor.GetToolSchemas()
+		if sender == nil {
+			filtered := make([]llms.Tool, 0, len(toolsList))
+			for _, tool := range toolsList {
+				if tool.Function == nil || tool.Function.Name != sendmessage.Name {
+					filtered = append(filtered, tool)
+				}
+			}
+			toolsList = filtered
+		}
 		log.WithInt("toolsCount", len(toolsList)).Debug("Loaded tools from executor")
 	} else {
 		toolsList = make([]llms.Tool, 0)
@@ -263,7 +279,7 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 
 	// Renew notifier
 	// notifier.Notify(chatID)
-	resp, err := mh.toolCallHandler(ctx, chatID, backend, historyptr, &toolsList, resp0, params, true)
+	resp, err := mh.toolCallHandler(ctx, chatID, backend, historyptr, &toolsList, resp0, params, true, steeringRun)
 	if err != nil {
 		llms.ShowMessageContents(log, *historyptr)
 		return nil, fmt.Errorf("process failed in toolCallHandler: %w", err)
@@ -380,7 +396,7 @@ func (mh *MessageHandler) drainAttachments(requestID string) []string {
 	return files
 }
 
-func (mh *MessageHandler) toolCallHandler(ctx context.Context, chatID int64, backend *core.Backend, historyptr *[]llms.MessageContent, toolsList *[]llms.Tool, firstResp *llms.ContentResponse, params core.ScaledParameters, recordTokens bool) (*llms.ContentResponse, error) {
+func (mh *MessageHandler) toolCallHandler(ctx context.Context, chatID int64, backend *core.Backend, historyptr *[]llms.MessageContent, toolsList *[]llms.Tool, firstResp *llms.ContentResponse, params core.ScaledParameters, recordTokens bool, steeringRun *chatSteeringRun) (*llms.ContentResponse, error) {
 	// Record this response's token usage as the current observation and
 	// append at most one synthetic status call, before the assistant
 	// message reaches history. Terminal responses and the both-empty
@@ -396,16 +412,23 @@ func (mh *MessageHandler) toolCallHandler(ctx context.Context, chatID int64, bac
 	// Add first response to history
 	// historyptr = updateMessageHistory(historyptr, firstResp)
 	updateMessageHistoryPtr(true, historyptr, firstResp)
-	debugMsg := (*historyptr)[len(*historyptr)-1]
+	assistantIndex := len(*historyptr) - 1
+	debugMsg := (*historyptr)[assistantIndex]
 	log.WithInt64("chatID", chatID).
 		Debug("Reasoning in last message in history: ", debugMsg.ReasoningContent)
 	// llms.ShowMessageContents(log, (*historyptr)[len(*historyptr)-1:])
 
 	// Execute tool calls from first response
-	if len(firstResp.Choices[0].ToolCalls) > 0 {
-		if err := mh.executeToolCalls(ctx, firstResp.Choices[0].ToolCalls, historyptr); err != nil {
+	if len(firstResp.Choices[0].ToolCalls) > 0 && mh.toolExecutor != nil {
+		if err := executeToolCallsWith(ctx, sendingProcessor{processor: mh.toolExecutor, sender: senderForRun(steeringRun)}, firstResp.Choices[0].ToolCalls, historyptr); err != nil {
 			log.WithError(err).Error("Failed to execute tool calls")
 			// Continue without tool execution - will try to get response from LLM
+		}
+	}
+
+	if steeringRun != nil && steeringRun.poll != nil && len(firstResp.Choices[0].ToolCalls) > 0 {
+		if err := mh.injectSteering(ctx, chatID, steeringRun, historyptr, assistantIndex); err != nil {
+			return nil, err
 		}
 	}
 
@@ -455,7 +478,7 @@ func (mh *MessageHandler) toolCallHandler(ctx context.Context, chatID int64, bac
 	// If we have more tool calls, execute them recursively
 	if len(finalResp.Choices[0].ToolCalls) > 0 {
 		log.Debug("More tool calls in final response, recursing...")
-		return mh.toolCallHandler(ctx, chatID, backend, historyptr, toolsList, finalResp, params, recordTokens)
+		return mh.toolCallHandler(ctx, chatID, backend, historyptr, toolsList, finalResp, params, recordTokens, steeringRun)
 	}
 
 	// Terminal response: final answers update the usage view too, but

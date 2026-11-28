@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/hornwind/tg-harness/pkg/config"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -12,6 +13,7 @@ import (
 	"github.com/adrianbrad/queue"
 	"github.com/cenkalti/backoff/v5"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/internal/ai/tools/sendmessage"
 	"github.com/hornwind/tg-harness/internal/commands"
 	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/internal/models"
@@ -172,7 +174,7 @@ func RunConsumer(ctx context.Context, chatID int64) error {
 	return rep.err
 }
 
-func (mr *MessageRuler) msgRuler(ctx context.Context) error {
+func (mr *MessageRuler) msgRuler(ctx context.Context) (turnErr error) {
 	carriage, err := consumeMessageWithContext(ctx, mr.queue)
 	// carriage, err := mr.queue.Inputs.Get()
 	if err != nil {
@@ -207,6 +209,18 @@ func (mr *MessageRuler) msgRuler(ctx context.Context) error {
 	log.WithString("requestID", requestID).
 		WithInt64("chatID", mr.chatID).
 		Debug("Processing message with request lifecycle")
+
+	switch carriage.MsgType {
+	case models.MsgTypePrivate, models.MsgTypeMention, models.MsgTypeReply:
+		var finish func(error) error
+		ctx = sendmessage.Bind(ctx, mr.sendMessage)
+		if cfg := config.GetConfig(); cfg == nil || cfg.SteeringModeEnabled {
+			ctx, finish = mr.steeringContext(ctx)
+		} else {
+			finish = func(err error) error { return err }
+		}
+		defer func() { turnErr = finish(turnErr) }()
+	}
 
 	// Handler resolution is per dispatching branch: command turns and the
 	// accumulation path run no handler work, so they stay dispatchable with

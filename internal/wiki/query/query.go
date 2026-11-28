@@ -271,6 +271,7 @@ type toolProvider interface {
 // queryExcludedTools mirrors toolprovider.DefaultExcludedTools; kept local
 // (not imported) because the tools package imports query.
 var queryExcludedTools = []string{
+	"send_message",
 	"delegate_task",
 	"agent",
 	"orchestrator_status",

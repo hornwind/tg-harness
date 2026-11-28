@@ -53,6 +53,7 @@ var neverDeferrableTools = []string{
 	"call_tool",
 	"context_compaction",
 	"attach_files",
+	"send_message",
 	"image_generation",
 	"aletheia_solve",
 	// Graph memory tools are eager by decision; they never enter the
