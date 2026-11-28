@@ -89,6 +89,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/tools/memorygraph"
 	"github.com/hornwind/tg-harness/internal/ai/tools/orchestrator"
 	"github.com/hornwind/tg-harness/internal/ai/tools/scheduler"
+	"github.com/hornwind/tg-harness/internal/ai/tools/sendmessage"
 	"github.com/hornwind/tg-harness/internal/ai/tools/sequentialthinking"
 	"github.com/hornwind/tg-harness/internal/ai/tools/tasktool"
 	"github.com/hornwind/tg-harness/internal/ai/tools/toolsearch"
@@ -807,6 +808,7 @@ func (te *ToolExecutor) initializeTools() error {
 		// Stateless adapter; the mutable observation and watermark live on
 		// the execution-bound tracker read from the call context.
 		contextstatus.New(),
+		sendmessage.New(),
 		// vision_analyze: resolves its backend via GetBackendByPurpose(models.ModelPurposeVision).
 		// A backend with purpose "vision" must be present in config (see internal/ai/core/fillregistry.go)
 		// for the tool to function; otherwise Call returns an actionable "no vision model configured" error.

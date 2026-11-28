@@ -55,6 +55,7 @@ var RegistryProviderInst Provider = &RegistryProvider{}
 // (delegate_task, agent, orchestrator_status, orchestrator_stop) are excluded
 // so a wiki agent cannot spawn subagents or stop an orchestration.
 var DefaultExcludedTools = []string{
+	"send_message",
 	"delegate_task",
 	"agent",
 	"orchestrator_status",

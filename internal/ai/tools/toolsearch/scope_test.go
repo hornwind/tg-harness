@@ -56,6 +56,7 @@ func TestNeverDeferrableMatchesSpecList(t *testing.T) {
 		"call_tool",
 		"context_compaction",
 		"attach_files",
+		"send_message",
 		"image_generation",
 		"aletheia_solve",
 		"add_memory",

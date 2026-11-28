@@ -5,9 +5,9 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // recordingExecutor records every call it receives.
@@ -102,6 +102,7 @@ func TestSubagentExcludedTools_CanonicalContents(t *testing.T) {
 		"image_generation",
 		"context_compaction",
 		"attach_files",
+		"send_message",
 		"add_memory",
 		"search_nodes",
 		"search_memory_facts",

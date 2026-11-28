@@ -48,6 +48,7 @@ var orchestratorExcludedTools = []string{
 	"orchestrator_status",
 	"orchestrator_stop",
 	"attach_files",
+	"send_message",
 	// Graph memory tools are main-conversation-only by default: the session
 	// surface's scope is non-main, so their schemas stay off the wire too.
 	// graphmemory.allow_delegated removes them from the session's effective
