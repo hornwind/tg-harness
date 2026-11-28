@@ -43,6 +43,7 @@ func ScopeExclusions(scope requeststate.ToolScope, orchestratorExclusions []stri
 // the external-test-package pin (scope_external_test.go) fails whenever
 // either list drifts, so changes stay conscious on both sides.
 var wikiScopeExclusions = []string{
+	"send_message",
 	"delegate_task",
 	"agent",
 	"orchestrator_status",

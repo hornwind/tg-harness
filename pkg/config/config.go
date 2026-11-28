@@ -267,6 +267,8 @@ type Config struct {
 	// AI Models configuration
 	Models []ModelConfig `yaml:"models"`
 
+	SteeringModeEnabled bool `yaml:"steeringModeEnabled" mapstructure:"steeringModeEnabled"`
+
 	// OpenAI configuration
 	OpenAIApiKey             string `yaml:"openAIApiKey"`
 	MainSystemPromptFilePath string `yaml:"mainSystemPromptFilePath"`
@@ -380,6 +382,7 @@ var (
 		TgToken:                  "",
 		DbPath:                   "",
 		Models:                   []ModelConfig{},
+		SteeringModeEnabled:      true,
 		OpenAIApiKey:             "",
 		MainSystemPromptFilePath: "",
 		GreetPrompt:              "",
@@ -539,6 +542,7 @@ func setDefaults(v *viper.Viper) {
 
 	// Models defaults
 	v.SetDefault("models", defaultConfig.Models)
+	v.SetDefault("steeringModeEnabled", defaultConfig.SteeringModeEnabled)
 
 	// OpenAI defaults
 	v.SetDefault("openAIApiKey", defaultConfig.OpenAIApiKey)
@@ -874,6 +878,8 @@ func readConfigFile(v *viper.Viper) error {
 
 // loadFromViper loads configuration values from Viper
 func loadFromViper(v *viper.Viper, cfg *Config) error {
+	cfg.SteeringModeEnabled = v.GetBool("steeringModeEnabled")
+
 	// Telegram configuration
 	cfg.TgToken = v.GetString("tgToken")
 

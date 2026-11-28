@@ -9,6 +9,9 @@ import (
 
 	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/ai/notifier"
+	"github.com/hornwind/tg-harness/internal/ai/steering"
+	"github.com/hornwind/tg-harness/internal/ai/tools"
+	"github.com/hornwind/tg-harness/internal/ai/tools/sendmessage"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/hornwind/tg-harness/pkg/config"
@@ -53,6 +56,8 @@ var (
 // - All cleanup operations are non-blocking and error-tolerant
 // - Context injection preserves original message metadata and structure
 func (mh *MessageHandler) HandleReplyResponse(ctx context.Context, chatID int64, carriage *models.Carriage) (*models.Carriage, error) {
+	ctx, poll := steering.Consume(ctx)
+	ctx, sender := sendmessage.Consume(ctx)
 	log.WithString("chatID", strconv.FormatInt(chatID, 10)).
 		WithString("operation", "HandleReplyResponse").
 		Info("Processing reply response")
@@ -72,7 +77,7 @@ func (mh *MessageHandler) HandleReplyResponse(ctx context.Context, chatID int64,
 			WithError(err).
 			Error("Failed to get context bucket, falling back to immediate response")
 		// Fallback: Handle message without context injection
-		return mh.HandleImmediateResponse(ctx, chatID, carriage)
+		return mh.HandleImmediateResponse(sendmessage.Bind(steering.Bind(ctx, poll), sender), chatID, carriage)
 	}
 
 	// Validate context bucket before attempting operations
@@ -80,7 +85,7 @@ func (mh *MessageHandler) HandleReplyResponse(ctx context.Context, chatID int64,
 		log.WithString("chatID", strconv.FormatInt(chatID, 10)).
 			Error("Context bucket is nil, falling back to immediate response")
 		// Fallback: Handle message without context injection
-		return mh.HandleImmediateResponse(ctx, chatID, carriage)
+		return mh.HandleImmediateResponse(sendmessage.Bind(steering.Bind(ctx, poll), sender), chatID, carriage)
 	}
 
 	// Phase 3: Recovery guard and identity-bearing snapshot. A leftover
@@ -106,7 +111,7 @@ func (mh *MessageHandler) HandleReplyResponse(ctx context.Context, chatID int64,
 			WithError(err).
 			Error("Failed to get accumulation context, falling back to immediate response")
 		// Fallback: Handle message without accumulated context
-		return mh.HandleImmediateResponse(ctx, chatID, carriage)
+		return mh.HandleImmediateResponse(sendmessage.Bind(steering.Bind(ctx, poll), sender), chatID, carriage)
 	}
 
 	// Handle empty accumulation gracefully - no context available to inject.
@@ -115,7 +120,7 @@ func (mh *MessageHandler) HandleReplyResponse(ctx context.Context, chatID int64,
 		log.WithString("chatID", strconv.FormatInt(chatID, 10)).
 			Debug("Accumulation context empty, falling back to immediate response")
 		// Fallback: Handle message directly (no context needed)
-		return mh.HandleImmediateResponse(ctx, chatID, carriage)
+		return mh.HandleImmediateResponse(sendmessage.Bind(steering.Bind(ctx, poll), sender), chatID, carriage)
 	}
 
 	accumulated := make([]*models.Message, 0, len(keyed))
@@ -136,6 +141,8 @@ func (mh *MessageHandler) HandleReplyResponse(ctx context.Context, chatID int64,
 	if err := writeAckIntent(ackStore, identities, ackStageGenerating); err != nil {
 		return nil, fmt.Errorf("failed to persist accumulation ack intent for chat %d: %w", chatID, err)
 	}
+
+	ctx = context.WithValue(ctx, accumulationOwnerKey{}, true)
 
 	// Phase 4: Context Processing - Generate summary of accumulated context
 	// Optimization: For small accumulations (< 5 messages), build summary directly
@@ -192,7 +199,7 @@ func (mh *MessageHandler) HandleReplyResponse(ctx context.Context, chatID int64,
 
 	// Phase 6: Response Generation - Delegate to existing immediate response handler
 	// This reuses the established AI processing pipeline with the enhanced message
-	answerCarriage, err := mh.HandleImmediateResponse(ctx, chatID, enhancedCarriage)
+	answerCarriage, err := mh.HandleImmediateResponse(sendmessage.Bind(steering.Bind(ctx, poll), sender), chatID, enhancedCarriage)
 	if err != nil {
 		// This is a critical failure - even immediate response failed
 		return nil, err
@@ -466,7 +473,7 @@ func (mh *MessageHandler) summarizeMessages(ctx context.Context, chatID int64, p
 	// Get tools from tool executor (only thinking tools for summarization)
 	var toolsList []llms.Tool
 	if mh.toolExecutor != nil {
-		toolsList = mh.toolExecutor.GetToolSchemas()
+		toolsList = mh.toolExecutor.GetToolSchemas(tools.WithoutTools(sendmessage.Name))
 		log.WithInt("toolsCount", len(toolsList)).Debug("Loaded thinking tools from executor for summarization")
 	} else {
 		toolsList = make([]llms.Tool, 0)
@@ -511,7 +518,7 @@ func (mh *MessageHandler) summarizeMessages(ctx context.Context, chatID int64, p
 		FrequencyPenalty: float64(backend.GetFrequencyPenalty()),
 		PresencePenalty:  float64(backend.GetPresencePenalty()),
 	}
-	resp, err := mh.toolCallHandler(ctx, chatID, backend, historyptr, &toolsList, resp0, summarizationParams, false)
+	resp, err := mh.toolCallHandler(ctx, chatID, backend, historyptr, &toolsList, resp0, summarizationParams, false, nil)
 	if err != nil {
 		log.WithString("chatID", strconv.FormatInt(chatID, 10)).
 			WithError(err).

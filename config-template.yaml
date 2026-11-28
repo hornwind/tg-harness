@@ -23,6 +23,9 @@ healthCheck:
   maxFailures: 3   # Consecutive failures before marking backend unhealthy
   # headers: {}     # Optional: custom HTTP headers for health check requests
 
+# Admit eligible queued messages into the active main-chat tool loop.
+steeringModeEnabled: true
+
 # AI Models configuration
 # You can configure multiple models/backends here
 models:
