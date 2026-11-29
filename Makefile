@@ -122,19 +122,19 @@ fuzz: ## Run the graphmemory boundary fuzz targets briefly (driver/models seed c
 # tears it down, and only then moves to the next provider.
 graphmemory-acceptance: ## Run both live stages for all three providers, one server at a time
 	@echo "Running the live acceptance stages sequentially; one database server at a time."
-	docker compose -f features/graphmemory-db-backends/servers/compose.yaml --profile falkordb down -v
-	docker compose -f features/graphmemory-db-backends/servers/compose.yaml --profile falkordb up -d
+	docker compose -f deployments/graphmemory/compose.yaml --profile falkordb down -v
+	docker compose -f deployments/graphmemory/compose.yaml --profile falkordb up -d
 	-$(MAKE) graphmemory-acceptance-falkordb
 	@if rg -q '"exit_code": 0' features/graphmemory-db-backends/evidence/live-matrix/stage1/falkordb/summary.json && ! rg -q '"outcome": "failed"' features/graphmemory-db-backends/evidence/live-matrix/stage1/falkordb/summary.json; then $(MAKE) graphmemory-acceptance-falkordb-shared; else echo "falkordb core failed: shared stage skipped, support withheld"; fi
-	docker compose -f features/graphmemory-db-backends/servers/compose.yaml --profile falkordb down -v
-	docker compose -f features/graphmemory-db-backends/servers/compose.yaml --profile memgraph up -d
+	docker compose -f deployments/graphmemory/compose.yaml --profile falkordb down -v
+	docker compose -f deployments/graphmemory/compose.yaml --profile memgraph up -d
 	-$(MAKE) graphmemory-acceptance-memgraph
 	@if rg -q '"exit_code": 0' features/graphmemory-db-backends/evidence/live-matrix/stage1/memgraph/summary.json && ! rg -q '"outcome": "failed"' features/graphmemory-db-backends/evidence/live-matrix/stage1/memgraph/summary.json; then $(MAKE) graphmemory-acceptance-memgraph-shared; else echo "memgraph core failed: shared stage skipped, support withheld"; fi
-	docker compose -f features/graphmemory-db-backends/servers/compose.yaml --profile memgraph down -v
-	docker compose -f features/graphmemory-db-backends/servers/compose.yaml --profile neo4j up -d
+	docker compose -f deployments/graphmemory/compose.yaml --profile memgraph down -v
+	docker compose -f deployments/graphmemory/compose.yaml --profile neo4j up -d
 	-$(MAKE) graphmemory-acceptance-neo4j
 	@if rg -q '"exit_code": 0' features/graphmemory-db-backends/evidence/live-matrix/stage1/neo4j/summary.json && ! rg -q '"outcome": "failed"' features/graphmemory-db-backends/evidence/live-matrix/stage1/neo4j/summary.json; then $(MAKE) graphmemory-acceptance-neo4j-shared; else echo "neo4j core failed: shared stage skipped, support withheld"; fi
-	docker compose -f features/graphmemory-db-backends/servers/compose.yaml --profile neo4j down -v
+	docker compose -f deployments/graphmemory/compose.yaml --profile neo4j down -v
 	@! rg -q '"outcome": "failed"' features/graphmemory-db-backends/evidence/live-matrix/stage1 features/graphmemory-db-backends/evidence/live-matrix/stage2
 
 graphmemory-acceptance-falkordb: ## Run the core stage against FalkorDB only
@@ -216,12 +216,12 @@ GRAPHTOOLS_E2E_ARGS ?=
 # container on unproven-clean state would only mask the original failure.
 graphtools-e2e: ## Run the graphtools live e2e verification on a fresh pre-cleaned Memgraph
 	@status=0; \
-	docker compose -f features/graphmemory-db-backends/servers/compose.yaml --profile memgraph down -v || { echo "graphtools-e2e: the pre-clean 'docker compose down -v' step failed, so the Memgraph state is not proven fresh and the run is aborted. Check 'docker info' and the compose file path, then rerun." >&2; status=1; }; \
+	docker compose -f deployments/graphmemory/compose.yaml --profile memgraph down -v || { echo "graphtools-e2e: the pre-clean 'docker compose down -v' step failed, so the Memgraph state is not proven fresh and the run is aborted. Check 'docker info' and the compose file path, then rerun." >&2; status=1; }; \
 	if [ $$status -eq 0 ]; then \
-		docker compose -f features/graphmemory-db-backends/servers/compose.yaml --profile memgraph up -d || { echo "graphtools-e2e: the 'docker compose up -d' step failed, so Memgraph did not start and the run is aborted. Check 'docker compose --profile memgraph logs memgraph' and 'docker info', then rerun." >&2; status=1; }; \
+		docker compose -f deployments/graphmemory/compose.yaml --profile memgraph up -d || { echo "graphtools-e2e: the 'docker compose up -d' step failed, so Memgraph did not start and the run is aborted. Check 'docker compose --profile memgraph logs memgraph' and 'docker info', then rerun." >&2; status=1; }; \
 	fi; \
 	if [ $$status -eq 0 ]; then \
-		cid=$$(docker compose -f features/graphmemory-db-backends/servers/compose.yaml --profile memgraph ps -q memgraph); \
+		cid=$$(docker compose -f deployments/graphmemory/compose.yaml --profile memgraph ps -q memgraph); \
 		if [ -z "$$cid" ]; then \
 			echo "graphtools-e2e: no Memgraph container id after 'up -d', so the Bolt endpoint cannot be probed. Check the compose file path and 'docker compose --profile memgraph ps' output, then rerun." >&2; \
 			status=1; \
@@ -247,7 +247,7 @@ graphtools-e2e: ## Run the graphtools live e2e verification on a fresh pre-clean
 		GRAPHMEMORY_MEMGRAPH_DIGEST=$(GRAPHMEMORY_MEMGRAPH_DIGEST) \
 		go run ./tests/graphtools-e2e/ $(GRAPHTOOLS_E2E_ARGS) || status=$$?; \
 	fi; \
-	docker compose -f features/graphmemory-db-backends/servers/compose.yaml --profile memgraph down -v; \
+	docker compose -f deployments/graphmemory/compose.yaml --profile memgraph down -v; \
 	exit $$status
 
 # Coverage targets

@@ -14,7 +14,7 @@ import (
 
 // The canonical tool-description document, relative to this package's
 // directory: go test runs with the package dir as working directory.
-const docPath = "../../../../features/tool-search/tool-description.md"
+const docPath = "testdata/tool-description.md"
 
 // docFence returns the body of the first fenced block under the given
 // section, or subsection when nonempty, of the canonical document. The

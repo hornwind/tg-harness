@@ -884,7 +884,7 @@ func preflight(ctx context.Context, r *run) error {
 	}()
 	if err := driver.VerifyConnectivity(ctx); err != nil {
 		return fmt.Errorf(
-			"the Memgraph database at %s is unreachable: %v; start the throwaway container with 'docker compose -f features/graphmemory-db-backends/servers/compose.yaml --profile memgraph up -d' and rerun",
+			"the Memgraph database at %s is unreachable: %v; start the throwaway container with 'docker compose -f deployments/graphmemory/compose.yaml --profile memgraph up -d' and rerun",
 			g.Bolt.URI, err)
 	}
 
