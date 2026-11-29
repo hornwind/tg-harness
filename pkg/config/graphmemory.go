@@ -277,7 +277,7 @@ func DefaultGraphMemoryConfig() GraphMemoryConfig {
 			MessageTopN:         3,
 			CandidateLimit:      30,
 			MaxContextBytes:     2048,
-			Timeout:             "5s",
+			Timeout:             "30s",
 		},
 	}
 }
