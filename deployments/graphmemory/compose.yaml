@@ -1,0 +1,60 @@
+# Throwaway feasibility-pilot servers. Nothing starts unless a profile is
+# requested explicitly, for example:
+#   docker compose -f servers/compose.yaml --profile memgraph up -d
+# Images are pinned by registry digest so a re-pushed tag can never change
+# which server the pilots ran against. All ports are loopback-only and no
+# server uses authentication: the pilot is disposable and local, and having
+# no credentials at all keeps evidence records structurally secret-free.
+# Every service carries a hard container memory limit plus an explicit
+# in-process memory setting below it, so a runaway pilot statement fails
+# loudly inside the server instead of getting the host OOM-killed (the first
+# slow-statement sizing attempt did exactly that). These are fixture
+# safeguards, NOT a design or acceptance constraint: raise them (4g is fine)
+# when a workload needs headroom and record the raise in environment.md.
+# Limits fit the real WSL2 budget (15.6 GiB total) with one provider up at a
+# time and headroom inside each limit for the server's own accounting.
+services:
+  falkordb:
+    image: falkordb/falkordb@sha256:725b74d400124862c9e0f318c56bfb3c55b97cd7f301d9dfe8685980fb3c8195
+    profiles: [falkordb]
+    ports:
+      - "127.0.0.1:6390:6379"
+    mem_limit: 2g
+    environment:
+      # Persistence is set explicitly so the durability profile is a decided
+      # configuration, not an inherited image default. maxmemory with
+      # noeviction makes the server refuse writes past the budget rather
+      # than evict graph keys or balloon toward the container limit.
+      REDIS_ARGS: >
+        --appendonly yes
+        --appendfsync everysec
+        --maxmemory 1500mb
+        --maxmemory-policy noeviction
+  memgraph:
+    image: memgraph/memgraph@sha256:a732421217951066e42f5749111bc3d0c7b51b12c756be04850d4dafa84cc05e
+    profiles: [memgraph]
+    ports:
+      - "127.0.0.1:7687:7687"
+    mem_limit: 2g
+    # The image ships telemetry enabled; this flag turns it off at startup as
+    # documented at https://memgraph.com/docs/fundamentals/telemetry
+    # ("Include --telemetry-enabled=false as a command-line argument when
+    # starting the database"). --memory-limit is Memgraph's own allocation
+    # guard, kept below the container limit so the server refuses work past
+    # its budget instead of dying to the container limit.
+    command: ["--telemetry-enabled=false", "--memory-limit=1500"]
+  neo4j:
+    image: neo4j@sha256:7dbd307cc8f35d6a061cf71659d3d8f783c3db9e8c2f5bb9d54f77921931952a
+    profiles: [neo4j]
+    ports:
+      - "127.0.0.1:7688:7687"
+      - "127.0.0.1:7475:7474"
+    mem_limit: 2g
+    environment:
+      NEO4J_AUTH: none
+      # Explicit heap and pagecache sizes (heap plus pagecache plus server
+      # overhead stays inside the 2g container limit) so memory behavior is
+      # a decided configuration, not an image default derived from host size.
+      NEO4J_server_memory_heap_initial__size: 512m
+      NEO4J_server_memory_heap_max__size: 1g
+      NEO4J_server_memory_pagecache_size: 512m

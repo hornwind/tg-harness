@@ -1023,7 +1023,7 @@ func openVerificationDriver(ctx context.Context, bolt config.GraphMemoryBoltConf
 	driver, err := neo4j.NewDriverWithContext(bolt.URI, auth)
 	if err != nil {
 		return nil, fmt.Errorf(
-			"opening the verification connection failed: the Neo4j-family driver rejected the bolt URI %q: %v; start the throwaway container (docker compose -f features/graphmemory-db-backends/servers/compose.yaml --profile memgraph up -d) and rerun",
+			"opening the verification connection failed: the Neo4j-family driver rejected the bolt URI %q: %v; start the throwaway container (docker compose -f deployments/graphmemory/compose.yaml --profile memgraph up -d) and rerun",
 			bolt.URI, err)
 	}
 	return driver, nil
