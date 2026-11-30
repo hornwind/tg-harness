@@ -4,8 +4,8 @@
 // supported: TEI (the default) and llama.cpp (--reranking).
 //
 // The TEI wire contract is frozen as the fixture pair
-// features/graph-pkg/contracts/fixtures/rerank-request.json and
-// rerank-response.json; the frozen fixtures are the protocol authority
+// testdata/tei-rerank-request.json and testdata/tei-rerank-response.json;
+// the frozen fixtures are the protocol authority
 // until the compatible TEI service/API version is pinned at the
 // integration gate. The llama.cpp wire contract is frozen as the fixture
 // pairs in testdata/, derived verbatim from the live captures in

@@ -159,7 +159,7 @@ func wantRanking(t *testing.T, got []ScoredIndex, want []ScoredIndex) {
 
 func loadFixture(t *testing.T, name string) []byte {
 	t.Helper()
-	path := filepath.Join("..", "..", "..", "features", "graph-pkg", "contracts", "fixtures", name)
+	path := filepath.Join("testdata", name)
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("reading frozen fixture %s failed: %v", name, err)
@@ -614,10 +614,10 @@ func TestRerankScoresUnchanged(t *testing.T) {
 func TestRerankFrozenFixturePair(t *testing.T) {
 	t.Parallel()
 	var frozenReq teiRequest
-	if err := json.Unmarshal(loadFixture(t, "rerank-request.json"), &frozenReq); err != nil {
+	if err := json.Unmarshal(loadFixture(t, "tei-rerank-request.json"), &frozenReq); err != nil {
 		t.Fatal(err)
 	}
-	frozenResp := loadFixture(t, "rerank-response.json")
+	frozenResp := loadFixture(t, "tei-rerank-response.json")
 
 	var captured map[string]any
 	srv, _ := newRerankServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -640,7 +640,7 @@ func TestRerankFrozenFixturePair(t *testing.T) {
 	wantRanking(t, got, []ScoredIndex{{0, 0.98214}, {1, 0.00192}, {2, 0.00192}})
 
 	var want map[string]any
-	if err := json.Unmarshal(loadFixture(t, "rerank-request.json"), &want); err != nil {
+	if err := json.Unmarshal(loadFixture(t, "tei-rerank-request.json"), &want); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(captured, want) {
