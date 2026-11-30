@@ -1,0 +1,11 @@
+{
+  "query": "annual revenue by region",
+  "texts": [
+    "EMEA revenue grew 12% year over year",
+    "The cafeteria reopened on Monday",
+    "APAC revenue declined 3% quarter over quarter"
+  ],
+  "raw_scores": false,
+  "return_text": false,
+  "truncate": false
+}
