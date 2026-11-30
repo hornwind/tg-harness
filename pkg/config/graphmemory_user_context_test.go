@@ -12,7 +12,7 @@ func TestGraphMemoryUserContextDefaultsAndYAML(t *testing.T) {
 	cfg, err := loadGraphMemoryYAML(t, "graphmemory:\n  enabled: false\n")
 	require.NoError(t, err)
 	require.Equal(t, GraphMemoryUserContextConfig{
-		UseMessageEmbedding: true, TopN: 5, MessageTopN: 3, CandidateLimit: 30, MaxContextBytes: 2048, Timeout: "5s",
+		UseMessageEmbedding: true, TopN: 5, MessageTopN: 3, CandidateLimit: 30, MaxContextBytes: 2048, Timeout: "30s",
 	}, cfg.GraphMemory.UserContext)
 
 	cfg, err = loadGraphMemoryYAML(t, `graphmemory:
@@ -35,7 +35,7 @@ func TestGraphMemoryUserContextDefaultsAndYAML(t *testing.T) {
 	require.Equal(t, 2, cfg.GraphMemory.UserContext.TopN)
 	require.Equal(t, 30, cfg.GraphMemory.UserContext.CandidateLimit)
 	require.Equal(t, 3, cfg.GraphMemory.UserContext.MessageTopN)
-	require.Equal(t, "5s", cfg.GraphMemory.UserContext.Timeout)
+	require.Equal(t, "30s", cfg.GraphMemory.UserContext.Timeout)
 	require.True(t, cfg.GraphMemory.UserContext.UseMessageEmbedding)
 }
 

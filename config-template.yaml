@@ -401,7 +401,7 @@ graphmemory:
     # Complete added XML and its separator, measured in UTF-8 bytes.
     max_context_bytes: 2048
     # End-to-end retrieval deadline; 5s is the minimum when enabled.
-    timeout: "5s"
+    timeout: "30s"
 
 # Cron-Task System Configuration
 # Enables scheduling of AI-generated prompts to be sent to Telegram chats at defined intervals.
