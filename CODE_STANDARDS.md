@@ -67,7 +67,7 @@ Confirm IDE diagnostics against actual builds, tests, and [.golangci.yml](.golan
 The configured linter disables `unused`; an IDE hint alone does not establish a required
 cleanup or prove that a symbol is unused. Other valid diagnostics still need assessment.
 
-## Architecture and protected boundaries
+## Architecture and boundaries
 
 The message path is Telegram router → chat-isolated queue pool → worker/consumer → message
 handler → configured AI backend → response. Preserve these boundaries and existing service
@@ -81,9 +81,6 @@ contracts. Useful entry points are:
 | Application agents | [internal/ai/agents/doc.go](internal/ai/agents/doc.go) |
 | Configuration | [pkg/config/README.md](pkg/config/README.md) |
 | Queue isolation | [internal/queuepool/queuepool.go](internal/queuepool/queuepool.go) |
-
-**Do not modify `internal/models/` without full architectural review from the user.**
-This protected package includes `Repository`, `ContextBucket`, `Message`, and `Carriage`.
 
 ### LLM integration
 
