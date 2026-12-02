@@ -111,7 +111,7 @@ Telegram → tgrouter → queuepool (chat-isolated) → worker/consumer → msgh
 
 ### Key Documentation Files (agents read when needed)
 
-- `internal/models/README.md` - Core data structures (PROTECTED)
+- `internal/models/README.md` - Core data structures
 - `internal/ai/msghandler/doc.go` - Message handler usage patterns
 - `internal/ai/tools/README.md` - LangChain tool integration
 - `internal/ai/agents/doc.go` - Agent system documentation
@@ -120,16 +120,6 @@ Telegram → tgrouter → queuepool (chat-isolated) → worker/consumer → msgh
 - `pkg/lightweight-agent/doc.go` - Stateless agent documentation
 - `pkg/logging/logger.go` - Logging interface and patterns
 - `internal/queuepool/queuepool.go` - Queue system documentation
-
----
-
-## Protected Packages
-
-### `internal/models/` - STRICTLY PROHIBITED TO MODIFY
-
-**Contains:** `Repository`, `ContextBucket`, `Message`, `Carriage` - core interfaces and data structures.
-
-**Policy:** Changes require full architectural review from user.
 
 ---
 

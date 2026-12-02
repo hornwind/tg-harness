@@ -1,30 +1,5 @@
-// ============================================================================
-// WARNING: MODELS PACKAGE - STRICTLY PROHIBITED TO MODIFY
-// ============================================================================
-//
-// This package contains core data structures and interfaces that are critical
-// to the entire application architecture. Any modifications to this package
-// can cause breaking changes across multiple components including:
-//
-// - AI backends and neural processing systems
-// - Queue pool message transport mechanisms
-// - Repository storage and context management
-// - Telegram router message handling
-// - Configuration and serialization logic
-//
-// MODIFICATIONS TO THIS PACKAGE ARE STRICTLY PROHIBITED WITHOUT:
-// 1. Full architectural review and approval
-// 2. Comprehensive impact analysis across all dependent systems
-// 3. Updated test coverage for all affected components
-//
-// VIOLATIONS MAY RESULT IN:
-// - Data corruption or loss
-// - System instability and crashes
-// - Breaking changes in API contracts
-// - Conversation context loss
-// - Message processing failures
-// ============================================================================
-
+// Package models defines shared application data structures and interfaces.
+// See README.md for the modification policy.
 package models
 
 import (
