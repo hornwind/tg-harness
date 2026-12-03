@@ -17,9 +17,8 @@ import (
 
 // allowlist is the exact tool surface advertised to the dreaming graph
 // agent: the nine graph-memory tools plus sequentialthinking for internal
-// reasoning. The three destructive graph names stay advertised — their
-// exclusion from use is prompt policy, not a guard removal, so the
-// accepted injection residual stays visible instead of hidden.
+// reasoning. Tool-specific evidence and deletion constraints are prompt
+// policy; the guard enforces tool names only.
 var allowlist = []string{
 	"add_memory",
 	"search_nodes",

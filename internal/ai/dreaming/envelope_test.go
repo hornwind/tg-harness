@@ -160,7 +160,7 @@ func TestDreamingAllowlistExactlyTenTools(t *testing.T) {
 	slices.Sort(sorted)
 	assert.Equal(t, sorted, slices.Compact(sorted), "the allowlist must hold no duplicate names")
 	for _, destructive := range []string{"add_triplet", "delete_episode", "delete_entity_node"} {
-		assert.Contains(t, allowlist, destructive, "destructive graph names stay advertised, prompt-excluded only")
+		assert.Contains(t, allowlist, destructive, "graph maintenance tools stay available to the dreaming agent")
 	}
 
 	executor := newEnvelopeExecutor(t)
