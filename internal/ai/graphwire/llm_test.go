@@ -192,7 +192,7 @@ func registerBackend(t *testing.T, name string, native bool, srvURL string) {
 	require.NoError(t, err)
 	cfg := config.ModelConfig{
 		Name:                     name,
-		Url:                      srvURL,
+		URL:                      srvURL,
 		JSONSchemaResponseFormat: native,
 	}
 	require.NoError(t, core.GetBackendRegistry().RegisterBackend(name, cfg, true, models.ModelPurposeChat, gen))

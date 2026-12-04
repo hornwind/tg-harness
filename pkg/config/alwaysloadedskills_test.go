@@ -16,7 +16,7 @@ import (
 // TestAlwaysLoadedSkills_DefaultEmpty verifies that omitting the key leaves
 // the list empty: no always-loaded skills unless configured.
 func TestAlwaysLoadedSkills_DefaultEmpty(t *testing.T) {
-	cfg, err := loadWorkerYAMLErr(t, "tgToken: token\n")
+	cfg, err := loadWorkerYAMLErr(t, "tg_token: token\n")
 	require.NoError(t, err)
 	assert.Empty(t, cfg.AlwaysLoadedSkills)
 }
@@ -24,33 +24,29 @@ func TestAlwaysLoadedSkills_DefaultEmpty(t *testing.T) {
 // TestAlwaysLoadedSkills_FromYAML verifies that the file key populates the
 // list with all entries in order.
 func TestAlwaysLoadedSkills_FromYAML(t *testing.T) {
-	cfg, err := loadWorkerYAMLErr(t, "tgToken: token\nalwaysLoadedSkills:\n  - \"alpha\"\n  - \"beta\"\n")
+	cfg, err := loadWorkerYAMLErr(t, "tg_token: token\nalways_loaded_skills:\n  - \"alpha\"\n  - \"beta\"\n")
 	require.NoError(t, err)
 	require.Len(t, cfg.AlwaysLoadedSkills, 2)
 	assert.Equal(t, "alpha", cfg.AlwaysLoadedSkills[0])
 	assert.Equal(t, "beta", cfg.AlwaysLoadedSkills[1])
 }
 
-// TestAlwaysLoadedSkills_EnvAliasResolution empirically pins what the
-// implicit TG_BOT_ALWAYSLOADEDSKILLS alias does. The key gets no explicit
-// BindEnv; the alias arises from AutomaticEnv uppercasing the registered
-// key. The assertions pin exactly what was observed, in the
-// "pin the actual behavior" style: a comma-separated env string decodes
-// into the list, and the env value overrides the file value.
-func TestAlwaysLoadedSkills_EnvAliasResolution(t *testing.T) {
+// TestAlwaysLoadedSkills_EnvResolution verifies the canonical snake_case
+// environment key, which AutomaticEnv resolves without an explicit binding.
+func TestAlwaysLoadedSkills_EnvResolution(t *testing.T) {
 	t.Run("env only", func(t *testing.T) {
-		t.Setenv("TG_BOT_ALWAYSLOADEDSKILLS", "alpha,beta")
-		cfg, err := loadWorkerYAMLErr(t, "tgToken: token\n")
+		t.Setenv("TG_BOT_ALWAYS_LOADED_SKILLS", "alpha,beta")
+		cfg, err := loadWorkerYAMLErr(t, "tg_token: token\n")
 		require.NoError(t, err)
 		assert.Equal(t, []string{"alpha", "beta"}, cfg.AlwaysLoadedSkills,
-			"pin the actual behavior: the automatic alias resolves and the comma-separated string decodes into the list")
+			"the canonical environment key resolves and the comma-separated string decodes into the list")
 	})
 
 	t.Run("env vs file", func(t *testing.T) {
-		t.Setenv("TG_BOT_ALWAYSLOADEDSKILLS", "alpha,beta")
-		cfg, err := loadWorkerYAMLErr(t, "tgToken: token\nalwaysLoadedSkills: [from-file]\n")
+		t.Setenv("TG_BOT_ALWAYS_LOADED_SKILLS", "alpha,beta")
+		cfg, err := loadWorkerYAMLErr(t, "tg_token: token\nalways_loaded_skills: [from-file]\n")
 		require.NoError(t, err)
 		assert.Equal(t, []string{"alpha", "beta"}, cfg.AlwaysLoadedSkills,
-			"pin the actual behavior: the env alias wins over the file value (env > file precedence)")
+			"the environment value wins over the file value")
 	})
 }

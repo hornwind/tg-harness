@@ -143,7 +143,7 @@ func EncodeUnderBudget(e Clippable, budget int) ([]byte, error) {
 	for len(encoded) > budget {
 		if !e.trimStep() {
 			return nil, fmt.Errorf(
-				"graph memory result encoding failed: the %d-byte result budget cannot hold even the minimal mandatory result envelope; raise graphmemory.search.result_budget_bytes above the minimal envelope length",
+				"graph memory result encoding failed: the %d-byte result budget cannot hold even the minimal mandatory result envelope; raise graph_memory.search.result_budget_bytes above the minimal envelope length",
 				budget)
 		}
 		e.markTruncated()

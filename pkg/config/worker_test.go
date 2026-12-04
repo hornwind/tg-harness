@@ -41,7 +41,7 @@ func TestWorkerDurationGetters(t *testing.T) {
 		w := &WorkerConfig{IdleRetireTimeout: tt.value, SuspendCooldown: tt.value}
 		got, err := w.GetIdleRetireTimeout()
 		if tt.wantErr {
-			require.Error(t, err, "idleRetireTimeout %q", tt.value)
+			require.Error(t, err, "idle_retire_timeout %q", tt.value)
 			assert.Contains(t, err.Error(), tt.contains)
 		} else {
 			require.NoError(t, err)
@@ -49,7 +49,7 @@ func TestWorkerDurationGetters(t *testing.T) {
 		}
 		got, err = w.GetSuspendCooldown()
 		if tt.wantErr {
-			require.Error(t, err, "suspendCooldown %q", tt.value)
+			require.Error(t, err, "suspend_cooldown %q", tt.value)
 			assert.Contains(t, err.Error(), tt.contains)
 		} else {
 			require.NoError(t, err)
@@ -92,38 +92,38 @@ func TestWorkerValidation_RealLoad(t *testing.T) {
 	}{
 		{
 			name:     "zero pool workers",
-			yaml:     "tgToken: token\nworker:\n  poolMaxWorkers: 0\n",
-			contains: "worker.poolMaxWorkers must be at least 1, got: 0",
+			yaml:     "tg_token: token\nworker:\n  pool_max_workers: 0\n",
+			contains: "worker.pool_max_workers must be at least 1, got: 0",
 		},
 		{
 			name:     "negative pool workers",
-			yaml:     "tgToken: token\nworker:\n  poolMaxWorkers: -3\n",
-			contains: "worker.poolMaxWorkers must be at least 1, got: -3",
+			yaml:     "tg_token: token\nworker:\n  pool_max_workers: -3\n",
+			contains: "worker.pool_max_workers must be at least 1, got: -3",
 		},
 		{
 			name:     "zero queue size means unbounded admission",
-			yaml:     "tgToken: token\nworker:\n  poolQueueSize: 0\n",
-			contains: "worker.poolQueueSize must be at least 1",
+			yaml:     "tg_token: token\nworker:\n  pool_queue_size: 0\n",
+			contains: "worker.pool_queue_size must be at least 1",
 		},
 		{
 			name:     "explicit empty duration",
-			yaml:     "tgToken: token\nworker:\n  idleRetireTimeout: \"\"\n",
-			contains: "worker.idleRetireTimeout must not be empty",
+			yaml:     "tg_token: token\nworker:\n  idle_retire_timeout: \"\"\n",
+			contains: "worker.idle_retire_timeout must not be empty",
 		},
 		{
 			name:     "zero duration",
-			yaml:     "tgToken: token\nworker:\n  suspendCooldown: \"0s\"\n",
-			contains: "worker.suspendCooldown must be strictly positive",
+			yaml:     "tg_token: token\nworker:\n  suspend_cooldown: \"0s\"\n",
+			contains: "worker.suspend_cooldown must be strictly positive",
 		},
 		{
 			name:     "negative duration",
-			yaml:     "tgToken: token\nworker:\n  idleRetireTimeout: \"-5m\"\n",
-			contains: "worker.idleRetireTimeout must be strictly positive",
+			yaml:     "tg_token: token\nworker:\n  idle_retire_timeout: \"-5m\"\n",
+			contains: "worker.idle_retire_timeout must be strictly positive",
 		},
 		{
 			name:     "garbage duration",
-			yaml:     "tgToken: token\nworker:\n  suspendCooldown: \"abc\"\n",
-			contains: "invalid worker.suspendCooldown",
+			yaml:     "tg_token: token\nworker:\n  suspend_cooldown: \"abc\"\n",
+			contains: "invalid worker.suspend_cooldown",
 		},
 	}
 	for _, tt := range cases {
@@ -157,32 +157,32 @@ func TestWorkerStrictSubtree_Rejections(t *testing.T) {
 		},
 		{
 			name:     "string pool value",
-			yaml:     "worker:\n  poolMaxWorkers: \"4\"\n",
-			contains: "worker key \"poolmaxworkers\" must be a whole number",
+			yaml:     "worker:\n  pool_max_workers: \"4\"\n",
+			contains: "worker key \"pool_max_workers\" must be a whole number",
 		},
 		{
 			name:     "fractional pool value",
-			yaml:     "worker:\n  poolMaxWorkers: 2.5\n",
+			yaml:     "worker:\n  pool_max_workers: 2.5\n",
 			contains: "must be a whole number, got 2.5",
 		},
 		{
 			name:     "boolean pool value",
-			yaml:     "worker:\n  poolQueueSize: true\n",
+			yaml:     "worker:\n  pool_queue_size: true\n",
 			contains: "must be a whole number, got bool",
 		},
 		{
 			name:     "list duration",
-			yaml:     "worker:\n  idleRetireTimeout:\n    - \"10m\"\n",
+			yaml:     "worker:\n  idle_retire_timeout:\n    - \"10m\"\n",
 			contains: "must be a duration string",
 		},
 		{
 			name:     "object duration",
-			yaml:     "worker:\n  suspendCooldown:\n    minutes: 1\n",
+			yaml:     "worker:\n  suspend_cooldown:\n    minutes: 1\n",
 			contains: "must be a duration string",
 		},
 		{
 			name:     "numeric duration",
-			yaml:     "worker:\n  idleRetireTimeout: 10\n",
+			yaml:     "worker:\n  idle_retire_timeout: 10\n",
 			contains: "duration string like \"10m\", got int",
 		},
 		{
@@ -192,7 +192,7 @@ func TestWorkerStrictSubtree_Rejections(t *testing.T) {
 		},
 		{
 			name:     "null key value",
-			yaml:     "worker:\n  poolMaxWorkers: null\n",
+			yaml:     "worker:\n  pool_max_workers: null\n",
 			contains: "carries no value",
 		},
 	}
@@ -209,12 +209,12 @@ func TestWorkerStrictSubtree_Rejections(t *testing.T) {
 // production decode path.
 func TestWorkerRoundTrip_DefaultsAndOverrides(t *testing.T) {
 	t.Run("valid overrides", func(t *testing.T) {
-		cfg, err := loadWorkerYAMLErr(t, `tgToken: token
+		cfg, err := loadWorkerYAMLErr(t, `tg_token: token
 worker:
-  poolMaxWorkers: 4
-  poolQueueSize: 7
-  idleRetireTimeout: "45m"
-  suspendCooldown: "2m"
+  pool_max_workers: 4
+  pool_queue_size: 7
+  idle_retire_timeout: "45m"
+  suspend_cooldown: "2m"
 `)
 		require.NoError(t, err)
 		assert.Equal(t, 4, cfg.Worker.PoolMaxWorkers)
@@ -225,7 +225,7 @@ worker:
 	})
 
 	t.Run("partial override keeps other defaults", func(t *testing.T) {
-		cfg, err := loadWorkerYAMLErr(t, "tgToken: token\nworker:\n  poolMaxWorkers: 3\n")
+		cfg, err := loadWorkerYAMLErr(t, "tg_token: token\nworker:\n  pool_max_workers: 3\n")
 		require.NoError(t, err)
 		assert.Equal(t, 3, cfg.Worker.PoolMaxWorkers)
 		assert.Equal(t, 100, cfg.Worker.PoolQueueSize)
@@ -234,7 +234,7 @@ worker:
 	})
 
 	t.Run("omitted section defaults entirely", func(t *testing.T) {
-		cfg, err := loadWorkerYAMLErr(t, "tgToken: token\ndbPath: /tmp/x\n")
+		cfg, err := loadWorkerYAMLErr(t, "tg_token: token\ndb_path: /tmp/x\n")
 		require.NoError(t, err)
 		assert.Equal(t, DefaultWorkerConfig(), cfg.Worker)
 	})
@@ -243,25 +243,25 @@ worker:
 // Actual env behavior through the full production decode sequence: nested
 // worker leaves have no binding, but the whole-struct decode resolves every
 // leaf through AutomaticEnv, whose nested spelling joins the key path with
-// dots. The dotted spelling overrides the file value; the snake-case
-// spelling the explicit flat bindings use never resolves for a nested key.
+// dots. The dotted spelling overrides the file value; the flat spelling does
+// not resolve for a nested key.
 // If the whole-struct decode is ever dropped from the production load, the
 // dotted subtest fails and this test, the struct comment on WorkerConfig,
 // and the documented behavior must be updated together.
 func TestWorkerSection_EnvOverrideBehavior(t *testing.T) {
-	t.Run("dotted AutomaticEnv spelling overrides the file value", func(t *testing.T) {
-		t.Setenv("TG_BOT_WORKER.POOLMAXWORKERS", "5")
-		cfg, err := loadWorkerYAMLErr(t, "tgToken: token\nworker:\n  poolMaxWorkers: 3\n")
+	t.Run("canonical dotted AutomaticEnv spelling overrides the file value", func(t *testing.T) {
+		t.Setenv("TG_BOT_WORKER.POOL_MAX_WORKERS", "5")
+		cfg, err := loadWorkerYAMLErr(t, "tg_token: token\nworker:\n  pool_max_workers: 3\n")
 		require.NoError(t, err)
 		assert.Equal(t, 5, cfg.Worker.PoolMaxWorkers,
-			"pin the actual behavior: the dotted spelling wins through the whole-struct decode")
+			"the canonical dotted spelling wins through the whole-struct decode")
 	})
 
-	t.Run("snake-case spelling does not override", func(t *testing.T) {
-		t.Setenv("TG_BOT_WORKER_POOLMAXWORKERS", "5")
-		cfg, err := loadWorkerYAMLErr(t, "tgToken: token\nworker:\n  poolMaxWorkers: 3\n")
+	t.Run("flat spelling does not override", func(t *testing.T) {
+		t.Setenv("TG_BOT_WORKER_POOL_MAX_WORKERS", "5")
+		cfg, err := loadWorkerYAMLErr(t, "tg_token: token\nworker:\n  pool_max_workers: 3\n")
 		require.NoError(t, err)
 		assert.Equal(t, 3, cfg.Worker.PoolMaxWorkers,
-			"the snake-case spelling never resolves for a nested key, binding or not")
+			"the flat spelling does not resolve for a nested key")
 	})
 }

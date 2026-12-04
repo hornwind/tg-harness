@@ -376,20 +376,20 @@ func TestHealthCheckConfig_ReservedAuthorizationHeader(t *testing.T) {
 // complete health check section
 func TestUnmarshal_WithHealthCheckSection(t *testing.T) {
 	yamlContent := `
-healthCheck:
+health_check:
   enabled: true
   interval: 45s
   timeout: 15s
-  maxFailures: 7
+  max_failures: 7
   headers:
     X-API-Key: test-api-key
     Authorization: Bearer token123
 models:
   - name: gpt-4
     url: https://api.openai.com/v1/chat/completions
-    apiKey: sk-test123
+    api_key: sk-test123
     model: gpt-4
-    maxTokens: 4096
+    max_tokens: 4096
 `
 
 	cfg := &Config{}
@@ -422,9 +422,9 @@ func TestUnmarshal_WithoutHealthCheckSection(t *testing.T) {
 models:
   - name: gpt-4
     url: https://api.openai.com/v1/chat/completions
-    apiKey: sk-test123
+    api_key: sk-test123
     model: gpt-4
-    maxTokens: 4096
+    max_tokens: 4096
 `
 
 	cfg := &Config{}
@@ -457,7 +457,7 @@ func TestUnmarshal_InvalidYAML(t *testing.T) {
 		{
 			name: "invalid YAML syntax",
 			yamlContent: `
-healthCheck:
+health_check:
   enabled: true
   interval: 30s
     timeout: 10s
@@ -466,7 +466,7 @@ healthCheck:
 		{
 			name: "unclosed bracket",
 			yamlContent: `
-healthCheck:
+health_check:
   headers: {
     X-API-Key: value
 `,
@@ -474,7 +474,7 @@ healthCheck:
 		{
 			name: "invalid boolean",
 			yamlContent: `
-healthCheck:
+health_check:
   enabled: not-a-boolean
   interval: 30s
 `,
@@ -482,8 +482,8 @@ healthCheck:
 		{
 			name: "invalid integer",
 			yamlContent: `
-healthCheck:
-  maxFailures: not-an-int
+health_check:
+  max_failures: not-an-int
 `,
 		},
 	}
@@ -508,7 +508,7 @@ func TestUnmarshal_CustomHeaders(t *testing.T) {
 		{
 			name: "single custom header",
 			yamlContent: `
-healthCheck:
+health_check:
   enabled: true
   interval: 30s
   headers:
@@ -522,7 +522,7 @@ healthCheck:
 		{
 			name: "multiple custom headers",
 			yamlContent: `
-healthCheck:
+health_check:
   enabled: true
   headers:
     X-API-Key: key-123
@@ -541,7 +541,7 @@ healthCheck:
 		{
 			name: "headers with special characters in values",
 			yamlContent: `
-healthCheck:
+health_check:
   enabled: true
   headers:
     X-API-Signature: "sha256=abc123def456"
@@ -558,7 +558,7 @@ healthCheck:
 		{
 			name: "headers with hyphens and underscores",
 			yamlContent: `
-healthCheck:
+health_check:
   enabled: true
   headers:
     X-API-Key: value1
@@ -595,7 +595,7 @@ func TestUnmarshal_DurationParsing(t *testing.T) {
 		{
 			name: "seconds duration",
 			yamlContent: `
-healthCheck:
+health_check:
   interval: 45s
   timeout: 15s
 `,
@@ -605,7 +605,7 @@ healthCheck:
 		{
 			name: "minutes duration",
 			yamlContent: `
-healthCheck:
+health_check:
   interval: 5m
   timeout: 2m
 `,
@@ -615,7 +615,7 @@ healthCheck:
 		{
 			name: "hours duration",
 			yamlContent: `
-healthCheck:
+health_check:
   interval: 1h
   timeout: 30m
 `,
@@ -625,7 +625,7 @@ healthCheck:
 		{
 			name: "milliseconds duration",
 			yamlContent: `
-healthCheck:
+health_check:
   interval: 500ms
   timeout: 100ms
 `,
@@ -635,7 +635,7 @@ healthCheck:
 		{
 			name: "complex duration (hours and minutes)",
 			yamlContent: `
-healthCheck:
+health_check:
   interval: 1h30m
   timeout: 45m30s
 `,
@@ -645,7 +645,7 @@ healthCheck:
 		{
 			name: "mixed units",
 			yamlContent: `
-healthCheck:
+health_check:
   interval: 2h15m30s
   timeout: 5m45s
 `,
@@ -688,14 +688,14 @@ func TestModelConfigYAML_WithHealthCheck(t *testing.T) {
 models:
   - name: gpt-4
     url: https://api.openai.com/v1/chat/completions
-    apiKey: sk-test123
+    api_key: sk-test123
     model: gpt-4
-    maxTokens: 4096
-    healthCheck:
+    max_tokens: 4096
+    health_check:
       enabled: true
       interval: 30s
       timeout: 5s
-      maxFailures: 5
+      max_failures: 5
       headers:
         Authorization: Bearer model-token
 `,
@@ -715,10 +715,10 @@ models:
 models:
   - name: gpt-3.5-turbo
     url: https://api.openai.com/v1/chat/completions
-    apiKey: sk-test456
+    api_key: sk-test456
     model: gpt-3.5-turbo
-    maxTokens: 2048
-    healthCheck:
+    max_tokens: 2048
+    health_check:
       enabled: false
       interval: 60s
       timeout: 10s
@@ -735,25 +735,25 @@ models:
 models:
   - name: gpt-4
     url: https://api.openai.com/v1/chat/completions
-    apiKey: sk-test123
+    api_key: sk-test123
     model: gpt-4
-    maxTokens: 4096
-    healthCheck:
+    max_tokens: 4096
+    health_check:
       enabled: true
       interval: 30s
   - name: gpt-3.5-turbo
     url: https://api.openai.com/v1/chat/completions
-    apiKey: sk-test456
+    api_key: sk-test456
     model: gpt-3.5-turbo
-    maxTokens: 2048
-    healthCheck:
+    max_tokens: 2048
+    health_check:
       enabled: true
       interval: 60s
   - name: claude-3
     url: https://api.anthropic.com/v1/messages
-    apiKey: sk-claude
+    api_key: sk-claude
     model: claude-3-opus
-    maxTokens: 8192
+    max_tokens: 8192
 `,
 			verify: func(t *testing.T, cfg *Config) {
 				require.Len(t, cfg.Models, 3)
@@ -784,14 +784,14 @@ func TestModelConfig_WithoutHealthCheck(t *testing.T) {
 models:
   - name: gpt-4
     url: https://api.openai.com/v1/chat/completions
-    apiKey: sk-test123
+    api_key: sk-test123
     model: gpt-4
-    maxTokens: 4096
+    max_tokens: 4096
   - name: claude-3
     url: https://api.anthropic.com/v1/messages
-    apiKey: sk-claude
+    api_key: sk-claude
     model: claude-3-opus
-    maxTokens: 8192
+    max_tokens: 8192
 `
 
 	cfg := &Config{}
@@ -853,10 +853,10 @@ func TestModelConfig_HealthCheckDefaults(t *testing.T) {
 models:
   - name: gpt-4
     url: https://api.openai.com/v1/chat/completions
-    apiKey: sk-test123
+    api_key: sk-test123
     model: gpt-4
-    maxTokens: 4096
-    healthCheck: {}
+    max_tokens: 4096
+    health_check: {}
 `,
 			verify: func(t *testing.T, cfg *Config) {
 				require.Len(t, cfg.Models, 1)
@@ -884,10 +884,10 @@ models:
 models:
   - name: gpt-4
     url: https://api.openai.com/v1/chat/completions
-    apiKey: sk-test123
+    api_key: sk-test123
     model: gpt-4
-    maxTokens: 4096
-    healthCheck:
+    max_tokens: 4096
+    health_check:
       enabled: true
       interval: 30s
 `,
@@ -929,23 +929,23 @@ func TestLoadConfig_WithValidHealthCheck(t *testing.T) {
 	configFile := filepath.Join(tmpDir, "config.yaml")
 
 	yamlContent := `
-tgToken: test-token-123
-dbPath: /tmp/test.db
-logLevel: info
-healthCheck:
+tg_token: test-token-123
+db_path: /tmp/test.db
+log_level: info
+health_check:
   enabled: true
   interval: 45s
   timeout: 15s
-  maxFailures: 7
+  max_failures: 7
   headers:
     X-API-Key: global-key
 models:
   - name: gpt-4
     url: https://api.openai.com/v1/chat/completions
-    apiKey: sk-test123
+    api_key: sk-test123
     model: gpt-4
-    maxTokens: 4096
-    healthCheck:
+    max_tokens: 4096
+    health_check:
       enabled: true
       interval: 30s
       timeout: 5s
@@ -992,9 +992,9 @@ func TestLoadConfig_WithInvalidHealthCheck(t *testing.T) {
 		{
 			name: "invalid interval format",
 			yamlContent: `
-tgToken: test-token-123
-dbPath: /tmp/test.db
-healthCheck:
+tg_token: test-token-123
+db_path: /tmp/test.db
+health_check:
   enabled: true
   interval: invalid-interval
   timeout: 10s
@@ -1003,9 +1003,9 @@ healthCheck:
 		{
 			name: "invalid timeout format",
 			yamlContent: `
-tgToken: test-token-123
-dbPath: /tmp/test.db
-healthCheck:
+tg_token: test-token-123
+db_path: /tmp/test.db
+health_check:
   enabled: true
   interval: 30s
   timeout: not-a-duration
@@ -1062,10 +1062,10 @@ func TestEnvironmentVariables_HealthCheck(t *testing.T) {
 		{
 			name: "env vars override defaults",
 			envVars: map[string]string{
-				"TG_BOT_HEALTHCHECK_ENABLED":     "true",
-				"TG_BOT_HEALTHCHECK_INTERVAL":    "90s",
-				"TG_BOT_HEALTHCHECK_TIMEOUT":     "20s",
-				"TG_BOT_HEALTHCHECK_MAXFAILURES": "10",
+				"TG_BOT_HEALTH_CHECK.ENABLED":      "true",
+				"TG_BOT_HEALTH_CHECK.INTERVAL":     "90s",
+				"TG_BOT_HEALTH_CHECK.TIMEOUT":      "20s",
+				"TG_BOT_HEALTH_CHECK.MAX_FAILURES": "10",
 			},
 			expectedEnabled:  true,
 			expectedInterval: "90s",
@@ -1088,12 +1088,11 @@ func TestEnvironmentVariables_HealthCheck(t *testing.T) {
 			// Load config (no config file)
 			cfg, err := InitConfig(cmd)
 			// Will fail validation due to missing token, but we can still check health check
-			if cfg != nil {
-				// Check if environment variables were picked up
-				// Note: Viper requires exact mapping, and nested keys need special handling
-				// This test verifies the structure supports env var binding
-				assert.NotNil(t, cfg)
-			}
+			require.NotNil(t, cfg)
+			assert.True(t, cfg.HealthCheck.Enabled)
+			assert.Equal(t, tt.expectedInterval, cfg.HealthCheck.Interval)
+			assert.Equal(t, tt.expectedTimeout, cfg.HealthCheck.Timeout)
+			assert.Equal(t, tt.expectedMaxFails, cfg.HealthCheck.MaxFailures)
 			_ = err // Ignore validation error for missing token
 		})
 	}

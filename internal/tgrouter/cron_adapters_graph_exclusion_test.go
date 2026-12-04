@@ -51,9 +51,9 @@ func cronWireConfig(t *testing.T) {
 	}
 	config.SetConfig(&config.Config{
 		TgToken:                 "test_token",
-		DbPath:                  "/tmp/test.db",
+		DBPath:                  "/tmp/test.db",
 		Models:                  []config.ModelConfig{},
-		OpenAIApiKey:            "test_api_key",
+		OpenAIAPIKey:            "test_api_key",
 		LogLevel:                "error",
 		ImageGenerationEndpoint: "https://127.0.0.1:8080",
 		ImagesDir:               "/tmp/generated_images",

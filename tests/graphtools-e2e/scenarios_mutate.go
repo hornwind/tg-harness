@@ -862,7 +862,7 @@ func scenarioMutateEpisodeLimits(ctx context.Context, r *run) error {
 	maxLimit := search.EpisodesMaxLimit
 	if defaultLimit <= 0 || maxLimit <= 0 || defaultLimit > maxLimit {
 		return fmt.Errorf(
-			"%s: the effective get_episodes limits are default=%d and max=%d, which cannot both hold; fix graphmemory.search.episodes_default_limit and episodes_max_limit in the deployed configuration and rerun",
+			"%s: the effective get_episodes limits are default=%d and max=%d, which cannot both hold; fix graph_memory.search.episodes_default_limit and episodes_max_limit in the deployed configuration and rerun",
 			scenario, defaultLimit, maxLimit)
 	}
 	primary := r.fixture.RunChats.Primary

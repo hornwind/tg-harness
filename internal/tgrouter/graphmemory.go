@@ -61,7 +61,7 @@ var (
 )
 
 // wireGraphMemory constructs and registers the graph-memory service when
-// graphmemory.enabled is true. The message handler must already exist: the
+// graph_memory.enabled is true. The message handler must already exist: the
 // service is constructed after the handler has built its tool executor and
 // initialized its current tools, and the graph tools are registered
 // into the executor's live registry before any consumer (cron, consumers,
@@ -96,7 +96,7 @@ func wireGraphMemoryWith(ctx context.Context, executor *tools.ToolExecutor, repo
 		return nil, nil //nolint:nilnil // a nil handle with a nil error is the disabled path's contract
 	}
 	if executor == nil {
-		return nil, errors.New("graph memory is enabled but the message handler has no tool executor; the graph tools cannot be registered, fix the tool executor initialization or disable graphmemory.enabled")
+		return nil, errors.New("graph memory is enabled but the message handler has no tool executor; the graph tools cannot be registered, fix the tool executor initialization or disable graph_memory.enabled")
 	}
 	h, err := deps.buildService(ctx, repo)
 	if err != nil {
@@ -364,7 +364,7 @@ func resolveReranker(g *config.GraphMemoryConfig, registry *rerankers.Registry, 
 	if g.RerankerName == "" {
 		if g.Search.RerankerMinScore != nil {
 			log.WithFloat64("reranker_min_score", *g.Search.RerankerMinScore).
-				Warn("graphmemory.search.reranker_min_score is set but graphmemory.reranker_name is empty; the floor is ignored")
+				Warn("graph_memory.search.reranker_min_score is set but graph_memory.reranker_name is empty; the floor is ignored")
 		}
 		return nil, nil //nolint:nilnil // a nil client with a nil error is the disabled reranker's contract
 	}
@@ -405,7 +405,7 @@ func parseJournalTiming(j config.GraphMemoryJournalConfig) (journalTiming, error
 		parsed, err := time.ParseDuration(d.value)
 		if err != nil {
 			return journalTiming{}, fmt.Errorf(
-				"graphmemory.%s %q is not a valid duration; fix the journal configuration or disable graphmemory.enabled",
+				"graph_memory.%s %q is not a valid duration; fix the journal configuration or disable graph_memory.enabled",
 				d.field, d.value)
 		}
 		*d.out = parsed

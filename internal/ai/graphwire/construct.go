@@ -127,11 +127,11 @@ func BuildGraphMemory(p ConstructParams) (*graphmemory.GraphMemory, StorageTarge
 		return nil, StorageTarget{}, grapherr.NewValidationError(opBuild, "Pool is nil: pass the shared AgentPool so every graphmemory model attempt runs as a single-shot pool task")
 	}
 	if p.Embedders == nil {
-		return nil, StorageTarget{}, grapherr.NewValidationError(opBuild, "Embedders is nil: pass the initialized embedder registry so graphmemory.embedder_name can resolve")
+		return nil, StorageTarget{}, grapherr.NewValidationError(opBuild, "Embedders is nil: pass the initialized embedder registry so graph_memory.embedder_name can resolve")
 	}
 	g := p.Config.GetGraphMemoryConfig()
 	if !g.Enabled {
-		return nil, StorageTarget{}, grapherr.NewValidationError(opBuild, "explicit construction requires graphmemory.enabled: true; enable the section in config or do not call this helper")
+		return nil, StorageTarget{}, grapherr.NewValidationError(opBuild, "explicit construction requires graph_memory.enabled: true; enable the section in config or do not call this helper")
 	}
 
 	// The entity-type list is validated before anything is constructed so a
@@ -145,19 +145,19 @@ func BuildGraphMemory(p ConstructParams) (*graphmemory.GraphMemory, StorageTarge
 	// structural: a config-valid tier name whose backend construction was
 	// skipped at fill time fails HERE, not at load.
 	for _, tier := range []struct{ field, name string }{
-		{"backends.default", g.Backends.Default},
-		{"backends.small", g.Backends.Small},
+		{"llm_backends.default", g.LLMBackends.Default},
+		{"llm_backends.small", g.LLMBackends.Small},
 	} {
 		if _, err := p.Registry.GetBackend(tier.name); err != nil {
 			return nil, StorageTarget{}, grapherr.NewValidationErrorWithCause(opBuild, fmt.Sprintf(
-				"graphmemory.%s %q is not registered in the runtime backend registry (backend construction may have been skipped at fill time); registered backends: %v; register the backend or fix the graphmemory tier configuration",
+				"graph_memory.%s %q is not registered in the runtime backend registry (backend construction may have been skipped at fill time); registered backends: %v; register the backend or fix the graph_memory tier configuration",
 				tier.field, tier.name, p.Registry.ListBackends()), err)
 		}
 	}
 	registered, err := p.Embedders.Get(g.EmbedderName)
 	if err != nil {
 		return nil, StorageTarget{}, grapherr.NewValidationErrorWithCause(opBuild, fmt.Sprintf(
-			"graphmemory.embedder_name %q is not registered in the runtime embedder registry; fix the reference or initialize the embedders registry with this entry",
+			"graph_memory.embedder_name %q is not registered in the runtime embedder registry; fix the reference or initialize the embedders registry with this entry",
 			g.EmbedderName), err)
 	}
 
@@ -171,10 +171,10 @@ func BuildGraphMemory(p ConstructParams) (*graphmemory.GraphMemory, StorageTarge
 				WithString("embedder", g.EmbedderName).
 				WithInt("embedder_dimensions", registered.Entry.Dimensions).
 				WithInt("vector_dimension", g.VectorDimension).
-				Error("graphmemory construction rejected: embedder dimensions do not match graphmemory.vector_dimension")
+				Error("graph memory construction rejected: embedder dimensions do not match graph_memory.vector_dimension")
 		}
 		return nil, StorageTarget{}, grapherr.NewValidationError(opBuild, fmt.Sprintf(
-			"dimension mismatch: embedder %q serves %d-dimensional vectors but graphmemory.vector_dimension is %d; set vector_dimension to the embedder's dimensions",
+			"dimension mismatch: embedder %q serves %d-dimensional vectors but graph_memory.vector_dimension is %d; set vector_dimension to the embedder's dimensions",
 			g.EmbedderName, registered.Entry.Dimensions, g.VectorDimension))
 	}
 
@@ -195,7 +195,7 @@ func BuildGraphMemory(p ConstructParams) (*graphmemory.GraphMemory, StorageTarge
 		d, err := time.ParseDuration(slot.value)
 		if err != nil {
 			return nil, StorageTarget{}, grapherr.NewValidationErrorWithCause(opBuild, fmt.Sprintf(
-				"graphmemory.%s %q is not a valid duration; use a duration string like \"30s\" or \"1m\"",
+				"graph_memory.%s %q is not a valid duration; use a duration string like \"30s\" or \"1m\"",
 				slot.field, slot.value), err)
 		}
 		*slot.dst = d
@@ -214,8 +214,8 @@ func BuildGraphMemory(p ConstructParams) (*graphmemory.GraphMemory, StorageTarge
 		Registry: p.Registry,
 		Pool:     p.Pool,
 		Backends: map[llm.Tier]string{
-			llm.TierDefault: g.Backends.Default,
-			llm.TierSmall:   g.Backends.Small,
+			llm.TierDefault: g.LLMBackends.Default,
+			llm.TierSmall:   g.LLMBackends.Small,
 		},
 		LanguageInstruction: g.LanguageInstruction,
 		Logger:              p.Logger,
@@ -295,7 +295,7 @@ func buildStorage(s storageSettings) (graphmemory.Storage, StorageTarget, error)
 	factory, ok := storageFactories[provider]
 	if !ok {
 		return nil, StorageTarget{}, grapherr.NewValidationError(opBuild, fmt.Sprintf(
-			"graphmemory.database_backend %q is not a supported provider; use exactly \"falkordb\", \"memgraph\", or \"neo4j\", or leave it unset for \"falkordb\"",
+			"graph_memory.database_backend %q is not a supported provider; use exactly \"falkordb\", \"memgraph\", or \"neo4j\", or leave it unset for \"falkordb\"",
 			provider))
 	}
 	backend, target, err := factory(s)

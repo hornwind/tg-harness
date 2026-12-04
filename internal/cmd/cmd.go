@@ -43,8 +43,8 @@ func NewRootCmd() *cobra.Command {
 			// Set router options from config
 			routerOptions.TgToken = cfg.TgToken
 			routerOptions.LogLevel = cfg.LogLevel
-			routerOptions.DbPath = cfg.DbPath
-			routerOptions.OpenAIApiKey = cfg.OpenAIApiKey
+			routerOptions.DbPath = cfg.DBPath
+			routerOptions.OpenAIApiKey = cfg.OpenAIAPIKey
 			routerOptions.MainSystemPromptFilePath = cfg.MainSystemPromptFilePath
 
 			log.Info("Starting router...")

@@ -22,7 +22,7 @@ a command rather than a test binary.
   memory only. Point `--config-path` (or `GRAPHTEST_CONFIG`) at it.
 - `docker` with the `compose` plugin. The Makefile target owns the container
   lifecycle.
-- A reachable embedder endpoint and, when `graphmemory.reranker_name` is set, a
+- A reachable embedder endpoint and, when `graph_memory.reranker_name` is set, a
   reachable reranker endpoint, both as configured in the deployed file.
 - Loopback port `7687` free. A deployed Memgraph already listening there makes
   `docker compose up` fail loudly and the run never begins.
@@ -359,7 +359,7 @@ affect the exit code. The selected corpus is recorded in `provenance.json`
 Run both recipe variants and keep both records:
 
 1. RRF default (no reranker configured).
-2. Cross-encoder variant (`graphmemory.reranker_name` set), same corpus and
+2. Cross-encoder variant (`graph_memory.reranker_name` set), same corpus and
    flags.
 
 ### Bars and stop rules
@@ -422,7 +422,7 @@ contents.
   unless fixture evidence says otherwise.
 - Extraction temperature is 0 for a repeatable measurement.
 - Native structured output is enabled per model with
-  `models[].jsonSchemaResponseFormat: true` on the extraction backend. When it
+  `models[].json_schema_response_format: true` on the extraction backend. When it
   is false or omitted, the byte-stable schema-as-prompt fallback is used. The
   capability is per model, so it can be flipped later without a code change.
 - The deployed gate config is `bin/config-agent.yaml` (the harness's
@@ -443,8 +443,8 @@ The combined-extraction experiment runs from a dedicated runtime config copy,
 secret-bearing and never committed or reproduced). The copy activates
 `single_episode_extraction: combined_english`, restores the commented-out
 `ds-flash-graph` model entry with its deployed settings (`temperature: 0`,
-`thinkingMode: "medium"`) plus an explicit `jsonSchemaResponseFormat: false`,
-binds both `graphmemory.backends` tiers to that entry, pins
+`thinking_mode: "medium"`) plus an explicit `json_schema_response_format: false`,
+binds both `graph_memory.llm_backends` tiers to that entry, pins
 `language_instruction` to the built-in English instruction, and raises
 `search.node_cap` to 50. The invocation is the standard target with the copy
 supplied:
@@ -471,7 +471,7 @@ at the new product, or the loader rejects the file. Corpus-validation bounds
 are keyed to the default caps and are unaffected by this runtime raise.
 
 Framing: the C3 run deliberately uses the schema-as-prompt fallback
-(`jsonSchemaResponseFormat: false` explicit on the tier-bound entry) on every
+(`json_schema_response_format: false` explicit on the tier-bound entry) on every
 stage including the combined call. This complements the native-framing guidance
 in "Gate configuration expectations" above, which describes the capability
 lever used by the prior gate, not this run's setting.
@@ -551,11 +551,11 @@ claims the precondition landed.
 
 ### Runtime configuration copy
 
-The deployed file carries `graphmemory.enabled: false`, which is its production
+The deployed file carries `graph_memory.enabled: false`, which is its production
 posture. The harness does not override that key, so a direct run aborts as
 `preflight-abort` before any tool is exercised. The gate therefore loads a
 runtime copy, the same pattern the C3 runbook entry uses: copy the deployed file
-to `/tmp`, flip only `graphmemory.enabled` to true, and pass the copy with
+to `/tmp`, flip only `graph_memory.enabled` to true, and pass the copy with
 `--config-path`.
 
 The deployed file is never modified, and the copy is never committed. It
@@ -575,7 +575,7 @@ must report exactly one line. Never print either file's content.
 ### Commands
 
     install -D -m 600 bin/config-agent.yaml /tmp/graphtools-gate/config-temporal.yaml
-    # flip only graphmemory.enabled to true inside the graphmemory block, then:
+    # flip only graph_memory.enabled to true inside the graph_memory block, then:
     make graphtools-e2e GRAPHTOOLS_E2E_ARGS="--corpus temporal --config-path /tmp/graphtools-gate/config-temporal.yaml --evidence-dir features/graphmemory-temporal-filters/live-gate-evidence/temporal-mgconsole"
 
 The Makefile target owns the lifecycle exactly as described under Commands above

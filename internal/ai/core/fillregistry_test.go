@@ -20,8 +20,8 @@ func TestThinkingClientCreation(t *testing.T) {
 			Models: []config.ModelConfig{
 				{
 					Name:    "deepseek-reasoner",
-					Url:     "https://api.deepseek.com",
-					ApiKey:  "test-key",
+					URL:     "https://api.deepseek.com",
+					APIKey:  "test-key",
 					Model:   "deepseek-reasoner",
 					Purpose: "default",
 				},
@@ -50,9 +50,9 @@ func TestThinkingClientCreation(t *testing.T) {
 	t.Run("verify model detection helper", func(t *testing.T) {
 		// This test verifies the detection logic without requiring actual API calls
 		testCases := []struct {
-			name         string
-			modelName    string
-			isThinking   bool
+			name       string
+			modelName  string
+			isThinking bool
 		}{
 			{
 				name:       "deepseek-reasoner model",
@@ -108,22 +108,22 @@ func TestMixedConfiguration(t *testing.T) {
 			Models: []config.ModelConfig{
 				{
 					Name:    "gpt-4",
-					Url:     "https://api.openai.com/v1",
-					ApiKey:  "openai-key",
+					URL:     "https://api.openai.com/v1",
+					APIKey:  "openai-key",
 					Model:   "gpt-4",
 					Purpose: "chat",
 				},
 				{
 					Name:    "deepseek-reasoner",
-					Url:     "https://api.deepseek.com",
-					ApiKey:  "deepseek-key",
+					URL:     "https://api.deepseek.com",
+					APIKey:  "deepseek-key",
 					Model:   "deepseek-reasoner",
 					Purpose: "default",
 				},
 				{
 					Name:    "claude-3",
-					Url:     "https://api.anthropic.com",
-					ApiKey:  "anthropic-key",
+					URL:     "https://api.anthropic.com",
+					APIKey:  "anthropic-key",
 					Model:   "claude-3-opus",
 					Purpose: "chat",
 				},
@@ -153,9 +153,9 @@ func TestMixedConfiguration(t *testing.T) {
 	t.Run("verify detection for mixed config", func(t *testing.T) {
 		// Test the detection logic without actual API calls
 		models := []struct {
-			name        string
-			modelType   string
-			isThinking  bool
+			name       string
+			modelType  string
+			isThinking bool
 		}{
 			{"gpt-4", "gpt-4", false},
 			{"deepseek-reasoner", "deepseek-reasoner", true},
@@ -202,8 +202,8 @@ func TestErrorHandling(t *testing.T) {
 			Models: []config.ModelConfig{
 				{
 					Name:    "invalid-deepseek",
-					Url:     "", // Invalid URL
-					ApiKey:  "",
+					URL:     "", // Invalid URL
+					APIKey:  "",
 					Model:   "deepseek-reasoner",
 					Purpose: "default",
 				},
@@ -231,15 +231,15 @@ func TestErrorHandling(t *testing.T) {
 			Models: []config.ModelConfig{
 				{
 					Name:    "invalid-model",
-					Url:     "",
-					ApiKey:  "",
+					URL:     "",
+					APIKey:  "",
 					Model:   "invalid-model",
 					Purpose: "chat",
 				},
 				{
 					Name:    "deepseek-reasoner",
-					Url:     "https://api.deepseek.com",
-					ApiKey:  "test-key",
+					URL:     "https://api.deepseek.com",
+					APIKey:  "test-key",
 					Model:   "deepseek-reasoner",
 					Purpose: "default",
 				},

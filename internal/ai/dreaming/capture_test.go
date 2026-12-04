@@ -289,8 +289,8 @@ func TestCaptureSetterSeamReachesAllFourPaths(t *testing.T) {
 	modelCfg := config.ModelConfig{
 		Name:   "test-model",
 		Model:  "test-model",
-		Url:    server.URL,
-		ApiKey: "test-key",
+		URL:    server.URL,
+		APIKey: "test-key",
 	}
 	require.NoError(t, registry.RegisterBackend(backendName, modelCfg, true, models.ModelPurposeSummarization, fakeLLM))
 	t.Cleanup(func() { assert.NoError(t, registry.RemoveBackend(backendName)) })

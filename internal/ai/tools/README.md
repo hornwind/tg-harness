@@ -306,8 +306,8 @@ default:
 - `delete_entity_edge`: delete exactly one relationship edge by UUID; count-only result
 
 **Key Features:**
-- Registered eagerly into the live tool executor by the router when `graphmemory.enabled` is true; a failed registration withdraws all five names and startup continues without graph tools
-- Every Call requires an explicitly present execution scope and a trusted nonzero chat ID; an absent scope marker is not main. The main and dreaming scopes are always accepted; the subagent-leaf and orchestrator scopes are accepted only with the host-trusted grant that `delegate_task` and the orchestrator stamp when `graphmemory.allow_delegated` is true (default false). Cron, wiki and the Aletheia verification loop are rejected even where a schema is visible
+- Registered eagerly into the live tool executor by the router when `graph_memory.enabled` is true; a failed registration withdraws all five names and startup continues without graph tools
+- Every Call requires an explicitly present execution scope and a trusted nonzero chat ID; an absent scope marker is not main. The main and dreaming scopes are always accepted; the subagent-leaf and orchestrator scopes are accepted only with the host-trusted grant that `delegate_task` and the orchestrator stamp when `graph_memory.allow_delegated` is true (default false). Cron, wiki and the Aletheia verification loop are rejected even where a schema is visible
 - Tool descriptions state mechanics, caps, and honest result limits; they never tell the character when to recall or write
 - Byte caps bound input size; results serialize as complete JSON envelopes under the configured encoded-byte budget
 

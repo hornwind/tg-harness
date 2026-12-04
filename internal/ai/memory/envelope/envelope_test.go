@@ -164,7 +164,7 @@ func TestEncodeUnderBudgetMinimalEnvelopeImpossible(t *testing.T) {
 	}}}
 	_, err := EncodeUnderBudget(&env, 10)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "graphmemory.search.result_budget_bytes")
+	assert.Contains(t, err.Error(), "graph_memory.search.result_budget_bytes")
 	assert.Contains(t, err.Error(), "cannot hold even the minimal mandatory result envelope")
 }
 

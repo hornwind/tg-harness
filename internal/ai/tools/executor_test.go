@@ -21,9 +21,9 @@ func setupTestConfig() {
 	if !config.IsInitialized() {
 		testConfig := &config.Config{
 			TgToken:                  "test_token",
-			DbPath:                   "/tmp/test.db",
+			DBPath:                   "/tmp/test.db",
 			Models:                   []config.ModelConfig{},
-			OpenAIApiKey:             "test_api_key",
+			OpenAIAPIKey:             "test_api_key",
 			MainSystemPromptFilePath: "",
 			GreetPrompt:              "",
 			CooldownAnswerPrompt:     "",

@@ -16,9 +16,9 @@ import (
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/hornwind/tg-harness/pkg/config"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms/openai"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/hornwind/tg-harness/pkg/langchaingo/llms/openai"
 )
 
 // The consuming turns (accumulation answer and enhanced reply) must never
@@ -119,7 +119,7 @@ func (e *ackTestEnv) registerPurposeBackend(name string, purpose models.ModelPur
 	)
 	require.NoError(e.t, err)
 	registry := core.GetBackendRegistry()
-	modelCfg := config.ModelConfig{Name: "test-model", Model: "test-model", Url: url, ApiKey: "test-key"}
+	modelCfg := config.ModelConfig{Name: "test-model", Model: "test-model", URL: url, APIKey: "test-key"}
 	require.NoError(e.t, registry.RegisterBackend(name, modelCfg, true, purpose, fakeLLM))
 	e.t.Cleanup(func() { assert.NoError(e.t, registry.RemoveBackend(name)) })
 }

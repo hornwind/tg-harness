@@ -59,7 +59,7 @@ metrics:
 // the Viper layer in the full Load path, not by YAML unmarshal itself.
 func TestUnmarshal_WithoutMetricsSection(t *testing.T) {
 	yamlContent := `
-tgToken: "test-token"
+tg_token: "test-token"
 `
 	cfg := &Config{}
 	err := yaml.Unmarshal([]byte(yamlContent), cfg)

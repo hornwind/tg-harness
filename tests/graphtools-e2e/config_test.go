@@ -95,7 +95,7 @@ func TestApplyOverridesChangesExactlyDeclaredFields(t *testing.T) {
 	}
 	want := []string{
 		"GraphMemory.Bolt.URI", "GraphMemory.Bolt.Username", "GraphMemory.Bolt.Password",
-		"DbPath", "GraphMemory.Journal.RetryBase", "GraphMemory.Journal.RetryCap",
+		"DBPath", "GraphMemory.Journal.RetryBase", "GraphMemory.Journal.RetryCap",
 		"GraphMemory.Journal.MaxAttempts", "GraphMemory.Journal.JobTimeout",
 	}
 	slices.Sort(changed)
@@ -147,8 +147,8 @@ func TestApplyOverridesBoltURIFromOption(t *testing.T) {
 		t.Errorf("bolt URI is %q after the override, want the option value %q", cfg.GraphMemory.Bolt.URI, custom)
 	}
 	row := records[0]
-	if row.Field != "graphmemory.bolt.uri" {
-		t.Fatalf("the first override row is %q, want graphmemory.bolt.uri", row.Field)
+	if row.Field != "graph_memory.bolt.uri" {
+		t.Fatalf("the first override row is %q, want graph_memory.bolt.uri", row.Field)
 	}
 	if row.Deployed != "bolt://127.0.0.1:17687" {
 		t.Errorf("row 1 deployed value is %q, want the fixture URI bolt://127.0.0.1:17687", row.Deployed)
@@ -227,9 +227,9 @@ func TestCaptureSecretsSkipsEmptyAndDeduplicates(t *testing.T) {
 	// entries, and the same key under a different label, which must NOT
 	// deduplicate because the pair (Label, Value) differs.
 	cfg.Models = []config.ModelConfig{
-		{Name: "a", ApiKey: "shared-key"},
-		{Name: "b", ApiKey: "shared-key"},
-		{Name: "c", ApiKey: ""},
+		{Name: "a", APIKey: "shared-key"},
+		{Name: "b", APIKey: "shared-key"},
+		{Name: "c", APIKey: ""},
 	}
 	cfg.Embedders = []config.EmbedderConfig{{Name: "e", APIKey: "shared-key"}}
 	s := captureSecrets(cfg)
@@ -283,7 +283,7 @@ func TestOverrideRecordRedactsSecretRows(t *testing.T) {
 	if len(records) != 8 {
 		t.Fatalf("the override list holds %d rows, want exactly 8", len(records))
 	}
-	if records[1].Field != "graphmemory.bolt.username" || records[2].Field != "graphmemory.bolt.password" {
+	if records[1].Field != "graph_memory.bolt.username" || records[2].Field != "graph_memory.bolt.password" {
 		t.Fatalf("rows 2 and 3 are %q and %q, want the bolt username and password rows in table order", records[1].Field, records[2].Field)
 	}
 	for _, i := range []int{1, 2} {
@@ -318,7 +318,7 @@ func TestLoadConfigFileRejectsInvalidConfig(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "invalid.yaml")
 	// The token is the first validation check; everything else inherits the
 	// valid viper defaults, so this file isolates one validation failure.
-	body := "tgToken: \"\"\n"
+	body := "tg_token: \"\"\n"
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		t.Fatalf("write the invalid configuration: %v", err)
 	}

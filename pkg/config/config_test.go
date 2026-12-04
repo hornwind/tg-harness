@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -41,8 +43,8 @@ func TestConfigInitialization(t *testing.T) {
 		// Test default values
 		assert.Equal(t, "debug", cfg.LogLevel)
 		assert.Equal(t, "", cfg.TgToken)
-		assert.Equal(t, "", cfg.DbPath)
-		assert.Equal(t, "", cfg.OpenAIApiKey)
+		assert.Equal(t, "", cfg.DBPath)
+		assert.Equal(t, "", cfg.OpenAIAPIKey)
 	}
 }
 
@@ -78,12 +80,6 @@ func TestEnvVarBindings(t *testing.T) {
 		assert.Equal(t, "warn", cfg.LogLevel)
 	})
 
-	t.Run("automatic camelCase alias still works", func(t *testing.T) {
-		t.Setenv("TG_BOT_LOGLEVEL", "error")
-		cfg := loadCfg(t)
-		assert.Equal(t, "error", cfg.LogLevel)
-	})
-
 	t.Run("documented snake_case token", func(t *testing.T) {
 		t.Setenv("TG_BOT_TG_TOKEN", "token-from-env")
 		cfg := loadCfg(t)
@@ -93,14 +89,122 @@ func TestEnvVarBindings(t *testing.T) {
 	t.Run("documented snake_case db path", func(t *testing.T) {
 		t.Setenv("TG_BOT_DB_PATH", "/tmp/db-from-env.bbolt")
 		cfg := loadCfg(t)
-		assert.Equal(t, "/tmp/db-from-env.bbolt", cfg.DbPath)
+		assert.Equal(t, "/tmp/db-from-env.bbolt", cfg.DBPath)
 	})
 
 	t.Run("documented snake_case openai key", func(t *testing.T) {
 		t.Setenv("TG_BOT_OPENAI_API_KEY", "key-from-env")
 		cfg := loadCfg(t)
-		assert.Equal(t, "key-from-env", cfg.OpenAIApiKey)
+		assert.Equal(t, "key-from-env", cfg.OpenAIAPIKey)
 	})
+}
+
+func TestInitConfigCanonicalSnakeCaseParameters(t *testing.T) {
+	SetConfig(nil)
+	t.Setenv("TG_BOT_TG_TOKEN", "env-token")
+	t.Setenv("TG_BOT_LOG_LEVEL", "warn")
+
+	configFile := filepath.Join(t.TempDir(), "config.yaml")
+	yamlContent := `
+tg_token: file-token
+db_path: /tmp/canonical-config.db
+openai_api_key: openai-key
+log_level: info
+models:
+  - name: default
+    model: configured-model
+    url: https://api.example.com/v1
+    api_key: model-key
+    top_p: 0.85
+    frequency_penalty: 0.25
+    health_check:
+      enabled: true
+      max_failures: 6
+    scaling:
+      top_p:
+        start_val: 0.2
+        end_val: 0.8
+        default: 0.5
+health_check:
+  enabled: true
+  interval: 45s
+  timeout: 15s
+  max_failures: 7
+langchain:
+  chat_history:
+    max_messages_per_session: 321
+    max_concurrent_sessions: 654
+    operation_timeout: 45s
+  memory:
+    conversation_buffer:
+      max_token_limit: 2345
+      summary_buffer:
+        max_token_limit: 4567
+agent_pool:
+  max_workers: 8
+  queue_size: 16
+  non_blocking: false
+  task_timeout: 25m
+worker:
+  pool_max_workers: 2
+  pool_queue_size: 3
+  idle_retire_timeout: 5m
+  suspend_cooldown: 30s
+graph_memory:
+  enabled: false
+  llm_backends:
+    default: default
+    small: small
+tool_search:
+  enabled: true
+  search_limit: 7
+  schema_budget_bytes: 4096
+  search_result_budget_bytes: 16384
+`
+	require.NoError(t, os.WriteFile(configFile, []byte(yamlContent), 0o600))
+
+	cmd := &cobra.Command{}
+	SetFlags(cmd)
+	require.NoError(t, cmd.PersistentFlags().Set("config", configFile))
+	require.NoError(t, cmd.PersistentFlags().Set("token", "flag-token"))
+
+	cfg, err := InitConfig(cmd)
+	require.NoError(t, err)
+
+	assert.Equal(t, "flag-token", cfg.TgToken, "flag must override the explicit environment value and file value")
+	assert.Equal(t, "warn", cfg.LogLevel, "explicit environment binding must override the file value")
+	assert.Equal(t, "/tmp/canonical-config.db", cfg.DBPath)
+	assert.Equal(t, "openai-key", cfg.OpenAIAPIKey)
+
+	require.Len(t, cfg.Models, 1)
+	model := cfg.Models[0]
+	assert.Equal(t, "https://api.example.com/v1", model.URL)
+	assert.Equal(t, "model-key", model.APIKey)
+	assert.InDelta(t, 0.85, model.TopP, 0.0001)
+	assert.InDelta(t, 0.25, model.FrequencyPenalty, 0.0001)
+	require.NotNil(t, model.HealthCheck)
+	assert.Equal(t, 6, model.HealthCheck.MaxFailures)
+	require.NotNil(t, model.Scaling)
+	assert.InDelta(t, 0.2, model.Scaling.TopP.StartVal, 0.0001)
+	assert.InDelta(t, 0.8, model.Scaling.TopP.EndVal, 0.0001)
+	assert.InDelta(t, 0.5, model.Scaling.TopP.Default, 0.0001)
+
+	interval, err := cfg.HealthCheck.GetInterval()
+	require.NoError(t, err)
+	assert.Equal(t, 45*time.Second, interval)
+	assert.Equal(t, 7, cfg.HealthCheck.MaxFailures)
+	assert.Equal(t, 321, cfg.LangChain.ChatHistory.MaxMessagesPerSession)
+	assert.Equal(t, 654, cfg.LangChain.ChatHistory.MaxConcurrentSessions)
+	assert.Equal(t, "45s", cfg.LangChain.ChatHistory.OperationTimeout)
+	assert.Equal(t, 2345, cfg.LangChain.Memory.ConversationBuffer.MaxTokenLimit)
+	assert.Equal(t, 4567, cfg.LangChain.Memory.ConversationBuffer.SummaryBuffer.MaxTokenLimit)
+	assert.Equal(t, AgentPoolConfig{MaxWorkers: 8, QueueSize: 16, NonBlocking: false, TaskTimeout: "25m"}, cfg.AgentPool)
+	assert.Equal(t, WorkerConfig{PoolMaxWorkers: 2, PoolQueueSize: 3, IdleRetireTimeout: "5m", SuspendCooldown: "30s"}, cfg.Worker)
+	assert.Equal(t, GraphMemoryBackends{Default: "default", Small: "small"}, cfg.GraphMemory.LLMBackends)
+	assert.True(t, cfg.ToolSearch.Enabled)
+	assert.Equal(t, 7, cfg.ToolSearch.SearchLimit)
+	assert.Equal(t, 4096, cfg.ToolSearch.SchemaBudgetBytes)
+	assert.Equal(t, 16384, cfg.ToolSearch.SearchResultBudgetBytes)
 }
 
 func TestConfigValidation(t *testing.T) {
@@ -132,8 +236,8 @@ func TestConfigString(t *testing.T) {
 	cfg := &Config{
 		LogLevel:                 "debug",
 		TgToken:                  "test-token-12345",
-		DbPath:                   "/test/path",
-		OpenAIApiKey:             "test-api-key-67890",
+		DBPath:                   "/test/path",
+		OpenAIAPIKey:             "test-api-key-67890",
 		MainSystemPromptFilePath: "/test/prompts/system.txt",
 		GreetPrompt:              "Hello!",
 		CooldownAnswerPrompt:     "Please wait.",
@@ -141,8 +245,8 @@ func TestConfigString(t *testing.T) {
 		Models: []ModelConfig{
 			{
 				Name:      "test-model",
-				Url:       "https://api.openai.com/v1/completions",
-				ApiKey:    "test-key",
+				URL:       "https://api.openai.com/v1/completions",
+				APIKey:    "test-key",
 				Model:     "gpt-4",
 				MaxTokens: 4096,
 			},
@@ -410,8 +514,8 @@ func TestModelConfig_WithHealthCheck(t *testing.T) {
 			name: "model config with health check enabled",
 			modelConfig: ModelConfig{
 				Name:      "gpt-4",
-				Url:       "https://api.openai.com/v1/chat/completions",
-				ApiKey:    "sk-test123",
+				URL:       "https://api.openai.com/v1/chat/completions",
+				APIKey:    "sk-test123",
 				Model:     "gpt-4",
 				MaxTokens: 4096,
 				HealthCheck: &HealthCheckConfig{
@@ -431,8 +535,8 @@ func TestModelConfig_WithHealthCheck(t *testing.T) {
 			name: "model config with health check disabled",
 			modelConfig: ModelConfig{
 				Name:      "gpt-3.5-turbo",
-				Url:       "https://api.openai.com/v1/chat/completions",
-				ApiKey:    "sk-test456",
+				URL:       "https://api.openai.com/v1/chat/completions",
+				APIKey:    "sk-test456",
 				Model:     "gpt-3.5-turbo",
 				MaxTokens: 2048,
 				HealthCheck: &HealthCheckConfig{
@@ -449,8 +553,8 @@ func TestModelConfig_WithHealthCheck(t *testing.T) {
 			name: "model config without health check",
 			modelConfig: ModelConfig{
 				Name:        "claude-3",
-				Url:         "https://api.anthropic.com/v1/messages",
-				ApiKey:      "sk-claude-key",
+				URL:         "https://api.anthropic.com/v1/messages",
+				APIKey:      "sk-claude-key",
 				Model:       "claude-3-opus",
 				MaxTokens:   8192,
 				HealthCheck: nil,
@@ -462,8 +566,8 @@ func TestModelConfig_WithHealthCheck(t *testing.T) {
 			name: "model config with minimal health check",
 			modelConfig: ModelConfig{
 				Name:      "local-model",
-				Url:       "http://localhost:8080/v1/completions",
-				ApiKey:    "",
+				URL:       "http://localhost:8080/v1/completions",
+				APIKey:    "",
 				Model:     "llama-2",
 				MaxTokens: 1024,
 				HealthCheck: &HealthCheckConfig{
@@ -487,7 +591,7 @@ func TestModelConfig_WithHealthCheck(t *testing.T) {
 
 			// Verify other fields are preserved
 			assert.NotEmpty(t, tt.modelConfig.Name)
-			assert.NotEmpty(t, tt.modelConfig.Url)
+			assert.NotEmpty(t, tt.modelConfig.URL)
 			assert.Greater(t, tt.modelConfig.MaxTokens, 0)
 		})
 	}
@@ -507,22 +611,22 @@ func TestConfig_YAMLUnmarshaling(t *testing.T) {
 models:
   - name: gpt-4
     url: https://api.openai.com/v1/chat/completions
-    apiKey: sk-test123
+    api_key: sk-test123
     model: gpt-4
-    maxTokens: 4096
-    healthCheck:
+    max_tokens: 4096
+    health_check:
       enabled: true
       interval: 30s
       timeout: 5s
-      maxFailures: 5
+      max_failures: 5
       headers:
         Authorization: Bearer token123
         X-Custom-Header: custom-value
-healthCheck:
+health_check:
   enabled: false
   interval: 60s
   timeout: 10s
-  maxFailures: 3
+  max_failures: 3
 `,
 			verifyFunc: func(t *testing.T, cfg *Config) {
 				assert.Len(t, cfg.Models, 1)
@@ -547,27 +651,27 @@ healthCheck:
 models:
   - name: gpt-4
     url: https://api.openai.com/v1/chat/completions
-    apiKey: sk-test123
+    api_key: sk-test123
     model: gpt-4
-    maxTokens: 4096
-    healthCheck:
+    max_tokens: 4096
+    health_check:
       enabled: true
       interval: 30s
   - name: gpt-3.5-turbo
     url: https://api.openai.com/v1/chat/completions
-    apiKey: sk-test456
+    api_key: sk-test456
     model: gpt-3.5-turbo
-    maxTokens: 2048
+    max_tokens: 2048
   - name: claude-3
     url: https://api.anthropic.com/v1/messages
-    apiKey: sk-claude
+    api_key: sk-claude
     model: claude-3-opus
-    maxTokens: 8192
-    healthCheck:
+    max_tokens: 8192
+    health_check:
       enabled: false
       interval: 2m
       timeout: 15s
-      maxFailures: 10
+      max_failures: 10
 `,
 			verifyFunc: func(t *testing.T, cfg *Config) {
 				assert.Len(t, cfg.Models, 3)
@@ -594,11 +698,11 @@ models:
 models:
   - name: gpt-4
     url: https://api.openai.com/v1/chat/completions
-    apiKey: sk-test123
+    api_key: sk-test123
     model: gpt-4
-    maxTokens: 4096
-    healthCheck: {}
-healthCheck: {}
+    max_tokens: 4096
+    health_check: {}
+health_check: {}
 `,
 			verifyFunc: func(t *testing.T, cfg *Config) {
 				assert.Len(t, cfg.Models, 1)
@@ -613,19 +717,19 @@ healthCheck: {}
 		{
 			name: "config with global health check only",
 			yamlContent: `
-healthCheck:
+health_check:
   enabled: true
   interval: 90s
   timeout: 20s
-  maxFailures: 7
+  max_failures: 7
   headers:
     X-API-Key: global-key
 models:
   - name: gpt-4
     url: https://api.openai.com/v1/chat/completions
-    apiKey: sk-test123
+    api_key: sk-test123
     model: gpt-4
-    maxTokens: 4096
+    max_tokens: 4096
 `,
 			verifyFunc: func(t *testing.T, cfg *Config) {
 				assert.True(t, cfg.HealthCheck.Enabled)
@@ -770,12 +874,12 @@ func TestConfig_StringOutput(t *testing.T) {
 			config: &Config{
 				LogLevel: "info",
 				TgToken:  "test-token-12345",
-				DbPath:   "/test/path",
+				DBPath:   "/test/path",
 				Models: []ModelConfig{
 					{
 						Name:      "gpt-4",
-						Url:       "https://api.openai.com/v1/chat/completions",
-						ApiKey:    "sk-key123",
+						URL:       "https://api.openai.com/v1/chat/completions",
+						APIKey:    "sk-key123",
 						Model:     "gpt-4",
 						MaxTokens: 4096,
 						HealthCheck: &HealthCheckConfig{
@@ -1083,18 +1187,18 @@ func TestDeepSeekConfig_YAMLUnmarshaling(t *testing.T) {
 			yamlContent: `
 models:
   - name: "deepseek-reasoner"
-    apiKey: "${DEEPSEEK_API_KEY}"
+    api_key: "${DEEPSEEK_API_KEY}"
     url: "https://api.deepseek.com"
     model: "deepseek-reasoner"
-    maxTokens: 4000
+    max_tokens: 4000
     temperature: 1.0
 `,
 			verifyFunc: func(t *testing.T, cfg *Config) {
 				assert.Len(t, cfg.Models, 1)
 				assert.Equal(t, "deepseek-reasoner", cfg.Models[0].Name)
 				assert.Equal(t, "deepseek-reasoner", cfg.Models[0].Model)
-				assert.Equal(t, "https://api.deepseek.com", cfg.Models[0].Url)
-				assert.Equal(t, "${DEEPSEEK_API_KEY}", cfg.Models[0].ApiKey)
+				assert.Equal(t, "https://api.deepseek.com", cfg.Models[0].URL)
+				assert.Equal(t, "${DEEPSEEK_API_KEY}", cfg.Models[0].APIKey)
 				assert.Equal(t, 4000, cfg.Models[0].MaxTokens)
 				assert.Equal(t, float32(1.0), cfg.Models[0].Temperature)
 			},
@@ -1105,10 +1209,10 @@ models:
 			yamlContent: `
 models:
   - name: "deepseek-chat"
-    apiKey: "${DEEPSEEK_API_KEY}"
+    api_key: "${DEEPSEEK_API_KEY}"
     url: "https://api.deepseek.com"
     model: "deepseek-chat"
-    maxTokens: 4000
+    max_tokens: 4000
     temperature: 0.7
 `,
 			verifyFunc: func(t *testing.T, cfg *Config) {
@@ -1124,16 +1228,16 @@ models:
 			yamlContent: `
 models:
   - name: "deepseek-reasoner"
-    apiKey: "${DEEPSEEK_API_KEY}"
+    api_key: "${DEEPSEEK_API_KEY}"
     url: "https://api.deepseek.com"
     model: "deepseek-reasoner"
-    maxTokens: 4000
+    max_tokens: 4000
     temperature: 1.0
   - name: "deepseek-chat"
-    apiKey: "${DEEPSEEK_API_KEY}"
+    api_key: "${DEEPSEEK_API_KEY}"
     url: "https://api.deepseek.com"
     model: "deepseek-chat"
-    maxTokens: 4000
+    max_tokens: 4000
     temperature: 0.7
 `,
 			verifyFunc: func(t *testing.T, cfg *Config) {
@@ -1150,7 +1254,7 @@ models:
 			yamlContent: `
 models:
   - name: "deepseek-reasoner"
-    apiKey: "${DEEPSEEK_API_KEY}"
+    api_key: "${DEEPSEEK_API_KEY}"
     url: "https://api.deepseek.com"
     model: "deepseek-reasoner"
     temperature: 0.7
@@ -1169,16 +1273,16 @@ models:
 			yamlContent: `
 models:
   - name: "deepseek-reasoner"
-    apiKey: "${DEEPSEEK_API_KEY}"
+    api_key: "${DEEPSEEK_API_KEY}"
     url: "https://api.deepseek.com"
     model: "deepseek-reasoner"
-    maxTokens: 4000
+    max_tokens: 4000
     temperature: 1.0
-    healthCheck:
+    health_check:
       enabled: true
       interval: "60s"
       timeout: "10s"
-      maxFailures: 3
+      max_failures: 3
 `,
 			verifyFunc: func(t *testing.T, cfg *Config) {
 				assert.Len(t, cfg.Models, 1)
@@ -1193,11 +1297,11 @@ models:
 			yamlContent: `
 models:
   - name: "deepseek-reasoner"
-    apiKey: "sk-test-key"
+    api_key: "sk-test-key"
     url: "https://api.deepseek.com"
     model: "deepseek-reasoner"
-    contextLength: 60000
-    maxTokens: 4000
+    context_length: 60000
+    max_tokens: 4000
     temperature: 1.0
 `,
 			verifyFunc: func(t *testing.T, cfg *Config) {
@@ -1212,14 +1316,14 @@ models:
 			yamlContent: `
 models:
   - name: "deepseek-chat"
-    apiKey: "sk-test"
+    api_key: "sk-test"
     url: "https://api.deepseek.com"
     model: "deepseek-chat"
 `,
 			verifyFunc: func(t *testing.T, cfg *Config) {
 				assert.Len(t, cfg.Models, 1)
 				assert.Equal(t, "deepseek-chat", cfg.Models[0].Model)
-				assert.Equal(t, "sk-test", cfg.Models[0].ApiKey)
+				assert.Equal(t, "sk-test", cfg.Models[0].APIKey)
 			},
 			expectError: false,
 		},
@@ -1409,7 +1513,7 @@ func TestDeepSeekConfig_EnvironmentVariableExpansion(t *testing.T) {
 			yamlContent: `
 models:
   - name: "deepseek-reasoner"
-    apiKey: "${DEEPSEEK_API_KEY}"
+    api_key: "${DEEPSEEK_API_KEY}"
     url: "https://api.deepseek.com"
     model: "deepseek-reasoner"
     temperature: 1.0
@@ -1417,7 +1521,7 @@ models:
 			verifyFunc: func(t *testing.T, cfg *Config) {
 				// YAML parsing preserves the ${VAR} syntax
 				// Viper handles expansion at runtime
-				assert.Equal(t, "${DEEPSEEK_API_KEY}", cfg.Models[0].ApiKey)
+				assert.Equal(t, "${DEEPSEEK_API_KEY}", cfg.Models[0].APIKey)
 			},
 			expectError: false,
 		},
@@ -1426,12 +1530,12 @@ models:
 			yamlContent: `
 models:
   - name: "deepseek-chat"
-    apiKey: "${DEEPSEEK_API_KEY:-default-key}"
+    api_key: "${DEEPSEEK_API_KEY:-default-key}"
     url: "https://api.deepseek.com"
     model: "deepseek-chat"
 `,
 			verifyFunc: func(t *testing.T, cfg *Config) {
-				assert.Contains(t, cfg.Models[0].ApiKey, "${DEEPSEEK_API_KEY")
+				assert.Contains(t, cfg.Models[0].APIKey, "${DEEPSEEK_API_KEY")
 			},
 			expectError: false,
 		},
@@ -1440,13 +1544,13 @@ models:
 			yamlContent: `
 models:
   - name: "deepseek-reasoner"
-    apiKey: "${DEEPSEEK_API_KEY}"
+    api_key: "${DEEPSEEK_API_KEY}"
     url: "${DEEPSEEK_URL:-https://api.deepseek.com}"
     model: "deepseek-reasoner"
 `,
 			verifyFunc: func(t *testing.T, cfg *Config) {
-				assert.Equal(t, "${DEEPSEEK_API_KEY}", cfg.Models[0].ApiKey)
-				assert.Equal(t, "${DEEPSEEK_URL:-https://api.deepseek.com}", cfg.Models[0].Url)
+				assert.Equal(t, "${DEEPSEEK_API_KEY}", cfg.Models[0].APIKey)
+				assert.Equal(t, "${DEEPSEEK_URL:-https://api.deepseek.com}", cfg.Models[0].URL)
 			},
 			expectError: false,
 		},
@@ -1718,8 +1822,8 @@ mcp:
 		{
 			name: "config without MCP section (defaults)",
 			yamlContent: `
-tgToken: "test-token"
-dbPath: "./data"
+tg_token: "test-token"
+db_path: "./data"
 `,
 			verifyFunc: func(t *testing.T, cfg *Config) {
 				// When MCP section is not present, defaults should be applied
@@ -1968,8 +2072,8 @@ func TestMCPServerConfig_GetTimeout(t *testing.T) {
 func TestConfigString_IncludesMCP(t *testing.T) {
 	cfg := &Config{
 		TgToken:      "test-token",
-		DbPath:       "/tmp/test.db",
-		OpenAIApiKey: "test-api-key",
+		DBPath:       "/tmp/test.db",
+		OpenAIAPIKey: "test-api-key",
 		LogLevel:     "info",
 		MCP: MCPConfig{
 			Enabled: true,
@@ -2000,8 +2104,8 @@ func TestConfigString_IncludesMCP(t *testing.T) {
 func TestConfigString_MCPDisabled(t *testing.T) {
 	cfg := &Config{
 		TgToken:      "test-token",
-		DbPath:       "/tmp/test.db",
-		OpenAIApiKey: "test-api-key",
+		DBPath:       "/tmp/test.db",
+		OpenAIAPIKey: "test-api-key",
 		LogLevel:     "info",
 		MCP: MCPConfig{
 			Enabled: false,
@@ -2018,8 +2122,8 @@ func TestConfigString_MCPDisabled(t *testing.T) {
 func TestConfigString_MCPNilServers(t *testing.T) {
 	cfg := &Config{
 		TgToken:      "test-token",
-		DbPath:       "/tmp/test.db",
-		OpenAIApiKey: "test-api-key",
+		DBPath:       "/tmp/test.db",
+		OpenAIAPIKey: "test-api-key",
 		LogLevel:     "info",
 		MCP: MCPConfig{
 			Enabled: true,
@@ -2122,8 +2226,8 @@ aletheia:
 		{
 			name: "config without Aletheia section (zero values)",
 			yamlContent: `
-tgToken: "test-token"
-dbPath: "./data"
+tg_token: "test-token"
+db_path: "./data"
 `,
 			verifyFunc: func(t *testing.T, cfg *Config) {
 				// When Aletheia section is not present, zero values are used
@@ -2356,7 +2460,7 @@ func TestConfigString_IncludesAletheia(t *testing.T) {
 			name: "config with Aletheia enabled",
 			config: &Config{
 				TgToken:  "test-token",
-				DbPath:   "/tmp/test.db",
+				DBPath:   "/tmp/test.db",
 				LogLevel: "info",
 				Aletheia: AletheiaConfig{
 					MaxAttempts:       5,
@@ -2383,7 +2487,7 @@ func TestConfigString_IncludesAletheia(t *testing.T) {
 			name: "config with Aletheia disabled",
 			config: &Config{
 				TgToken:  "test-token",
-				DbPath:   "/tmp/test.db",
+				DBPath:   "/tmp/test.db",
 				LogLevel: "info",
 				Aletheia: AletheiaConfig{
 					Enabled: false,
@@ -2398,7 +2502,7 @@ func TestConfigString_IncludesAletheia(t *testing.T) {
 			name: "config with custom Aletheia settings",
 			config: &Config{
 				TgToken:  "test-token",
-				DbPath:   "/tmp/test.db",
+				DBPath:   "/tmp/test.db",
 				LogLevel: "info",
 				Aletheia: AletheiaConfig{
 					MaxAttempts:       10,
@@ -2425,7 +2529,7 @@ func TestConfigString_IncludesAletheia(t *testing.T) {
 			name: "config with zero-value Aletheia",
 			config: &Config{
 				TgToken:  "test-token",
-				DbPath:   "/tmp/test.db",
+				DBPath:   "/tmp/test.db",
 				LogLevel: "info",
 				Aletheia: AletheiaConfig{},
 			},
@@ -2568,15 +2672,15 @@ func TestScalingRangeYAMLUnmarshal(t *testing.T) {
 	}{
 		{
 			name: "full config",
-			yaml: `startVal: 1.0
-endVal: 0.5
+			yaml: `start_val: 1.0
+end_val: 0.5
 default: 0.9`,
 			want: ScalingRange{StartVal: 1.0, EndVal: 0.5, Default: 0.9},
 		},
 		{
 			name: "zero values",
-			yaml: `startVal: 0
-endVal: 0
+			yaml: `start_val: 0
+end_val: 0
 default: 0`,
 			want: ScalingRange{StartVal: 0, EndVal: 0, Default: 0},
 		},
@@ -2587,8 +2691,8 @@ default: 0`,
 		},
 		{
 			name: "negative values",
-			yaml: `startVal: -0.5
-endVal: -1.0
+			yaml: `start_val: -0.5
+end_val: -1.0
 default: 0`,
 			want: ScalingRange{StartVal: -0.5, EndVal: -1.0, Default: 0},
 		},
@@ -2610,20 +2714,20 @@ default: 0`,
 
 func TestScalingConfigYAMLUnmarshal(t *testing.T) {
 	yamlInput := `temperature:
-  startVal: 1.0
-  endVal: 0.5
+  start_val: 1.0
+  end_val: 0.5
   default: 1.0
-topP:
-  startVal: 0.95
-  endVal: 0.7
+top_p:
+  start_val: 0.95
+  end_val: 0.7
   default: 0.9
-frequencyPenalty:
-  startVal: 0.0
-  endVal: 1.5
+frequency_penalty:
+  start_val: 0.0
+  end_val: 1.5
   default: 0.0
-presencePenalty:
-  startVal: 0.0
-  endVal: 1.0
+presence_penalty:
+  start_val: 0.0
+  end_val: 1.0
   default: 0.0`
 
 	var got ScalingConfig
@@ -2644,8 +2748,8 @@ func TestModelConfigWithScaling(t *testing.T) {
 temperature: 0.7
 scaling:
   temperature:
-    startVal: 1.0
-    endVal: 0.5
+    start_val: 1.0
+    end_val: 0.5
     default: 0.9`
 
 	var got ModelConfig
@@ -2677,7 +2781,7 @@ func TestModelConfigScalingOmitted(t *testing.T) {
 	// Test that scaling field is properly omitted when not present
 	yamlInput := `name: test-model
 temperature: 0.7
-topP: 0.9`
+top_p: 0.9`
 
 	var got ModelConfig
 	err := yaml.Unmarshal([]byte(yamlInput), &got)
@@ -2717,16 +2821,16 @@ func decodeViaInitConfigSequence(t *testing.T, yamlStr string) *Config {
 func TestAdminUsers_ViperDecode(t *testing.T) {
 	t.Run("present_list_decodes", func(t *testing.T) {
 		cfg := decodeViaInitConfigSequence(t, `
-tgToken: t
-allowUsers: [111222]
-adminUsers: [111222, 333444]
+tg_token: t
+allow_users: [111222]
+admin_users: [111222, 333444]
 `)
 		assert.Equal(t, []int64{111222, 333444}, cfg.AdminUsers)
 	})
 
 	t.Run("absent_key_yields_nil", func(t *testing.T) {
 		cfg := decodeViaInitConfigSequence(t, `
-tgToken: t
+tg_token: t
 `)
 		assert.Nil(t, cfg.AdminUsers)
 		assert.Len(t, cfg.AdminUsers, 0)
@@ -2759,7 +2863,7 @@ func TestValidate_AdminUsers_SubsetViolationNamesOffenders(t *testing.T) {
 		err := cfg.validate()
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "333444")
-		assert.Contains(t, err.Error(), "allowUsers")
+		assert.Contains(t, err.Error(), "allow_users")
 	})
 
 	t.Run("multiple", func(t *testing.T) {
@@ -2774,12 +2878,12 @@ func TestValidate_AdminUsers_SubsetViolationNamesOffenders(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "333444")
 		assert.Contains(t, err.Error(), "555666")
-		assert.Contains(t, err.Error(), "allowUsers")
+		assert.Contains(t, err.Error(), "allow_users")
 	})
 }
 
 func TestValidate_AdminUsers_NonPositiveNamesOffenders(t *testing.T) {
-	// The offender also appears in allowUsers so that only the
+	// The offender also appears in allow_users so that only the
 	// positive-ID rule can fire and the subset rule stays silent.
 	t.Run("negative_id", func(t *testing.T) {
 		cfg := &Config{
@@ -2793,7 +2897,7 @@ func TestValidate_AdminUsers_NonPositiveNamesOffenders(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "-42")
 		assert.Contains(t, err.Error(), "non-positive")
-		assert.NotContains(t, err.Error(), "allowUsers")
+		assert.NotContains(t, err.Error(), "allow_users")
 	})
 
 	t.Run("zero_id", func(t *testing.T) {
@@ -2808,7 +2912,7 @@ func TestValidate_AdminUsers_NonPositiveNamesOffenders(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "0")
 		assert.Contains(t, err.Error(), "non-positive")
-		assert.NotContains(t, err.Error(), "allowUsers")
+		assert.NotContains(t, err.Error(), "allow_users")
 	})
 }
 

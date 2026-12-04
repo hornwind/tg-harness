@@ -12,7 +12,7 @@ import (
 )
 
 // defaultDrainGrace mirrors the journal configuration default for
-// graphmemory.journal.drain_grace ("30s").
+// graph_memory.journal.drain_grace ("30s").
 const defaultDrainGrace = 30 * time.Second
 
 // EngineDrainer is what the close path needs from the scheduler.
@@ -60,7 +60,7 @@ type serviceLifecycle struct {
 
 	activeCalls atomic.Int64
 
-	drainGrace   time.Duration // strictly positive; parsed from graphmemory.journal.drain_grace
+	drainGrace   time.Duration // strictly positive; parsed from graph_memory.journal.drain_grace
 	gate         *mutationGate
 	sched        EngineDrainer
 	cancelJobs   func()    // cancels in-flight job contexts at grace expiry; nil when there is nothing to cancel

@@ -6,7 +6,7 @@ import (
 
 const (
 	// toolSearchDefaultLimit is the default and fallback value for
-	// toolsearch.search_limit.
+	// tool_search.search_limit.
 	toolSearchDefaultLimit = 5
 
 	// toolSearchMinLimit and toolSearchMaxLimit bound the accepted
@@ -16,17 +16,17 @@ const (
 	toolSearchMaxLimit = 10
 
 	// toolSearchDefaultSchemaBudgetBytes is the default and fallback value
-	// for toolsearch.schema_budget_bytes.
+	// for tool_search.schema_budget_bytes.
 	toolSearchDefaultSchemaBudgetBytes = 8192
 
 	// toolSearchDefaultResultBudgetBytes is the default and fallback value
-	// for toolsearch.search_result_budget_bytes.
+	// for tool_search.search_result_budget_bytes.
 	toolSearchDefaultResultBudgetBytes = 32768
 )
 
 // ToolSearchConfig holds configuration for deferred-tool discovery.
 type ToolSearchConfig struct {
-	// Enabled turns the toolsearch feature on. Explicit opt-in: false
+	// Enabled turns the tool_search feature on. Explicit opt-in: false
 	// means the feature is absent for every consumer.
 	Enabled bool `yaml:"enabled" mapstructure:"enabled"`
 
@@ -54,7 +54,7 @@ type ToolSearchConfig struct {
 	SearchResultBudgetBytes int `yaml:"search_result_budget_bytes" mapstructure:"search_result_budget_bytes"`
 }
 
-// DefaultToolSearchConfig returns the default toolsearch configuration.
+// DefaultToolSearchConfig returns the default tool_search configuration.
 func DefaultToolSearchConfig() ToolSearchConfig {
 	return ToolSearchConfig{
 		Enabled:                 false,
@@ -66,7 +66,7 @@ func DefaultToolSearchConfig() ToolSearchConfig {
 	}
 }
 
-// GetToolSearchConfig returns the toolsearch configuration from the main
+// GetToolSearchConfig returns the tool_search configuration from the main
 // config. Read it at use time, never at package initialization.
 func (c *Config) GetToolSearchConfig() *ToolSearchConfig {
 	return &c.ToolSearch
@@ -86,7 +86,7 @@ func (t *ToolSearchConfig) GetSearchLimit() int {
 			WithInt("min", toolSearchMinLimit).
 			WithInt("max", toolSearchMaxLimit).
 			WithInt("fallback", toolSearchDefaultLimit).
-			Warn("toolsearch search_limit is outside the 1-10 range; falling back to the default")
+			Warn("tool_search.search_limit is outside the 1-10 range; falling back to the default")
 		return toolSearchDefaultLimit
 	}
 	return t.SearchLimit
@@ -104,7 +104,7 @@ func (t *ToolSearchConfig) GetSchemaBudgetBytes() int {
 			WithString("component", "config").
 			WithInt("configured", t.SchemaBudgetBytes).
 			WithInt("fallback", toolSearchDefaultSchemaBudgetBytes).
-			Warn("toolsearch schema_budget_bytes is not positive; falling back to the default")
+			Warn("tool_search.schema_budget_bytes is not positive; falling back to the default")
 		return toolSearchDefaultSchemaBudgetBytes
 	}
 	return t.SchemaBudgetBytes
@@ -123,7 +123,7 @@ func (t *ToolSearchConfig) GetSearchResultBudgetBytes() int {
 			WithString("component", "config").
 			WithInt("configured", t.SearchResultBudgetBytes).
 			WithInt("fallback", toolSearchDefaultResultBudgetBytes).
-			Warn("toolsearch search_result_budget_bytes is not positive; falling back to the default")
+			Warn("tool_search.search_result_budget_bytes is not positive; falling back to the default")
 		return toolSearchDefaultResultBudgetBytes
 	}
 	return t.SearchResultBudgetBytes

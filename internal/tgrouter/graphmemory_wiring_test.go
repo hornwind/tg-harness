@@ -324,7 +324,7 @@ func TestWireGraphMemoryNilExecutorRejected(t *testing.T) {
 	require.Error(t, err)
 	require.Nil(t, h)
 	require.Contains(t, err.Error(), "tool executor")
-	require.Contains(t, err.Error(), "graphmemory.enabled")
+	require.Contains(t, err.Error(), "graph_memory.enabled")
 	require.Empty(t, log.snapshot())
 }
 

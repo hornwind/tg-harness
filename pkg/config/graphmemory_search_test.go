@@ -53,7 +53,7 @@ func TestGraphMemorySearchScoreValidationYAML(t *testing.T) {
 		for _, field := range group.fields {
 			for _, tc := range group.cases {
 				t.Run(field+"/"+tc.value, func(t *testing.T) {
-					cfg, err := loadGraphMemoryYAML(t, fmt.Sprintf("graphmemory:\n  search:\n    %s: %s\n", field, tc.value))
+					cfg, err := loadGraphMemoryYAML(t, fmt.Sprintf("graph_memory:\n  search:\n    %s: %s\n", field, tc.value))
 					if err == nil {
 						err = cfg.validateGraphMemory()
 					}
@@ -81,7 +81,7 @@ func TestGraphMemorySearchScoreDecode(t *testing.T) {
 		{name: "maximum cosine", input: "node_min_cosine_score: 1\n    facts_min_cosine_score: 1", want: scorePointer(1)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg, err := loadGraphMemoryYAML(t, "graphmemory:\n  search:\n    "+tc.input+"\n")
+			cfg, err := loadGraphMemoryYAML(t, "graph_memory:\n  search:\n    "+tc.input+"\n")
 			require.NoError(t, err)
 			require.NoError(t, cfg.validateGraphMemory())
 			require.Equal(t, tc.want, cfg.GraphMemory.Search.NodeMinCosineScore)
@@ -102,7 +102,7 @@ func TestGraphMemorySearchScoreEnvironmentWithoutFileKeys(t *testing.T) {
 		t.Setenv(key, "")
 	}
 	t.Run("omitted", func(t *testing.T) {
-		cfg, err := loadGraphMemoryYAML(t, "graphmemory:\n  enabled: false\n")
+		cfg, err := loadGraphMemoryYAML(t, "graph_memory:\n  enabled: false\n")
 		require.NoError(t, err)
 		require.Nil(t, cfg.GraphMemory.Search.NodeMinCosineScore)
 		require.Nil(t, cfg.GraphMemory.Search.FactsMinCosineScore)
@@ -114,7 +114,7 @@ func TestGraphMemorySearchScoreEnvironmentWithoutFileKeys(t *testing.T) {
 		t.Setenv("TG_BOT_GRAPHMEMORY_SEARCH_FACTS_MIN_COSINE_SCORE", "0.7")
 		t.Setenv("TG_BOT_GRAPHMEMORY_SEARCH_NODE_MIN_BM25_SCORE", "1.25")
 		t.Setenv("TG_BOT_GRAPHMEMORY_SEARCH_FACTS_MIN_BM25_SCORE", "2.5")
-		cfg, err := loadGraphMemoryYAML(t, "graphmemory:\n  enabled: false\n")
+		cfg, err := loadGraphMemoryYAML(t, "graph_memory:\n  enabled: false\n")
 		require.NoError(t, err)
 		require.Equal(t, scorePointer(0), cfg.GraphMemory.Search.NodeMinCosineScore)
 		require.Equal(t, scorePointer(0.7), cfg.GraphMemory.Search.FactsMinCosineScore)

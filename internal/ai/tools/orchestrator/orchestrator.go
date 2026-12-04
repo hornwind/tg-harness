@@ -51,7 +51,7 @@ var orchestratorExcludedTools = []string{
 	"send_message",
 	// Graph memory tools are main-conversation-only by default: the session
 	// surface's scope is non-main, so their schemas stay off the wire too.
-	// graphmemory.allow_delegated removes them from the session's effective
+	// graph_memory.allow_delegated removes them from the session's effective
 	// exclusion (see excludedToolsFor) and lets the session run them.
 	"add_memory",
 	"search_nodes",

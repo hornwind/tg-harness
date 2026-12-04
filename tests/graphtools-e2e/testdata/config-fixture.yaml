@@ -1,38 +1,38 @@
 # Synthetic configuration for config_test.go only. Every credential below is a
 # planted fixture literal, not a real secret. Never point a test at the deployed
 # agent file: it is gitignored, secret-bearing, and absent in a fresh clone.
-characterName: "fixture"
-logLevel: "error"
-tgToken: "fixture-bot-token-0000000000"
-openAIApiKey: "fixture-openai-key-6666666666"
-dbPath: "."
+character_name: "fixture"
+log_level: "error"
+tg_token: "fixture-bot-token-0000000000"
+openai_api_key: "fixture-openai-key-6666666666"
+db_path: "."
 models:
   - name: "fixture-graph"
     url: "http://127.0.0.1:9/v1"
-    apiKey: "fixture-model-key-1111111111"
+    api_key: "fixture-model-key-1111111111"
     model: "fixture-model-id"
     purpose: "chat"
     temperature: 0
-    topP: 1.0
-    maxTokens: 4096
-    requestTimeout: "30s"
-    contextLength: 100000
-    thinkingMode: "medium"
+    top_p: 1.0
+    max_tokens: 4096
+    request_timeout: "30s"
+    context_length: 100000
+    thinking_mode: "medium"
 embedders:
   - name: "fixture-embedder"
     url: "http://127.0.0.1:9/v1"
-    apiKey: "fixture-embedder-key-2222222222"
+    api_key: "fixture-embedder-key-2222222222"
     model: "fixture-embed-model"
     dimensions: 8
-    requestTimeout: "30s"
+    request_timeout: "30s"
 rerankers:
   - name: "fixture-reranker"
     url: "http://127.0.0.1:9"
-    apiKey: "fixture-reranker-key-3333333333"
+    api_key: "fixture-reranker-key-3333333333"
     model: "fixture-rerank-model"
     protocol: "llamacpp"
-    requestTimeout: "30s"
-graphmemory:
+    request_timeout: "30s"
+graph_memory:
   enabled: true
   database_backend: "memgraph"
   # FalkorDB credentials: unused while the provider is memgraph, but present so
@@ -50,6 +50,6 @@ graphmemory:
   vector_dimension: 8
   embedder_name: "fixture-embedder"
   reranker_name: "fixture-reranker"
-  backends:
+  llm_backends:
     default: "fixture-graph"
     small: "fixture-graph"

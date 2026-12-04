@@ -112,7 +112,7 @@ func TestEvaluateEmbedderVectors(t *testing.T) {
 		}
 		msg := err.Error()
 		if !strings.Contains(msg, "3") || !strings.Contains(msg, "4") {
-			t.Errorf("error message %q must carry BOTH the returned dimension (3) and graphmemory.vector_dimension (4)", msg)
+			t.Errorf("error message %q must carry BOTH the returned dimension (3) and graph_memory.vector_dimension (4)", msg)
 		}
 	})
 	t.Run("all-zero vector fails", func(t *testing.T) {
@@ -140,34 +140,34 @@ func TestCheckTierConfiguration(t *testing.T) {
 	cfg := &config.Config{Models: []config.ModelConfig{{Name: "m"}}}
 	t.Run("both tiers resolve passes", func(t *testing.T) {
 		g := &config.GraphMemoryConfig{}
-		g.Backends.Default = "m"
-		g.Backends.Small = "m"
+		g.LLMBackends.Default = "m"
+		g.LLMBackends.Small = "m"
 		if err := checkTierConfiguration(cfg, g); err != nil {
 			t.Fatalf("checkTierConfiguration failed on resolvable tiers, want a pass: %v", err)
 		}
 	})
 	t.Run("absent default tier fails naming field and value", func(t *testing.T) {
 		g := &config.GraphMemoryConfig{}
-		g.Backends.Default = "absent"
-		g.Backends.Small = "m"
+		g.LLMBackends.Default = "absent"
+		g.LLMBackends.Small = "m"
 		err := checkTierConfiguration(cfg, g)
 		if err == nil {
 			t.Fatalf("checkTierConfiguration passed on an unresolvable default tier, want a failure")
 		}
 		msg := err.Error()
-		if !strings.Contains(msg, "backends.default") || !strings.Contains(msg, "absent") {
-			t.Errorf("error message %q must name the tier field backends.default and the configured value %q", msg, "absent")
+		if !strings.Contains(msg, "llm_backends.default") || !strings.Contains(msg, "absent") {
+			t.Errorf("error message %q must name the tier field llm_backends.default and the configured value %q", msg, "absent")
 		}
 	})
 	t.Run("empty small tier fails naming its field", func(t *testing.T) {
 		g := &config.GraphMemoryConfig{}
-		g.Backends.Default = "m"
+		g.LLMBackends.Default = "m"
 		err := checkTierConfiguration(cfg, g)
 		if err == nil {
 			t.Fatalf("checkTierConfiguration passed on an empty small tier, want a failure")
 		}
-		if !strings.Contains(err.Error(), "backends.small") {
-			t.Errorf("error message %q must name the tier field backends.small", err)
+		if !strings.Contains(err.Error(), "llm_backends.small") {
+			t.Errorf("error message %q must name the tier field llm_backends.small", err)
 		}
 	})
 }

@@ -19,9 +19,9 @@ func ExampleUsage() {
 
 	// Use configuration values
 	fmt.Printf("Log Level: %s\n", cfg.LogLevel)
-	fmt.Printf("Database Path: %s\n", cfg.DbPath)
+	fmt.Printf("Database Path: %s\n", cfg.DBPath)
 	fmt.Printf("Telegram Token: %s\n", maskString(cfg.TgToken))
-	fmt.Printf("OpenAI API Key: %s\n", maskString(cfg.OpenAIApiKey))
+	fmt.Printf("OpenAI API Key: %s\n", maskString(cfg.OpenAIAPIKey))
 
 	// Access nested configuration
 	for i, model := range cfg.Models {
@@ -50,7 +50,7 @@ func ExampleFunctionInAnotherPackage() {
 	// Alternative: use MustGetConfig if you're certain config is initialized
 	// This will panic if config is not initialized
 	// cfg := MustGetConfig()
-	// log.Printf("Database path: %s", cfg.DbPath)
+	// log.Printf("Database path: %s", cfg.DBPath)
 }
 
 // ExampleWithValidation shows how to use config with validation
@@ -66,11 +66,11 @@ func ExampleWithValidation() {
 		log.Println("Warning: Telegram token not set")
 	}
 
-	if cfg.OpenAIApiKey == "" {
+	if cfg.OpenAIAPIKey == "" {
 		log.Println("Warning: OpenAI API key not set")
 	}
 
-	if cfg.DbPath == "" {
+	if cfg.DBPath == "" {
 		log.Println("Warning: Database path not set")
 	}
 }

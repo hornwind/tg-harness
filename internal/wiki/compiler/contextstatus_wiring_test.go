@@ -7,10 +7,10 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms/openai"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/models"
@@ -122,8 +122,8 @@ func registerResolverBackend(t *testing.T, contextLength int) *openai.LLM {
 	modelCfg := config.ModelConfig{
 		Name:          name,
 		Model:         "test-model",
-		Url:           server.URL,
-		ApiKey:        "test-key",
+		URL:           server.URL,
+		APIKey:        "test-key",
 		ThinkingMode:  string(llms.ThinkingModeMedium),
 		ContextLength: contextLength,
 	}

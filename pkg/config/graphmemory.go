@@ -14,7 +14,7 @@ import (
 
 // GraphMemoryBackendFalkorDB, GraphMemoryBackendMemgraph, and
 // GraphMemoryBackendNeo4j are the storage provider names accepted by
-// graphmemory.database_backend. Matching is exact and case-sensitive.
+// graph_memory.database_backend. Matching is exact and case-sensitive.
 const (
 	GraphMemoryBackendFalkorDB = "falkordb"
 	GraphMemoryBackendMemgraph = "memgraph"
@@ -22,14 +22,14 @@ const (
 )
 
 // GraphMemoryExtractionSeparate and GraphMemoryExtractionCombinedEnglish are
-// the extraction mode names accepted by graphmemory.single_episode_extraction.
+// the extraction mode names accepted by graph_memory.single_episode_extraction.
 // Matching is exact and case-sensitive.
 const (
 	GraphMemoryExtractionSeparate        = "separate"
 	GraphMemoryExtractionCombinedEnglish = "combined_english"
 )
 
-// GraphMemoryBackends maps graphmemory tiers to configured backend NAMES.
+// GraphMemoryBackends maps graph_memory tiers to configured backend NAMES.
 type GraphMemoryBackends struct {
 	Default string `yaml:"default" mapstructure:"default"`
 	Small   string `yaml:"small" mapstructure:"small"`
@@ -109,7 +109,7 @@ type GraphMemorySearchConfig struct {
 }
 
 // GraphMemoryUserContextMinTimeout is the minimum accepted
-// graphmemory.user_context.timeout. Below-floor values fail validation when
+// graph_memory.user_context.timeout. Below-floor values fail validation when
 // user context is enabled; the reader constructor enforces the same floor.
 const GraphMemoryUserContextMinTimeout = 5 * time.Second
 
@@ -151,7 +151,7 @@ type GraphMemoryBoltConfig struct {
 // operator configures a replacement.
 const DefaultLanguageInstruction = "\n\nWrite ALL extracted information - entity names, facts, summaries, and attribute values - in English. Keep proper names, product names, and identifiers exactly as written in the source text."
 
-// GraphMemoryConfig is the optional graphmemory section. Disabled or
+// GraphMemoryConfig is the optional graph_memory section. Disabled or
 // omitted, it has no required references and constructs nothing.
 type GraphMemoryConfig struct {
 	Enabled bool `yaml:"enabled" mapstructure:"enabled"`
@@ -196,8 +196,8 @@ type GraphMemoryConfig struct {
 	VectorDimension int `yaml:"vector_dimension" mapstructure:"vector_dimension"`
 	// Metric is fixed to "cosine" in the v1 config surface.
 	Metric string `yaml:"metric" mapstructure:"metric"`
-	// Backends names the tier -> backend-name resolution.
-	Backends GraphMemoryBackends `yaml:"backends" mapstructure:"backends"`
+	// LLMBackends names the tier -> backend-name resolution.
+	LLMBackends GraphMemoryBackends `yaml:"llm_backends" mapstructure:"llm_backends"`
 	// LanguageInstruction is appended to the end of message zero (the
 	// system message) of every live extraction call. It defaults to
 	// DefaultLanguageInstruction; a configured non-empty value replaces
@@ -282,7 +282,7 @@ func DefaultGraphMemoryConfig() GraphMemoryConfig {
 	}
 }
 
-// GetGraphMemoryConfig returns the graphmemory section of the main config.
+// GetGraphMemoryConfig returns the graph_memory section of the main config.
 func (c *Config) GetGraphMemoryConfig() *GraphMemoryConfig {
 	return &c.GraphMemory
 }
@@ -311,7 +311,7 @@ func (g *GraphMemoryConfig) ResolvedSingleEpisodeExtraction() string {
 	return g.SingleEpisodeExtraction
 }
 
-// validateGraphMemory enforces the graphmemory section semantics. A disabled
+// validateGraphMemory enforces the graph_memory section semantics. A disabled
 // or omitted section requires no cross-references, but its own value types
 // must still be well formed so a malformed section fails the load instead of
 // surfacing later. An enabled section must additionally resolve every model
@@ -322,7 +322,7 @@ func (c *Config) validateGraphMemory() error {
 	g := &c.GraphMemory
 	if options := g.Search.Fusion.Options(); options != nil {
 		if err := options.Validate(); err != nil {
-			return fmt.Errorf("graphmemory.search.fusion: %w", err)
+			return fmt.Errorf("graph_memory.search.fusion: %w", err)
 		}
 	}
 	for _, floor := range []struct {
@@ -333,7 +333,7 @@ func (c *Config) validateGraphMemory() error {
 		{"facts_min_cosine_score", g.Search.FactsMinCosineScore},
 	} {
 		if floor.value != nil && (math.IsNaN(*floor.value) || math.IsInf(*floor.value, 0) || *floor.value < 0 || *floor.value > 1) {
-			return fmt.Errorf("graphmemory.search.%s must be a finite normalized cosine score between 0 and 1", floor.field)
+			return fmt.Errorf("graph_memory.search.%s must be a finite normalized cosine score between 0 and 1", floor.field)
 		}
 	}
 	for _, floor := range []struct {
@@ -344,11 +344,11 @@ func (c *Config) validateGraphMemory() error {
 		{"facts_min_bm25_score", g.Search.FactsMinBM25Score},
 	} {
 		if math.IsNaN(floor.value) || math.IsInf(floor.value, 0) || floor.value < 0 {
-			return fmt.Errorf("graphmemory.search.%s must be a finite nonnegative provider score, with zero disabling the BM25 floor", floor.field)
+			return fmt.Errorf("graph_memory.search.%s must be a finite nonnegative provider score, with zero disabling the BM25 floor", floor.field)
 		}
 	}
 	if floor := g.Search.RerankerMinScore; floor != nil && (math.IsNaN(*floor) || math.IsInf(*floor, 0) || *floor < 0 || *floor > 1) {
-		return fmt.Errorf("graphmemory.search.reranker_min_score must be a finite sigmoid probability between 0 and 1, with zero disabling the reranker floor")
+		return fmt.Errorf("graph_memory.search.reranker_min_score must be a finite sigmoid probability between 0 and 1, with zero disabling the reranker floor")
 	}
 
 	// Timeout value types are checked on every section, disabled or not.
@@ -363,20 +363,20 @@ func (c *Config) validateGraphMemory() error {
 	} {
 		if t.value == "" {
 			if g.Enabled {
-				return fmt.Errorf("graphmemory.%s is required when graphmemory is enabled; set a duration like \"30s\"", t.field)
+				return fmt.Errorf("graph_memory.%s is required when graph_memory is enabled; set a duration like \"30s\"", t.field)
 			}
 			continue
 		}
 		d, err := time.ParseDuration(t.value)
 		if err != nil {
-			return fmt.Errorf("graphmemory.%s %q is not a valid duration; use a duration string like \"30s\" or \"1m\"", t.field, t.value)
+			return fmt.Errorf("graph_memory.%s %q is not a valid duration; use a duration string like \"30s\" or \"1m\"", t.field, t.value)
 		}
 		if g.Enabled && d <= 0 {
-			return fmt.Errorf("graphmemory.%s must be a positive duration when graphmemory is enabled, got %q; use a duration like \"30s\"", t.field, t.value)
+			return fmt.Errorf("graph_memory.%s must be a positive duration when graph_memory is enabled, got %q; use a duration like \"30s\"", t.field, t.value)
 		}
 	}
 	if g.VectorDimension < 0 {
-		return fmt.Errorf("graphmemory.vector_dimension must not be negative, got %d", g.VectorDimension)
+		return fmt.Errorf("graph_memory.vector_dimension must not be negative, got %d", g.VectorDimension)
 	}
 
 	if err := validateGraphMemoryNumericLimits(g); err != nil {
@@ -401,16 +401,16 @@ func (c *Config) validateGraphMemory() error {
 	// address.
 	if g.ResolvedDatabaseBackend() == GraphMemoryBackendFalkorDB {
 		if g.Addr == "" {
-			return fmt.Errorf("graphmemory.addr is required when graphmemory is enabled; set the FalkorDB address, e.g. localhost:6379")
+			return fmt.Errorf("graph_memory.addr is required when graph_memory is enabled; set the FalkorDB address, e.g. localhost:6379")
 		}
 	} else if g.Bolt.URI == "" {
-		return fmt.Errorf("graphmemory.bolt.uri is required when graphmemory is enabled and database_backend selects a Bolt provider (memgraph or neo4j); set it to a direct bolt://host:port address")
+		return fmt.Errorf("graph_memory.bolt.uri is required when graph_memory is enabled and database_backend selects a Bolt provider (memgraph or neo4j); set it to a direct bolt://host:port address")
 	}
 	if g.VectorDimension == 0 {
-		return fmt.Errorf("graphmemory.vector_dimension must be positive when graphmemory is enabled, got 0; set it to the referenced embedder's dimensions")
+		return fmt.Errorf("graph_memory.vector_dimension must be positive when graph_memory is enabled, got 0; set it to the referenced embedder's dimensions")
 	}
 	if g.Metric != "" && g.Metric != "cosine" {
-		return fmt.Errorf("graphmemory.metric %q is not supported; the v1 config surface allows only \"cosine\" or empty", g.Metric)
+		return fmt.Errorf("graph_memory.metric %q is not supported; the v1 config surface allows only \"cosine\" or empty", g.Metric)
 	}
 
 	modelNames := make([]string, len(c.Models))
@@ -418,21 +418,21 @@ func (c *Config) validateGraphMemory() error {
 		modelNames[i] = c.Models[i].Name
 	}
 	for _, tier := range []struct{ field, name string }{
-		{"backends.default", g.Backends.Default},
-		{"backends.small", g.Backends.Small},
+		{"llm_backends.default", g.LLMBackends.Default},
+		{"llm_backends.small", g.LLMBackends.Small},
 	} {
 		switch {
 		case tier.name == "":
-			return fmt.Errorf("graphmemory.%s is required when graphmemory is enabled; set it to a models[].name entry or the implicit \"default\" alias", tier.field)
+			return fmt.Errorf("graph_memory.%s is required when graph_memory is enabled; set it to a models[].name entry or the implicit \"default\" alias", tier.field)
 		case tier.name == "default":
 			// "default" names the implicit alias the backend registry
 			// synthesizes from the first configured model when no explicit
 			// default model exists; with no models there is nothing to alias.
 			if len(c.Models) == 0 {
-				return fmt.Errorf("graphmemory.%s cannot use the \"default\" alias because no models are configured; configure at least one model or name an explicit backend", tier.field)
+				return fmt.Errorf("graph_memory.%s cannot use the \"default\" alias because no models are configured; configure at least one model or name an explicit backend", tier.field)
 			}
 		case !slices.Contains(modelNames, tier.name):
-			return fmt.Errorf("graphmemory.%s %q does not name a configured model; set it to a models[].name entry or the implicit \"default\" alias", tier.field, tier.name)
+			return fmt.Errorf("graph_memory.%s %q does not name a configured model; set it to a models[].name entry or the implicit \"default\" alias", tier.field, tier.name)
 		}
 	}
 
@@ -441,10 +441,10 @@ func (c *Config) validateGraphMemory() error {
 		embedderNames[i] = c.Embedders[i].Name
 	}
 	if g.EmbedderName == "" {
-		return fmt.Errorf("graphmemory.embedder_name is required when graphmemory is enabled; set it to the name of an embedders entry")
+		return fmt.Errorf("graph_memory.embedder_name is required when graph_memory is enabled; set it to the name of an embedders entry")
 	}
 	if !slices.Contains(embedderNames, g.EmbedderName) {
-		return fmt.Errorf("graphmemory.embedder_name %q does not match any embedders entry; add an embedders entry with this name or fix graphmemory.embedder_name", g.EmbedderName)
+		return fmt.Errorf("graph_memory.embedder_name %q does not match any embedders entry; add an embedders entry with this name or fix graph_memory.embedder_name", g.EmbedderName)
 	}
 
 	// The reranker reference is optional: empty disables reranking. A
@@ -455,7 +455,7 @@ func (c *Config) validateGraphMemory() error {
 			rerankerNames[i] = c.Rerankers[i].Name
 		}
 		if !slices.Contains(rerankerNames, g.RerankerName) {
-			return fmt.Errorf("graphmemory.reranker_name %q does not match any rerankers entry; add a rerankers entry with this name or fix graphmemory.reranker_name", g.RerankerName)
+			return fmt.Errorf("graph_memory.reranker_name %q does not match any rerankers entry; add a rerankers entry with this name or fix graph_memory.reranker_name", g.RerankerName)
 		}
 	}
 
@@ -476,26 +476,26 @@ func validateGraphMemoryUserContext(g *GraphMemoryConfig) error {
 		{"max_context_bytes", u.MaxContextBytes},
 	} {
 		if limit.value <= 0 {
-			return fmt.Errorf("graphmemory.user_context.%s must be positive when user context is enabled, got %d", limit.field, limit.value)
+			return fmt.Errorf("graph_memory.user_context.%s must be positive when user context is enabled, got %d", limit.field, limit.value)
 		}
 	}
 	if u.CandidateLimit < u.TopN {
-		return fmt.Errorf("graphmemory.user_context.candidate_limit %d must be greater than or equal to top_n %d", u.CandidateLimit, u.TopN)
+		return fmt.Errorf("graph_memory.user_context.candidate_limit %d must be greater than or equal to top_n %d", u.CandidateLimit, u.TopN)
 	}
 	if u.UseMessageEmbedding {
 		if u.MessageTopN <= 0 {
-			return fmt.Errorf("graphmemory.user_context.message_top_n must be positive when message embeddings are enabled, got %d", u.MessageTopN)
+			return fmt.Errorf("graph_memory.user_context.message_top_n must be positive when message embeddings are enabled, got %d", u.MessageTopN)
 		}
 		if u.CandidateLimit < u.MessageTopN {
-			return fmt.Errorf("graphmemory.user_context.candidate_limit %d must be greater than or equal to message_top_n %d", u.CandidateLimit, u.MessageTopN)
+			return fmt.Errorf("graph_memory.user_context.candidate_limit %d must be greater than or equal to message_top_n %d", u.CandidateLimit, u.MessageTopN)
 		}
 	}
 	timeout, err := time.ParseDuration(u.Timeout)
 	if err != nil || timeout <= 0 {
-		return fmt.Errorf("graphmemory.user_context.timeout must be a positive duration, got %q", u.Timeout)
+		return fmt.Errorf("graph_memory.user_context.timeout must be a positive duration, got %q", u.Timeout)
 	}
 	if timeout < GraphMemoryUserContextMinTimeout {
-		return fmt.Errorf("graphmemory.user_context.timeout must be at least %s when user context is enabled, got %q", GraphMemoryUserContextMinTimeout, u.Timeout)
+		return fmt.Errorf("graph_memory.user_context.timeout must be at least %s when user context is enabled, got %q", GraphMemoryUserContextMinTimeout, u.Timeout)
 	}
 	return nil
 }
@@ -511,12 +511,12 @@ func validateGraphMemoryBackend(g *GraphMemoryConfig) error {
 		GraphMemoryBackendMemgraph,
 		GraphMemoryBackendNeo4j,
 	}, g.DatabaseBackend) {
-		return fmt.Errorf("graphmemory.database_backend %q is not a supported provider; use exactly \"falkordb\", \"memgraph\", or \"neo4j\" (case-sensitive), or leave it unset for \"falkordb\"", g.DatabaseBackend)
+		return fmt.Errorf("graph_memory.database_backend %q is not a supported provider; use exactly \"falkordb\", \"memgraph\", or \"neo4j\" (case-sensitive), or leave it unset for \"falkordb\"", g.DatabaseBackend)
 	}
 	// A password without a username is malformed input, not a missing
 	// completeness item, so it fails regardless of provider and enabled state.
 	if g.Bolt.Username == "" && g.Bolt.Password != "" {
-		return fmt.Errorf("graphmemory.bolt.password is set but graphmemory.bolt.username is empty; set the username as well, or clear both to skip authentication")
+		return fmt.Errorf("graph_memory.bolt.password is set but graph_memory.bolt.username is empty; set the username as well, or clear both to skip authentication")
 	}
 	if g.Bolt.URI != "" {
 		if err := validateGraphMemoryBoltURI(g.Bolt.URI); err != nil {
@@ -525,7 +525,7 @@ func validateGraphMemoryBackend(g *GraphMemoryConfig) error {
 	}
 	for _, r := range g.Bolt.Database {
 		if unicode.IsControl(r) {
-			return fmt.Errorf("graphmemory.bolt.database %q contains control characters; use a plain database name without control characters", g.Bolt.Database)
+			return fmt.Errorf("graph_memory.bolt.database %q contains control characters; use a plain database name without control characters", g.Bolt.Database)
 		}
 	}
 	return nil
@@ -540,7 +540,7 @@ func validateGraphMemoryExtraction(g *GraphMemoryConfig) error {
 		GraphMemoryExtractionSeparate,
 		GraphMemoryExtractionCombinedEnglish,
 	}, g.SingleEpisodeExtraction) {
-		return fmt.Errorf("graphmemory.single_episode_extraction %q is not a supported mode; use exactly \"separate\" or \"combined_english\" (case-sensitive), or leave it unset for \"separate\"", g.SingleEpisodeExtraction)
+		return fmt.Errorf("graph_memory.single_episode_extraction %q is not a supported mode; use exactly \"separate\" or \"combined_english\" (case-sensitive), or leave it unset for \"separate\"", g.SingleEpisodeExtraction)
 	}
 	return nil
 }
@@ -553,23 +553,23 @@ func validateGraphMemoryExtraction(g *GraphMemoryConfig) error {
 func validateGraphMemoryBoltURI(uri string) error {
 	u, err := url.Parse(uri)
 	if err != nil {
-		return fmt.Errorf("graphmemory.bolt.uri is not a parseable URI; use a direct address like bolt://localhost:7687")
+		return fmt.Errorf("graph_memory.bolt.uri is not a parseable URI; use a direct address like bolt://localhost:7687")
 	}
 	// The userinfo check precedes every URI-echoing branch so a password
 	// cannot leak through a later message.
 	if u.User != nil {
-		return fmt.Errorf("graphmemory.bolt.uri contains embedded credentials; remove the user:pass@ part and set graphmemory.bolt.username and graphmemory.bolt.password instead")
+		return fmt.Errorf("graph_memory.bolt.uri contains embedded credentials; remove the user:pass@ part and set graph_memory.bolt.username and graph_memory.bolt.password instead")
 	}
 	switch u.Scheme {
 	case "bolt", "bolt+s", "bolt+ssc":
 		// Direct schemes; url.Parse already lowercases the scheme.
 	case "neo4j", "neo4j+s", "neo4j+ssc":
-		return fmt.Errorf("graphmemory.bolt.uri uses the routing scheme %q; only direct bolt://, bolt+s://, or bolt+ssc:// addresses are supported and cluster routing is deliberately unsupported; point the URI at a single server", u.Scheme)
+		return fmt.Errorf("graph_memory.bolt.uri uses the routing scheme %q; only direct bolt://, bolt+s://, or bolt+ssc:// addresses are supported and cluster routing is deliberately unsupported; point the URI at a single server", u.Scheme)
 	default:
-		return fmt.Errorf("graphmemory.bolt.uri is not a supported Bolt address; use a direct bolt://, bolt+s://, or bolt+ssc:// URI")
+		return fmt.Errorf("graph_memory.bolt.uri is not a supported Bolt address; use a direct bolt://, bolt+s://, or bolt+ssc:// URI")
 	}
 	if u.Host == "" {
-		return fmt.Errorf("graphmemory.bolt.uri has no host; use a direct address like bolt://localhost:7687")
+		return fmt.Errorf("graph_memory.bolt.uri has no host; use a direct address like bolt://localhost:7687")
 	}
 	return nil
 }
@@ -595,19 +595,19 @@ func validateGraphMemoryNumericLimits(g *GraphMemoryConfig) error {
 	} {
 		if t.value == "" {
 			if g.Enabled {
-				return fmt.Errorf("graphmemory.%s is required when graphmemory is enabled; set a duration like \"30s\"", t.field)
+				return fmt.Errorf("graph_memory.%s is required when graph_memory is enabled; set a duration like \"30s\"", t.field)
 			}
 			continue
 		}
 		d, err := time.ParseDuration(t.value)
 		if err != nil {
-			return fmt.Errorf("graphmemory.%s %q is not a valid duration; use a duration string like \"30s\" or \"1m\"", t.field, t.value)
+			return fmt.Errorf("graph_memory.%s %q is not a valid duration; use a duration string like \"30s\" or \"1m\"", t.field, t.value)
 		}
 		if t.parsed != nil {
 			*t.parsed = d
 		}
 		if g.Enabled && d <= 0 {
-			return fmt.Errorf("graphmemory.%s must be a positive duration when graphmemory is enabled, got %q; use a duration like \"30s\"", t.field, t.value)
+			return fmt.Errorf("graph_memory.%s must be a positive duration when graph_memory is enabled, got %q; use a duration like \"30s\"", t.field, t.value)
 		}
 	}
 
@@ -636,23 +636,23 @@ func validateGraphMemoryNumericLimits(g *GraphMemoryConfig) error {
 		{"search.result_budget_bytes", g.Search.ResultBudgetBytes, "the encoded search result budget in bytes"},
 	} {
 		if n.value < 0 {
-			return fmt.Errorf("graphmemory.%s must not be negative, got %d", n.field, n.value)
+			return fmt.Errorf("graph_memory.%s must not be negative, got %d", n.field, n.value)
 		}
 		if g.Enabled && n.value == 0 {
-			return fmt.Errorf("graphmemory.%s must be positive when graphmemory is enabled, got 0; set it to %s", n.field, n.hint)
+			return fmt.Errorf("graph_memory.%s must be positive when graph_memory is enabled, got 0; set it to %s", n.field, n.hint)
 		}
 	}
 
 	if g.Journal.RetryBase != "" && g.Journal.RetryCap != "" && retryCap < retryBase {
-		return fmt.Errorf("graphmemory.journal.retry_cap must be greater than or equal to graphmemory.journal.retry_base, got cap %q below base %q; raise the cap or lower the base", g.Journal.RetryCap, g.Journal.RetryBase)
+		return fmt.Errorf("graph_memory.journal.retry_cap must be greater than or equal to graph_memory.journal.retry_base, got cap %q below base %q; raise the cap or lower the base", g.Journal.RetryCap, g.Journal.RetryBase)
 	}
 	if g.Search.EpisodesDefaultLimit > g.Search.EpisodesMaxLimit {
-		return fmt.Errorf("graphmemory.search.episodes_default_limit %d exceeds graphmemory.search.episodes_max_limit %d; lower the default or raise the cap", g.Search.EpisodesDefaultLimit, g.Search.EpisodesMaxLimit)
+		return fmt.Errorf("graph_memory.search.episodes_default_limit %d exceeds graph_memory.search.episodes_max_limit %d; lower the default or raise the cap", g.Search.EpisodesDefaultLimit, g.Search.EpisodesMaxLimit)
 	}
 	// Division form: the bound cannot overflow the way the product can. The
 	// factor guard keeps a disabled zero factor from dividing by zero.
 	if g.Search.OverfetchFactor > 0 && g.Search.FactsCap > math.MaxInt32/g.Search.OverfetchFactor {
-		return fmt.Errorf("graphmemory.search.facts_cap %d times graphmemory.search.overfetch_factor %d exceeds the candidate limit bound of %d; lower the cap or the factor", g.Search.FactsCap, g.Search.OverfetchFactor, math.MaxInt32)
+		return fmt.Errorf("graph_memory.search.facts_cap %d times graph_memory.search.overfetch_factor %d exceeds the candidate limit bound of %d; lower the cap or the factor", g.Search.FactsCap, g.Search.OverfetchFactor, math.MaxInt32)
 	}
 	// The floor check must stay below the overflow guard: only then is the
 	// cap-times-factor product bounded, and an enabled section has positive
@@ -663,7 +663,7 @@ func validateGraphMemoryNumericLimits(g *GraphMemoryConfig) error {
 		candidateLimit := g.Search.FactsCap * g.Search.OverfetchFactor
 		if floor := envelope.MinBudgetBytes(candidateLimit); g.Search.ResultBudgetBytes < floor {
 			return fmt.Errorf(
-				"graphmemory.search.result_budget_bytes %d is below the largest mandatory result envelope of %d bytes across the eight graph tools (read envelopes at facts_cap %d x overfetch_factor %d, plus mutation completion envelopes); raise the budget so every tool's minimal result fits",
+				"graph_memory.search.result_budget_bytes %d is below the largest mandatory result envelope of %d bytes across the eight graph tools (read envelopes at facts_cap %d x overfetch_factor %d, plus mutation completion envelopes); raise the budget so every tool's minimal result fits",
 				g.Search.ResultBudgetBytes, floor, g.Search.FactsCap, g.Search.OverfetchFactor)
 		}
 	}

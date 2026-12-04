@@ -106,7 +106,7 @@ func TestScopeContextSatisfiesGuard(t *testing.T) {
 func TestVerificationSessionConfig(t *testing.T) {
 	tests := []struct {
 		name     string
-		database string // configured graphmemory.bolt.database
+		database string // configured graph_memory.bolt.database
 		want     string
 	}{
 		{name: "configured memgraph name passes through", database: "memgraph", want: "memgraph"},

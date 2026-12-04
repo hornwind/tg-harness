@@ -672,10 +672,10 @@ func TestHealthChecker_CheckBackend_Success(t *testing.T) {
 	modelConfig := config.ModelConfig{
 		Name:          "test-model",
 		Model:         "gpt-4",
-		Url:           server.URL,
+		URL:           server.URL,
 		Temperature:   0.7,
 		ContextLength: 4096,
-		ApiKey:        "test-api-key",
+		APIKey:        "test-api-key",
 	}
 	err := registry.RegisterBackend("test-backend", modelConfig, true, models.ModelPurposeDefault, nil)
 	require.NoError(t, err, "RegisterBackend should succeed")
@@ -714,10 +714,10 @@ func TestHealthChecker_CheckBackend_Failed_Status404(t *testing.T) {
 	modelConfig := config.ModelConfig{
 		Name:          "test-model",
 		Model:         "gpt-4",
-		Url:           server.URL,
+		URL:           server.URL,
 		Temperature:   0.7,
 		ContextLength: 4096,
-		ApiKey:        "test-api-key",
+		APIKey:        "test-api-key",
 	}
 	err := registry.RegisterBackend("test-backend", modelConfig, true, models.ModelPurposeDefault, nil)
 	require.NoError(t, err)
@@ -757,10 +757,10 @@ func TestHealthChecker_CheckBackend_Failed_Status500(t *testing.T) {
 	modelConfig := config.ModelConfig{
 		Name:          "test-model",
 		Model:         "gpt-4",
-		Url:           server.URL,
+		URL:           server.URL,
 		Temperature:   0.7,
 		ContextLength: 4096,
-		ApiKey:        "test-api-key",
+		APIKey:        "test-api-key",
 	}
 	err := registry.RegisterBackend("test-backend", modelConfig, true, models.ModelPurposeDefault, nil)
 	require.NoError(t, err)
@@ -806,10 +806,10 @@ func TestHealthChecker_CheckBackend_NoHealthCheckURL(t *testing.T) {
 	modelConfig := config.ModelConfig{
 		Name:          "test-model",
 		Model:         "gpt-4",
-		Url:           "", // Empty URL
+		URL:           "", // Empty URL
 		Temperature:   0.7,
 		ContextLength: 4096,
-		ApiKey:        "",
+		APIKey:        "",
 	}
 	err := registry.RegisterBackend("test-backend", modelConfig, true, models.ModelPurposeDefault, nil)
 	require.NoError(t, err)
@@ -842,10 +842,10 @@ func TestHealthChecker_CheckBackend_NoAPIKey(t *testing.T) {
 	modelConfig := config.ModelConfig{
 		Name:          "test-model",
 		Model:         "gpt-4",
-		Url:           server.URL,
+		URL:           server.URL,
 		Temperature:   0.7,
 		ContextLength: 4096,
-		ApiKey:        "",
+		APIKey:        "",
 	}
 	err := registry.RegisterBackend("test-backend", modelConfig, true, models.ModelPurposeDefault, nil)
 	require.NoError(t, err)
@@ -887,10 +887,10 @@ func TestHealthChecker_CheckBackend_BearerTokenPrefix(t *testing.T) {
 	modelConfig := config.ModelConfig{
 		Name:          "test-model",
 		Model:         "gpt-4",
-		Url:           server.URL,
+		URL:           server.URL,
 		Temperature:   0.7,
 		ContextLength: 4096,
-		ApiKey:        "Bearer test-token",
+		APIKey:        "Bearer test-token",
 	}
 	err := registry.RegisterBackend("test-backend", modelConfig, true, models.ModelPurposeDefault, nil)
 	require.NoError(t, err)
@@ -926,10 +926,10 @@ func TestHealthChecker_CheckBackend_Timeout(t *testing.T) {
 	modelConfig := config.ModelConfig{
 		Name:          "test-model",
 		Model:         "gpt-4",
-		Url:           server.URL,
+		URL:           server.URL,
 		Temperature:   0.7,
 		ContextLength: 4096,
-		ApiKey:        "test-api-key",
+		APIKey:        "test-api-key",
 	}
 	err := registry.RegisterBackend("test-backend", modelConfig, true, models.ModelPurposeDefault, nil)
 	require.NoError(t, err)
@@ -1001,10 +1001,10 @@ func TestHealthChecker_CheckBackend_AuthenticationHeaderFormat(t *testing.T) {
 			modelConfig := config.ModelConfig{
 				Name:          "test-model",
 				Model:         "gpt-4",
-				Url:           server.URL,
+				URL:           server.URL,
 				Temperature:   0.7,
 				ContextLength: 4096,
-				ApiKey:        tt.apiKey,
+				APIKey:        tt.apiKey,
 			}
 			err := registry.RegisterBackend("test-backend", modelConfig, true, models.ModelPurposeDefault, nil)
 			require.NoError(t, err)
@@ -1045,10 +1045,10 @@ func TestHealthChecker_PerformHealthChecks_MultipleBackends(t *testing.T) {
 	modelConfig1 := config.ModelConfig{
 		Name:          "test-model-1",
 		Model:         "gpt-4",
-		Url:           successServer.URL,
+		URL:           successServer.URL,
 		Temperature:   0.7,
 		ContextLength: 4096,
-		ApiKey:        "key1",
+		APIKey:        "key1",
 	}
 	err := registry.RegisterBackend("backend1", modelConfig1, true, models.ModelPurposeDefault, nil)
 	require.NoError(t, err)
@@ -1060,10 +1060,10 @@ func TestHealthChecker_PerformHealthChecks_MultipleBackends(t *testing.T) {
 	modelConfig2 := config.ModelConfig{
 		Name:          "test-model-2",
 		Model:         "gpt-3.5",
-		Url:           failServer.URL,
+		URL:           failServer.URL,
 		Temperature:   0.5,
 		ContextLength: 2048,
-		ApiKey:        "key2",
+		APIKey:        "key2",
 	}
 	err = registry.RegisterBackend("backend2", modelConfig2, true, models.ModelPurposeDefault, nil)
 	require.NoError(t, err)
@@ -1406,10 +1406,10 @@ func TestHealthChecker_ExponentialBackoff(t *testing.T) {
 	modelConfig := config.ModelConfig{
 		Name:          "test-model",
 		Model:         "gpt-4",
-		Url:           server.URL,
+		URL:           server.URL,
 		Temperature:   0.7,
 		ContextLength: 4096,
-		ApiKey:        "test-api-key",
+		APIKey:        "test-api-key",
 	}
 	err := registry.RegisterBackend("test-backend", modelConfig, true, models.ModelPurposeDefault, nil)
 	require.NoError(t, err)
@@ -1480,10 +1480,10 @@ func TestHealthChecker_BackoffWithConsecutiveFailures(t *testing.T) {
 	modelConfig := config.ModelConfig{
 		Name:          "test-model",
 		Model:         "gpt-4",
-		Url:           server.URL,
+		URL:           server.URL,
 		Temperature:   0.7,
 		ContextLength: 4096,
-		ApiKey:        "test-api-key",
+		APIKey:        "test-api-key",
 	}
 	err := registry.RegisterBackend("test-backend", modelConfig, true, models.ModelPurposeDefault, nil)
 	require.NoError(t, err)
@@ -1556,10 +1556,10 @@ func TestHealthChecker_CustomHeaders(t *testing.T) {
 	modelConfig := config.ModelConfig{
 		Name:          "test-model",
 		Model:         "gpt-4",
-		Url:           server.URL,
+		URL:           server.URL,
 		Temperature:   0.7,
 		ContextLength: 4096,
-		ApiKey:        "test-api-key",
+		APIKey:        "test-api-key",
 	}
 	err := registry.RegisterBackend("test-backend", modelConfig, true, models.ModelPurposeDefault, nil)
 	require.NoError(t, err)
@@ -1603,10 +1603,10 @@ func TestHealthChecker_JSONValidation_ValidResponse(t *testing.T) {
 	modelConfig := config.ModelConfig{
 		Name:          "test-model",
 		Model:         "gpt-4",
-		Url:           server.URL,
+		URL:           server.URL,
 		Temperature:   0.7,
 		ContextLength: 4096,
-		ApiKey:        "test-api-key",
+		APIKey:        "test-api-key",
 	}
 	err := registry.RegisterBackend("test-backend", modelConfig, true, models.ModelPurposeDefault, nil)
 	require.NoError(t, err)
@@ -1641,10 +1641,10 @@ func TestHealthChecker_JSONValidation_InvalidJSON(t *testing.T) {
 	modelConfig := config.ModelConfig{
 		Name:          "test-model",
 		Model:         "gpt-4",
-		Url:           server.URL,
+		URL:           server.URL,
 		Temperature:   0.7,
 		ContextLength: 4096,
-		ApiKey:        "test-api-key",
+		APIKey:        "test-api-key",
 	}
 	err := registry.RegisterBackend("test-backend", modelConfig, true, models.ModelPurposeDefault, nil)
 	require.NoError(t, err)
@@ -1680,10 +1680,10 @@ func TestHealthChecker_JSONValidation_EmptyBody(t *testing.T) {
 	modelConfig := config.ModelConfig{
 		Name:          "test-model",
 		Model:         "gpt-4",
-		Url:           server.URL,
+		URL:           server.URL,
 		Temperature:   0.7,
 		ContextLength: 4096,
-		ApiKey:        "test-api-key",
+		APIKey:        "test-api-key",
 	}
 	err := registry.RegisterBackend("test-backend", modelConfig, true, models.ModelPurposeDefault, nil)
 	require.NoError(t, err)
@@ -2019,10 +2019,10 @@ func BenchmarkHealthChecker_CheckBackend_Success(b *testing.B) {
 	modelConfig := config.ModelConfig{
 		Name:          "test-model",
 		Model:         "gpt-4",
-		Url:           server.URL,
+		URL:           server.URL,
 		Temperature:   0.7,
 		ContextLength: 4096,
-		ApiKey:        "test-api-key",
+		APIKey:        "test-api-key",
 	}
 	err := registry.RegisterBackend("bench-backend", modelConfig, true, models.ModelPurposeDefault, nil)
 	if err != nil {

@@ -848,11 +848,11 @@ func preflight(ctx context.Context, r *run) error {
 	// field: an empty database_backend resolves to falkordb, so a raw
 	// comparison would let an omitted provider through.
 	if !g.Enabled {
-		return fmt.Errorf("graphmemory.enabled is false; the verification run drives graph memory end to end, enable the graphmemory section in the deployed configuration and rerun")
+		return fmt.Errorf("graph_memory.enabled is false; the verification run drives graph memory end to end, enable the graph_memory section in the deployed configuration and rerun")
 	}
 	if g.ResolvedDatabaseBackend() != config.GraphMemoryBackendMemgraph {
 		return fmt.Errorf(
-			"graphmemory.database_backend resolves to %q; this verification run targets Memgraph only, set database_backend: memgraph in the deployed configuration and rerun",
+			"graph_memory.database_backend resolves to %q; this verification run targets Memgraph only, set database_backend: memgraph in the deployed configuration and rerun",
 			g.ResolvedDatabaseBackend())
 	}
 
@@ -1156,7 +1156,7 @@ func checkEmbedderSanity(ctx context.Context, reg *embedders.Registry, g *config
 	registered, err := reg.Get(g.EmbedderName)
 	if err != nil {
 		return fmt.Errorf(
-			"graphmemory.embedder_name %q does not resolve: %v; fix the graphmemory.embedder_name reference or add the entry to the embedders config section, and rerun",
+			"graph_memory.embedder_name %q does not resolve: %v; fix the graph_memory.embedder_name reference or add the entry to the embedders config section, and rerun",
 			g.EmbedderName, err)
 	}
 	vectors, err := registered.Client.CreateEmbedding(ctx, []string{embedderProbeText})
@@ -1194,7 +1194,7 @@ func evaluateEmbedderVectors(vectors [][]float32, wantDim int) error {
 	for _, vec := range vectors {
 		if len(vec) != wantDim {
 			return fmt.Errorf(
-				"the embedder returned a %d-dimensional vector where graphmemory.vector_dimension is %d; the configured dimension and the served model must agree, fix one of them and rerun",
+				"the embedder returned a %d-dimensional vector where graph_memory.vector_dimension is %d; the configured dimension and the served model must agree, fix one of them and rerun",
 				len(vec), wantDim)
 		}
 		allZero := true
@@ -1227,7 +1227,7 @@ func checkRerankerReachability(ctx context.Context, ce crossencoder.CrossEncoder
 	scored, err := ce.Rerank(ctx, embedderProbeText, rerankerProbeTexts)
 	if err != nil {
 		return fmt.Errorf(
-			"reranker %q at %s (model %q, protocol %s) is unreachable: the probe rerank failed (%v); start the reranker endpoint or clear graphmemory.reranker_name, and rerun",
+			"reranker %q at %s (model %q, protocol %s) is unreachable: the probe rerank failed (%v); start the reranker endpoint or clear graph_memory.reranker_name, and rerun",
 			entry.Name, endpointHost(entry.BaseURL), entry.Model,
 			cmp.Or(entry.Protocol, config.RerankerProtocolTEI), err)
 	}
@@ -1245,17 +1245,17 @@ func checkRerankerReachability(ctx context.Context, ce crossencoder.CrossEncoder
 // there is no double registration here.
 func checkTierConfiguration(cfg *config.Config, g *config.GraphMemoryConfig) error {
 	for _, tier := range []struct{ field, value string }{
-		{"backends.default", g.Backends.Default},
-		{"backends.small", g.Backends.Small},
+		{"llm_backends.default", g.LLMBackends.Default},
+		{"llm_backends.small", g.LLMBackends.Small},
 	} {
 		if tier.value == "" {
 			return fmt.Errorf(
-				"graphmemory.%s is empty; the verification run needs both tiers to name a configured models[] entry, set the tier and rerun",
+				"graph_memory.%s is empty; the verification run needs both tiers to name a configured models[] entry, set the tier and rerun",
 				tier.field)
 		}
 		if _, ok := findModelEntry(cfg, tier.value); !ok {
 			return fmt.Errorf(
-				"graphmemory.%s %q does not name a configured models[] entry; set the tier to one of the configured model names and rerun",
+				"graph_memory.%s %q does not name a configured models[] entry; set the tier to one of the configured model names and rerun",
 				tier.field, tier.value)
 		}
 	}
@@ -1278,6 +1278,6 @@ func checkExtractionModeScope(g *config.GraphMemoryConfig, corpusSelection strin
 		return nil
 	}
 	return fmt.Errorf(
-		"graphmemory.single_episode_extraction resolves to %q but the selected corpus is %q; the combined mode is validated only for the authored English corpus, rerun with --corpus english or set graphmemory.single_episode_extraction: separate and rerun",
+		"graph_memory.single_episode_extraction resolves to %q but the selected corpus is %q; the combined mode is validated only for the authored English corpus, rerun with --corpus english or set graph_memory.single_episode_extraction: separate and rerun",
 		mode, corpusSelection)
 }

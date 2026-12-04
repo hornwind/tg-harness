@@ -51,9 +51,9 @@ func envelopeConfig(t *testing.T) {
 	}
 	config.SetConfig(&config.Config{
 		TgToken:                 "test_token",
-		DbPath:                  "/tmp/test.db",
+		DBPath:                  "/tmp/test.db",
 		Models:                  []config.ModelConfig{},
-		OpenAIApiKey:            "test_api_key",
+		OpenAIAPIKey:            "test_api_key",
 		LogLevel:                "error",
 		ImageGenerationEndpoint: "https://127.0.0.1:8080",
 		ImagesDir:               "/tmp/generated_images",
@@ -176,7 +176,7 @@ func TestDreamingAllowlistExactlyTenTools(t *testing.T) {
 
 // TestDreamingEnvelopeIncompleteWithoutGraphTools pins the truthful
 // construction failure: with the graph names unregistered — the state of a
-// deployment running dreaming jobs without graphmemory.enabled — the
+// deployment running dreaming jobs without graph_memory.enabled — the
 // composition errors naming every missing tool instead of silently
 // advertising a partial envelope.
 func TestDreamingEnvelopeIncompleteWithoutGraphTools(t *testing.T) {
@@ -186,7 +186,7 @@ func TestDreamingEnvelopeIncompleteWithoutGraphTools(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "dreaming envelope incomplete")
 	assert.Contains(t, err.Error(), "1 of 10")
-	assert.Contains(t, err.Error(), "graphmemory.enabled")
+	assert.Contains(t, err.Error(), "graph_memory.enabled")
 	for _, name := range graphFixtureNames {
 		assert.Contains(t, err.Error(), name)
 	}

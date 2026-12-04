@@ -7,10 +7,10 @@ import (
 
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/config"
-	"github.com/hornwind/tg-harness/pkg/logging"
-	parameterscaling "github.com/hornwind/tg-harness/pkg/parameter-scaling"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms/openai"
+	"github.com/hornwind/tg-harness/pkg/logging"
+	parameterscaling "github.com/hornwind/tg-harness/pkg/parameter-scaling"
 )
 
 var (
@@ -330,7 +330,7 @@ func (r *BackendRegistry) RegisterBackend(name string, model config.ModelConfig,
 	}
 
 	// Derive health check URL from model URL
-	healthCheckURL := model.Url
+	healthCheckURL := model.URL
 	if healthCheckURL != "" {
 		healthCheckURL = healthCheckURL + "/models"
 	}
@@ -378,7 +378,7 @@ func (r *BackendRegistry) RegisterBackend(name string, model config.ModelConfig,
 		lastHealthCheck:     time.Time{}, // Zero value
 		consecutiveFailures: 0,
 		healthCheckURL:      healthCheckURL,
-		apiKey:              model.ApiKey,
+		apiKey:              model.APIKey,
 		// Parameter scaling fields
 		scalingConfig:          scaling,
 		temperatureScaler:      tempScaler,

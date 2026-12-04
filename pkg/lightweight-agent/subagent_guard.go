@@ -14,7 +14,7 @@ import (
 // reserved for the main conversation, and the memory tools, which are
 // main-conversation-only by default. Schema filtering and execution
 // enforcement both derive from this single list so wire visibility and
-// executability can never drift apart. With graphmemory.allow_delegated set,
+// executability can never drift apart. With graph_memory.allow_delegated set,
 // delegate_task derives both from this list without the graph memory tools.
 var SubagentExcludedTools = []string{
 	"delegate_task",
@@ -28,7 +28,7 @@ var SubagentExcludedTools = []string{
 	"send_message",
 	// Graph memory tools: the main chat is their execution scope by default.
 	// Cron surfaces never see their schemas; delegate_task leaves see them
-	// only when graphmemory.allow_delegated is set. That switch is applied
+	// only when graph_memory.allow_delegated is set. That switch is applied
 	// where delegate_task consumes this list, so the list itself stays the
 	// same for every consumer.
 	"add_memory",

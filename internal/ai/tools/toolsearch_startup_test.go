@@ -63,8 +63,8 @@ func newStartupSummaryServer(t *testing.T, summary string) {
 	modelCfg := config.ModelConfig{
 		Name:          "default",
 		Model:         "test-model",
-		Url:           server.URL,
-		ApiKey:        "test-key",
+		URL:           server.URL,
+		APIKey:        "test-key",
 		ContextLength: 100000,
 	}
 	require.NoError(t, core.GetBackendRegistry().RegisterBackend("default", modelCfg, true, models.ModelPurposeDefault, fakeLLM))
@@ -467,8 +467,8 @@ func newStartupRecordingSummaryServer(t *testing.T, summary string) func() []str
 	modelCfg := config.ModelConfig{
 		Name:          "default",
 		Model:         "test-model",
-		Url:           server.URL,
-		ApiKey:        "test-key",
+		URL:           server.URL,
+		APIKey:        "test-key",
 		ContextLength: 100000,
 	}
 	require.NoError(t, core.GetBackendRegistry().RegisterBackend("default", modelCfg, true, models.ModelPurposeDefault, fakeLLM))

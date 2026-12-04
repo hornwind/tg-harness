@@ -59,7 +59,7 @@ func ComposeEnvelope(executor *tools.ToolExecutor, identity string) (Envelope, e
 	schemas := executor.GetToolSchemas(tools.WithTools(allowlist...))
 	if missing := missingAllowlistNames(schemas); len(missing) > 0 {
 		return Envelope{}, fmt.Errorf(
-			"dreaming envelope incomplete: %d of %d allowlisted tools registered (missing: %s); graph tools require graphmemory.enabled — enable graph memory or remove the dreaming jobs",
+			"dreaming envelope incomplete: %d of %d allowlisted tools registered (missing: %s); graph tools require graph_memory.enabled — enable graph memory or remove the dreaming jobs",
 			len(allowlist)-len(missing), len(allowlist), strings.Join(missing, ", "),
 		)
 	}

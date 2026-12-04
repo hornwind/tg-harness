@@ -53,8 +53,8 @@
 //
 // # Configuration
 //
-// The graphmemory.journal, graphmemory.tools, graphmemory.entity_types,
-// and graphmemory.search key groups in pkg/config carry the scheduler,
+// The graph_memory.journal, graph_memory.tools, graph_memory.entity_types,
+// and graph_memory.search key groups in pkg/config carry the scheduler,
 // admission-quota, input-cap, and search-shaping settings; defaults and
 // validation rules are documented in pkg/config/README.md.
 //

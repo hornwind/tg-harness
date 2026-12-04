@@ -56,7 +56,7 @@ func newBuildFixture(t *testing.T) *buildFixture {
 	require.NoError(t, err)
 	require.NoError(t, core.GetBackendRegistry().RegisterBackend(
 		backendName,
-		config.ModelConfig{Name: backendName, Url: "http://127.0.0.1:1", JSONSchemaResponseFormat: true},
+		config.ModelConfig{Name: backendName, URL: "http://127.0.0.1:1", JSONSchemaResponseFormat: true},
 		true,
 		models.ModelPurposeChat,
 		gen,
@@ -88,7 +88,7 @@ func newBuildFixture(t *testing.T) *buildFixture {
 			WriteTimeout:    "30s",
 			QueryTimeout:    "60s",
 			VectorDimension: 1024,
-			Backends:        config.GraphMemoryBackends{Default: backendName, Small: backendName},
+			LLMBackends:     config.GraphMemoryBackends{Default: backendName, Small: backendName},
 			EmbedderName:    embedName,
 		},
 	}
@@ -138,7 +138,7 @@ func TestBuildRejectsDisabledAndNil(t *testing.T) {
 		gm, _, err := BuildGraphMemory(p)
 		require.Error(t, err)
 		assert.Nil(t, gm)
-		assert.Contains(t, err.Error(), "graphmemory.enabled: true")
+		assert.Contains(t, err.Error(), "graph_memory.enabled: true")
 		assert.Contains(t, err.Error(), "do not call this helper")
 	})
 
@@ -191,7 +191,7 @@ func TestBuildFailsClosedOnMissingRuntimeDeps(t *testing.T) {
 		// Simulates a FillRegistry skip: the name passes config
 		// validation but no backend exists at runtime.
 		cfg := *f.params.Config
-		cfg.GraphMemory.Backends = config.GraphMemoryBackends{
+		cfg.GraphMemory.LLMBackends = config.GraphMemoryBackends{
 			Default: "graphwire-build-skipped",
 			Small:   f.backendName,
 		}
@@ -202,7 +202,7 @@ func TestBuildFailsClosedOnMissingRuntimeDeps(t *testing.T) {
 		require.Error(t, err)
 		assert.Nil(t, gm)
 		assert.Contains(t, err.Error(), "graphwire-build-skipped")
-		assert.Contains(t, err.Error(), "backends.default")
+		assert.Contains(t, err.Error(), "llm_backends.default")
 	})
 
 	t.Run("embedder name missing from registry", func(t *testing.T) {

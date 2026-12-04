@@ -342,7 +342,7 @@ func stopAndWaitInFlight(ctx context.Context, svc *memory.Service, grace time.Du
 		return nil
 	case <-timer.C:
 		return fmt.Errorf(
-			"the in-flight wait after StopScheduling exceeded the %s grace; a job outlived the grace — inspect the engine and the job ceiling (graphmemory.journal.job_timeout), then rerun",
+			"the in-flight wait after StopScheduling exceeded the %s grace; a job outlived the grace — inspect the engine and the job ceiling (graph_memory.journal.job_timeout), then rerun",
 			grace)
 	case <-ctx.Done():
 		return fmt.Errorf(
@@ -795,7 +795,7 @@ func runIngestEpisodesListing(ctx context.Context, r *run) error {
 	}
 	if view.Truncated {
 		return fmt.Errorf(
-			"ingest-episodes-listing: the get_episodes envelope is clipped (truncated), so body integrity cannot be proven against clipped content; raise graphmemory.search.result_budget_bytes and rerun")
+			"ingest-episodes-listing: the get_episodes envelope is clipped (truncated), so body integrity cannot be proven against clipped content; raise graph_memory.search.result_budget_bytes and rerun")
 	}
 	if err := verifyListingRows(r, scenario, "default-window", view.Results, wantVisible); err != nil {
 		return err
@@ -829,7 +829,7 @@ func runIngestEpisodesListing(ctx context.Context, r *run) error {
 		}
 		if coverView.Truncated {
 			return fmt.Errorf(
-				"ingest-episodes-listing: the covering-window envelope is clipped (truncated), so body integrity cannot be proven against clipped content; raise graphmemory.search.result_budget_bytes and rerun")
+				"ingest-episodes-listing: the covering-window envelope is clipped (truncated), so body integrity cannot be proven against clipped content; raise graph_memory.search.result_budget_bytes and rerun")
 		}
 		if err := verifyListingRows(r, scenario, "covering-window", coverView.Results, listingOrder(r, now, false)); err != nil {
 			return err

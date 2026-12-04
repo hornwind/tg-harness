@@ -582,7 +582,7 @@ func TestAddTripletClipping(t *testing.T) {
 		assert.Empty(t, out)
 		assert.Contains(t, err.Error(), "add_triplet cannot encode its result envelope")
 		assert.Contains(t, err.Error(), "cannot hold even the minimal mandatory result envelope")
-		assert.Contains(t, err.Error(), "raise graphmemory.search.result_budget_bytes")
+		assert.Contains(t, err.Error(), "raise graph_memory.search.result_budget_bytes")
 	})
 }
 

@@ -66,8 +66,8 @@ func TestFillRegistryImplicitDefaultCarriesFlag(t *testing.T) {
 		Models: []config.ModelConfig{
 			{
 				Name:                     "main-llm",
-				Url:                      "https://api.example.com/v1",
-				ApiKey:                   "test-key",
+				URL:                      "https://api.example.com/v1",
+				APIKey:                   "test-key",
 				Model:                    "test-model",
 				Purpose:                  "default",
 				JSONSchemaResponseFormat: true,

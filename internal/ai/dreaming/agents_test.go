@@ -80,9 +80,9 @@ func newAgentsRig(t *testing.T, pool TaskPool, cfg *config.DreamingConfig, execu
 		CharacterName:           "TestBot",
 		AgentsDir:               t.TempDir(),
 		TgToken:                 "test_token",
-		DbPath:                  "/tmp/test.db",
+		DBPath:                  "/tmp/test.db",
 		Models:                  []config.ModelConfig{},
-		OpenAIApiKey:            "test_api_key",
+		OpenAIAPIKey:            "test_api_key",
 		LogLevel:                "error",
 		ImageGenerationEndpoint: "https://127.0.0.1:8080",
 		ImagesDir:               "/tmp/generated_images",
@@ -463,7 +463,7 @@ func newBackendScript(t *testing.T, name string, script []wireResponse) *fakeBac
 func registerTestBackend(t *testing.T, name string, purpose models.ModelPurpose, temperature float32, url string, llm *openai.LLM) {
 	t.Helper()
 	registry := core.GetBackendRegistry()
-	require.NoError(t, registry.RegisterBackend(name, config.ModelConfig{Name: name, Url: url}, true, purpose, llm))
+	require.NoError(t, registry.RegisterBackend(name, config.ModelConfig{Name: name, URL: url}, true, purpose, llm))
 	backend, err := registry.GetBackend(name)
 	require.NoError(t, err)
 	backend.SetTemperature(temperature)

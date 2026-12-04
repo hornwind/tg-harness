@@ -562,7 +562,7 @@ func TestGetEpisodeEntitiesEnvelope(t *testing.T) {
 		assert.Empty(t, out)
 		assert.Contains(t, err.Error(), "get_episode_entities cannot encode its result envelope")
 		assert.Contains(t, err.Error(), "cannot hold even the minimal mandatory result envelope")
-		assert.Contains(t, err.Error(), "raise graphmemory.search.result_budget_bytes")
+		assert.Contains(t, err.Error(), "raise graph_memory.search.result_budget_bytes")
 	})
 
 	t.Run("exact decoded document for a representative fixture", func(t *testing.T) {

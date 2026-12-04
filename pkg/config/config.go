@@ -14,8 +14,8 @@
 //
 // CURRENTLY SUPPORTED FLAGS (DO NOT ADD WITHOUT EXPLICIT REQUEST):
 // - config: Path to configuration file
-// - token: Telegram bot token (mapped to tgToken)
-// - db-path: Database file path (mapped to dbPath)
+// - token: Telegram bot token (mapped to tg_token)
+// - db-path: Database file path (mapped to db_path)
 //
 // CLI FLAG MODIFICATIONS (SetFlags, bindFlags) ARE STRICTLY PROHIBITED WITHOUT:
 // 1. Full architectural review and approval
@@ -48,40 +48,40 @@ import (
 
 // ModelConfig holds configuration for an AI model
 type ModelConfig struct {
-	Temperature         float32 `yaml:"temperature"`
-	TopP                float32 `yaml:"topP"`
-	FrequencyPenalty    float32 `yaml:"frequencyPenalty"`
-	PresencePenalty     float32 `yaml:"presencePenalty"`
-	MaxTokens           int     `yaml:"maxTokens"`
-	Name                string  `yaml:"name"`
-	Url                 string  `yaml:"url"`
-	ApiKey              string  `yaml:"apiKey"`
-	Model               string  `yaml:"model"`
-	RequestTimeout      string  `yaml:"requestTimeout"`
-	ContextLength       int     `yaml:"contextLength"`
-	TriggerCompactionAt int     `yaml:"triggerCompactionAt"`
+	Temperature         float32 `yaml:"temperature" mapstructure:"temperature"`
+	TopP                float32 `yaml:"top_p" mapstructure:"top_p"`
+	FrequencyPenalty    float32 `yaml:"frequency_penalty" mapstructure:"frequency_penalty"`
+	PresencePenalty     float32 `yaml:"presence_penalty" mapstructure:"presence_penalty"`
+	MaxTokens           int     `yaml:"max_tokens" mapstructure:"max_tokens"`
+	Name                string  `yaml:"name" mapstructure:"name"`
+	URL                 string  `yaml:"url" mapstructure:"url"`
+	APIKey              string  `yaml:"api_key" mapstructure:"api_key"`
+	Model               string  `yaml:"model" mapstructure:"model"`
+	RequestTimeout      string  `yaml:"request_timeout" mapstructure:"request_timeout"`
+	ContextLength       int     `yaml:"context_length" mapstructure:"context_length"`
+	TriggerCompactionAt int     `yaml:"trigger_compaction_at" mapstructure:"trigger_compaction_at"`
 
 	// ThinkingMode is the reasoning-effort mode requests to this model use.
 	// Optional; empty defaults to xhigh at backend registration. Accepted
 	// values: none, minimal, low, medium, high, xhigh, max, auto. On the
 	// OpenAI-compatible wire none and auto fall through to xhigh (fork
 	// behavior, documented in config-template.yaml).
-	ThinkingMode string `yaml:"thinkingMode,omitempty" validate:"omitempty,oneof=none minimal low medium high xhigh max auto"`
+	ThinkingMode string `yaml:"thinking_mode,omitempty" validate:"omitempty,oneof=none minimal low medium high xhigh max auto" mapstructure:"thinking_mode"`
 
 	// HealthCheck configuration for this model (optional)
-	HealthCheck *HealthCheckConfig `yaml:"healthCheck,omitempty"`
+	HealthCheck *HealthCheckConfig `yaml:"health_check,omitempty" mapstructure:"health_check"`
 
-	Purpose models.ModelPurpose `yaml:"purpose"`
+	Purpose models.ModelPurpose `yaml:"purpose" mapstructure:"purpose"`
 
 	// Capabilities lists the input modalities the backend supports
 	// (e.g. text, image-understanding). Optional; when omitted or empty
 	// the backend is registered with [CapabilityText]. Values are
 	// validated against the models.Capability enum constants.
-	Capabilities []models.Capability `yaml:"capabilities,omitempty" validate:"omitempty,dive,capability"`
+	Capabilities []models.Capability `yaml:"capabilities,omitempty" validate:"omitempty,dive,capability" mapstructure:"capabilities"`
 
 	// Parameter scaling configuration (optional)
 	// Dynamically adjusts parameters based on context utilization
-	Scaling *ScalingConfig `yaml:"scaling,omitempty"`
+	Scaling *ScalingConfig `yaml:"scaling,omitempty" mapstructure:"scaling"`
 
 	// JSONSchemaResponseFormat is the per-model capability flag for native
 	// json_schema response formats. When true, graphmemory structured calls
@@ -92,79 +92,79 @@ type ModelConfig struct {
 	// Default false keeps ordinary chat behavior unchanged. Flipping this
 	// field per model is the no-code rollback lever when a backend honors
 	// native json_schema poorly.
-	JSONSchemaResponseFormat bool `yaml:"jsonSchemaResponseFormat,omitempty"`
+	JSONSchemaResponseFormat bool `yaml:"json_schema_response_format,omitempty" mapstructure:"json_schema_response_format"`
 }
 
 // ScalingRange defines the scaling behavior for a single parameter.
 // Values transition from StartVal (0% utilization) to EndVal (100% utilization).
 // Default is used when no stored tokens exist (new conversation).
 type ScalingRange struct {
-	StartVal float32 `yaml:"startVal"` // Value at 0% utilization (new chat)
-	EndVal   float32 `yaml:"endVal"`   // Value at 100% utilization (near compaction)
-	Default  float32 `yaml:"default"`  // Value when no stored tokens (first message)
+	StartVal float32 `yaml:"start_val" mapstructure:"start_val"` // Value at 0% utilization (new chat)
+	EndVal   float32 `yaml:"end_val" mapstructure:"end_val"`     // Value at 100% utilization (near compaction)
+	Default  float32 `yaml:"default" mapstructure:"default"`     // Value when no stored tokens (first message)
 }
 
 // ScalingConfig holds scaling configuration for all LLM sampling parameters.
 // Each parameter can be independently configured with its own scaling range.
 type ScalingConfig struct {
-	Temperature      ScalingRange `yaml:"temperature"`
-	TopP             ScalingRange `yaml:"topP"`
-	FrequencyPenalty ScalingRange `yaml:"frequencyPenalty"`
-	PresencePenalty  ScalingRange `yaml:"presencePenalty"`
+	Temperature      ScalingRange `yaml:"temperature" mapstructure:"temperature"`
+	TopP             ScalingRange `yaml:"top_p" mapstructure:"top_p"`
+	FrequencyPenalty ScalingRange `yaml:"frequency_penalty" mapstructure:"frequency_penalty"`
+	PresencePenalty  ScalingRange `yaml:"presence_penalty" mapstructure:"presence_penalty"`
 }
 
 // LangChainConfig holds configuration for LangChainGo integration
 type LangChainConfig struct {
 	// Chat history settings
-	ChatHistory ChatHistoryConfig `yaml:"chatHistory"`
+	ChatHistory ChatHistoryConfig `yaml:"chat_history" mapstructure:"chat_history"`
 	// Memory management settings
-	Memory MemoryConfig `yaml:"memory"`
+	Memory MemoryConfig `yaml:"memory" mapstructure:"memory"`
 	// Message conversion settings
-	Conversion ConversionConfig `yaml:"conversion"`
+	Conversion ConversionConfig `yaml:"conversion" mapstructure:"conversion"`
 }
 
 // ChatHistoryConfig holds chat history specific configuration
 type ChatHistoryConfig struct {
-	MaxMessagesPerSession int    `yaml:"maxMessagesPerSession"`
-	MaxConcurrentSessions int    `yaml:"maxConcurrentSessions"`
-	OperationTimeout      string `yaml:"operationTimeout"`
+	MaxMessagesPerSession int    `yaml:"max_messages_per_session" mapstructure:"max_messages_per_session"`
+	MaxConcurrentSessions int    `yaml:"max_concurrent_sessions" mapstructure:"max_concurrent_sessions"`
+	OperationTimeout      string `yaml:"operation_timeout" mapstructure:"operation_timeout"`
 }
 
 // MemoryConfig holds memory management configuration
 type MemoryConfig struct {
-	ConversationBuffer ConversationBufferConfig `yaml:"conversationBuffer"`
+	ConversationBuffer ConversationBufferConfig `yaml:"conversation_buffer" mapstructure:"conversation_buffer"`
 }
 
 // ConversationBufferConfig holds conversation buffer memory configuration
 type ConversationBufferConfig struct {
-	MaxTokenLimit int                 `yaml:"maxTokenLimit"`
-	SummaryBuffer SummaryBufferConfig `yaml:"summaryBuffer"`
+	MaxTokenLimit int                 `yaml:"max_token_limit" mapstructure:"max_token_limit"`
+	SummaryBuffer SummaryBufferConfig `yaml:"summary_buffer" mapstructure:"summary_buffer"`
 }
 
 // SummaryBufferConfig holds summary buffer memory configuration
 type SummaryBufferConfig struct {
-	MaxTokenLimit int `yaml:"maxTokenLimit"`
+	MaxTokenLimit int `yaml:"max_token_limit" mapstructure:"max_token_limit"`
 }
 
 // ConversionConfig holds message conversion configuration
 type ConversionConfig struct {
-	PreserveUnknownTypes bool `yaml:"preserveUnknownTypes"`
-	LogUnsupportedTypes  bool `yaml:"logUnsupportedTypes"`
-	SanitizeContent      bool `yaml:"sanitizeContent"`
+	PreserveUnknownTypes bool `yaml:"preserve_unknown_types" mapstructure:"preserve_unknown_types"`
+	LogUnsupportedTypes  bool `yaml:"log_unsupported_types" mapstructure:"log_unsupported_types"`
+	SanitizeContent      bool `yaml:"sanitize_content" mapstructure:"sanitize_content"`
 }
 
 // HealthCheckConfig holds health check configuration
 type HealthCheckConfig struct {
 	// Enabled determines if health checks are active
-	Enabled bool `yaml:"enabled"`
+	Enabled bool `yaml:"enabled" mapstructure:"enabled"`
 	// Interval is the time between health checks (e.g., "60s", "5m")
-	Interval string `yaml:"interval"`
+	Interval string `yaml:"interval" mapstructure:"interval"`
 	// Timeout is the maximum time to wait for a health check response (e.g., "10s")
-	Timeout string `yaml:"timeout"`
+	Timeout string `yaml:"timeout" mapstructure:"timeout"`
 	// Headers are custom HTTP headers to include in health check requests
-	Headers map[string]string `yaml:"headers"`
+	Headers map[string]string `yaml:"headers" mapstructure:"headers"`
 	// MaxFailures is the number of consecutive failures before marking as unhealthy
-	MaxFailures int `yaml:"maxFailures"`
+	MaxFailures int `yaml:"max_failures" mapstructure:"max_failures"`
 }
 
 // GetInterval returns the parsed interval duration
@@ -250,63 +250,63 @@ type MCPConfig struct {
 // Config holds all configuration for the application
 type Config struct {
 	// Character configuration
-	CharacterName string `yaml:"characterName"`
+	CharacterName string `yaml:"character_name" mapstructure:"character_name"`
 
 	// Logging configuration
-	LogLevel string `yaml:"logLevel"`
+	LogLevel string `yaml:"log_level" mapstructure:"log_level"`
 
 	// Telegram configuration
-	TgToken string `yaml:"tgToken"`
+	TgToken string `yaml:"tg_token" mapstructure:"tg_token"`
 
 	// Database configuration
-	DbPath string `yaml:"dbPath"`
+	DBPath string `yaml:"db_path" mapstructure:"db_path"`
 
 	// Telegram configuration
-	ParseMode string `yaml:"parseMode"`
+	ParseMode string `yaml:"parse_mode" mapstructure:"parse_mode"`
 
 	// AI Models configuration
-	Models []ModelConfig `yaml:"models"`
+	Models []ModelConfig `yaml:"models" mapstructure:"models"`
 
-	SteeringModeEnabled bool `yaml:"steeringModeEnabled" mapstructure:"steeringModeEnabled"`
+	SteeringModeEnabled bool `yaml:"steering_mode_enabled" mapstructure:"steering_mode_enabled"`
 
 	// OpenAI configuration
-	OpenAIApiKey             string `yaml:"openAIApiKey"`
-	MainSystemPromptFilePath string `yaml:"mainSystemPromptFilePath"`
-	GreetPrompt              string `yaml:"greetPrompt"`
-	CooldownAnswerPrompt     string `yaml:"cooldownAnswerPrompt"`
-	ContextCompactionPrompt  string `yaml:"contextCompactionPrompt"`
-	SummarizationPrompt      string `yaml:"summarizationPrompt"`
-	ReplyAnswerPrompt        string `yaml:"replyAnswerPrompt"`
+	OpenAIAPIKey             string `yaml:"openai_api_key" mapstructure:"openai_api_key"`
+	MainSystemPromptFilePath string `yaml:"main_system_prompt_file_path" mapstructure:"main_system_prompt_file_path"`
+	GreetPrompt              string `yaml:"greet_prompt" mapstructure:"greet_prompt"`
+	CooldownAnswerPrompt     string `yaml:"cooldown_answer_prompt" mapstructure:"cooldown_answer_prompt"`
+	ContextCompactionPrompt  string `yaml:"context_compaction_prompt" mapstructure:"context_compaction_prompt"`
+	SummarizationPrompt      string `yaml:"summarization_prompt" mapstructure:"summarization_prompt"`
+	ReplyAnswerPrompt        string `yaml:"reply_answer_prompt" mapstructure:"reply_answer_prompt"`
 
 	// LangChainGo configuration
-	LangChain LangChainConfig `yaml:"langchain"`
+	LangChain LangChainConfig `yaml:"langchain" mapstructure:"langchain"`
 
 	// Health check configuration (global defaults)
-	HealthCheck HealthCheckConfig `yaml:"healthCheck"`
+	HealthCheck HealthCheckConfig `yaml:"health_check" mapstructure:"health_check"`
 
 	// Example dialog configuration
-	ExampleDialogue []models.Message `yaml:"exampleDialogue"`
+	ExampleDialogue []models.Message `yaml:"example_dialogue" mapstructure:"example_dialogue"`
 
 	// Allowed users configuration
-	AllowUsers []int64 `yaml:"allowUsers"`
+	AllowUsers []int64 `yaml:"allow_users" mapstructure:"allow_users"`
 	// Allowed groups configuration
-	AllowGroups []int64 `yaml:"allowGroups"`
+	AllowGroups []int64 `yaml:"allow_groups" mapstructure:"allow_groups"`
 	// Admin users configuration: senders allowed to run admin-only
-	// commands. Must be a subset of allowUsers; startup validation
-	// rejects an admin ID that allowUsers does not contain, and a
+	// commands. Must be a subset of allow_users; startup validation
+	// rejects an admin ID that allow_users does not contain, and a
 	// non-positive ID. Absent key means no admins (fail-closed).
-	AdminUsers []int64 `yaml:"adminUsers"`
+	AdminUsers []int64 `yaml:"admin_users" mapstructure:"admin_users"`
 
-	ImageGenerationEndpoint string `yaml:"imageGenerationEndpoint"`
+	ImageGenerationEndpoint string `yaml:"image_generation_endpoint" mapstructure:"image_generation_endpoint"`
 
-	ImagesDir string `yaml:"imagesDir"`
+	ImagesDir string `yaml:"images_dir" mapstructure:"images_dir"`
 
 	// AttachFilesAllowedDirs lists directories whose files the attach_files
 	// tool may send to the chat. Optional; when empty the read site applies
 	// the default ["./images"]. Entries are relative to the bot process
 	// working directory or absolute, and resolve once at startup. Widening
 	// this list widens what the model can upload out of the host.
-	AttachFilesAllowedDirs []string `yaml:"attachFilesAllowedDirs"`
+	AttachFilesAllowedDirs []string `yaml:"attach_files_allowed_dirs" mapstructure:"attach_files_allowed_dirs"`
 
 	// AlwaysLoadedSkills lists skill names whose full body is injected into
 	// every built context as a <loaded_skill> system message. Optional;
@@ -314,18 +314,18 @@ type Config struct {
 	// against the skills directory at Manager construction; a name that does
 	// not resolve is skipped with a warning. Read once per Manager
 	// construction, so changes require a restart.
-	AlwaysLoadedSkills []string `yaml:"alwaysLoadedSkills"`
+	AlwaysLoadedSkills []string `yaml:"always_loaded_skills" mapstructure:"always_loaded_skills"`
 
 	// VisionFetchUserAgent is the User-Agent header the vision_analyze tool
 	// sends when downloading an image from an http(s) URL. Optional; a
 	// fallback default is applied at the tool-construction read site when
 	// empty.
-	VisionFetchUserAgent string `yaml:"visionFetchUserAgent"`
+	VisionFetchUserAgent string `yaml:"vision_fetch_user_agent" mapstructure:"vision_fetch_user_agent"`
 
 	// VisionFetchTimeoutSeconds caps a single image-download attempt by the
 	// vision_analyze URL fetcher, in seconds. Optional; a fallback default is
 	// applied at the tool-construction read site when zero or negative.
-	VisionFetchTimeoutSeconds int `yaml:"visionFetchTimeoutSeconds"`
+	VisionFetchTimeoutSeconds int `yaml:"vision_fetch_timeout_seconds" mapstructure:"vision_fetch_timeout_seconds"`
 
 	// MCP configuration
 	MCP MCPConfig `yaml:"mcp" mapstructure:"mcp"`
@@ -337,7 +337,7 @@ type Config struct {
 	Aletheia AletheiaConfig `yaml:"aletheia" mapstructure:"aletheia"`
 
 	// AgentPool configuration
-	AgentPool AgentPoolConfig `yaml:"agentPool" mapstructure:"agentPool"`
+	AgentPool AgentPoolConfig `yaml:"agent_pool" mapstructure:"agent_pool"`
 	Worker    WorkerConfig    `yaml:"worker" mapstructure:"worker"`
 
 	// CronTasks configuration
@@ -353,7 +353,7 @@ type Config struct {
 	Rerankers []RerankerConfig `yaml:"rerankers" mapstructure:"rerankers"`
 
 	// GraphMemory configuration (optional; disabled by default)
-	GraphMemory GraphMemoryConfig `yaml:"graphmemory" mapstructure:"graphmemory"`
+	GraphMemory GraphMemoryConfig `yaml:"graph_memory" mapstructure:"graph_memory"`
 
 	// Orchestrator configuration
 	Orchestrator OrchestratorConfig `yaml:"orchestrator" mapstructure:"orchestrator"`
@@ -369,21 +369,21 @@ type Config struct {
 	Metrics MetricsConfig `yaml:"metrics" mapstructure:"metrics"`
 
 	// ToolSearch deferred-tool discovery configuration
-	ToolSearch ToolSearchConfig `yaml:"toolsearch" mapstructure:"toolsearch"`
+	ToolSearch ToolSearchConfig `yaml:"tool_search" mapstructure:"tool_search"`
 
 	// EnableMerkleCompaction gates the static-context merkle detection in
 	// ctxbuild.Build. Default false: Build skips merkle detection entirely.
-	EnableMerkleCompaction bool `yaml:"enableMerkleCompaction"`
+	EnableMerkleCompaction bool `yaml:"enable_merkle_compaction" mapstructure:"enable_merkle_compaction"`
 }
 
 var (
 	// Default configuration values
 	defaultConfig = Config{
 		TgToken:                  "",
-		DbPath:                   "",
+		DBPath:                   "",
 		Models:                   []ModelConfig{},
 		SteeringModeEnabled:      true,
-		OpenAIApiKey:             "",
+		OpenAIAPIKey:             "",
 		MainSystemPromptFilePath: "",
 		GreetPrompt:              "",
 		CooldownAnswerPrompt:     "",
@@ -535,48 +535,48 @@ func InitConfig(cmd *cobra.Command) (*Config, error) {
 // setDefaults sets default values in Viper
 func setDefaults(v *viper.Viper) {
 	// Telegram defaults
-	v.SetDefault("tgToken", defaultConfig.TgToken)
+	v.SetDefault("tg_token", defaultConfig.TgToken)
 
 	// Database defaults
-	v.SetDefault("dbPath", defaultConfig.DbPath)
+	v.SetDefault("db_path", defaultConfig.DBPath)
 
 	// Models defaults
 	v.SetDefault("models", defaultConfig.Models)
-	v.SetDefault("steeringModeEnabled", defaultConfig.SteeringModeEnabled)
+	v.SetDefault("steering_mode_enabled", defaultConfig.SteeringModeEnabled)
 
 	// OpenAI defaults
-	v.SetDefault("openAIApiKey", defaultConfig.OpenAIApiKey)
-	v.SetDefault("mainSystemPromptFilePath", defaultConfig.MainSystemPromptFilePath)
-	v.SetDefault("greetPrompt", defaultConfig.GreetPrompt)
-	v.SetDefault("cooldownAnswerPrompt", defaultConfig.CooldownAnswerPrompt)
-	v.SetDefault("summarizationPrompt", defaultConfig.SummarizationPrompt)
-	v.SetDefault("replyAnswerPrompt", defaultConfig.ReplyAnswerPrompt)
+	v.SetDefault("openai_api_key", defaultConfig.OpenAIAPIKey)
+	v.SetDefault("main_system_prompt_file_path", defaultConfig.MainSystemPromptFilePath)
+	v.SetDefault("greet_prompt", defaultConfig.GreetPrompt)
+	v.SetDefault("cooldown_answer_prompt", defaultConfig.CooldownAnswerPrompt)
+	v.SetDefault("summarization_prompt", defaultConfig.SummarizationPrompt)
+	v.SetDefault("reply_answer_prompt", defaultConfig.ReplyAnswerPrompt)
 
 	// LangChainGo defaults
-	v.SetDefault("langchain.chatHistory.maxMessagesPerSession", defaultConfig.LangChain.ChatHistory.MaxMessagesPerSession)
-	v.SetDefault("langchain.chatHistory.maxConcurrentSessions", defaultConfig.LangChain.ChatHistory.MaxConcurrentSessions)
-	v.SetDefault("langchain.chatHistory.operationTimeout", defaultConfig.LangChain.ChatHistory.OperationTimeout)
-	v.SetDefault("langchain.memory.conversationBuffer.maxTokenLimit", defaultConfig.LangChain.Memory.ConversationBuffer.MaxTokenLimit)
-	v.SetDefault("langchain.memory.conversationBuffer.summaryBuffer.maxTokenLimit", defaultConfig.LangChain.Memory.ConversationBuffer.SummaryBuffer.MaxTokenLimit)
-	v.SetDefault("langchain.conversion.preserveUnknownTypes", defaultConfig.LangChain.Conversion.PreserveUnknownTypes)
-	v.SetDefault("langchain.conversion.logUnsupportedTypes", defaultConfig.LangChain.Conversion.LogUnsupportedTypes)
-	v.SetDefault("langchain.conversion.sanitizeContent", defaultConfig.LangChain.Conversion.SanitizeContent)
+	v.SetDefault("langchain.chat_history.max_messages_per_session", defaultConfig.LangChain.ChatHistory.MaxMessagesPerSession)
+	v.SetDefault("langchain.chat_history.max_concurrent_sessions", defaultConfig.LangChain.ChatHistory.MaxConcurrentSessions)
+	v.SetDefault("langchain.chat_history.operation_timeout", defaultConfig.LangChain.ChatHistory.OperationTimeout)
+	v.SetDefault("langchain.memory.conversation_buffer.max_token_limit", defaultConfig.LangChain.Memory.ConversationBuffer.MaxTokenLimit)
+	v.SetDefault("langchain.memory.conversation_buffer.summary_buffer.max_token_limit", defaultConfig.LangChain.Memory.ConversationBuffer.SummaryBuffer.MaxTokenLimit)
+	v.SetDefault("langchain.conversion.preserve_unknown_types", defaultConfig.LangChain.Conversion.PreserveUnknownTypes)
+	v.SetDefault("langchain.conversion.log_unsupported_types", defaultConfig.LangChain.Conversion.LogUnsupportedTypes)
+	v.SetDefault("langchain.conversion.sanitize_content", defaultConfig.LangChain.Conversion.SanitizeContent)
 
 	// Health check defaults
-	v.SetDefault("healthCheck.enabled", defaultConfig.HealthCheck.Enabled)
-	v.SetDefault("healthCheck.interval", defaultConfig.HealthCheck.Interval)
-	v.SetDefault("healthCheck.timeout", defaultConfig.HealthCheck.Timeout)
-	v.SetDefault("healthCheck.maxFailures", defaultConfig.HealthCheck.MaxFailures)
+	v.SetDefault("health_check.enabled", defaultConfig.HealthCheck.Enabled)
+	v.SetDefault("health_check.interval", defaultConfig.HealthCheck.Interval)
+	v.SetDefault("health_check.timeout", defaultConfig.HealthCheck.Timeout)
+	v.SetDefault("health_check.max_failures", defaultConfig.HealthCheck.MaxFailures)
 
 	// Logging defaults
-	v.SetDefault("logLevel", defaultConfig.LogLevel)
+	v.SetDefault("log_level", defaultConfig.LogLevel)
 
 	// Example dialog defaults
-	v.SetDefault("exampleDialogue", defaultConfig.ExampleDialogue)
+	v.SetDefault("example_dialogue", defaultConfig.ExampleDialogue)
 
 	// Always-loaded skills default: explicit empty list, meaning no
 	// always-loaded skills unless the config file or env provides names.
-	v.SetDefault("alwaysLoadedSkills", defaultConfig.AlwaysLoadedSkills)
+	v.SetDefault("always_loaded_skills", defaultConfig.AlwaysLoadedSkills)
 
 	// MCP defaults
 	v.SetDefault("mcp.enabled", false)
@@ -594,11 +594,11 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("aletheia.reviser_backend", defaultConfig.Aletheia.ReviserBackend)
 	v.SetDefault("aletheia.enabled", defaultConfig.Aletheia.Enabled)
 
-	// AgentPool defaults
-	v.SetDefault("agentPool.maxWorkers", defaultConfig.AgentPool.MaxWorkers)
-	v.SetDefault("agentPool.queueSize", defaultConfig.AgentPool.QueueSize)
-	v.SetDefault("agentPool.nonBlocking", defaultConfig.AgentPool.NonBlocking)
-	v.SetDefault("agentPool.taskTimeout", defaultConfig.AgentPool.TaskTimeout)
+	// agent_pool defaults
+	v.SetDefault("agent_pool.max_workers", defaultConfig.AgentPool.MaxWorkers)
+	v.SetDefault("agent_pool.queue_size", defaultConfig.AgentPool.QueueSize)
+	v.SetDefault("agent_pool.non_blocking", defaultConfig.AgentPool.NonBlocking)
+	v.SetDefault("agent_pool.task_timeout", defaultConfig.AgentPool.TaskTimeout)
 
 	// Orchestrator defaults
 	v.SetDefault("orchestrator.system_prompt_file", defaultConfig.Orchestrator.SystemPromptFile)
@@ -650,74 +650,74 @@ func setDefaults(v *viper.Viper) {
 	// Rerankers defaults
 	v.SetDefault("rerankers", defaultConfig.Rerankers)
 
-	// GraphMemory defaults
-	v.SetDefault("graphmemory.enabled", defaultConfig.GraphMemory.Enabled)
-	v.SetDefault("graphmemory.allow_delegated", defaultConfig.GraphMemory.AllowDelegated)
-	v.SetDefault("graphmemory.database_backend", defaultConfig.GraphMemory.DatabaseBackend)
-	v.SetDefault("graphmemory.single_episode_extraction", defaultConfig.GraphMemory.SingleEpisodeExtraction)
-	v.SetDefault("graphmemory.addr", defaultConfig.GraphMemory.Addr)
-	v.SetDefault("graphmemory.connect_timeout", defaultConfig.GraphMemory.ConnectTimeout)
-	v.SetDefault("graphmemory.read_timeout", defaultConfig.GraphMemory.ReadTimeout)
-	v.SetDefault("graphmemory.write_timeout", defaultConfig.GraphMemory.WriteTimeout)
-	v.SetDefault("graphmemory.query_timeout", defaultConfig.GraphMemory.QueryTimeout)
-	v.SetDefault("graphmemory.vector_dimension", defaultConfig.GraphMemory.VectorDimension)
-	v.SetDefault("graphmemory.metric", defaultConfig.GraphMemory.Metric)
-	v.SetDefault("graphmemory.language_instruction", defaultConfig.GraphMemory.LanguageInstruction)
-	v.SetDefault("graphmemory.journal.worker_concurrency", defaultConfig.GraphMemory.Journal.WorkerConcurrency)
-	v.SetDefault("graphmemory.journal.retry_base", defaultConfig.GraphMemory.Journal.RetryBase)
-	v.SetDefault("graphmemory.journal.retry_cap", defaultConfig.GraphMemory.Journal.RetryCap)
-	v.SetDefault("graphmemory.journal.max_attempts", defaultConfig.GraphMemory.Journal.MaxAttempts)
-	v.SetDefault("graphmemory.journal.job_timeout", defaultConfig.GraphMemory.Journal.JobTimeout)
-	v.SetDefault("graphmemory.journal.drain_grace", defaultConfig.GraphMemory.Journal.DrainGrace)
-	v.SetDefault("graphmemory.journal.per_chat_limit", defaultConfig.GraphMemory.Journal.PerChatLimit)
-	v.SetDefault("graphmemory.journal.global_limit", defaultConfig.GraphMemory.Journal.GlobalLimit)
-	v.SetDefault("graphmemory.journal.max_entry_bytes", defaultConfig.GraphMemory.Journal.MaxEntryBytes)
-	v.SetDefault("graphmemory.tools.max_raw_args_bytes", defaultConfig.GraphMemory.Tools.MaxRawArgsBytes)
-	v.SetDefault("graphmemory.tools.max_name_bytes", defaultConfig.GraphMemory.Tools.MaxNameBytes)
-	v.SetDefault("graphmemory.tools.max_text_bytes", defaultConfig.GraphMemory.Tools.MaxTextBytes)
-	v.SetDefault("graphmemory.tools.max_source_description_bytes", defaultConfig.GraphMemory.Tools.MaxSourceDescriptionBytes)
-	v.SetDefault("graphmemory.tools.max_query_bytes", defaultConfig.GraphMemory.Tools.MaxQueryBytes)
-	v.SetDefault("graphmemory.entity_types.custom", defaultConfig.GraphMemory.EntityTypes.Custom)
-	v.SetDefault("graphmemory.entity_types.excluded", defaultConfig.GraphMemory.EntityTypes.Excluded)
-	v.SetDefault("graphmemory.entity_types.max_name_bytes", defaultConfig.GraphMemory.EntityTypes.MaxNameBytes)
-	v.SetDefault("graphmemory.entity_types.max_description_bytes", defaultConfig.GraphMemory.EntityTypes.MaxDescriptionBytes)
-	v.SetDefault("graphmemory.search.node_cap", defaultConfig.GraphMemory.Search.NodeCap)
-	v.SetDefault("graphmemory.search.fusion.method", defaultConfig.GraphMemory.Search.Fusion.Method)
-	v.SetDefault("graphmemory.search.fusion.rank_constant", defaultConfig.GraphMemory.Search.Fusion.RankConstant)
-	v.SetDefault("graphmemory.search.fusion.bm25_weight", defaultConfig.GraphMemory.Search.Fusion.BM25Weight)
-	v.SetDefault("graphmemory.search.fusion.cosine_weight", defaultConfig.GraphMemory.Search.Fusion.CosineWeight)
-	v.SetDefault("graphmemory.search.fusion.bm25_temperature", defaultConfig.GraphMemory.Search.Fusion.BM25Temperature)
-	v.SetDefault("graphmemory.search.fusion.cosine_temperature", defaultConfig.GraphMemory.Search.Fusion.CosineTemperature)
-	v.SetDefault("graphmemory.search.fusion.normalization", defaultConfig.GraphMemory.Search.Fusion.Normalization)
-	v.SetDefault("graphmemory.search.fusion.power", defaultConfig.GraphMemory.Search.Fusion.Power)
+	// graph_memory defaults
+	v.SetDefault("graph_memory.enabled", defaultConfig.GraphMemory.Enabled)
+	v.SetDefault("graph_memory.allow_delegated", defaultConfig.GraphMemory.AllowDelegated)
+	v.SetDefault("graph_memory.database_backend", defaultConfig.GraphMemory.DatabaseBackend)
+	v.SetDefault("graph_memory.single_episode_extraction", defaultConfig.GraphMemory.SingleEpisodeExtraction)
+	v.SetDefault("graph_memory.addr", defaultConfig.GraphMemory.Addr)
+	v.SetDefault("graph_memory.connect_timeout", defaultConfig.GraphMemory.ConnectTimeout)
+	v.SetDefault("graph_memory.read_timeout", defaultConfig.GraphMemory.ReadTimeout)
+	v.SetDefault("graph_memory.write_timeout", defaultConfig.GraphMemory.WriteTimeout)
+	v.SetDefault("graph_memory.query_timeout", defaultConfig.GraphMemory.QueryTimeout)
+	v.SetDefault("graph_memory.vector_dimension", defaultConfig.GraphMemory.VectorDimension)
+	v.SetDefault("graph_memory.metric", defaultConfig.GraphMemory.Metric)
+	v.SetDefault("graph_memory.language_instruction", defaultConfig.GraphMemory.LanguageInstruction)
+	v.SetDefault("graph_memory.journal.worker_concurrency", defaultConfig.GraphMemory.Journal.WorkerConcurrency)
+	v.SetDefault("graph_memory.journal.retry_base", defaultConfig.GraphMemory.Journal.RetryBase)
+	v.SetDefault("graph_memory.journal.retry_cap", defaultConfig.GraphMemory.Journal.RetryCap)
+	v.SetDefault("graph_memory.journal.max_attempts", defaultConfig.GraphMemory.Journal.MaxAttempts)
+	v.SetDefault("graph_memory.journal.job_timeout", defaultConfig.GraphMemory.Journal.JobTimeout)
+	v.SetDefault("graph_memory.journal.drain_grace", defaultConfig.GraphMemory.Journal.DrainGrace)
+	v.SetDefault("graph_memory.journal.per_chat_limit", defaultConfig.GraphMemory.Journal.PerChatLimit)
+	v.SetDefault("graph_memory.journal.global_limit", defaultConfig.GraphMemory.Journal.GlobalLimit)
+	v.SetDefault("graph_memory.journal.max_entry_bytes", defaultConfig.GraphMemory.Journal.MaxEntryBytes)
+	v.SetDefault("graph_memory.tools.max_raw_args_bytes", defaultConfig.GraphMemory.Tools.MaxRawArgsBytes)
+	v.SetDefault("graph_memory.tools.max_name_bytes", defaultConfig.GraphMemory.Tools.MaxNameBytes)
+	v.SetDefault("graph_memory.tools.max_text_bytes", defaultConfig.GraphMemory.Tools.MaxTextBytes)
+	v.SetDefault("graph_memory.tools.max_source_description_bytes", defaultConfig.GraphMemory.Tools.MaxSourceDescriptionBytes)
+	v.SetDefault("graph_memory.tools.max_query_bytes", defaultConfig.GraphMemory.Tools.MaxQueryBytes)
+	v.SetDefault("graph_memory.entity_types.custom", defaultConfig.GraphMemory.EntityTypes.Custom)
+	v.SetDefault("graph_memory.entity_types.excluded", defaultConfig.GraphMemory.EntityTypes.Excluded)
+	v.SetDefault("graph_memory.entity_types.max_name_bytes", defaultConfig.GraphMemory.EntityTypes.MaxNameBytes)
+	v.SetDefault("graph_memory.entity_types.max_description_bytes", defaultConfig.GraphMemory.EntityTypes.MaxDescriptionBytes)
+	v.SetDefault("graph_memory.search.node_cap", defaultConfig.GraphMemory.Search.NodeCap)
+	v.SetDefault("graph_memory.search.fusion.method", defaultConfig.GraphMemory.Search.Fusion.Method)
+	v.SetDefault("graph_memory.search.fusion.rank_constant", defaultConfig.GraphMemory.Search.Fusion.RankConstant)
+	v.SetDefault("graph_memory.search.fusion.bm25_weight", defaultConfig.GraphMemory.Search.Fusion.BM25Weight)
+	v.SetDefault("graph_memory.search.fusion.cosine_weight", defaultConfig.GraphMemory.Search.Fusion.CosineWeight)
+	v.SetDefault("graph_memory.search.fusion.bm25_temperature", defaultConfig.GraphMemory.Search.Fusion.BM25Temperature)
+	v.SetDefault("graph_memory.search.fusion.cosine_temperature", defaultConfig.GraphMemory.Search.Fusion.CosineTemperature)
+	v.SetDefault("graph_memory.search.fusion.normalization", defaultConfig.GraphMemory.Search.Fusion.Normalization)
+	v.SetDefault("graph_memory.search.fusion.power", defaultConfig.GraphMemory.Search.Fusion.Power)
 
-	v.SetDefault("graphmemory.search.facts_cap", defaultConfig.GraphMemory.Search.FactsCap)
-	v.SetDefault("graphmemory.search.overfetch_factor", defaultConfig.GraphMemory.Search.OverfetchFactor)
-	v.SetDefault("graphmemory.search.episodes_default_limit", defaultConfig.GraphMemory.Search.EpisodesDefaultLimit)
-	v.SetDefault("graphmemory.search.episodes_max_limit", defaultConfig.GraphMemory.Search.EpisodesMaxLimit)
-	v.SetDefault("graphmemory.search.result_budget_bytes", defaultConfig.GraphMemory.Search.ResultBudgetBytes)
-	v.SetDefault("graphmemory.search.node_min_bm25_score", defaultConfig.GraphMemory.Search.NodeMinBM25Score)
-	v.SetDefault("graphmemory.search.facts_min_bm25_score", defaultConfig.GraphMemory.Search.FactsMinBM25Score)
-	v.SetDefault("graphmemory.user_context.enabled", defaultConfig.GraphMemory.UserContext.Enabled)
-	v.SetDefault("graphmemory.user_context.use_message_embedding", defaultConfig.GraphMemory.UserContext.UseMessageEmbedding)
-	v.SetDefault("graphmemory.user_context.top_n", defaultConfig.GraphMemory.UserContext.TopN)
-	v.SetDefault("graphmemory.user_context.message_top_n", defaultConfig.GraphMemory.UserContext.MessageTopN)
-	v.SetDefault("graphmemory.user_context.candidate_limit", defaultConfig.GraphMemory.UserContext.CandidateLimit)
-	v.SetDefault("graphmemory.user_context.max_context_bytes", defaultConfig.GraphMemory.UserContext.MaxContextBytes)
-	v.SetDefault("graphmemory.user_context.timeout", defaultConfig.GraphMemory.UserContext.Timeout)
+	v.SetDefault("graph_memory.search.facts_cap", defaultConfig.GraphMemory.Search.FactsCap)
+	v.SetDefault("graph_memory.search.overfetch_factor", defaultConfig.GraphMemory.Search.OverfetchFactor)
+	v.SetDefault("graph_memory.search.episodes_default_limit", defaultConfig.GraphMemory.Search.EpisodesDefaultLimit)
+	v.SetDefault("graph_memory.search.episodes_max_limit", defaultConfig.GraphMemory.Search.EpisodesMaxLimit)
+	v.SetDefault("graph_memory.search.result_budget_bytes", defaultConfig.GraphMemory.Search.ResultBudgetBytes)
+	v.SetDefault("graph_memory.search.node_min_bm25_score", defaultConfig.GraphMemory.Search.NodeMinBM25Score)
+	v.SetDefault("graph_memory.search.facts_min_bm25_score", defaultConfig.GraphMemory.Search.FactsMinBM25Score)
+	v.SetDefault("graph_memory.user_context.enabled", defaultConfig.GraphMemory.UserContext.Enabled)
+	v.SetDefault("graph_memory.user_context.use_message_embedding", defaultConfig.GraphMemory.UserContext.UseMessageEmbedding)
+	v.SetDefault("graph_memory.user_context.top_n", defaultConfig.GraphMemory.UserContext.TopN)
+	v.SetDefault("graph_memory.user_context.message_top_n", defaultConfig.GraphMemory.UserContext.MessageTopN)
+	v.SetDefault("graph_memory.user_context.candidate_limit", defaultConfig.GraphMemory.UserContext.CandidateLimit)
+	v.SetDefault("graph_memory.user_context.max_context_bytes", defaultConfig.GraphMemory.UserContext.MaxContextBytes)
+	v.SetDefault("graph_memory.user_context.timeout", defaultConfig.GraphMemory.UserContext.Timeout)
 
 	// Metrics defaults
 	v.SetDefault("metrics.enabled", defaultConfig.Metrics.Enabled)
 	v.SetDefault("metrics.addr", defaultConfig.Metrics.Addr)
 	v.SetDefault("metrics.path", defaultConfig.Metrics.Path)
 
-	// ToolSearch defaults
-	v.SetDefault("toolsearch.enabled", defaultConfig.ToolSearch.Enabled)
-	v.SetDefault("toolsearch.always_eager", defaultConfig.ToolSearch.AlwaysEager)
-	v.SetDefault("toolsearch.extra_deferred", defaultConfig.ToolSearch.ExtraDeferred)
-	v.SetDefault("toolsearch.search_limit", defaultConfig.ToolSearch.SearchLimit)
-	v.SetDefault("toolsearch.schema_budget_bytes", defaultConfig.ToolSearch.SchemaBudgetBytes)
-	v.SetDefault("toolsearch.search_result_budget_bytes", defaultConfig.ToolSearch.SearchResultBudgetBytes)
+	// tool_search defaults
+	v.SetDefault("tool_search.enabled", defaultConfig.ToolSearch.Enabled)
+	v.SetDefault("tool_search.always_eager", defaultConfig.ToolSearch.AlwaysEager)
+	v.SetDefault("tool_search.extra_deferred", defaultConfig.ToolSearch.ExtraDeferred)
+	v.SetDefault("tool_search.search_limit", defaultConfig.ToolSearch.SearchLimit)
+	v.SetDefault("tool_search.schema_budget_bytes", defaultConfig.ToolSearch.SchemaBudgetBytes)
+	v.SetDefault("tool_search.search_result_budget_bytes", defaultConfig.ToolSearch.SearchResultBudgetBytes)
 }
 
 func SetFlags(cmd *cobra.Command) {
@@ -743,8 +743,8 @@ func bindFlags(cmd *cobra.Command, v *viper.Viper) error {
 
 	// Telegram flag
 	if tokenFlag := cmd.PersistentFlags().Lookup("token"); tokenFlag != nil {
-		if err := v.BindPFlag("tgToken", tokenFlag); err != nil {
-			return fmt.Errorf("failed to bind tgToken flag: %w", err)
+		if err := v.BindPFlag("tg_token", tokenFlag); err != nil {
+			return fmt.Errorf("failed to bind tg_token flag: %w", err)
 		}
 	} else {
 		return fmt.Errorf("token flag not found")
@@ -752,15 +752,15 @@ func bindFlags(cmd *cobra.Command, v *viper.Viper) error {
 
 	// Database flag
 	if dbPathFlag := cmd.PersistentFlags().Lookup("db-path"); dbPathFlag != nil {
-		if err := v.BindPFlag("dbPath", dbPathFlag); err != nil {
-			return fmt.Errorf("failed to bind dbPath flag: %w", err)
+		if err := v.BindPFlag("db_path", dbPathFlag); err != nil {
+			return fmt.Errorf("failed to bind db_path flag: %w", err)
 		}
 	}
 
 	// Logging flag
 	if logLevelFlag := cmd.PersistentFlags().Lookup("log-level"); logLevelFlag != nil {
-		if err := v.BindPFlag("logLevel", logLevelFlag); err != nil {
-			return fmt.Errorf("failed to bind logLevel flag: %w", err)
+		if err := v.BindPFlag("log_level", logLevelFlag); err != nil {
+			return fmt.Errorf("failed to bind log_level flag: %w", err)
 		}
 	}
 
@@ -801,48 +801,46 @@ func bindEnvironment(v *viper.Viper) error {
 		key string
 		env string
 	}{
-		{"graphmemory.user_context.enabled", "TG_BOT_GRAPHMEMORY_USER_CONTEXT_ENABLED"},
-		{"graphmemory.user_context.use_message_embedding", "TG_BOT_GRAPHMEMORY_USER_CONTEXT_USE_MESSAGE_EMBEDDING"},
-		{"graphmemory.user_context.top_n", "TG_BOT_GRAPHMEMORY_USER_CONTEXT_TOP_N"},
-		{"graphmemory.user_context.message_top_n", "TG_BOT_GRAPHMEMORY_USER_CONTEXT_MESSAGE_TOP_N"},
-		{"graphmemory.user_context.candidate_limit", "TG_BOT_GRAPHMEMORY_USER_CONTEXT_CANDIDATE_LIMIT"},
-		{"graphmemory.user_context.max_context_bytes", "TG_BOT_GRAPHMEMORY_USER_CONTEXT_MAX_CONTEXT_BYTES"},
-		{"graphmemory.user_context.timeout", "TG_BOT_GRAPHMEMORY_USER_CONTEXT_TIMEOUT"},
-		{"graphmemory.search.node_min_cosine_score", "TG_BOT_GRAPHMEMORY_SEARCH_NODE_MIN_COSINE_SCORE"},
-		{"graphmemory.search.fusion.method", "TG_BOT_GRAPHMEMORY_SEARCH_FUSION_METHOD"},
-		{"graphmemory.search.fusion.rank_constant", "TG_BOT_GRAPHMEMORY_SEARCH_FUSION_RANK_CONSTANT"},
-		{"graphmemory.search.fusion.bm25_weight", "TG_BOT_GRAPHMEMORY_SEARCH_FUSION_BM25_WEIGHT"},
-		{"graphmemory.search.fusion.cosine_weight", "TG_BOT_GRAPHMEMORY_SEARCH_FUSION_COSINE_WEIGHT"},
-		{"graphmemory.search.fusion.bm25_temperature", "TG_BOT_GRAPHMEMORY_SEARCH_FUSION_BM25_TEMPERATURE"},
-		{"graphmemory.search.fusion.cosine_temperature", "TG_BOT_GRAPHMEMORY_SEARCH_FUSION_COSINE_TEMPERATURE"},
-		{"graphmemory.search.fusion.normalization", "TG_BOT_GRAPHMEMORY_SEARCH_FUSION_NORMALIZATION"},
-		{"graphmemory.search.fusion.power", "TG_BOT_GRAPHMEMORY_SEARCH_FUSION_POWER"},
+		{"graph_memory.user_context.enabled", "TG_BOT_GRAPHMEMORY_USER_CONTEXT_ENABLED"},
+		{"graph_memory.user_context.use_message_embedding", "TG_BOT_GRAPHMEMORY_USER_CONTEXT_USE_MESSAGE_EMBEDDING"},
+		{"graph_memory.user_context.top_n", "TG_BOT_GRAPHMEMORY_USER_CONTEXT_TOP_N"},
+		{"graph_memory.user_context.message_top_n", "TG_BOT_GRAPHMEMORY_USER_CONTEXT_MESSAGE_TOP_N"},
+		{"graph_memory.user_context.candidate_limit", "TG_BOT_GRAPHMEMORY_USER_CONTEXT_CANDIDATE_LIMIT"},
+		{"graph_memory.user_context.max_context_bytes", "TG_BOT_GRAPHMEMORY_USER_CONTEXT_MAX_CONTEXT_BYTES"},
+		{"graph_memory.user_context.timeout", "TG_BOT_GRAPHMEMORY_USER_CONTEXT_TIMEOUT"},
+		{"graph_memory.search.node_min_cosine_score", "TG_BOT_GRAPHMEMORY_SEARCH_NODE_MIN_COSINE_SCORE"},
+		{"graph_memory.search.fusion.method", "TG_BOT_GRAPHMEMORY_SEARCH_FUSION_METHOD"},
+		{"graph_memory.search.fusion.rank_constant", "TG_BOT_GRAPHMEMORY_SEARCH_FUSION_RANK_CONSTANT"},
+		{"graph_memory.search.fusion.bm25_weight", "TG_BOT_GRAPHMEMORY_SEARCH_FUSION_BM25_WEIGHT"},
+		{"graph_memory.search.fusion.cosine_weight", "TG_BOT_GRAPHMEMORY_SEARCH_FUSION_COSINE_WEIGHT"},
+		{"graph_memory.search.fusion.bm25_temperature", "TG_BOT_GRAPHMEMORY_SEARCH_FUSION_BM25_TEMPERATURE"},
+		{"graph_memory.search.fusion.cosine_temperature", "TG_BOT_GRAPHMEMORY_SEARCH_FUSION_COSINE_TEMPERATURE"},
+		{"graph_memory.search.fusion.normalization", "TG_BOT_GRAPHMEMORY_SEARCH_FUSION_NORMALIZATION"},
+		{"graph_memory.search.fusion.power", "TG_BOT_GRAPHMEMORY_SEARCH_FUSION_POWER"},
 
-		{"graphmemory.search.facts_min_cosine_score", "TG_BOT_GRAPHMEMORY_SEARCH_FACTS_MIN_COSINE_SCORE"},
-		{"graphmemory.search.node_min_bm25_score", "TG_BOT_GRAPHMEMORY_SEARCH_NODE_MIN_BM25_SCORE"},
-		{"graphmemory.search.facts_min_bm25_score", "TG_BOT_GRAPHMEMORY_SEARCH_FACTS_MIN_BM25_SCORE"},
-		{"graphmemory.reranker_name", "TG_BOT_GRAPHMEMORY_RERANKER_NAME"},
-		{"graphmemory.search.reranker_min_score", "TG_BOT_GRAPHMEMORY_SEARCH_RERANKER_MIN_SCORE"},
+		{"graph_memory.search.facts_min_cosine_score", "TG_BOT_GRAPHMEMORY_SEARCH_FACTS_MIN_COSINE_SCORE"},
+		{"graph_memory.search.node_min_bm25_score", "TG_BOT_GRAPHMEMORY_SEARCH_NODE_MIN_BM25_SCORE"},
+		{"graph_memory.search.facts_min_bm25_score", "TG_BOT_GRAPHMEMORY_SEARCH_FACTS_MIN_BM25_SCORE"},
+		{"graph_memory.reranker_name", "TG_BOT_GRAPHMEMORY_RERANKER_NAME"},
+		{"graph_memory.search.reranker_min_score", "TG_BOT_GRAPHMEMORY_SEARCH_RERANKER_MIN_SCORE"},
 	} {
 		if err := v.BindEnv(binding.key, binding.env); err != nil {
 			return fmt.Errorf("failed to bind %s: %w", binding.env, err)
 		}
 	}
 
-	// Explicit bindings for the documented snake-case names. AutomaticEnv only
-	// resolves the uppercased camelCase keys (TG_BOT_LOGLEVEL etc.), which left
-	// the README-documented names silently dead; the automatic spellings keep
-	// working as compatibility aliases.
-	if err := v.BindEnv("logLevel", "TG_BOT_LOG_LEVEL"); err != nil {
+	// Explicit bindings keep the documented environment-variable names stable
+	// while the Viper keys use the canonical snake_case names.
+	if err := v.BindEnv("log_level", "TG_BOT_LOG_LEVEL"); err != nil {
 		return fmt.Errorf("failed to bind TG_BOT_LOG_LEVEL: %w", err)
 	}
-	if err := v.BindEnv("tgToken", "TG_BOT_TG_TOKEN"); err != nil {
+	if err := v.BindEnv("tg_token", "TG_BOT_TG_TOKEN"); err != nil {
 		return fmt.Errorf("failed to bind TG_BOT_TG_TOKEN: %w", err)
 	}
-	if err := v.BindEnv("dbPath", "TG_BOT_DB_PATH"); err != nil {
+	if err := v.BindEnv("db_path", "TG_BOT_DB_PATH"); err != nil {
 		return fmt.Errorf("failed to bind TG_BOT_DB_PATH: %w", err)
 	}
-	if err := v.BindEnv("openAIApiKey", "TG_BOT_OPENAI_API_KEY"); err != nil {
+	if err := v.BindEnv("openai_api_key", "TG_BOT_OPENAI_API_KEY"); err != nil {
 		return fmt.Errorf("failed to bind TG_BOT_OPENAI_API_KEY: %w", err)
 	}
 	return nil
@@ -878,13 +876,13 @@ func readConfigFile(v *viper.Viper) error {
 
 // loadFromViper loads configuration values from Viper
 func loadFromViper(v *viper.Viper, cfg *Config) error {
-	cfg.SteeringModeEnabled = v.GetBool("steeringModeEnabled")
+	cfg.SteeringModeEnabled = v.GetBool("steering_mode_enabled")
 
 	// Telegram configuration
-	cfg.TgToken = v.GetString("tgToken")
+	cfg.TgToken = v.GetString("tg_token")
 
 	// Database configuration
-	cfg.DbPath = v.GetString("dbPath")
+	cfg.DBPath = v.GetString("db_path")
 
 	// Models configuration
 	if err := v.UnmarshalKey("models", &cfg.Models); err != nil {
@@ -892,11 +890,11 @@ func loadFromViper(v *viper.Viper, cfg *Config) error {
 	}
 
 	// OpenAI configuration
-	cfg.OpenAIApiKey = v.GetString("openAIApiKey")
-	cfg.MainSystemPromptFilePath = v.GetString("mainSystemPromptFilePath")
-	cfg.GreetPrompt = v.GetString("greetPrompt")
-	cfg.CooldownAnswerPrompt = v.GetString("cooldownAnswerPrompt")
-	cfg.ReplyAnswerPrompt = v.GetString("replyAnswerPrompt")
+	cfg.OpenAIAPIKey = v.GetString("openai_api_key")
+	cfg.MainSystemPromptFilePath = v.GetString("main_system_prompt_file_path")
+	cfg.GreetPrompt = v.GetString("greet_prompt")
+	cfg.CooldownAnswerPrompt = v.GetString("cooldown_answer_prompt")
+	cfg.ReplyAnswerPrompt = v.GetString("reply_answer_prompt")
 
 	// LangChainGo configuration
 	if err := v.UnmarshalKey("langchain", &cfg.LangChain); err != nil {
@@ -904,16 +902,16 @@ func loadFromViper(v *viper.Viper, cfg *Config) error {
 	}
 
 	// Health check configuration
-	if err := v.UnmarshalKey("healthCheck", &cfg.HealthCheck); err != nil {
-		return fmt.Errorf("failed to unmarshal healthCheck: %w", err)
+	if err := v.UnmarshalKey("health_check", &cfg.HealthCheck); err != nil {
+		return fmt.Errorf("failed to unmarshal health_check: %w", err)
 	}
 
 	// Logging configuration
-	cfg.LogLevel = v.GetString("logLevel")
+	cfg.LogLevel = v.GetString("log_level")
 
 	// Example dialog configuration
-	if err := v.UnmarshalKey("exampleDialogue", &cfg.ExampleDialogue); err != nil {
-		return fmt.Errorf("failed to unmarshal exampleDialogue: %w", err)
+	if err := v.UnmarshalKey("example_dialogue", &cfg.ExampleDialogue); err != nil {
+		return fmt.Errorf("failed to unmarshal example_dialogue: %w", err)
 	}
 
 	// MCP configuration
@@ -927,8 +925,8 @@ func loadFromViper(v *viper.Viper, cfg *Config) error {
 	}
 
 	// AgentPool configuration
-	if err := v.UnmarshalKey("agentPool", &cfg.AgentPool); err != nil {
-		return fmt.Errorf("failed to unmarshal agentPool: %w", err)
+	if err := v.UnmarshalKey("agent_pool", &cfg.AgentPool); err != nil {
+		return fmt.Errorf("failed to unmarshal agent_pool: %w", err)
 	}
 
 	// Worker configuration: the subtree is validated strictly (exact key
@@ -966,8 +964,8 @@ func loadFromViper(v *viper.Viper, cfg *Config) error {
 	}
 
 	// GraphMemory configuration
-	if err := v.UnmarshalKey("graphmemory", &cfg.GraphMemory); err != nil {
-		return fmt.Errorf("failed to unmarshal graphmemory: %w", err)
+	if err := v.UnmarshalKey("graph_memory", &cfg.GraphMemory); err != nil {
+		return fmt.Errorf("failed to unmarshal graph_memory: %w", err)
 	}
 
 	// Metrics configuration
@@ -1054,7 +1052,7 @@ func formatModelValidationError(m *ModelConfig, index int, err error) error {
 			}
 			if fe.Field() == "ThinkingMode" {
 				return fmt.Errorf(
-					"model %q has invalid thinkingMode %q; valid values are none, minimal, low, medium, high, xhigh, max, auto",
+					"model %q has invalid thinking_mode %q; valid values are none, minimal, low, medium, high, xhigh, max, auto",
 					name,
 					fe.Value(),
 				)
@@ -1153,10 +1151,10 @@ func (c *Config) validate() error {
 			}
 		}
 		if len(nonPositive) > 0 {
-			return fmt.Errorf("adminUsers contains non-positive IDs %v; Telegram user IDs are positive, remove or fix them", nonPositive)
+			return fmt.Errorf("admin_users contains non-positive IDs %v; Telegram user IDs are positive, remove or fix them", nonPositive)
 		}
 		if len(notAllowed) > 0 {
-			return fmt.Errorf("adminUsers contains IDs %v that are not in allowUsers; every adminUsers entry must also appear in allowUsers", notAllowed)
+			return fmt.Errorf("admin_users contains IDs %v that are not in allow_users; every admin_users entry must also appear in allow_users", notAllowed)
 		}
 	}
 
@@ -1202,10 +1200,10 @@ func (c *Config) validate() error {
 	// degrading silently. A zero queue size would mean unbounded pool
 	// admission, so it is rejected like a negative one.
 	if c.Worker.PoolMaxWorkers < 1 {
-		return fmt.Errorf("worker.poolMaxWorkers must be at least 1, got: %d", c.Worker.PoolMaxWorkers)
+		return fmt.Errorf("worker.pool_max_workers must be at least 1, got: %d", c.Worker.PoolMaxWorkers)
 	}
 	if c.Worker.PoolQueueSize < 1 {
-		return fmt.Errorf("worker.poolQueueSize must be at least 1, got: %d", c.Worker.PoolQueueSize)
+		return fmt.Errorf("worker.pool_queue_size must be at least 1, got: %d", c.Worker.PoolQueueSize)
 	}
 	if _, err := c.Worker.GetIdleRetireTimeout(); err != nil {
 		return err
@@ -1234,7 +1232,7 @@ func (c *Config) String() string {
 	fmt.Fprintf(&sb, "  Token: %s\n", maskString(c.TgToken))
 
 	sb.WriteString("Database:\n")
-	fmt.Fprintf(&sb, "  Path: %s\n", c.DbPath)
+	fmt.Fprintf(&sb, "  Path: %s\n", c.DBPath)
 
 	sb.WriteString("Models:\n")
 	for i, model := range c.Models {
@@ -1245,7 +1243,7 @@ func (c *Config) String() string {
 	}
 
 	sb.WriteString("OpenAI:\n")
-	fmt.Fprintf(&sb, "  API Key: %s\n", maskString(c.OpenAIApiKey))
+	fmt.Fprintf(&sb, "  API Key: %s\n", maskString(c.OpenAIAPIKey))
 	fmt.Fprintf(&sb, "  Main System Prompt File Path: %s\n", c.MainSystemPromptFilePath)
 	fmt.Fprintf(&sb, "  Greet Prompt: %s\n", c.GreetPrompt)
 	fmt.Fprintf(&sb, "  Cooldown Answer Prompt: %s\n", c.CooldownAnswerPrompt)

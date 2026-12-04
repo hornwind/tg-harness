@@ -115,8 +115,8 @@ func regressionRealHandlerEnv(t *testing.T) (*msghandler.MessageHandler, *atomic
 	modelCfg := config.ModelConfig{
 		Name:   "test-model",
 		Model:  "test-model",
-		Url:    server.URL,
-		ApiKey: "test-key",
+		URL:    server.URL,
+		APIKey: "test-key",
 	}
 	require.NoError(t, registry.RegisterBackend("default", modelCfg, true, models.ModelPurposeDefault, fakeLLM))
 	require.NoError(t, registry.RegisterBackend("regression-summary", modelCfg, true, models.ModelPurposeSummarization, fakeLLM))

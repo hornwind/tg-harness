@@ -20,7 +20,7 @@ func resolveOpts(opts []Option) Options {
 
 // TestConfigToOptions guards the config->options translation that an
 // init-timing bug previously bypassed: the pool always used the 5m default
-// instead of the configured agentPool.taskTimeout, which prematurely killed
+// instead of the configured agent_pool.task_timeout, which prematurely killed
 // long wiki compilations. See manager.go newManager()/configToOptions().
 func TestConfigToOptions(t *testing.T) {
 	t.Run("nil config yields no options so New applies defaults", func(t *testing.T) {

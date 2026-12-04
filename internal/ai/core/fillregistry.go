@@ -14,11 +14,11 @@ import (
 )
 
 // defaultRequestTimeout bounds a single LLM HTTP call when a model does not
-// override it via requestTimeout. Generous on purpose: above any legitimate
+// override it via request_timeout. Generous on purpose: above any legitimate
 // single call, but frees pool workers from genuinely hung connections.
 const defaultRequestTimeout = 15 * time.Minute
 
-// resolveRequestTimeout parses a model's requestTimeout string; empty or
+// resolveRequestTimeout parses a model's request_timeout string; empty or
 // invalid values fall back to defaultRequestTimeout.
 func resolveRequestTimeout(s string) time.Duration {
 	if s == "" {
@@ -43,8 +43,8 @@ func FillRegistry(cfg *config.Config) error {
 	for _, model := range cfg.Models {
 		backend, err := openai.New(
 			openai.WithModel(model.Model),
-			openai.WithBaseURL(model.Url),
-			openai.WithToken(model.ApiKey),
+			openai.WithBaseURL(model.URL),
+			openai.WithToken(model.APIKey),
 			openai.WithHTTPClient(&http.Client{Timeout: resolveRequestTimeout(model.RequestTimeout)}),
 		)
 		if err != nil {
@@ -61,8 +61,8 @@ func FillRegistry(cfg *config.Config) error {
 	if !slices.Contains(backends, "default") {
 		backend, err := openai.New(
 			openai.WithModel(cfg.Models[0].Model),
-			openai.WithBaseURL(cfg.Models[0].Url),
-			openai.WithToken(cfg.Models[0].ApiKey),
+			openai.WithBaseURL(cfg.Models[0].URL),
+			openai.WithToken(cfg.Models[0].APIKey),
 			openai.WithHTTPClient(&http.Client{Timeout: resolveRequestTimeout(cfg.Models[0].RequestTimeout)}),
 		)
 		if err != nil {

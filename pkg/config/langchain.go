@@ -75,11 +75,11 @@ func (c *Config) ShouldSanitizeContent() bool {
 func (c *Config) ValidateLangChainConfig() error {
 	// Validate chat history settings
 	if c.LangChain.ChatHistory.MaxMessagesPerSession <= 0 {
-		return fmt.Errorf("maxMessagesPerSession must be positive, got %d", c.LangChain.ChatHistory.MaxMessagesPerSession)
+		return fmt.Errorf("max_messages_per_session must be positive, got %d", c.LangChain.ChatHistory.MaxMessagesPerSession)
 	}
 
 	if c.LangChain.ChatHistory.MaxConcurrentSessions <= 0 {
-		return fmt.Errorf("maxConcurrentSessions must be positive, got %d", c.LangChain.ChatHistory.MaxConcurrentSessions)
+		return fmt.Errorf("max_concurrent_sessions must be positive, got %d", c.LangChain.ChatHistory.MaxConcurrentSessions)
 	}
 
 	// Validate operation timeout
@@ -90,11 +90,11 @@ func (c *Config) ValidateLangChainConfig() error {
 
 	// Validate memory settings
 	if c.LangChain.Memory.ConversationBuffer.MaxTokenLimit <= 0 {
-		return fmt.Errorf("conversationBuffer maxTokenLimit must be positive, got %d", c.LangChain.Memory.ConversationBuffer.MaxTokenLimit)
+		return fmt.Errorf("conversation_buffer.max_token_limit must be positive, got %d", c.LangChain.Memory.ConversationBuffer.MaxTokenLimit)
 	}
 
 	if c.LangChain.Memory.ConversationBuffer.SummaryBuffer.MaxTokenLimit <= 0 {
-		return fmt.Errorf("summaryBuffer maxTokenLimit must be positive, got %d", c.LangChain.Memory.ConversationBuffer.SummaryBuffer.MaxTokenLimit)
+		return fmt.Errorf("conversation_buffer.summary_buffer.max_token_limit must be positive, got %d", c.LangChain.Memory.ConversationBuffer.SummaryBuffer.MaxTokenLimit)
 	}
 
 	return nil
@@ -108,7 +108,7 @@ func (c *Config) SetLangChainConfig(config LangChainConfig) {
 // SetMaxMessagesPerSession updates the maximum messages per session
 func (c *Config) SetMaxMessagesPerSession(maxMessages int) error {
 	if maxMessages <= 0 {
-		return fmt.Errorf("maxMessagesPerSession must be positive, got %d", maxMessages)
+		return fmt.Errorf("max_messages_per_session must be positive, got %d", maxMessages)
 	}
 	c.LangChain.ChatHistory.MaxMessagesPerSession = maxMessages
 	return nil
@@ -117,7 +117,7 @@ func (c *Config) SetMaxMessagesPerSession(maxMessages int) error {
 // SetMaxConcurrentSessions updates the maximum concurrent sessions
 func (c *Config) SetMaxConcurrentSessions(maxSessions int) error {
 	if maxSessions <= 0 {
-		return fmt.Errorf("maxConcurrentSessions must be positive, got %d", maxSessions)
+		return fmt.Errorf("max_concurrent_sessions must be positive, got %d", maxSessions)
 	}
 	c.LangChain.ChatHistory.MaxConcurrentSessions = maxSessions
 	return nil

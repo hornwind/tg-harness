@@ -352,7 +352,7 @@ func (mh *MessageHandler) checkContextLength(ctx context.Context, chatID int64, 
 	contextSumTriggerAt := conversationBackend.GetTriggerCompactionAt()
 	if contextSumTriggerAt <= 0 {
 		log.WithInt64("chatID", chatID).
-			Warn("triggerCompactionAt is not configured, skipping compaction check")
+			Warn("trigger_compaction_at is not configured, skipping compaction check")
 		return nil
 	}
 	if totalTokens > contextSumTriggerAt {

@@ -11,8 +11,8 @@ import (
 func TestConfigString_WithHealthCheck(t *testing.T) {
 	cfg := &Config{
 		TgToken:      "test_token_1234567890",
-		DbPath:       "/tmp/test.db",
-		OpenAIApiKey: "sk-test-key-1234567890",
+		DBPath:       "/tmp/test.db",
+		OpenAIAPIKey: "sk-test-key-1234567890",
 		LogLevel:     "info",
 		Models: []ModelConfig{
 			{
@@ -74,8 +74,8 @@ func TestConfigString_WithHealthCheck(t *testing.T) {
 func TestConfigString_HealthCheckDisabled(t *testing.T) {
 	cfg := &Config{
 		TgToken:      "test_token_1234567890",
-		DbPath:       "/tmp/test.db",
-		OpenAIApiKey: "sk-test-key-1234567890",
+		DBPath:       "/tmp/test.db",
+		OpenAIAPIKey: "sk-test-key-1234567890",
 		LogLevel:     "info",
 		Models: []ModelConfig{
 			{
@@ -111,8 +111,8 @@ func TestConfigString_HealthCheckDisabled(t *testing.T) {
 func TestConfigString_HealthCheckNoHeaders(t *testing.T) {
 	cfg := &Config{
 		TgToken:      "test_token_1234567890",
-		DbPath:       "/tmp/test.db",
-		OpenAIApiKey: "sk-test-key-1234567890",
+		DBPath:       "/tmp/test.db",
+		OpenAIAPIKey: "sk-test-key-1234567890",
 		LogLevel:     "info",
 		Models:       []ModelConfig{},
 		HealthCheck: HealthCheckConfig{
