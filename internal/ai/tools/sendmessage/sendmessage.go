@@ -29,7 +29,7 @@ type Tool struct{}
 func New() *Tool           { return &Tool{} }
 func (*Tool) Name() string { return Name }
 func (*Tool) Description() string {
-	return "Queue a message in the current chat while continuing this task. Use for useful intermediate updates; avoid repeating the same text in the final response. Success means queued, not confirmed delivery. Repeated calls send repeated messages."
+	return "Queue a brief update in the current chat without ending the active task. During multi-step or long-running tool work, proactively share useful progress, findings, changes of approach, or blockers without waiting to be asked. Continue working after the call. Avoid per-call narration. Keep the final answer complete, but do not copy intermediate messages into it. Success means queued, not confirmed delivery. Repeated calls send repeated messages; do not resend merely because delivery is unconfirmed"
 }
 func (t *Tool) GetOpenAISchema() llms.Tool {
 	return llms.Tool{Type: "function", Function: &llms.FunctionDefinition{Name: Name, Description: t.Description(), Strict: true, Parameters: map[string]interface{}{"type": "object", "properties": map[string]interface{}{"text": map[string]interface{}{"type": "string"}}, "required": []string{"text"}, "additionalProperties": false}}}
