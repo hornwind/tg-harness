@@ -12,10 +12,10 @@ import (
 // thinkingMode, quoted so values with spaces survive YAML parsing verbatim.
 func thinkingModeYAML(mode string) string {
 	return fmt.Sprintf(`
-tgToken: "t"
+tg_token: "t"
 models:
   - name: m1
-    thinkingMode: %q
+    thinking_mode: %q
 `, mode)
 }
 

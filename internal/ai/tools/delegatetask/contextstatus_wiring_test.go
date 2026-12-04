@@ -152,8 +152,8 @@ func newWiringLeafServer(t *testing.T, backendName string, contextLength int, sc
 	modelCfg := config.ModelConfig{
 		Name:          backendName,
 		Model:         "test-model",
-		Url:           server.URL,
-		ApiKey:        "test-key",
+		URL:           server.URL,
+		APIKey:        "test-key",
 		ContextLength: contextLength,
 	}
 	require.NoError(t, core.GetBackendRegistry().RegisterBackend(backendName, modelCfg, true, models.ModelPurposeAgent, fakeLLM))

@@ -42,8 +42,8 @@ func graphMemoryBaseConfig() *Config {
 		Worker:   DefaultWorkerConfig(),
 		ChatWiki: DefaultChatWikiConfig(),
 		Models: []ModelConfig{
-			{Name: "main-model", Model: "m1", Url: "https://api.example.com/v1", ApiKey: "sk-test"},
-			{Name: "small-model", Model: "m2", Url: "https://api.example.com/v1", ApiKey: "sk-test"},
+			{Name: "main-model", Model: "m1", URL: "https://api.example.com/v1", APIKey: "sk-test"},
+			{Name: "small-model", Model: "m2", URL: "https://api.example.com/v1", APIKey: "sk-test"},
 		},
 		Embedders: []EmbedderConfig{validEmbedderConfig()},
 	}
@@ -56,7 +56,7 @@ func validEnabledGraphMemory() GraphMemoryConfig {
 	g := DefaultGraphMemoryConfig()
 	g.Enabled = true
 	g.VectorDimension = 1536
-	g.Backends = GraphMemoryBackends{Default: "main-model", Small: "small-model"}
+	g.LLMBackends = GraphMemoryBackends{Default: "main-model", Small: "small-model"}
 	g.EmbedderName = "main"
 	return g
 }
@@ -70,24 +70,24 @@ func enabledGraphMemoryYAML(languageInstruction *string) string {
 	if languageInstruction != nil {
 		instructionLine = fmt.Sprintf("  language_instruction: %q\n", *languageInstruction)
 	}
-	return fmt.Sprintf(`tgToken: "test-token"
+	return fmt.Sprintf(`tg_token: "test-token"
 models:
   - name: "main-model"
     model: "m1"
     url: "https://api.example.com/v1"
-    apiKey: "sk-test"
+    api_key: "sk-test"
   - name: "small-model"
     model: "m2"
     url: "https://api.example.com/v1"
-    apiKey: "sk-test"
+    api_key: "sk-test"
 embedders:
   - name: "main"
     url: "https://api.example.com/v1"
-    apiKey: "sk-embed"
+    api_key: "sk-embed"
     model: "text-embedding-3-small"
     dimensions: 1536
-    requestTimeout: "30s"
-graphmemory:
+    request_timeout: "30s"
+graph_memory:
   enabled: true
   addr: "falkor.example:6379"
   connect_timeout: "4s"
@@ -96,7 +96,7 @@ graphmemory:
   query_timeout: "61s"
   vector_dimension: 1536
   metric: "cosine"
-  backends:
+  llm_backends:
     default: "main-model"
     small: "small-model"
 %s  embedder_name: "main"
@@ -105,14 +105,14 @@ graphmemory:
 
 func TestGraphMemoryOmittedConfigUnchanged(t *testing.T) {
 	cfg, err := loadGraphMemoryYAML(t, `
-tgToken: "test-token"
-dbPath: "/tmp/bot.db"
-logLevel: "info"
+tg_token: "test-token"
+db_path: "/tmp/bot.db"
+log_level: "info"
 models:
   - name: "default"
     model: "gpt-4o"
     url: "https://api.example.com/v1"
-    apiKey: "sk-test"
+    api_key: "sk-test"
 chat_wiki:
   wiki_dir: "/data/my-wiki"
 `)
@@ -120,7 +120,7 @@ chat_wiki:
 
 	// Pre-existing behavior is untouched.
 	assert.Equal(t, "test-token", cfg.TgToken)
-	assert.Equal(t, "/tmp/bot.db", cfg.DbPath)
+	assert.Equal(t, "/tmp/bot.db", cfg.DBPath)
 	assert.Equal(t, "info", cfg.LogLevel)
 	require.Len(t, cfg.Models, 1)
 	assert.Equal(t, "default", cfg.Models[0].Name)
@@ -185,8 +185,8 @@ func TestGraphMemoryDisabledRequiresNothing(t *testing.T) {
 
 	t.Run("disabled yaml section without backends or embedder loads", func(t *testing.T) {
 		cfg, err := loadGraphMemoryYAML(t, `
-tgToken: "test-token"
-graphmemory:
+tg_token: "test-token"
+graph_memory:
   enabled: false
 `)
 		require.NoError(t, err)
@@ -198,24 +198,24 @@ graphmemory:
 func TestGraphMemoryEnabledCrossReferences(t *testing.T) {
 	t.Run("full section loads through the production path", func(t *testing.T) {
 		cfg, err := loadGraphMemoryYAML(t, `
-tgToken: "test-token"
+tg_token: "test-token"
 models:
   - name: "main-model"
     model: "m1"
     url: "https://api.example.com/v1"
-    apiKey: "sk-test"
+    api_key: "sk-test"
   - name: "small-model"
     model: "m2"
     url: "https://api.example.com/v1"
-    apiKey: "sk-test"
+    api_key: "sk-test"
 embedders:
   - name: "main"
     url: "https://api.example.com/v1"
-    apiKey: "sk-embed"
+    api_key: "sk-embed"
     model: "text-embedding-3-small"
     dimensions: 1536
-    requestTimeout: "30s"
-graphmemory:
+    request_timeout: "30s"
+graph_memory:
   enabled: true
   addr: "falkor.example:6379"
   username: "graph"
@@ -226,7 +226,7 @@ graphmemory:
   query_timeout: "61s"
   vector_dimension: 1536
   metric: "cosine"
-  backends:
+  llm_backends:
     default: "main-model"
     small: "small-model"
   language_instruction: "Answer in English."
@@ -244,8 +244,8 @@ graphmemory:
 		assert.Equal(t, "61s", g.QueryTimeout)
 		assert.Equal(t, 1536, g.VectorDimension)
 		assert.Equal(t, "cosine", g.Metric)
-		assert.Equal(t, "main-model", g.Backends.Default)
-		assert.Equal(t, "small-model", g.Backends.Small)
+		assert.Equal(t, "main-model", g.LLMBackends.Default)
+		assert.Equal(t, "small-model", g.LLMBackends.Small)
 		assert.Equal(t, "Answer in English.", g.LanguageInstruction)
 		assert.Equal(t, "main", g.EmbedderName)
 		assert.NoError(t, cfg.validate())
@@ -254,7 +254,7 @@ graphmemory:
 	t.Run("default alias accepted with models present", func(t *testing.T) {
 		cfg := graphMemoryBaseConfig()
 		g := validEnabledGraphMemory()
-		g.Backends = GraphMemoryBackends{Default: "default", Small: "small-model"}
+		g.LLMBackends = GraphMemoryBackends{Default: "default", Small: "small-model"}
 		cfg.GraphMemory = g
 		assert.NoError(t, cfg.validate())
 	})
@@ -262,22 +262,22 @@ graphmemory:
 	t.Run("missing model name rejected", func(t *testing.T) {
 		cfg := graphMemoryBaseConfig()
 		g := validEnabledGraphMemory()
-		g.Backends.Small = "nope"
+		g.LLMBackends.Small = "nope"
 		cfg.GraphMemory = g
 		err := cfg.validate()
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "graphmemory.backends.small")
+		assert.Contains(t, err.Error(), "graph_memory.llm_backends.small")
 		assert.Contains(t, err.Error(), "nope")
 	})
 
 	t.Run("empty tier name rejected", func(t *testing.T) {
 		cfg := graphMemoryBaseConfig()
 		g := validEnabledGraphMemory()
-		g.Backends.Default = ""
+		g.LLMBackends.Default = ""
 		cfg.GraphMemory = g
 		err := cfg.validate()
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "graphmemory.backends.default")
+		assert.Contains(t, err.Error(), "graph_memory.llm_backends.default")
 	})
 
 	t.Run("unknown embedder name rejected", func(t *testing.T) {
@@ -287,7 +287,7 @@ graphmemory:
 		cfg.GraphMemory = g
 		err := cfg.validate()
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "graphmemory.embedder_name")
+		assert.Contains(t, err.Error(), "graph_memory.embedder_name")
 		assert.Contains(t, err.Error(), "ghost")
 	})
 
@@ -295,11 +295,11 @@ graphmemory:
 		cfg := graphMemoryBaseConfig()
 		cfg.Models = nil
 		g := validEnabledGraphMemory()
-		g.Backends = GraphMemoryBackends{Default: "default", Small: "default"}
+		g.LLMBackends = GraphMemoryBackends{Default: "default", Small: "default"}
 		cfg.GraphMemory = g
 		err := cfg.validate()
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "graphmemory.backends.default")
+		assert.Contains(t, err.Error(), "graph_memory.llm_backends.default")
 		assert.Contains(t, err.Error(), "no models are configured")
 	})
 
@@ -324,7 +324,7 @@ graphmemory:
 		cfg := graphMemoryBaseConfig()
 		g := validEnabledGraphMemory()
 		g.Password = "super-secret-password"
-		g.Backends.Default = "missing"
+		g.LLMBackends.Default = "missing"
 		cfg.GraphMemory = g
 		err := cfg.validate()
 		require.Error(t, err)
@@ -342,32 +342,32 @@ func TestGraphMemoryTimeoutsAndMetric(t *testing.T) {
 		{
 			name:    "enabled zero timeout rejected",
 			mutate:  func(g *GraphMemoryConfig) { g.ConnectTimeout = "0s" },
-			wantErr: "graphmemory.connect_timeout must be a positive duration",
+			wantErr: "graph_memory.connect_timeout must be a positive duration",
 		},
 		{
 			name:    "enabled negative timeout rejected",
 			mutate:  func(g *GraphMemoryConfig) { g.WriteTimeout = "-5m" },
-			wantErr: "graphmemory.write_timeout must be a positive duration",
+			wantErr: "graph_memory.write_timeout must be a positive duration",
 		},
 		{
 			name:    "enabled unparsable timeout rejected",
 			mutate:  func(g *GraphMemoryConfig) { g.QueryTimeout = "abc" },
-			wantErr: "graphmemory.query_timeout",
+			wantErr: "graph_memory.query_timeout",
 		},
 		{
 			name:    "enabled missing timeout rejected",
 			mutate:  func(g *GraphMemoryConfig) { g.ReadTimeout = "" },
-			wantErr: "graphmemory.read_timeout is required",
+			wantErr: "graph_memory.read_timeout is required",
 		},
 		{
 			name:    "enabled non-cosine metric rejected",
 			mutate:  func(g *GraphMemoryConfig) { g.Metric = "euclidean" },
-			wantErr: "graphmemory.metric",
+			wantErr: "graph_memory.metric",
 		},
 		{
 			name:    "enabled zero dimension rejected",
 			mutate:  func(g *GraphMemoryConfig) { g.VectorDimension = 0 },
-			wantErr: "graphmemory.vector_dimension",
+			wantErr: "graph_memory.vector_dimension",
 		},
 		{
 			name:   "enabled empty metric accepted",
@@ -378,13 +378,13 @@ func TestGraphMemoryTimeoutsAndMetric(t *testing.T) {
 			name:     "disabled unparsable timeout still rejected",
 			disabled: true,
 			mutate:   func(g *GraphMemoryConfig) { g.ConnectTimeout = "abc" },
-			wantErr:  "graphmemory.connect_timeout",
+			wantErr:  "graph_memory.connect_timeout",
 		},
 		{
 			name:     "disabled negative dimension still rejected",
 			disabled: true,
 			mutate:   func(g *GraphMemoryConfig) { g.VectorDimension = -1 },
-			wantErr:  "graphmemory.vector_dimension",
+			wantErr:  "graph_memory.vector_dimension",
 		},
 		{
 			// Disabled semantics are parse-only: a parsable non-positive
@@ -423,17 +423,17 @@ func TestGraphMemoryTimeoutsAndMetric(t *testing.T) {
 
 func TestModelConfigJSONSchemaFlagUnmarshal(t *testing.T) {
 	cfg, err := loadGraphMemoryYAML(t, `
-tgToken: "test-token"
+tg_token: "test-token"
 models:
   - name: "one"
     model: "m1"
     url: "https://api.example.com/v1"
-    apiKey: "sk-test"
-    jsonSchemaResponseFormat: true
+    api_key: "sk-test"
+    json_schema_response_format: true
   - name: "two"
     model: "m2"
     url: "https://api.example.com/v1"
-    apiKey: "sk-test"
+    api_key: "sk-test"
 `)
 	require.NoError(t, err)
 	require.Len(t, cfg.Models, 2)
@@ -519,8 +519,8 @@ func TestGraphMemoryAllowDelegated(t *testing.T) {
 
 	t.Run("omitted key decodes to off", func(t *testing.T) {
 		cfg, err := loadGraphMemoryYAML(t, `
-tgToken: "test-token"
-graphmemory:
+tg_token: "test-token"
+graph_memory:
   enabled: false
 `)
 		require.NoError(t, err)
@@ -530,8 +530,8 @@ graphmemory:
 
 	t.Run("explicit true decodes", func(t *testing.T) {
 		cfg, err := loadGraphMemoryYAML(t, `
-tgToken: "test-token"
-graphmemory:
+tg_token: "test-token"
+graph_memory:
   enabled: false
   allow_delegated: true
 `)
@@ -548,8 +548,8 @@ graphmemory:
 func TestGraphMemoryNewKeysHaveDefaults(t *testing.T) {
 	t.Run("disabled section decodes every new key to its default", func(t *testing.T) {
 		cfg, err := loadGraphMemoryYAML(t, `
-tgToken: "test-token"
-graphmemory:
+tg_token: "test-token"
+graph_memory:
   enabled: false
 `)
 		require.NoError(t, err)
@@ -565,8 +565,8 @@ graphmemory:
 
 	t.Run("single override keeps sibling defaults", func(t *testing.T) {
 		cfg, err := loadGraphMemoryYAML(t, `
-tgToken: "test-token"
-graphmemory:
+tg_token: "test-token"
+graph_memory:
   enabled: false
   journal:
     retry_base: "45s"
@@ -582,8 +582,8 @@ graphmemory:
 
 	t.Run("minimal section decodes extraction mode to separate", func(t *testing.T) {
 		cfg, err := loadGraphMemoryYAML(t, `
-tgToken: "test-token"
-graphmemory:
+tg_token: "test-token"
+graph_memory:
   enabled: false
 `)
 		require.NoError(t, err)
@@ -593,8 +593,8 @@ graphmemory:
 
 	t.Run("sibling override leaves extraction mode at separate", func(t *testing.T) {
 		cfg, err := loadGraphMemoryYAML(t, `
-tgToken: "test-token"
-graphmemory:
+tg_token: "test-token"
+graph_memory:
   enabled: false
   journal:
     retry_base: "45s"
@@ -605,8 +605,8 @@ graphmemory:
 
 	t.Run("explicit combined_english decodes", func(t *testing.T) {
 		cfg, err := loadGraphMemoryYAML(t, `
-tgToken: "test-token"
-graphmemory:
+tg_token: "test-token"
+graph_memory:
   enabled: false
   single_episode_extraction: combined_english
 `)
@@ -617,15 +617,15 @@ graphmemory:
 
 	t.Run("unknown extraction mode in yaml fails validate", func(t *testing.T) {
 		cfg, err := loadGraphMemoryYAML(t, `
-tgToken: "test-token"
-graphmemory:
+tg_token: "test-token"
+graph_memory:
   enabled: false
   single_episode_extraction: unified
 `)
 		require.NoError(t, err)
 		err = cfg.validate()
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "graphmemory.single_episode_extraction")
+		assert.Contains(t, err.Error(), "graph_memory.single_episode_extraction")
 	})
 }
 
@@ -634,33 +634,33 @@ func TestGraphMemoryJournalValidation(t *testing.T) {
 		{
 			name:    "enabled zero worker concurrency rejected",
 			mutate:  func(g *GraphMemoryConfig) { g.Journal.WorkerConcurrency = 0 },
-			wantErr: "graphmemory.journal.worker_concurrency must be positive",
+			wantErr: "graph_memory.journal.worker_concurrency must be positive",
 		},
 		{
 			name:    "enabled negative max attempts rejected",
 			mutate:  func(g *GraphMemoryConfig) { g.Journal.MaxAttempts = -1 },
-			wantErr: "graphmemory.journal.max_attempts must not be negative",
+			wantErr: "graph_memory.journal.max_attempts must not be negative",
 		},
 		{
 			name:    "enabled unparsable retry base rejected",
 			mutate:  func(g *GraphMemoryConfig) { g.Journal.RetryBase = "abc" },
-			wantErr: "graphmemory.journal.retry_base",
+			wantErr: "graph_memory.journal.retry_base",
 		},
 		{
 			name:    "enabled empty retry base rejected",
 			mutate:  func(g *GraphMemoryConfig) { g.Journal.RetryBase = "" },
-			wantErr: "graphmemory.journal.retry_base is required",
+			wantErr: "graph_memory.journal.retry_base is required",
 		},
 		{
 			name:    "enabled zero job timeout rejected",
 			mutate:  func(g *GraphMemoryConfig) { g.Journal.JobTimeout = "0s" },
-			wantErr: "graphmemory.journal.job_timeout must be a positive duration",
+			wantErr: "graph_memory.journal.job_timeout must be a positive duration",
 		},
 		{
 			name:     "disabled unparsable job timeout still rejected",
 			disabled: true,
 			mutate:   func(g *GraphMemoryConfig) { g.Journal.JobTimeout = "abc" },
-			wantErr:  "graphmemory.journal.job_timeout",
+			wantErr:  "graph_memory.journal.job_timeout",
 		},
 		{
 			name:     "disabled zero worker concurrency accepted",
@@ -684,13 +684,13 @@ func TestGraphMemoryJournalValidation(t *testing.T) {
 			name:     "disabled negative per chat limit still rejected",
 			disabled: true,
 			mutate:   func(g *GraphMemoryConfig) { g.Journal.PerChatLimit = -1 },
-			wantErr:  "graphmemory.journal.per_chat_limit must not be negative",
+			wantErr:  "graph_memory.journal.per_chat_limit must not be negative",
 		},
 		{
 			name:     "disabled retry base above cap rejected",
 			disabled: true,
 			mutate:   func(g *GraphMemoryConfig) { g.Journal.RetryBase = "11m" },
-			wantErr:  "graphmemory.journal.retry_cap",
+			wantErr:  "graph_memory.journal.retry_cap",
 		},
 	})
 }
@@ -700,7 +700,7 @@ func TestGraphMemoryToolLimitValidation(t *testing.T) {
 		{
 			name:    "enabled zero max raw args bytes rejected",
 			mutate:  func(g *GraphMemoryConfig) { g.Tools.MaxRawArgsBytes = 0 },
-			wantErr: "graphmemory.tools.max_raw_args_bytes must be positive",
+			wantErr: "graph_memory.tools.max_raw_args_bytes must be positive",
 		},
 		{
 			name:     "disabled zero max raw args bytes accepted",
@@ -710,13 +710,13 @@ func TestGraphMemoryToolLimitValidation(t *testing.T) {
 		{
 			name:    "enabled negative max text bytes rejected",
 			mutate:  func(g *GraphMemoryConfig) { g.Tools.MaxTextBytes = -1 },
-			wantErr: "graphmemory.tools.max_text_bytes must not be negative",
+			wantErr: "graph_memory.tools.max_text_bytes must not be negative",
 		},
 		{
 			name:     "disabled negative max text bytes still rejected",
 			disabled: true,
 			mutate:   func(g *GraphMemoryConfig) { g.Tools.MaxTextBytes = -1 },
-			wantErr:  "graphmemory.tools.max_text_bytes must not be negative",
+			wantErr:  "graph_memory.tools.max_text_bytes must not be negative",
 		},
 	})
 }
@@ -726,24 +726,24 @@ func TestGraphMemorySearchValidation(t *testing.T) {
 		{
 			name:    "enabled episodes default above max rejected",
 			mutate:  func(g *GraphMemoryConfig) { g.Search.EpisodesDefaultLimit = 51 },
-			wantErr: "graphmemory.search.episodes_default_limit",
+			wantErr: "graph_memory.search.episodes_default_limit",
 		},
 		{
 			name:     "disabled episodes default above max still rejected",
 			disabled: true,
 			mutate:   func(g *GraphMemoryConfig) { g.Search.EpisodesDefaultLimit = 51 },
-			wantErr:  "graphmemory.search.episodes_default_limit",
+			wantErr:  "graph_memory.search.episodes_default_limit",
 		},
 		{
 			name:    "enabled facts cap overfetch overflow rejected",
 			mutate:  func(g *GraphMemoryConfig) { g.Search.FactsCap = math.MaxInt32 },
-			wantErr: "graphmemory.search.facts_cap",
+			wantErr: "graph_memory.search.facts_cap",
 		},
 		{
 			name:     "disabled facts cap overfetch overflow still rejected",
 			disabled: true,
 			mutate:   func(g *GraphMemoryConfig) { g.Search.FactsCap = math.MaxInt32 },
-			wantErr:  "graphmemory.search.facts_cap",
+			wantErr:  "graph_memory.search.facts_cap",
 		},
 		{
 			// A zero factor must skip the bounded-division check, not panic.
@@ -816,7 +816,7 @@ func TestGraphMemoryBackendSelection(t *testing.T) {
 		{
 			name:    "enabled memgraph missing bolt uri rejected",
 			mutate:  func(g *GraphMemoryConfig) { g.DatabaseBackend = GraphMemoryBackendMemgraph },
-			wantErr: "graphmemory.bolt.uri is required",
+			wantErr: "graph_memory.bolt.uri is required",
 		},
 		{
 			name: "enabled bolt credentials pair accepted",
@@ -831,29 +831,29 @@ func TestGraphMemoryBackendSelection(t *testing.T) {
 		{
 			name:    "enabled unknown provider rejected",
 			mutate:  func(g *GraphMemoryConfig) { g.DatabaseBackend = "postgres" },
-			wantErr: "graphmemory.database_backend",
+			wantErr: "graph_memory.database_backend",
 		},
 		{
 			name:    "enabled wrong case provider rejected",
 			mutate:  func(g *GraphMemoryConfig) { g.DatabaseBackend = "Memgraph" },
-			wantErr: "graphmemory.database_backend",
+			wantErr: "graph_memory.database_backend",
 		},
 		{
 			name:    "enabled padded provider rejected without trimming",
 			mutate:  func(g *GraphMemoryConfig) { g.DatabaseBackend = " memgraph" },
-			wantErr: "graphmemory.database_backend",
+			wantErr: "graph_memory.database_backend",
 		},
 		{
 			name:     "disabled unknown provider still rejected",
 			disabled: true,
 			mutate:   func(g *GraphMemoryConfig) { g.DatabaseBackend = "postgres" },
-			wantErr:  "graphmemory.database_backend",
+			wantErr:  "graph_memory.database_backend",
 		},
 		{
 			name:     "disabled wrong case provider still rejected",
 			disabled: true,
 			mutate:   func(g *GraphMemoryConfig) { g.DatabaseBackend = "MEMGRAPH" },
-			wantErr:  "graphmemory.database_backend",
+			wantErr:  "graph_memory.database_backend",
 		},
 		{
 			name:     "disabled empty provider accepted",
@@ -880,13 +880,13 @@ func TestGraphMemoryBackendSelection(t *testing.T) {
 			// completeness item: it fails on every section and provider.
 			name:    "enabled falkordb bolt password without username rejected",
 			mutate:  func(g *GraphMemoryConfig) { g.Bolt.Password = "secret" },
-			wantErr: "graphmemory.bolt.password",
+			wantErr: "graph_memory.bolt.password",
 		},
 		{
 			name:     "disabled bolt password without username rejected",
 			disabled: true,
 			mutate:   func(g *GraphMemoryConfig) { g.Bolt.Password = "secret" },
-			wantErr:  "graphmemory.bolt.password",
+			wantErr:  "graph_memory.bolt.password",
 		},
 		{
 			name:   "enabled falkordb tolerates stray bolt uri",
@@ -896,7 +896,7 @@ func TestGraphMemoryBackendSelection(t *testing.T) {
 			// A weakly typed file value arrives as the string "123".
 			name:    "enabled weakly typed numeric provider rejected",
 			mutate:  func(g *GraphMemoryConfig) { g.DatabaseBackend = "123" },
-			wantErr: "graphmemory.database_backend",
+			wantErr: "graph_memory.database_backend",
 		},
 	})
 }
@@ -927,23 +927,23 @@ func TestGraphMemoryExtractionModeSelection(t *testing.T) {
 		{
 			name:    "enabled wrong case mode rejected",
 			mutate:  func(g *GraphMemoryConfig) { g.SingleEpisodeExtraction = "Separate" },
-			wantErr: "graphmemory.single_episode_extraction",
+			wantErr: "graph_memory.single_episode_extraction",
 		},
 		{
 			name:    "enabled uppercase mode rejected",
 			mutate:  func(g *GraphMemoryConfig) { g.SingleEpisodeExtraction = "COMBINED_ENGLISH" },
-			wantErr: "graphmemory.single_episode_extraction",
+			wantErr: "graph_memory.single_episode_extraction",
 		},
 		{
 			name:    "enabled padded mode rejected without trimming",
 			mutate:  func(g *GraphMemoryConfig) { g.SingleEpisodeExtraction = " separate" },
-			wantErr: "graphmemory.single_episode_extraction",
+			wantErr: "graph_memory.single_episode_extraction",
 		},
 		{
 			name:     "disabled unknown mode still rejected",
 			disabled: true,
 			mutate:   func(g *GraphMemoryConfig) { g.SingleEpisodeExtraction = "combined" },
-			wantErr:  "graphmemory.single_episode_extraction",
+			wantErr:  "graph_memory.single_episode_extraction",
 		},
 	})
 }
@@ -1090,8 +1090,8 @@ func TestGraphMemoryBackendDecode(t *testing.T) {
 		{
 			name: "omitted backend decodes to falkordb with empty bolt",
 			yaml: `
-tgToken: "test-token"
-graphmemory:
+tg_token: "test-token"
+graph_memory:
   enabled: false
 `,
 			wantBackend: GraphMemoryBackendFalkorDB,
@@ -1099,8 +1099,8 @@ graphmemory:
 		{
 			name: "explicit empty backend stays empty",
 			yaml: `
-tgToken: "test-token"
-graphmemory:
+tg_token: "test-token"
+graph_memory:
   enabled: false
   database_backend: ""
 `,
@@ -1109,8 +1109,8 @@ graphmemory:
 		{
 			name: "memgraph section decodes every bolt key",
 			yaml: `
-tgToken: "test-token"
-graphmemory:
+tg_token: "test-token"
+graph_memory:
   enabled: false
   database_backend: memgraph
   bolt:
@@ -1130,8 +1130,8 @@ graphmemory:
 		{
 			name: "single bolt override keeps sibling keys empty",
 			yaml: `
-tgToken: "test-token"
-graphmemory:
+tg_token: "test-token"
+graph_memory:
   enabled: false
   database_backend: neo4j
   bolt:
@@ -1143,23 +1143,23 @@ graphmemory:
 		{
 			name: "numeric backend decodes as its string and is rejected",
 			yaml: `
-tgToken: "test-token"
-graphmemory:
+tg_token: "test-token"
+graph_memory:
   enabled: false
   database_backend: 123
 `,
 			wantBackend:     "123",
-			wantValidateErr: "graphmemory.database_backend",
+			wantValidateErr: "graph_memory.database_backend",
 		},
 		{
 			name: "list backend fails the section decode",
 			yaml: `
-tgToken: "test-token"
-graphmemory:
+tg_token: "test-token"
+graph_memory:
   enabled: false
   database_backend: [a]
 `,
-			wantLoadErr: "failed to unmarshal graphmemory",
+			wantLoadErr: "failed to unmarshal graph_memory",
 		},
 	}
 	for _, tt := range cases {
@@ -1190,26 +1190,26 @@ graphmemory:
 // key loads as falkordb, carries no Bolt settings, and validates unchanged.
 func TestGraphMemoryLegacyFalkorDBConfigResolvesIdentically(t *testing.T) {
 	cfg, err := loadGraphMemoryYAML(t, `
-tgToken: "test-token"
+tg_token: "test-token"
 models:
   - name: "main-model"
     model: "m1"
     url: "https://api.example.com/v1"
-    apiKey: "sk-test"
+    api_key: "sk-test"
 embedders:
   - name: "main"
     url: "https://api.example.com/v1"
-    apiKey: "sk-embed"
+    api_key: "sk-embed"
     model: "text-embedding-3-small"
     dimensions: 1536
-    requestTimeout: "30s"
-graphmemory:
+    request_timeout: "30s"
+graph_memory:
   enabled: true
   addr: "falkor.example:6379"
   username: "graph"
   password: "super-secret"
   vector_dimension: 1536
-  backends:
+  llm_backends:
     default: "main-model"
     small: "main-model"
   embedder_name: "main"
@@ -1325,8 +1325,8 @@ func TestGraphMemoryResultBudgetFloorTracksCandidateLimit(t *testing.T) {
 func TestGraphMemoryEntityTypesSurfaceDecodes(t *testing.T) {
 	t.Run("custom entries and exclusions decode", func(t *testing.T) {
 		cfg, err := loadGraphMemoryYAML(t, `
-tgToken: "test-token"
-graphmemory:
+tg_token: "test-token"
+graph_memory:
   enabled: false
   entity_types:
     custom:

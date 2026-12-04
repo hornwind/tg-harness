@@ -19,12 +19,12 @@ const (
 // = one registry reranker = one dedicated HTTP client constructed at
 // explicit registry initialization (never via init()).
 type RerankerConfig struct {
-	// Name is the unique registry key referenced by graphmemory.reranker_name.
+	// Name is the unique registry key referenced by graph_memory.reranker_name.
 	Name string `yaml:"name" mapstructure:"name"`
 	// BaseURL is the absolute reranker base URL; the POST goes to <url>/rerank.
 	BaseURL string `yaml:"url" mapstructure:"url"`
 	// APIKey is sent as a bearer token; empty sends no auth header. Never logged.
-	APIKey string `yaml:"apiKey" mapstructure:"apiKey"`
+	APIKey string `yaml:"api_key" mapstructure:"api_key"`
 	// Model is the reranker model id sent to the endpoint, e.g.
 	// bge-reranker-v2-m3-q8_0.
 	Model string `yaml:"model" mapstructure:"model"`
@@ -33,7 +33,7 @@ type RerankerConfig struct {
 	Protocol string `yaml:"protocol" mapstructure:"protocol"`
 	// RequestTimeout is a duration string (time.ParseDuration); positive.
 	// It bounds one whole rerank round trip.
-	RequestTimeout string `yaml:"requestTimeout" mapstructure:"requestTimeout"`
+	RequestTimeout string `yaml:"request_timeout" mapstructure:"request_timeout"`
 }
 
 // Validate checks the structural constraints of a single entry. Errors are
@@ -41,7 +41,7 @@ type RerankerConfig struct {
 // never included in any error text.
 func (r RerankerConfig) Validate() error {
 	if r.Name == "" {
-		return fmt.Errorf("reranker entry is missing name; set a unique name so the registry and graphmemory.reranker_name can reference this entry")
+		return fmt.Errorf("reranker entry is missing name; set a unique name so the registry and graph_memory.reranker_name can reference this entry")
 	}
 	if r.BaseURL == "" {
 		return fmt.Errorf("reranker entry %q is missing url; set the absolute reranker base URL, e.g. http://192.168.66.77:8181", r.Name)
@@ -58,10 +58,10 @@ func (r RerankerConfig) Validate() error {
 	}
 	timeout, err := time.ParseDuration(r.RequestTimeout)
 	if err != nil {
-		return fmt.Errorf("reranker entry %q has invalid requestTimeout %q; use a duration string like \"30s\" or \"1m\"", r.Name, r.RequestTimeout)
+		return fmt.Errorf("reranker entry %q has invalid request_timeout %q; use a duration string like \"30s\" or \"1m\"", r.Name, r.RequestTimeout)
 	}
 	if timeout <= 0 {
-		return fmt.Errorf("reranker entry %q has non-positive requestTimeout %q; use a positive duration like \"30s\"", r.Name, r.RequestTimeout)
+		return fmt.Errorf("reranker entry %q has non-positive request_timeout %q; use a positive duration like \"30s\"", r.Name, r.RequestTimeout)
 	}
 	return nil
 }

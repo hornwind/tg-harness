@@ -75,6 +75,7 @@ test-binary
 # Task files
 # tasks.json
 # tasks/
+/.thoughts
 
 # Memory Bank - session handoffs (gitignored)
 .memory-bank/context-handoff.md

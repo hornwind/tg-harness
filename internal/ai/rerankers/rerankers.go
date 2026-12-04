@@ -53,7 +53,7 @@ func NewRegistry() *Registry {
 // errors.
 func (r *Registry) Register(e Entry) error {
 	if e.Name == "" {
-		return fmt.Errorf("reranker registration failed: name is empty; set a unique name so the registry and graphmemory.reranker_name can reference this entry")
+		return fmt.Errorf("reranker registration failed: name is empty; set a unique name so the registry and graph_memory.reranker_name can reference this entry")
 	}
 	if e.BaseURL == "" {
 		return fmt.Errorf("reranker entry %q registration failed: baseURL is empty; set the absolute reranker base URL, e.g. http://192.168.66.77:8181", e.Name)
@@ -100,7 +100,7 @@ func InitFromConfig(entries []config.RerankerConfig) (*Registry, error) {
 	for _, cfg := range entries {
 		timeout, err := time.ParseDuration(cfg.RequestTimeout)
 		if err != nil {
-			return nil, fmt.Errorf("reranker initialization from config failed for entry %q: requestTimeout %q is not a valid duration; use a string like \"30s\" or \"1m\"", cfg.Name, cfg.RequestTimeout)
+			return nil, fmt.Errorf("reranker initialization from config failed for entry %q: request_timeout %q is not a valid duration; use a string like \"30s\" or \"1m\"", cfg.Name, cfg.RequestTimeout)
 		}
 		if err := r.Register(Entry{
 			Name:     cfg.Name,
@@ -124,7 +124,7 @@ func (r *Registry) Get(name string) (Registered, error) {
 	defer r.mu.RUnlock()
 	reg, ok := r.entries[name]
 	if !ok {
-		return Registered{}, fmt.Errorf("reranker %q is not registered; registered rerankers: %v; fix graphmemory.reranker_name or add the entry to the rerankers config section", name, r.namesLocked())
+		return Registered{}, fmt.Errorf("reranker %q is not registered; registered rerankers: %v; fix graph_memory.reranker_name or add the entry to the rerankers config section", name, r.namesLocked())
 	}
 	return reg, nil
 }

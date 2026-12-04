@@ -13,9 +13,9 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/config"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms/openai"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/hornwind/tg-harness/pkg/langchaingo/llms/openai"
 )
 
 // TestHandleImmediateResponse_StoresEnrichedInstructions proves that the
@@ -76,8 +76,8 @@ func TestHandleImmediateResponse_StoresEnrichedInstructions(t *testing.T) {
 	modelCfg := config.ModelConfig{
 		Name:   "test-model",
 		Model:  "test-model",
-		Url:    server.URL,
-		ApiKey: "test-key",
+		URL:    server.URL,
+		APIKey: "test-key",
 	}
 	require.NoError(t, registry.RegisterBackend("default", modelCfg, true, models.ModelPurposeDefault, fakeLLM))
 	t.Cleanup(func() { assert.NoError(t, registry.RemoveBackend("default")) })

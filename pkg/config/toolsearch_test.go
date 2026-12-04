@@ -12,9 +12,9 @@ import (
 )
 
 const (
-	toolSearchLimitWarnMsg  = "toolsearch search_limit is outside the 1-10 range; falling back to the default"
-	toolSearchSchemaWarnMsg = "toolsearch schema_budget_bytes is not positive; falling back to the default"
-	toolSearchResultWarnMsg = "toolsearch search_result_budget_bytes is not positive; falling back to the default"
+	toolSearchLimitWarnMsg  = "tool_search.search_limit is outside the 1-10 range; falling back to the default"
+	toolSearchSchemaWarnMsg = "tool_search.schema_budget_bytes is not positive; falling back to the default"
+	toolSearchResultWarnMsg = "tool_search.search_result_budget_bytes is not positive; falling back to the default"
 )
 
 // warnCount returns how many warn-level entries carry the exact message.
@@ -127,7 +127,7 @@ func TestToolSearchConfigValidBoundariesPreserved(t *testing.T) {
 func TestToolSearchConfigMapstructureBinding(t *testing.T) {
 	t.Run("all six keys bind", func(t *testing.T) {
 		yamlContent := `
-toolsearch:
+tool_search:
   enabled: true
   always_eager: [get_current_time, web_search]
   extra_deferred: [calculator]

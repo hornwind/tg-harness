@@ -65,13 +65,13 @@ func TestRerankerConfigValidate(t *testing.T) {
 			name:          "unparsable timeout rejected",
 			mutate:        func(r *RerankerConfig) { r.RequestTimeout = "abc" },
 			expectError:   true,
-			errorContains: "invalid requestTimeout",
+			errorContains: "invalid request_timeout",
 		},
 		{
 			name:          "zero timeout rejected",
 			mutate:        func(r *RerankerConfig) { r.RequestTimeout = "0s" },
 			expectError:   true,
-			errorContains: "non-positive requestTimeout",
+			errorContains: "non-positive request_timeout",
 		},
 	}
 	for _, tt := range tests {
@@ -122,7 +122,7 @@ func TestConfigValidateRerankerEntries(t *testing.T) {
 		err := cfg.validate()
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "rerankers configuration error (entry 0)")
-		assert.Contains(t, err.Error(), "invalid requestTimeout")
+		assert.Contains(t, err.Error(), "invalid request_timeout")
 	})
 }
 
@@ -132,14 +132,14 @@ func TestRerankerSectionUnmarshal(t *testing.T) {
 rerankers:
   - name: "bge-m3-reranker"
     url: "http://192.168.66.77:8181"
-    apiKey: "reranker"
+    api_key: "reranker"
     model: "bge-reranker-v2-m3-q8_0"
     protocol: llamacpp
-    requestTimeout: "30s"
+    request_timeout: "30s"
   - name: "tei-reranker"
     url: "http://tei.local:8080"
     model: "bge-reranker-v2-m3"
-    requestTimeout: "1m"
+    request_timeout: "1m"
 `
 		cfg := &Config{}
 		require.NoError(t, yaml.Unmarshal([]byte(yamlContent), cfg))
@@ -156,7 +156,7 @@ rerankers:
 
 	t.Run("without rerankers section yields empty list", func(t *testing.T) {
 		cfg := &Config{}
-		require.NoError(t, yaml.Unmarshal([]byte("tgToken: \"test-token\"\n"), cfg))
+		require.NoError(t, yaml.Unmarshal([]byte("tg_token: \"test-token\"\n"), cfg))
 		assert.Len(t, cfg.Rerankers, 0)
 	})
 }
@@ -215,7 +215,7 @@ func TestGraphMemoryRerankerMinScoreDecode(t *testing.T) {
 		{name: "maximum", input: "reranker_min_score: 1", want: scorePointer(1)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg, err := loadGraphMemoryYAML(t, fmt.Sprintf("graphmemory:\n  search:\n    %s\n", tc.input))
+			cfg, err := loadGraphMemoryYAML(t, fmt.Sprintf("graph_memory:\n  search:\n    %s\n", tc.input))
 			require.NoError(t, err)
 			require.NoError(t, cfg.validateGraphMemory())
 			require.Equal(t, tc.want, cfg.GraphMemory.Search.RerankerMinScore)
@@ -230,7 +230,7 @@ func TestGraphMemoryRerankerMinScoreDecode(t *testing.T) {
 		"reranker_min_score: invalid",
 	} {
 		t.Run(input, func(t *testing.T) {
-			cfg, err := loadGraphMemoryYAML(t, fmt.Sprintf("graphmemory:\n  search:\n    %s\n", input))
+			cfg, err := loadGraphMemoryYAML(t, fmt.Sprintf("graph_memory:\n  search:\n    %s\n", input))
 			if err == nil {
 				err = cfg.validateGraphMemory()
 			}
@@ -247,7 +247,7 @@ func TestGraphMemoryRerankerEnvironment(t *testing.T) {
 		t.Setenv(key, "")
 	}
 	t.Run("omitted", func(t *testing.T) {
-		cfg, err := loadGraphMemoryYAML(t, "graphmemory:\n  enabled: false\n")
+		cfg, err := loadGraphMemoryYAML(t, "graph_memory:\n  enabled: false\n")
 		require.NoError(t, err)
 		assert.Empty(t, cfg.GraphMemory.RerankerName)
 		assert.Nil(t, cfg.GraphMemory.Search.RerankerMinScore)
@@ -255,7 +255,7 @@ func TestGraphMemoryRerankerEnvironment(t *testing.T) {
 	t.Run("env overrides without file keys", func(t *testing.T) {
 		t.Setenv("TG_BOT_GRAPHMEMORY_RERANKER_NAME", "env-reranker")
 		t.Setenv("TG_BOT_GRAPHMEMORY_SEARCH_RERANKER_MIN_SCORE", "0.001")
-		cfg, err := loadGraphMemoryYAML(t, "graphmemory:\n  enabled: false\n")
+		cfg, err := loadGraphMemoryYAML(t, "graph_memory:\n  enabled: false\n")
 		require.NoError(t, err)
 		assert.Equal(t, "env-reranker", cfg.GraphMemory.RerankerName)
 		require.Equal(t, scorePointer(0.001), cfg.GraphMemory.Search.RerankerMinScore)
@@ -263,7 +263,7 @@ func TestGraphMemoryRerankerEnvironment(t *testing.T) {
 	t.Run("env overrides file values", func(t *testing.T) {
 		t.Setenv("TG_BOT_GRAPHMEMORY_RERANKER_NAME", "env-reranker")
 		t.Setenv("TG_BOT_GRAPHMEMORY_SEARCH_RERANKER_MIN_SCORE", "0.25")
-		cfg, err := loadGraphMemoryYAML(t, "graphmemory:\n  reranker_name: file-reranker\n  search:\n    reranker_min_score: 0.5\n")
+		cfg, err := loadGraphMemoryYAML(t, "graph_memory:\n  reranker_name: file-reranker\n  search:\n    reranker_min_score: 0.5\n")
 		require.NoError(t, err)
 		assert.Equal(t, "env-reranker", cfg.GraphMemory.RerankerName)
 		require.Equal(t, scorePointer(0.25), cfg.GraphMemory.Search.RerankerMinScore)
@@ -276,13 +276,13 @@ func TestGraphMemoryRerankerEnvironment(t *testing.T) {
 // yaml decode. Enablement is set at wiring time only.
 func TestRerankerEnabledDecodeLeak(t *testing.T) {
 	t.Run("viper load ignores the key", func(t *testing.T) {
-		cfg, err := loadGraphMemoryYAML(t, "graphmemory:\n  enabled: false\n  search:\n    reranker_enabled: true\n")
+		cfg, err := loadGraphMemoryYAML(t, "graph_memory:\n  enabled: false\n  search:\n    reranker_enabled: true\n")
 		require.NoError(t, err)
 		assert.False(t, cfg.GraphMemory.Search.RerankerEnabled, "reranker_enabled in YAML must not enable the derived carrier")
 	})
 	t.Run("plain yaml decode ignores the key", func(t *testing.T) {
 		cfg := &Config{}
-		require.NoError(t, yaml.Unmarshal([]byte("graphmemory:\n  search:\n    reranker_enabled: true\n"), cfg))
+		require.NoError(t, yaml.Unmarshal([]byte("graph_memory:\n  search:\n    reranker_enabled: true\n"), cfg))
 		assert.False(t, cfg.GraphMemory.Search.RerankerEnabled)
 	})
 }

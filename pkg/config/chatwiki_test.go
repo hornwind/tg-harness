@@ -307,7 +307,7 @@ chat_wiki:
 
 	t.Run("without chat_wiki section falls back to zero values", func(t *testing.T) {
 		yamlContent := `
-tgToken: "test-token"
+tg_token: "test-token"
 `
 		cfg := &Config{}
 		err := yaml.Unmarshal([]byte(yamlContent), cfg)

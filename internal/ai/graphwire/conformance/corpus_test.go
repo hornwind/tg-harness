@@ -447,7 +447,7 @@ func fixtureConfig(tgt target, backendName, embedderName string) *config.Config 
 	section.Enabled = true
 	section.DatabaseBackend = tgt.provider
 	section.VectorDimension = corpusDimension
-	section.Backends = config.GraphMemoryBackends{Default: backendName, Small: backendName}
+	section.LLMBackends = config.GraphMemoryBackends{Default: backendName, Small: backendName}
 	section.EmbedderName = embedderName
 	section.EntityTypes.Custom = []config.GraphMemoryEntityTypeConfig{corpusVesselType()}
 	// Exactly one provider's connection surface is populated. The section

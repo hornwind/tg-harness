@@ -117,7 +117,7 @@ func TestCapabilityRule_AcceptsExactlyConstantValues(t *testing.T) {
 
 func TestCapabilities_YAMLScalar_CoercesToOneElementList(t *testing.T) {
 	const yamlStr = `
-tgToken: "t"
+tg_token: "t"
 models:
   - name: m1
     capabilities: text
@@ -136,7 +136,7 @@ models:
 
 func TestCapabilities_YAMLNonStringScalar_RejectedAsUnknown(t *testing.T) {
 	const yamlStr = `
-tgToken: "t"
+tg_token: "t"
 models:
   - name: m1
     capabilities: 42

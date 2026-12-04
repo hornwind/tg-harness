@@ -12,7 +12,7 @@ import (
 // leaves the field empty; the default is applied at the read site, not here.
 func TestAttachFilesAllowedDirs_DefaultEmpty(t *testing.T) {
 	yamlContent := `
-tgToken: "test-token"
+tg_token: "test-token"
 `
 	cfg := &Config{}
 	err := yaml.Unmarshal([]byte(yamlContent), cfg)
@@ -25,7 +25,7 @@ tgToken: "test-token"
 // list with all entries in order.
 func TestAttachFilesAllowedDirs_FromYAML(t *testing.T) {
 	yamlContent := `
-attachFilesAllowedDirs:
+attach_files_allowed_dirs:
   - "./images"
   - "/srv/reports"
 `

@@ -73,13 +73,13 @@ func TestEmbedderConfigValidate(t *testing.T) {
 			name:          "unparsable timeout rejected",
 			mutate:        func(e *EmbedderConfig) { e.RequestTimeout = "abc" },
 			expectError:   true,
-			errorContains: "invalid requestTimeout",
+			errorContains: "invalid request_timeout",
 		},
 		{
 			name:          "zero timeout rejected",
 			mutate:        func(e *EmbedderConfig) { e.RequestTimeout = "0s" },
 			expectError:   true,
-			errorContains: "non-positive requestTimeout",
+			errorContains: "non-positive request_timeout",
 		},
 	}
 
@@ -151,7 +151,7 @@ func TestConfigValidateEmbedderEntries(t *testing.T) {
 		}())
 		err := cfg.validate()
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "invalid requestTimeout")
+		assert.Contains(t, err.Error(), "invalid request_timeout")
 	})
 }
 
@@ -163,16 +163,16 @@ func TestEmbedderSectionUnmarshal(t *testing.T) {
 embedders:
   - name: "main"
     url: "https://api.example.com/v1"
-    apiKey: "sk-test"
+    api_key: "sk-test"
     model: "text-embedding-3-small"
     dimensions: 1536
-    requestTimeout: "30s"
+    request_timeout: "30s"
   - name: "secondary"
     url: "https://other.example.com/v1"
-    apiKey: "sk-other"
+    api_key: "sk-other"
     model: "text-embedding-3-large"
     dimensions: 3072
-    requestTimeout: "1m"
+    request_timeout: "1m"
 `
 		cfg := &Config{}
 		err := yaml.Unmarshal([]byte(yamlContent), cfg)
@@ -198,7 +198,7 @@ embedders:
 
 	t.Run("without embedders section yields empty list", func(t *testing.T) {
 		yamlContent := `
-tgToken: "test-token"
+tg_token: "test-token"
 `
 		cfg := &Config{}
 		err := yaml.Unmarshal([]byte(yamlContent), cfg)
@@ -209,14 +209,14 @@ tgToken: "test-token"
 
 	t.Run("old config without embedders loads unchanged", func(t *testing.T) {
 		yamlContent := `
-tgToken: "test-token"
-dbPath: "/tmp/bot.db"
-logLevel: "info"
+tg_token: "test-token"
+db_path: "/tmp/bot.db"
+log_level: "info"
 models:
   - name: "default"
     model: "gpt-4o"
     url: "https://api.example.com/v1"
-    apiKey: "sk-test"
+    api_key: "sk-test"
 chat_wiki:
   wiki_dir: "/data/my-wiki"
 `
@@ -225,7 +225,7 @@ chat_wiki:
 		require.NoError(t, err)
 
 		assert.Equal(t, "test-token", cfg.TgToken)
-		assert.Equal(t, "/tmp/bot.db", cfg.DbPath)
+		assert.Equal(t, "/tmp/bot.db", cfg.DBPath)
 		assert.Equal(t, "info", cfg.LogLevel)
 		require.Len(t, cfg.Models, 1)
 		assert.Equal(t, "default", cfg.Models[0].Name)

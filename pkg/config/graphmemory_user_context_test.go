@@ -9,13 +9,13 @@ import (
 
 func TestGraphMemoryUserContextDefaultsAndYAML(t *testing.T) {
 	clearUserContextEnvironment(t)
-	cfg, err := loadGraphMemoryYAML(t, "graphmemory:\n  enabled: false\n")
+	cfg, err := loadGraphMemoryYAML(t, "graph_memory:\n  enabled: false\n")
 	require.NoError(t, err)
 	require.Equal(t, GraphMemoryUserContextConfig{
 		UseMessageEmbedding: true, TopN: 5, MessageTopN: 3, CandidateLimit: 30, MaxContextBytes: 2048, Timeout: "30s",
 	}, cfg.GraphMemory.UserContext)
 
-	cfg, err = loadGraphMemoryYAML(t, `graphmemory:
+	cfg, err = loadGraphMemoryYAML(t, `graph_memory:
   user_context:
     enabled: true
     use_message_embedding: false
@@ -30,7 +30,7 @@ func TestGraphMemoryUserContextDefaultsAndYAML(t *testing.T) {
 		Enabled: true, TopN: 3, MessageTopN: 2, CandidateLimit: 12, MaxContextBytes: 768, Timeout: "250ms",
 	}, cfg.GraphMemory.UserContext)
 
-	cfg, err = loadGraphMemoryYAML(t, "graphmemory:\n  user_context:\n    top_n: 2\n")
+	cfg, err = loadGraphMemoryYAML(t, "graph_memory:\n  user_context:\n    top_n: 2\n")
 	require.NoError(t, err)
 	require.Equal(t, 2, cfg.GraphMemory.UserContext.TopN)
 	require.Equal(t, 30, cfg.GraphMemory.UserContext.CandidateLimit)
@@ -83,7 +83,7 @@ func TestGraphMemoryUserContextValidation(t *testing.T) {
 			if tc.field == "" {
 				require.NoError(t, err)
 			} else {
-				require.ErrorContains(t, err, fmt.Sprintf("graphmemory.user_context.%s", tc.field))
+				require.ErrorContains(t, err, fmt.Sprintf("graph_memory.user_context.%s", tc.field))
 			}
 		})
 	}
@@ -124,8 +124,8 @@ func TestGraphMemoryUserContextEnvironment(t *testing.T) {
 		Enabled: true, TopN: 7, MessageTopN: 4, CandidateLimit: 42, MaxContextBytes: 4096, Timeout: "750ms",
 	}
 	for _, input := range []string{
-		"graphmemory:\n  enabled: false\n",
-		`graphmemory:
+		"graph_memory:\n  enabled: false\n",
+		`graph_memory:
   enabled: false
   user_context:
     enabled: false

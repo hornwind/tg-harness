@@ -345,7 +345,7 @@ func Finalize(cfg config.ToolSearchConfig, cands []CandidateMeta, resolved Resol
 			WithInt("configured", resultBudget).
 			WithInt("reserve", reserve).
 			WithInt("fallback", config.DefaultToolSearchConfig().SearchResultBudgetBytes).
-			Warn("toolsearch search_result_budget_bytes is not greater than the envelope reserve; restoring the default")
+			Warn("tool_search.search_result_budget_bytes is not greater than the envelope reserve; restoring the default")
 		resultBudget = config.DefaultToolSearchConfig().SearchResultBudgetBytes
 	}
 	schemaBudget := cfg.GetSchemaBudgetBytes()

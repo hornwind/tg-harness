@@ -68,7 +68,7 @@ const (
 // overrideRecord is one declared override. Secret-bearing rows record a
 // presence marker, never the value.
 type overrideRecord struct {
-	Field     string // dotted config key, e.g. "graphmemory.bolt.password"
+	Field     string // dotted config key, e.g. "graph_memory.bolt.password"
 	Deployed  string // pre-override value, or "<set>"/"<empty>" for secrets
 	Effective string
 }
@@ -166,19 +166,19 @@ func applyOverrides(cfg *config.Config, boltURI string) []overrideRecord {
 	records := make([]overrideRecord, 0, 8)
 
 	records = append(records, overrideRecord{
-		Field:     "graphmemory.bolt.uri",
+		Field:     "graph_memory.bolt.uri",
 		Deployed:  cfg.GraphMemory.Bolt.URI,
 		Effective: boltURI,
 	})
 	cfg.GraphMemory.Bolt.URI = boltURI
 
 	records = append(records, overrideRecord{
-		Field:     "graphmemory.bolt.username",
+		Field:     "graph_memory.bolt.username",
 		Deployed:  secretPresence(cfg.GraphMemory.Bolt.Username),
 		Effective: secretAbsent,
 	})
 	records = append(records, overrideRecord{
-		Field:     "graphmemory.bolt.password",
+		Field:     "graph_memory.bolt.password",
 		Deployed:  secretPresence(cfg.GraphMemory.Bolt.Password),
 		Effective: secretAbsent,
 	})
@@ -189,35 +189,35 @@ func applyOverrides(cfg *config.Config, boltURI string) []overrideRecord {
 	cfg.GraphMemory.Bolt.Password = ""
 
 	records = append(records, overrideRecord{
-		Field:     "dbPath",
-		Deployed:  cfg.DbPath,
+		Field:     "db_path",
+		Deployed:  cfg.DBPath,
 		Effective: tmpBoltDir,
 	})
-	cfg.DbPath = tmpBoltDir
+	cfg.DBPath = tmpBoltDir
 
 	records = append(records, overrideRecord{
-		Field:     "graphmemory.journal.retry_base",
+		Field:     "graph_memory.journal.retry_base",
 		Deployed:  cfg.GraphMemory.Journal.RetryBase,
 		Effective: overrideRetryBase,
 	})
 	cfg.GraphMemory.Journal.RetryBase = overrideRetryBase
 
 	records = append(records, overrideRecord{
-		Field:     "graphmemory.journal.retry_cap",
+		Field:     "graph_memory.journal.retry_cap",
 		Deployed:  cfg.GraphMemory.Journal.RetryCap,
 		Effective: overrideRetryCap,
 	})
 	cfg.GraphMemory.Journal.RetryCap = overrideRetryCap
 
 	records = append(records, overrideRecord{
-		Field:     "graphmemory.journal.max_attempts",
+		Field:     "graph_memory.journal.max_attempts",
 		Deployed:  strconv.Itoa(cfg.GraphMemory.Journal.MaxAttempts),
 		Effective: strconv.Itoa(overrideMaxAttempts),
 	})
 	cfg.GraphMemory.Journal.MaxAttempts = overrideMaxAttempts
 
 	records = append(records, overrideRecord{
-		Field:     "graphmemory.journal.job_timeout",
+		Field:     "graph_memory.journal.job_timeout",
 		Deployed:  cfg.GraphMemory.Journal.JobTimeout,
 		Effective: overrideJobTimeout,
 	})
@@ -253,7 +253,7 @@ func captureSecrets(cfg *config.Config) secretSet {
 	}
 	add("bot-token", cfg.TgToken)
 	for i := range cfg.Models {
-		add("model-key", cfg.Models[i].ApiKey)
+		add("model-key", cfg.Models[i].APIKey)
 	}
 	add("bolt-password", cfg.GraphMemory.Bolt.Password)
 	for i := range cfg.Embedders {
@@ -262,7 +262,7 @@ func captureSecrets(cfg *config.Config) secretSet {
 	for i := range cfg.Rerankers {
 		add("reranker-key", cfg.Rerankers[i].APIKey)
 	}
-	add("openai-api-key", cfg.OpenAIApiKey)
+	add("openai-api-key", cfg.OpenAIAPIKey)
 	add("falkor-password", cfg.GraphMemory.Password)
 	return secretSet{needles: needles}
 }
@@ -285,8 +285,8 @@ func configFileFingerprint(path string) (time.Time, string, error) {
 func buildConfigProvenance(cfg *config.Config, records []overrideRecord, fingerprint string) configProvenance {
 	prov := configProvenance{
 		Overrides:               records,
-		TierDefault:             cfg.GraphMemory.Backends.Default,
-		TierSmall:               cfg.GraphMemory.Backends.Small,
+		TierDefault:             cfg.GraphMemory.LLMBackends.Default,
+		TierSmall:               cfg.GraphMemory.LLMBackends.Small,
 		EffectiveExtractionMode: cfg.GraphMemory.ResolvedSingleEpisodeExtraction(),
 		NodeCap:                 cfg.GraphMemory.Search.NodeCap,
 		FactsCap:                cfg.GraphMemory.Search.FactsCap,
@@ -308,7 +308,7 @@ func buildConfigProvenance(cfg *config.Config, records []overrideRecord, fingerp
 		prov.Models = append(prov.Models, modelProvenance{
 			Name:          cfg.Models[i].Name,
 			ModelID:       cfg.Models[i].Model,
-			EndpointHost:  endpointHost(cfg.Models[i].Url),
+			EndpointHost:  endpointHost(cfg.Models[i].URL),
 			Temperature:   cfg.Models[i].Temperature,
 			ThinkingMode:  cfg.Models[i].ThinkingMode,
 			SchemaFraming: framing,
@@ -364,7 +364,7 @@ const journalFileName = "journal.db"
 const journalCtxBucket = "contexts"
 
 // defaultModelRequestTimeout reproduces the unexported production default
-// for model entries declaring no requestTimeout of their own.
+// for model entries declaring no request_timeout of their own.
 const defaultModelRequestTimeout = 15 * time.Minute
 
 // tierProvenance carries the EFFECTIVE per-tier model behavior read back
@@ -540,7 +540,7 @@ func parseJournalDurations(j config.GraphMemoryJournalConfig) (journalDurations,
 		parsed, err := time.ParseDuration(slot.value)
 		if err != nil {
 			return journalDurations{}, fmt.Errorf(
-				"graphmemory.%s %q is not a valid duration; fix the journal configuration or disable graphmemory.enabled",
+				"graph_memory.%s %q is not a valid duration; fix the journal configuration or disable graph_memory.enabled",
 				slot.field, slot.value)
 		}
 		*slot.out = parsed
@@ -549,7 +549,7 @@ func parseJournalDurations(j config.GraphMemoryJournalConfig) (journalDurations,
 }
 
 // modelRequestTimeout reproduces the production fallback: an empty or
-// invalid requestTimeout selects the fifteen-minute default.
+// invalid request_timeout selects the fifteen-minute default.
 func modelRequestTimeout(s string) time.Duration {
 	if s == "" {
 		return defaultModelRequestTimeout
@@ -575,7 +575,7 @@ func resolveRecordingReranker(
 	if g.RerankerName == "" {
 		if g.Search.RerankerMinScore != nil {
 			log.WithFloat64("reranker_min_score", *g.Search.RerankerMinScore).
-				Warn("graphmemory.search.reranker_min_score is set but graphmemory.reranker_name is empty; the floor is ignored")
+				Warn("graph_memory.search.reranker_min_score is set but graph_memory.reranker_name is empty; the floor is ignored")
 		}
 		return nil, nil, nil
 	}
@@ -586,7 +586,7 @@ func resolveRecordingReranker(
 		// recipe and turn every cross-language rescue verdict into
 		// "not applicable" while the run still passed.
 		return nil, nil, fmt.Errorf(
-			"graph memory reranker resolution failed: graphmemory.reranker_name %q is unresolvable: %w; fix the rerankers section or the graphmemory.reranker_name reference and rerun",
+			"graph memory reranker resolution failed: graph_memory.reranker_name %q is unresolvable: %w; fix the rerankers section or the graph_memory.reranker_name reference and rerun",
 			g.RerankerName, err)
 	}
 	entry := registered.Entry
@@ -600,7 +600,7 @@ func resolveRecordingReranker(
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf(
-			"building the recording reranker client for graphmemory.reranker_name %q failed: %v; check the entry's base URL, model, protocol, and timeout, and rerun",
+			"building the recording reranker client for graph_memory.reranker_name %q failed: %v; check the entry's base URL, model, protocol, and timeout, and rerun",
 			g.RerankerName, err)
 	}
 	log.WithString("reranker", g.RerankerName).
@@ -634,8 +634,8 @@ func registerRecordingBackends(
 ) ([]tierProvenance, error) {
 	registry := core.GetBackendRegistry()
 	tiers := []struct{ field, backend string }{
-		{"default", g.Backends.Default},
-		{"small", g.Backends.Small},
+		{"default", g.LLMBackends.Default},
+		{"small", g.LLMBackends.Small},
 	}
 
 	entries := make(map[string]config.ModelConfig, len(tiers))
@@ -646,7 +646,7 @@ func registerRecordingBackends(
 		entry, ok := findModelEntry(cfg, tier.backend)
 		if !ok {
 			return nil, fmt.Errorf(
-				"graphmemory.backends.%s %q does not name a configured models[] entry; set the tier to a configured model name and rerun",
+				"graph_memory.llm_backends.%s %q does not name a configured models[] entry; set the tier to a configured model name and rerun",
 				tier.field, tier.backend)
 		}
 		entries[tier.backend] = entry
@@ -661,8 +661,8 @@ func registerRecordingBackends(
 		entry := entries[tier.backend]
 		client, err := openai.New(
 			openai.WithModel(entry.Model),
-			openai.WithBaseURL(entry.Url),
-			openai.WithToken(entry.ApiKey),
+			openai.WithBaseURL(entry.URL),
+			openai.WithToken(entry.APIKey),
 			openai.WithHTTPClient(&http.Client{
 				Timeout:   modelRequestTimeout(entry.RequestTimeout),
 				Transport: transport,
@@ -670,7 +670,7 @@ func registerRecordingBackends(
 		)
 		if err != nil {
 			return nil, fmt.Errorf(
-				"building the recording chat client for model entry %q failed: %v; check the entry's url, model, and apiKey, and rerun",
+				"building the recording chat client for model entry %q failed: %v; check the entry's url, model, and api_key, and rerun",
 				entry.Name, err)
 		}
 		// The entry crosses UNCHANGED: a reconstructed subset would lose
@@ -691,7 +691,7 @@ func registerRecordingBackends(
 		b, err := registry.GetBackend(tier.backend)
 		if err != nil {
 			return nil, fmt.Errorf(
-				"reading graphmemory.backends.%s %q back from the backend registry failed: %v; the registration step above must have failed, check its error",
+				"reading graph_memory.llm_backends.%s %q back from the backend registry failed: %v; the registration step above must have failed, check its error",
 				tier.field, tier.backend, err)
 		}
 		provenance = append(provenance, tierProvenance{
@@ -706,18 +706,18 @@ func registerRecordingBackends(
 	return provenance, nil
 }
 
-// openJournalRepository creates the overridden dbPath directory, opens the
+// openJournalRepository creates the overridden db_path directory, opens the
 // journal repository at journal.db inside it, and verifies the resolved
 // location. It returns the repository and the verified ABSOLUTE path for
 // provenance; a location mismatch is a construction error, never silent
 // drift.
 func openJournalRepository(cfg *config.Config) (*bboltstor.Repository, string, error) {
-	if err := os.MkdirAll(cfg.DbPath, 0o755); err != nil {
+	if err := os.MkdirAll(cfg.DBPath, 0o755); err != nil {
 		return nil, "", fmt.Errorf(
-			"creating the journal database directory %q failed: %v; check the permissions under the dbPath override and rerun",
-			cfg.DbPath, err)
+			"creating the journal database directory %q failed: %v; check the permissions under the db_path override and rerun",
+			cfg.DBPath, err)
 	}
-	expected := filepath.Join(cfg.DbPath, journalFileName)
+	expected := filepath.Join(cfg.DBPath, journalFileName)
 	repo, err := bboltstor.OpenOrCreateRepository(expected, journalCtxBucket)
 	if err != nil {
 		return nil, "", fmt.Errorf(

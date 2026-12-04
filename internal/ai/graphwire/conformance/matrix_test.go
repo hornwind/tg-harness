@@ -114,7 +114,7 @@ func registerScriptedBackend(t *testing.T, model *scriptedModel) string {
 	}
 	modelConfig := config.ModelConfig{
 		Name:                     name,
-		Url:                      model.URL(),
+		URL:                      model.URL(),
 		JSONSchemaResponseFormat: true,
 	}
 	if err := core.GetBackendRegistry().RegisterBackend(name, modelConfig, true, botmodels.ModelPurposeChat, generator); err != nil {

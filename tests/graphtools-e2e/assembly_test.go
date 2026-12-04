@@ -191,13 +191,13 @@ func TestRegisterRecordingBackendsPreservesModelConfig(t *testing.T) {
 		cfg := &config.Config{Models: []config.ModelConfig{{
 			Name:                     name,
 			Model:                    "wire-medium",
-			Url:                      "http://127.0.0.1:1",
-			ApiKey:                   "offline-placeholder",
+			URL:                      "http://127.0.0.1:1",
+			APIKey:                   "offline-placeholder",
 			Temperature:              0,
 			ThinkingMode:             "medium",
 			JSONSchemaResponseFormat: false,
 		}}}
-		g := &config.GraphMemoryConfig{Backends: config.GraphMemoryBackends{Default: name, Small: name}}
+		g := &config.GraphMemoryConfig{LLMBackends: config.GraphMemoryBackends{Default: name, Small: name}}
 
 		tiers, err := registerRecordingBackends(cfg, g, nopTransport{})
 		if err != nil {
@@ -244,12 +244,12 @@ func TestRegisterRecordingBackendsPreservesModelConfig(t *testing.T) {
 		cfg := &config.Config{Models: []config.ModelConfig{{
 			Name:         name,
 			Model:        "wire-xhigh",
-			Url:          "http://127.0.0.1:1",
-			ApiKey:       "offline-placeholder",
+			URL:          "http://127.0.0.1:1",
+			APIKey:       "offline-placeholder",
 			Temperature:  0,
 			ThinkingMode: "",
 		}}}
-		g := &config.GraphMemoryConfig{Backends: config.GraphMemoryBackends{Default: name, Small: name}}
+		g := &config.GraphMemoryConfig{LLMBackends: config.GraphMemoryBackends{Default: name, Small: name}}
 
 		tiers, err := registerRecordingBackends(cfg, g, nopTransport{})
 		if err != nil {
@@ -269,9 +269,9 @@ func TestRegisterRecordingBackendsPreservesModelConfig(t *testing.T) {
 
 	t.Run("tier naming no model entry is a construction error", func(t *testing.T) {
 		cfg := &config.Config{Models: []config.ModelConfig{{
-			Name: "asmprov-present", Model: "wire", Url: "http://127.0.0.1:1",
+			Name: "asmprov-present", Model: "wire", URL: "http://127.0.0.1:1",
 		}}}
-		g := &config.GraphMemoryConfig{Backends: config.GraphMemoryBackends{
+		g := &config.GraphMemoryConfig{LLMBackends: config.GraphMemoryBackends{
 			Default: "asmprov-present",
 			Small:   "asmprov-absent",
 		}}
@@ -429,7 +429,7 @@ func TestScoreCaptureCandidateRows(t *testing.T) {
 
 func TestOpenJournalRepositoryPath(t *testing.T) {
 	dir := t.TempDir()
-	cfg := &config.Config{DbPath: dir}
+	cfg := &config.Config{DBPath: dir}
 
 	repo, abs, err := openJournalRepository(cfg)
 	if err != nil {
@@ -470,15 +470,15 @@ func TestOpenJournalRepositoryRelativeDbPath(t *testing.T) {
 	}
 	rel, err := filepath.Rel(cwd, dir)
 	if err != nil {
-		t.Fatalf("deriving a relative dbPath for %q failed: %v", dir, err)
+		t.Fatalf("deriving a relative db_path for %q failed: %v", dir, err)
 	}
 	if filepath.IsAbs(rel) {
-		t.Fatalf("the derived dbPath %q is absolute, want the relative form this test covers", rel)
+		t.Fatalf("the derived db_path %q is absolute, want the relative form this test covers", rel)
 	}
 
-	repo, abs, err := openJournalRepository(&config.Config{DbPath: rel})
+	repo, abs, err := openJournalRepository(&config.Config{DBPath: rel})
 	if err != nil {
-		t.Fatalf("openJournalRepository failed for the relative dbPath %q: %v", rel, err)
+		t.Fatalf("openJournalRepository failed for the relative db_path %q: %v", rel, err)
 	}
 	t.Cleanup(repo.Close)
 
@@ -513,7 +513,7 @@ func TestOpenJournalRepositoryRelativeDbPath(t *testing.T) {
 		}
 		t.Chdir(linked)
 
-		repo, abs, err := openJournalRepository(&config.Config{DbPath: "sub"})
+		repo, abs, err := openJournalRepository(&config.Config{DBPath: "sub"})
 		if err != nil {
 			t.Fatalf("openJournalRepository failed from a symlinked working directory: %v", err)
 		}

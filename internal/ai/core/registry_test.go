@@ -26,8 +26,8 @@ func TestBackendHealthFieldsInitialization(t *testing.T) {
 		// Create a model config
 		modelCfg := config.ModelConfig{
 			Name:          "test-model",
-			Url:           "https://api.openai.com/v1",
-			ApiKey:        "test-key",
+			URL:           "https://api.openai.com/v1",
+			APIKey:        "test-key",
 			Model:         "gpt-4",
 			Temperature:   0.7,
 			ContextLength: 4096,
@@ -57,8 +57,8 @@ func TestBackendHealthFieldsInitialization(t *testing.T) {
 
 		modelCfg := config.ModelConfig{
 			Name:   "test-model",
-			Url:    "", // Empty URL
-			ApiKey: "test-key",
+			URL:    "", // Empty URL
+			APIKey: "test-key",
 			Model:  "gpt-4",
 		}
 
@@ -79,8 +79,8 @@ func TestBackendHealthFieldsInitialization(t *testing.T) {
 
 		modelCfg := config.ModelConfig{
 			Name:   "test-model",
-			Url:    "https://api.openai.com/v1/", // Trailing slash
-			ApiKey: "test-key",
+			URL:    "https://api.openai.com/v1/", // Trailing slash
+			APIKey: "test-key",
 			Model:  "gpt-4",
 		}
 
@@ -389,8 +389,8 @@ func TestRegistrySetBackendAvailability(t *testing.T) {
 
 		modelCfg := config.ModelConfig{
 			Name:   "test-model",
-			Url:    "https://api.openai.com/v1",
-			ApiKey: "",
+			URL:    "https://api.openai.com/v1",
+			APIKey: "",
 			Model:  "gpt-4",
 		}
 
@@ -440,8 +440,8 @@ func TestRegistrySetBackendAvailability(t *testing.T) {
 		for i := 0; i < 10; i++ {
 			modelCfg := config.ModelConfig{
 				Name:   fmt.Sprintf("backend-%d", i),
-				Url:    "https://api.openai.com/v1",
-				ApiKey: "",
+				URL:    "https://api.openai.com/v1",
+				APIKey: "",
 				Model:  "gpt-4",
 			}
 			err := registry.RegisterBackend(fmt.Sprintf("backend-%d", i), modelCfg, true, models.ModelPurposeChat, nil)
@@ -519,8 +519,8 @@ func TestHealthCheckURLDerivation(t *testing.T) {
 
 			modelCfg := config.ModelConfig{
 				Name:   "test-model",
-				Url:    tt.modelURL,
-				ApiKey: "",
+				URL:    tt.modelURL,
+				APIKey: "",
 				Model:  "gpt-4",
 			}
 

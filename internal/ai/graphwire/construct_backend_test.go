@@ -246,7 +246,7 @@ func TestStorageDisabledConstructsNothing(t *testing.T) {
 	require.Error(t, err)
 	assert.Nil(t, gm)
 	assert.Equal(t, StorageTarget{}, target)
-	assert.Contains(t, err.Error(), "graphmemory.enabled: true")
+	assert.Contains(t, err.Error(), "graph_memory.enabled: true")
 
 	falkor, memgraph, neo4j := counters.calls()
 	assert.Zero(t, falkor)

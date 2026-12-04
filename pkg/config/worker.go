@@ -18,27 +18,27 @@ import (
 // spellings never resolve for nested keys. However, the production load
 // runs a whole-struct decode after the section loads, and that decode
 // resolves every leaf through AutomaticEnv, whose nested spelling joins the
-// key path with dots: TG_BOT_WORKER.POOLMAXWORKERS=5 overrides
-// poolMaxWorkers from the environment. That is pre-existing behavior of the
+// key path with dots: TG_BOT_WORKER.POOL_MAX_WORKERS=5 overrides
+// pool_max_workers from the environment. That is pre-existing behavior of the
 // whole-struct decode, shared by every nested section.
 type WorkerConfig struct {
 	// PoolMaxWorkers bounds concurrent expensive turns. Default: 10
-	PoolMaxWorkers int `yaml:"poolMaxWorkers" mapstructure:"poolMaxWorkers"`
+	PoolMaxWorkers int `yaml:"pool_max_workers" mapstructure:"pool_max_workers"`
 
 	// PoolQueueSize bounds queued expensive turn tasks. Must be at least 1:
 	// a zero queue capacity means unbounded admission in the pool library,
 	// which would break the bounded-turn guarantee. Default: 100
-	PoolQueueSize int `yaml:"poolQueueSize" mapstructure:"poolQueueSize"`
+	PoolQueueSize int `yaml:"pool_queue_size" mapstructure:"pool_queue_size"`
 
 	// IdleRetireTimeout: a chat fully idle (empty queue, no accumulation,
 	// no turn, no pending output) for this long retires its actor.
 	// Format: "10m". Default: 10 minutes
-	IdleRetireTimeout string `yaml:"idleRetireTimeout" mapstructure:"idleRetireTimeout"`
+	IdleRetireTimeout string `yaml:"idle_retire_timeout" mapstructure:"idle_retire_timeout"`
 
 	// SuspendCooldown: after the failure cap in the window, a suspended chat
 	// waits this long between single retry attempts.
 	// Format: "1m". Default: 1 minute
-	SuspendCooldown string `yaml:"suspendCooldown" mapstructure:"suspendCooldown"`
+	SuspendCooldown string `yaml:"suspend_cooldown" mapstructure:"suspend_cooldown"`
 }
 
 // GetIdleRetireTimeout parses a strictly positive duration. An empty value
@@ -46,14 +46,14 @@ type WorkerConfig struct {
 // during load, so an empty string here means someone wrote an empty value.
 func (w *WorkerConfig) GetIdleRetireTimeout() (time.Duration, error) {
 	if w.IdleRetireTimeout == "" {
-		return 0, fmt.Errorf("worker.idleRetireTimeout must not be empty")
+		return 0, fmt.Errorf("worker.idle_retire_timeout must not be empty")
 	}
 	parsed, err := time.ParseDuration(w.IdleRetireTimeout)
 	if err != nil {
-		return 0, fmt.Errorf("invalid worker.idleRetireTimeout %q: %w", w.IdleRetireTimeout, err)
+		return 0, fmt.Errorf("invalid worker.idle_retire_timeout %q: %w", w.IdleRetireTimeout, err)
 	}
 	if parsed <= 0 {
-		return 0, fmt.Errorf("worker.idleRetireTimeout must be strictly positive, got: %s", w.IdleRetireTimeout)
+		return 0, fmt.Errorf("worker.idle_retire_timeout must be strictly positive, got: %s", w.IdleRetireTimeout)
 	}
 	return parsed, nil
 }
@@ -62,14 +62,14 @@ func (w *WorkerConfig) GetIdleRetireTimeout() (time.Duration, error) {
 // contract.
 func (w *WorkerConfig) GetSuspendCooldown() (time.Duration, error) {
 	if w.SuspendCooldown == "" {
-		return 0, fmt.Errorf("worker.suspendCooldown must not be empty")
+		return 0, fmt.Errorf("worker.suspend_cooldown must not be empty")
 	}
 	parsed, err := time.ParseDuration(w.SuspendCooldown)
 	if err != nil {
-		return 0, fmt.Errorf("invalid worker.suspendCooldown %q: %w", w.SuspendCooldown, err)
+		return 0, fmt.Errorf("invalid worker.suspend_cooldown %q: %w", w.SuspendCooldown, err)
 	}
 	if parsed <= 0 {
-		return 0, fmt.Errorf("worker.suspendCooldown must be strictly positive, got: %s", w.SuspendCooldown)
+		return 0, fmt.Errorf("worker.suspend_cooldown must be strictly positive, got: %s", w.SuspendCooldown)
 	}
 	return parsed, nil
 }
@@ -95,10 +95,10 @@ func (c *Config) GetWorkerConfig() *WorkerConfig {
 // accepted key maps to the single type it may carry. Keys are matched
 // case-insensitively because every viper lookup is.
 var workerSubtreeTypes = map[string]string{
-	"poolmaxworkers":    "int",
-	"poolqueuesize":     "int",
-	"idleretiretimeout": "duration",
-	"suspendcooldown":   "duration",
+	"pool_max_workers":    "int",
+	"pool_queue_size":     "int",
+	"idle_retire_timeout": "duration",
+	"suspend_cooldown":    "duration",
 }
 
 // strictWorkerSubtree validates the raw worker section before decoding:
@@ -121,7 +121,7 @@ func strictWorkerSubtree(v *viper.Viper) (map[string]any, error) {
 	for key, value := range subtree {
 		want, allowed := workerSubtreeTypes[strings.ToLower(key)]
 		if !allowed {
-			return nil, fmt.Errorf("unknown key %q in worker section; allowed keys: poolMaxWorkers, poolQueueSize, idleRetireTimeout, suspendCooldown", key)
+			return nil, fmt.Errorf("unknown key %q in worker section; allowed keys: pool_max_workers, pool_queue_size, idle_retire_timeout, suspend_cooldown", key)
 		}
 		if value == nil {
 			return nil, fmt.Errorf("worker key %q carries no value", key)
@@ -153,19 +153,19 @@ func strictWorkerSubtree(v *viper.Viper) (map[string]any, error) {
 // because viper does not deep-merge a partially overridden section map.
 func applyWorkerDefaults(cfg *WorkerConfig, subtree map[string]any) {
 	def := DefaultWorkerConfig()
-	_, hasWorkers := subtree["poolmaxworkers"]
+	_, hasWorkers := subtree["pool_max_workers"]
 	if !hasWorkers {
 		cfg.PoolMaxWorkers = def.PoolMaxWorkers
 	}
-	_, hasQueue := subtree["poolqueuesize"]
+	_, hasQueue := subtree["pool_queue_size"]
 	if !hasQueue {
 		cfg.PoolQueueSize = def.PoolQueueSize
 	}
-	_, hasIdle := subtree["idleretiretimeout"]
+	_, hasIdle := subtree["idle_retire_timeout"]
 	if !hasIdle {
 		cfg.IdleRetireTimeout = def.IdleRetireTimeout
 	}
-	_, hasCooldown := subtree["suspendcooldown"]
+	_, hasCooldown := subtree["suspend_cooldown"]
 	if !hasCooldown {
 		cfg.SuspendCooldown = def.SuspendCooldown
 	}

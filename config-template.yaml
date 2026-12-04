@@ -1,14 +1,19 @@
 # OpenAI API Telegram Bot Configuration Template
 # This file shows how to configure multiple AI backends
 
+# Optional character name used in application prompts.
+# character_name: "Agent"
+
 # Logging configuration
-logLevel: "debug"  # Options: debug, info, warn, error
+log_level: "debug"  # Options: debug, info, warn, error
 
 # Telegram bot configuration
-tgToken: "your-telegram-bot-token-here"
+tg_token: "your-telegram-bot-token-here"
+# Optional Telegram message parse mode; leave unset to use the bot default.
+# parse_mode: "HTML"
 
 # Database configuration
-dbPath: "./data"
+db_path: "./data"
 
 # Directory containing agent definition files (markdown with YAML frontmatter)
 # Agents define specialized subagent behaviors with optional skill context
@@ -16,74 +21,81 @@ agents_dir: "./agents"
 
 # Health check configuration (global defaults)
 # These defaults apply to all backends unless overridden
-healthCheck:
+health_check:
   enabled: false  # Health checks disabled by default for stability
   interval: "60s"  # Time between health checks (e.g., "30s", "5m", "1h")
   timeout: "10s"   # Maximum time to wait for health check response
-  maxFailures: 3   # Consecutive failures before marking backend unhealthy
+  max_failures: 3   # Consecutive failures before marking backend unhealthy
   # headers: {}     # Optional: custom HTTP headers for health check requests
 
 # Admit eligible queued messages into the active main-chat tool loop.
-steeringModeEnabled: true
+steering_mode_enabled: true
 
 # AI Models configuration
 # You can configure multiple models/backends here
 models:
   # Primary backend - GPT-4 (health check disabled)
   - name: "gpt-4"
-    apiKey: "your-openai-api-key-here"
+    api_key: "your-openai-api-key-here"
     url: "https://api.openai.com/v1"  # Optional: defaults to OpenAI
     model: "gpt-4"
-    maxTokens: 1000
+    max_tokens: 1000
     temperature: 0.7
-    topP: 0.9
-    frequencyPenalty: 0.0
-    presencePenalty: 0.0
+    top_p: 0.9
+    frequency_penalty: 0.0
+    presence_penalty: 0.0
     # Reasoning-effort mode for this model. Optional; omitted = xhigh.
     # Accepted: none | minimal | low | medium | high | xhigh | max | auto
     # Note: none and auto currently send xhigh on the wire (provider fall-through).
-    thinkingMode: "xhigh"
+    thinking_mode: "xhigh"
+    # Optional fields shared by all model entries:
+    # request_timeout: "30s"           # Example duration string.
+    # context_length: 128000            # Example context-window size in tokens.
+    # trigger_compaction_at: 96000      # Example threshold in tokens.
+    # purpose: "chat"                  # chat | agent | vision | default | summarization
+    # capabilities: ["text"]           # text | image-understanding | video-understanding | audio-understanding
+    # json_schema_response_format: false # Native JSON Schema response format; default false.
     # Health check is optional - omit or set enabled: false for production backends
-    # healthCheck:
+    # health_check:
     #   enabled: false
 
   # Secondary backend - GPT-3.5 Turbo (faster, cheaper)
   - name: "gpt-3.5-turbo"
-    apiKey: "your-openai-api-key-here"
+    api_key: "your-openai-api-key-here"
     url: "https://api.openai.com/v1"
     model: "gpt-3.5-turbo"
-    maxTokens: 500
+    max_tokens: 500
     temperature: 0.5
-    topP: 0.8
-    frequencyPenalty: 0.1
-    presencePenalty: 0.1
+    top_p: 0.8
+    frequency_penalty: 0.1
+    presence_penalty: 0.1
     # Reasoning-effort mode for this model. Optional; omitted = xhigh.
     # Accepted: none | minimal | low | medium | high | xhigh | max | auto
     # Note: none and auto currently send xhigh on the wire (provider fall-through).
-    thinkingMode: "xhigh"
+    thinking_mode: "xhigh"
 
   # Local LLM backend with health check enabled
   - name: "local-llm"
-    apiKey: "not-required-for-local"
+    api_key: "not-required-for-local"
     url: "http://localhost:8080/v1"
     model: "llama-2-7b-chat"
-    maxTokens: 2000
+    max_tokens: 2000
     temperature: 0.8
-    topP: 0.95
-    frequencyPenalty: 0.0
-    presencePenalty: 0.0
+    top_p: 0.95
+    frequency_penalty: 0.0
+    presence_penalty: 0.0
     # Reasoning-effort mode for this model. Optional; omitted = xhigh.
     # Accepted: none | minimal | low | medium | high | xhigh | max | auto
     # Note: none and auto currently send xhigh on the wire (provider fall-through).
-    thinkingMode: "xhigh"
+    thinking_mode: "xhigh"
     # Health check configuration for local/unstable backends
-    healthCheck:
+    health_check:
       enabled: true       # Enable health checks for this backend
       interval: "30s"     # Check every 30 seconds
       timeout: "10s"      # Fail after 10 seconds
-      maxFailures: 5      # Allow 5 consecutive failures before marking unhealthy
+      max_failures: 5      # Allow 5 consecutive failures before marking unhealthy
       headers:
-        # Authorization header is automatically added from apiKey field
+        # Authorization header is automatically added from api_key field
         # Add only additional custom headers here
         X-Client-ID: "openai-tgbot"
 
@@ -91,17 +103,17 @@ models:
   # Note: Temperature must be 1.0 for reasoning models to function properly
   # Tool calls are automatically handled with a loop until completion
   - name: "deepseek-reasoner"
-    apiKey: "${DEEPSEEK_API_KEY}"
+    api_key: "${DEEPSEEK_API_KEY}"
     url: "https://api.deepseek.com"
     model: "deepseek-reasoner"
-    maxTokens: 4000
+    max_tokens: 4000
     temperature: 1.0  # Required for reasoning models
     # Reasoning-effort mode for this model. Optional; omitted = xhigh.
     # Accepted: none | minimal | low | medium | high | xhigh | max | auto
     # Note: none and auto currently send xhigh on the wire (provider fall-through).
-    thinkingMode: "xhigh"
+    thinking_mode: "xhigh"
     # Health check is optional - omit or set enabled: false for production backends
-    # healthCheck:
+    # health_check:
     #   enabled: false
 
   # DeepSeek Reasoner with parameter scaling enabled
@@ -109,66 +121,67 @@ models:
   # As conversations grow longer, parameters shift from creative (high temp, low penalties)
   # to focused (lower temp, higher penalties) to maintain response quality.
   #
-  # Utilization is calculated as: tokens / (contextLength * 0.4)
+  # Utilization is calculated as: tokens / (context_length * 0.4)
   # - 0% utilization = new conversation (uses default values)
-  # - 100% utilization = near compaction trigger (uses endVal)
+  # - 100% utilization = near compaction trigger (uses end_val)
   #
   # Note: Temperature must be 1.0 for DeepSeek Reasoner to function properly.
   # The scaling config below maintains temperature at 1.0 while scaling other parameters.
+  # scaling is optional; omitting it leaves this model unscaled.
   - name: "deepseek-reasoner-scaled"
-    apiKey: "${DEEPSEEK_API_KEY}"
+    api_key: "${DEEPSEEK_API_KEY}"
     url: "https://api.deepseek.com"
     model: "deepseek-reasoner"
-    maxTokens: 4000
+    max_tokens: 4000
     temperature: 1.0  # Base temperature (scaling may adjust, but keep at 1.0 for reasoner)
-    topP: 0.95
-    frequencyPenalty: 0.0
-    presencePenalty: 0.0
-    contextLength: 128000  # Required for scaling calculation
+    top_p: 0.95
+    frequency_penalty: 0.0
+    presence_penalty: 0.0
+    context_length: 128000  # Required for scaling calculation
     # Reasoning-effort mode for this model. Optional; omitted = xhigh.
     # Accepted: none | minimal | low | medium | high | xhigh | max | auto
     # Note: none and auto currently send xhigh on the wire (provider fall-through).
-    thinkingMode: "xhigh"
+    thinking_mode: "xhigh"
     # Parameter scaling configuration (optional)
     # Adjusts parameters based on how full the context window is
     scaling:
       temperature:
-        startVal: 1.0   # Creative at start (required for reasoner)
-        endVal: 1.0     # Stay at 1.0 (reasoner requirement)
+        start_val: 1.0   # Creative at start (required for reasoner)
+        end_val: 1.0     # Stay at 1.0 (reasoner requirement)
         default: 1.0    # First message uses this
-      topP:
-        startVal: 0.95  # Broad sampling at start
-        endVal: 0.7     # More focused near compaction
+      top_p:
+        start_val: 0.95  # Broad sampling at start
+        end_val: 0.7     # More focused near compaction
         default: 0.9    # First message default
-      frequencyPenalty:
-        startVal: 0.0   # No penalty at start
-        endVal: 1.5     # Strong penalty to prevent repetition
+      frequency_penalty:
+        start_val: 0.0   # No penalty at start
+        end_val: 1.5     # Strong penalty to prevent repetition
         default: 0.0    # First message default
-      presencePenalty:
-        startVal: 0.0   # No penalty at start
-        endVal: 1.0     # Encourage topic diversity
+      presence_penalty:
+        start_val: 0.0   # No penalty at start
+        end_val: 1.0     # Encourage topic diversity
         default: 0.0    # First message default
 
   # DeepSeek Chat - Standard chat model for general conversations
   - name: "deepseek-chat"
-    apiKey: "${DEEPSEEK_API_KEY}"
+    api_key: "${DEEPSEEK_API_KEY}"
     url: "https://api.deepseek.com"
     model: "deepseek-chat"
-    maxTokens: 4000
+    max_tokens: 4000
     temperature: 0.7  # Standard temperature for chat models
     # Reasoning-effort mode for this model. Optional; omitted = xhigh.
     # Accepted: none | minimal | low | medium | high | xhigh | max | auto
     # Note: none and auto currently send xhigh on the wire (provider fall-through).
-    thinkingMode: "xhigh"
+    thinking_mode: "xhigh"
 
   # Example backend with custom authentication
   # - name: "custom-backend"
-  #   apiKey: ""
+  #   api_key: ""
   #   url: "https://api.example.com/v1"
   #   model: "custom-model"
-  #   maxTokens: 1500
+  #   max_tokens: 1500
   #   temperature: 0.6
-  #   healthCheck:
+  #   health_check:
   #     enabled: true
   #     interval: "120s"  # Check every 2 minutes
   #     timeout: "15s"
@@ -177,14 +190,17 @@ models:
   #       X-Api-Version: "v1"
 
 # OpenAI configuration (legacy - kept for backward compatibility)
-openAIApiKey: "your-openai-api-key-here"
-mainSystemPromptFilePath: "./prompts/system.txt"
-greetPrompt: "Hello! How can I help you today?"
-cooldownAnswerPrompt: "Please wait a moment before sending another message."
-replyAnswerPrompt: "Here is my response to your message."
+openai_api_key: "your-openai-api-key-here"
+main_system_prompt_file_path: "./prompts/system.txt"
+greet_prompt: "Hello! How can I help you today?"
+cooldown_answer_prompt: "Please wait a moment before sending another message."
+# Optional prompt overrides; omitted values use built-in prompts where available.
+# context_compaction_prompt: ""
+# summarization_prompt: ""
+reply_answer_prompt: "Here is my response to your message."
 
 # Example dialogue for system prompt context
-exampleDialogue:
+example_dialogue:
   - username: "user1"
     role: "user"
     text: "Hello, can you help me with a question?"
@@ -195,84 +211,75 @@ exampleDialogue:
 # LangChainGo configuration
 langchain:
   # Chat history settings
-  chatHistory:
-    maxMessagesPerSession: 1000    # Maximum messages per chat session
-    maxConcurrentSessions: 10000   # Maximum concurrent chat sessions
-    operationTimeout: "30s"        # Timeout for chat history operations
+  chat_history:
+    max_messages_per_session: 1000    # Maximum messages per chat session
+    max_concurrent_sessions: 10000   # Maximum concurrent chat sessions
+    operation_timeout: "30s"        # Timeout for chat history operations
 
   # Memory management settings
   memory:
-    conversationBuffer:
-      maxTokenLimit: 2000         # Maximum tokens for conversation buffer
-      summaryBuffer:
-        maxTokenLimit: 4000       # Maximum tokens for summary buffer
+    conversation_buffer:
+      max_token_limit: 2000         # Maximum tokens for conversation buffer
+      summary_buffer:
+        max_token_limit: 4000       # Maximum tokens for summary buffer
 
   # Message conversion settings
   conversion:
-    preserveUnknownTypes: true     # Preserve unknown message types as GenericChatMessage
-    logUnsupportedTypes: true      # Log warnings for unsupported message types
-    sanitizeContent: true          # Sanitize message content before storage
+    preserve_unknown_types: true     # Preserve unknown message types as GenericChatMessage
+    log_unsupported_types: true      # Log warnings for unsupported message types
+    sanitize_content: true          # Sanitize message content before storage
 
 # Image generation tool configuration
-imagegeneration:
-  apiEndpoint: "http://localhost:5000"  # API endpoint for image generation service
-  imagesDir: "./images"                  # Directory where generated images are saved
+image_generation_endpoint: "http://localhost:5000"  # API endpoint for image generation service
+images_dir: "./images"                              # Directory where generated images are saved
 
 # Vision tool URL fetching (optional - defaults apply when omitted)
-visionFetchUserAgent: "Mozilla/5.0 (compatible; VisionTool/1.0)"  # User-Agent sent when downloading images from URLs
-visionFetchTimeoutSeconds: 30                                      # Per-attempt download timeout for URL images
+vision_fetch_user_agent: "Mozilla/5.0 (compatible; VisionTool/1.0)"  # User-Agent sent when downloading images from URLs
+vision_fetch_timeout_seconds: 30                                      # Per-attempt download timeout for URL images
 
 # Attach files tool (optional - default: ./images when omitted)
 # Directories whose files the attach_files tool may send to the chat.
 # Relative paths resolve against the bot working directory.
 # Widening this list widens what the model can upload out of the host.
-attachFilesAllowedDirs:
+attach_files_allowed_dirs:
   - "./images"
 
 # Always-loaded skills (optional - default: empty list)
 # Skill names whose full body is injected into every conversation as a
 # <loaded_skill> system message. Unknown names are skipped with a warning.
 # The list is read at startup; changes require a restart.
-# Env alias (automatic): TG_BOT_ALWAYSLOADEDSKILLS - a comma-separated
+# Env alias (automatic): TG_BOT_ALWAYS_LOADED_SKILLS - a comma-separated
 # string (e.g. "alpha,beta") decodes into the list and overrides the file value.
-alwaysLoadedSkills: []
+always_loaded_skills: []
 #  - "improved-thinking"  # uncomment to always load this skill
 
 # Access control
-allowUsers:
+allow_users:
   - 123456789  # Replace with actual user IDs
   - 987654321
 
-allowGroups:
+allow_groups:
   - -1001234567890  # Replace with actual group IDs
   - -1009876543210
+
+# Optional admin-only command access. Every ID must also appear in allow_users.
+# Omitted means no admin users.
+# admin_users: []
 
 # MCP (Model Context Protocol) configuration
 # MCP enables external tools to interact with the AI system through a standardized protocol
 mcp:
-  # enabled: Master switch for MCP functionality (default: false)
+  # enabled: Master switch for MCP functionality (default: false).
   # Set to true to enable all configured MCP servers
-  # Safety: Disabled by default to prevent unauthorized access
   enabled: false
 
-  # timeout: Default timeout for MCP server tool calls (default: "30s")
-  # Format: string with duration suffix (e.g., "30s", "1m", "500ms")
-  # Applies to all servers unless overridden at server level
-  timeout: "30s"
-
-  # servers: List of MCP server configurations
-  # Each server must have a unique name as the key
+  # servers: Map of server names to configurations. Names are dynamic keys.
   servers:
     # rust-mcp-filesystem: Rust-based filesystem operations server
     # Provides tools for file reading, writing, directory operations, and more
     # Repository: https://github.com/jinaai/rust-mcp-filesystem
     rust-mcp-filesystem:
-      # enabled: Enable/disable this specific server (default: false)
-      # Individual servers can be disabled even when MCP is globally enabled
-      enabled: false
-
-      # command: Full path to the MCP server executable (required)
-      # Must be an absolute path to the binary or script
+      # command: Executable path or command available on PATH (required)
       command: "/home/hornwind/bin/rust-mcp-filesystem"
 
       # args: Command-line arguments to pass to the server (default: [])
@@ -286,36 +293,21 @@ mcp:
       env:
         RUST_LOG: "info"  # Rust logging level: error, warn, info, debug, trace
 
-      # allowed_directories: Whitelist of directory paths the server may access (default: [])
-      # Security: Server can ONLY access these directories and their subdirectories
-      # All paths must be absolute paths
-      # Empty list means no filesystem access
-      allowed_directories:
-        - "/home/hornwind/git"       # Git repositories
-        - "/home/hornwind/projects"  # Project directories
-        - "/tmp/workspace"           # Temporary workspace
-
-      # timeout: Server-specific timeout for tool calls (default: uses global timeout)
-      # Overrides the global mcp.timeout setting for this server only
-      # Format: string with duration suffix (e.g., "30s", "1m")
+      # timeout: Per-server duration string (default: 30s).
+      # Applies to an attempt/setup operation, not the full retry deadline.
       timeout: "30s"
 
     # npx-filesystem: Node.js filesystem server (alternative implementation)
     # npx-filesystem:
-    #   enabled: false
     #   command: "npx"
     #   args: ["-y", "@modelcontextprotocol/server-filesystem", "/allowed/path"]
     #   env:
     #     NODE_ENV: "production"
-    #   allowed_directories:
-    #     - "/home/user/documents"
-    #     - "/home/user/downloads"
     #   timeout: "30s"
 
     # npx-git: Git operations server via npx
     # Provides tools for git status, commit, diff, log operations
     # npx-git:
-    #   enabled: false
     #   command: "npx"
     #   args: ["-y", "@modelcontextprotocol/server-git"]
     #   env: {}
@@ -324,7 +316,6 @@ mcp:
     # npx-sequential-thinking: Sequential thinking tool server
     # Enables chain-of-thought reasoning with explicit thought tracking
     # npx-sequential-thinking:
-    #   enabled: false
     #   command: "npx"
     #   args: ["-y", "@modelcontextprotocol/server-sequential-thinking"]
     #   env: {}
@@ -377,15 +368,186 @@ aletheia:
   # Environment variable: TG_BOT_ALETHEIA_REVISER_BACKEND
   reviser_backend: "default"
 
+# Optional global agent-pool settings. These are constructor defaults;
+# leave this example commented to keep them.
+# agent_pool:
+#   max_workers: 32
+#   queue_size: 32
+#   non_blocking: true
+#   task_timeout: "60m"
+
+# Chat-worker settings; values below are the verified constructor defaults.
+# worker:
+#   pool_max_workers: 10
+#   pool_queue_size: 100
+#   idle_retire_timeout: "10m"
+#   suspend_cooldown: "1m"
+
+# Optional wiki-memory settings. Defaults are disabled, ./wiki, 50 words,
+# 60m compile interval, 1200s pipeline timeout, 8 files, and a 200000-token
+# context window.
+# chat_wiki:
+#   wiki_dir: "./wiki"
+#   index_prompt: "Below is the wiki index of knowledge compiled from past conversations. Use it as persistent context."
+#   sparse_threshold: 50
+#   enabled: false
+#   auto_compile: false
+#   auto_compile_interval: "60m"
+#   timeout: "1200s"
+#   max_files_per_run: 8
+#   context_window: 200000
+
+# Optional embedding-provider entries. Set dimensions to the model's actual
+# vector width and use a unique name referenced by graph_memory.embedder_name.
+# embedders:
+#   - name: "example-embedder"
+#     url: "https://api.example.com/v1"
+#     api_key: "${EMBEDDER_API_KEY}"
+#     model: "example-embedding-model"
+#     dimensions: 1024 # Illustrative; must match this provider model and graph_memory.vector_dimension.
+#     request_timeout: "30s" # Positive duration string.
+
+# Optional cross-encoder reranker entries. Protocol is "tei" or "llamacpp";
+# omit protocol to use the TEI default. A name can be referenced by
+# graph_memory.reranker_name.
+# rerankers:
+#   - name: "example-reranker"
+#     url: "http://localhost:8181"
+#     api_key: "${RERANKER_API_KEY}"
+#     model: "example-reranker-model"
+#     protocol: "tei"
+#     request_timeout: "30s" # Positive duration string.
+
+# Orchestrator defaults from DefaultOrchestratorConfig; leave commented to
+# keep them. The character fallback ceiling is an uncalibrated heuristic.
+# orchestrator:
+#   system_prompt_file: ""
+#   rules_dir: ""
+#   max_subagents: 48
+#   max_iterations: 256
+#   compaction:
+#     enabled: true
+#     trigger_ratio: 0.75 # Fraction of context used.
+#     char_fallback_ceiling: 400000 # History characters; uncalibrated fallback.
+#     compact_ratio: 0.5 # Fraction of unpinned history archived per run.
+#     archive_dir: "./orchestrator_archive"
+#     cleanup_prompt: ""
+#     leaf_enabled: false # Delegate-task leaf compaction defaults off.
+
+# Delegate-task timeout is a duration string; the constructor default is 70m.
+# delegate_task:
+#   timeout: "70m"
+
+# Prometheus metrics defaults are disabled, 0.0.0.0:2112, and /metrics.
+# Protect the endpoint at the network layer before enabling it.
+# metrics:
+#   enabled: false
+#   addr: "0.0.0.0:2112"
+#   path: "/metrics"
+
+# Deferred-tool discovery defaults to disabled, empty tool-name lists, 5
+# results, an 8192-byte schema budget, and a 32768-byte search-result budget.
+# Out-of-range search_limit values fall back to 5; budgets must be positive.
+# tool_search:
+#   enabled: false
+#   always_eager: []
+#   extra_deferred: []
+#   search_limit: 5
+#   schema_budget_bytes: 8192
+#   search_result_budget_bytes: 32768
+
+# Static-context Merkle compaction is off by default.
+# enable_merkle_compaction: false
+
 # Automatic participant facts in the current user request only.
-# The graphmemory master switch and this independent switch must both be true.
-# Configure the graph backend separately before enabling graphmemory.
-graphmemory:
+# The graph_memory master switch and this independent switch must both be true.
+# Configure matching models, embedder, and backend details before enabling it.
+graph_memory:
   enabled: false
   # Let delegate_task subagents and orchestrator sessions see and run the graph memory tools.
   # Off keeps them in the main conversation and the nightly maintenance pass; cron and wiki
   # agents are never included.
   allow_delegated: false
+
+  # Remaining values below are commented examples. Constructor defaults are
+  # shown where set; references must resolve before enabling graph memory.
+  # database_backend: "falkordb" # falkordb | memgraph | neo4j; default is falkordb.
+  # single_episode_extraction: "separate" # separate | combined_english; default is separate.
+  # combined_english is experimental and for English-source episodes only.
+  # addr: "localhost:6379" # FalkorDB endpoint; ignored for Bolt providers.
+  # FalkorDB username/password apply only to that provider; Bolt credentials live under bolt.
+  # username: ""
+  # password: ""
+  # bolt: # Used only when database_backend is memgraph or neo4j.
+  #   uri: "bolt://localhost:7687" # Direct bolt://, bolt+s://, or bolt+ssc:// address.
+  #   database: "" # Empty selects the provider-specific database default.
+  #   username: ""
+  #   password: ""
+  # connect_timeout: "5s" # Constructor default; positive duration string.
+  # read_timeout: "30s" # FalkorDB socket timeout only.
+  # write_timeout: "30s" # FalkorDB socket timeout only.
+  # query_timeout: "60s" # Constructor default; positive duration string.
+  # vector_dimension: 1024 # Constructor default; must equal the selected embedder.
+  # metric: "cosine" # Only empty or cosine is accepted; default is cosine.
+  # llm_backends:
+  #   default: "gpt-4" # Required when enabled; use a models[].name or implicit default alias.
+  #   small: "gpt-3.5-turbo" # Required when enabled; use a models[].name or implicit default alias.
+  # language_instruction: "Write extracted information in English." # Replaces the built-in text.
+  # embedder_name: "example-embedder" # Required when enabled; must match an embedders[].name.
+  # reranker_name: "example-reranker" # Optional; empty or omitted disables reranking.
+
+  # Durable journal defaults from DefaultGraphMemoryConfig.
+  # journal:
+  #   worker_concurrency: 4
+  #   retry_base: "30s"
+  #   retry_cap: "10m"
+  #   max_attempts: 5
+  #   job_timeout: "15m"
+  #   drain_grace: "30s"
+  #   per_chat_limit: 128 # Retained entries per chat.
+  #   global_limit: 4096 # Retained entries across chats.
+  #   max_entry_bytes: 65536 # Bytes.
+
+  # Graph-tool input limits from DefaultGraphMemoryConfig; values are bytes.
+  # tools:
+  #   max_raw_args_bytes: 65536
+  #   max_name_bytes: 256
+  #   max_text_bytes: 32768
+  #   max_source_description_bytes: 2048
+  #   max_query_bytes: 2048
+
+  # Entity-type defaults from DefaultGraphMemoryConfig.
+  # entity_types:
+  #   custom: [] # Default; replace with a list of name/description entries.
+  #   # - name: "Company"
+  #   #   description: "An organization or business."
+  #   excluded: []
+  #   max_name_bytes: 64
+  #   max_description_bytes: 4096
+
+  # Search defaults from DefaultGraphMemoryConfig. result_budget_bytes is
+  # shared across complete graph-tool result envelopes and is measured in bytes.
+  # search:
+  #   fusion:
+  #     method: "rrf" # rrf | softmax | smooth_rrf | linear | power | exponential.
+  #     rank_constant: 0
+  #     bm25_weight: 1
+  #     cosine_weight: 1
+  #     bm25_temperature: 1
+  #     cosine_temperature: 1
+  #     normalization: "minmax" # minmax | l2; used by score-based methods.
+  #     power: 1
+  #   node_cap: 10
+  #   facts_cap: 20
+  #   overfetch_factor: 3
+  #   episodes_default_limit: 10
+  #   episodes_max_limit: 50
+  #   result_budget_bytes: 16384
+  #   node_min_cosine_score: 0.0 # Omitted (nil) inherits normalized 0.6; explicit zero is a value.
+  #   facts_min_cosine_score: 0.0 # Omitted (nil) inherits normalized 0.6; explicit zero is a value.
+  #   node_min_bm25_score: 0 # Provider score units; zero disables this floor.
+  #   facts_min_bm25_score: 0 # Provider score units; zero disables this floor.
+  #   reranker_min_score: 0.0 # Omitted (nil) or zero means no reranker floor.
   user_context:
     # Environment variables: TG_BOT_GRAPHMEMORY_USER_CONTEXT_<KEY>
     enabled: false
@@ -444,14 +606,17 @@ cron_tasks:
 
   # jobs: List of scheduled cron job configurations
   # Each job defines a schedule, target chat, and AI prompt
+  # A job defaults to disabled when enabled is omitted; uncommented examples
+  # should set enabled: true explicitly.
   # Environment variable: TG_BOT_CRON_TASKS_JOBS (JSON array override)
-  jobs:
+  jobs: []
     # Example: Daily morning briefing at 9:00 AM
     # - name: "daily-morning-briefing"        # Unique identifier (required, 1-100 chars)
     #   schedule: "0 9 * * *"                  # Cron expression (5-field format)
     #   chat_id: 123456789                     # Telegram chat ID (required, non-zero)
     #   prompt: "Generate a brief summary of today's priorities and weather forecast."
     #   timeout: "5m"                          # Job execution timeout (default: 5m)
+    #   enabled: true
 
     # Example: Hourly status update
     # - name: "hourly-status"
@@ -459,12 +624,14 @@ cron_tasks:
     #   chat_id: -1001234567890                # Group chat ID (negative for groups)
     #   prompt: "Provide a brief status update."
     #   timeout: "2m"
+    #   enabled: true
 
     # Example: Weekly report every Monday at 8:00 AM
     # - name: "weekly-report"
     #   schedule: "0 8 * * 1"                  # Monday at 8:00 AM
     #   chat_id: 123456789
     #   prompt: "Generate a comprehensive weekly report covering achievements, issues, and plans."
+    #   enabled: true
 
     # Example: Every 15 minutes during business hours (9 AM - 5 PM, Mon-Fri)
     # - name: "business-hours-check"
@@ -472,6 +639,7 @@ cron_tasks:
     #   chat_id: 123456789
     #   prompt: "Quick status check."
     #   timeout: "1m"
+    #   enabled: true
 
     # Example: Monthly report on the 1st at 9:00 AM
     # - name: "monthly-report"
@@ -479,6 +647,7 @@ cron_tasks:
     #   chat_id: 123456789
     #   prompt: "Generate a monthly summary and analysis."
     #   timeout: "10m"
+    #   enabled: true
 
     # Example: Agent-driven cron task with full context
     # - name: "daily-summary"
@@ -490,6 +659,7 @@ cron_tasks:
     #   fork_context: true           # Include conversation history (optional, default: false)
     #   silent: false                # Suppress visible output (optional, default: false)
     #   timeout: "5m"
+    #   enabled: true
 
 # Cron Schedule Format Reference:
 # ┌───────────── minute (0 - 59)
@@ -545,7 +715,7 @@ dreaming:
   # whitespace-separated words (default: 100000, provisional).
   # A config-load warning fires when a conservative token estimate
   # (2 tokens per word) exceeds the summarization backend's declared
-  # contextLength. The estimate is advisory only; it bounds nothing.
+  # context_length. The estimate is advisory only; it bounds nothing.
   word_budget: 100000
 
   # run_timeout: cooperative deadline for one dreaming run as a duration

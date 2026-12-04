@@ -10,21 +10,21 @@ import (
 // registry embedder = one dedicated pkg/langchaingo OpenAI client
 // constructed at explicit registry initialization (never via init()).
 type EmbedderConfig struct {
-	// Name is the unique registry key referenced by graphmemory.embedderName.
+	// Name is the unique registry key referenced by graph_memory.embedder_name.
 	Name string `yaml:"name" mapstructure:"name"`
 	// BaseURL is the absolute OpenAI-compatible base URL, e.g. https://api.example.com/v1.
 	BaseURL string `yaml:"url" mapstructure:"url"`
 	// APIKey is sent as a bearer token; sourced from the same config/env
 	// overlay as model keys. Never logged.
-	APIKey string `yaml:"apiKey" mapstructure:"apiKey"`
+	APIKey string `yaml:"api_key" mapstructure:"api_key"`
 	// Model is the embedding model id, e.g. text-embedding-3-small.
 	Model string `yaml:"model" mapstructure:"model"`
 	// Dimensions is the embedding vector width; positive; must equal the
-	// graphmemory vectorDimension when referenced by enabled graphmemory config.
+	// graph_memory.vector_dimension when referenced by enabled graph_memory config.
 	Dimensions int `yaml:"dimensions" mapstructure:"dimensions"`
 	// RequestTimeout is a duration string (time.ParseDuration); positive.
 	// It bounds the WHOLE embedding invocation including retries and waits.
-	RequestTimeout string `yaml:"requestTimeout" mapstructure:"requestTimeout"`
+	RequestTimeout string `yaml:"request_timeout" mapstructure:"request_timeout"`
 }
 
 // Validate checks the structural constraints of a single entry. Errors are
@@ -32,7 +32,7 @@ type EmbedderConfig struct {
 // never included in any error text.
 func (e EmbedderConfig) Validate() error {
 	if e.Name == "" {
-		return fmt.Errorf("embedder entry is missing name; set a unique name so the registry and graphmemory.embedderName can reference this entry")
+		return fmt.Errorf("embedder entry is missing name; set a unique name so the registry and graph_memory.embedder_name can reference this entry")
 	}
 	if e.BaseURL == "" {
 		return fmt.Errorf("embedder entry %q is missing url; set the absolute OpenAI-compatible base URL, e.g. https://api.example.com/v1", e.Name)
@@ -49,10 +49,10 @@ func (e EmbedderConfig) Validate() error {
 	}
 	timeout, err := time.ParseDuration(e.RequestTimeout)
 	if err != nil {
-		return fmt.Errorf("embedder entry %q has invalid requestTimeout %q; use a duration string like \"30s\" or \"1m\"", e.Name, e.RequestTimeout)
+		return fmt.Errorf("embedder entry %q has invalid request_timeout %q; use a duration string like \"30s\" or \"1m\"", e.Name, e.RequestTimeout)
 	}
 	if timeout <= 0 {
-		return fmt.Errorf("embedder entry %q has non-positive requestTimeout %q; use a positive duration like \"30s\"", e.Name, e.RequestTimeout)
+		return fmt.Errorf("embedder entry %q has non-positive request_timeout %q; use a positive duration like \"30s\"", e.Name, e.RequestTimeout)
 	}
 	return nil
 }

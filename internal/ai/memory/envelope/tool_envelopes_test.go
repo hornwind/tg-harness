@@ -245,7 +245,7 @@ func TestMutationEnvelopeSurvival(t *testing.T) {
 		env := worstDeletionCore()
 		_, err := EncodeUnderBudget(env, len(floorLiteralEpisodeDeletion)-1)
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "graphmemory.search.result_budget_bytes")
+		assert.Contains(t, err.Error(), "graph_memory.search.result_budget_bytes")
 		assert.Contains(t, err.Error(), "cannot hold even the minimal mandatory result envelope")
 	})
 
@@ -253,7 +253,7 @@ func TestMutationEnvelopeSurvival(t *testing.T) {
 		env := worstTripletCore()
 		_, err := EncodeUnderBudget(env, len(floorLiteralTriplet)-1)
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "graphmemory.search.result_budget_bytes")
+		assert.Contains(t, err.Error(), "graph_memory.search.result_budget_bytes")
 		assert.Contains(t, err.Error(), "cannot hold even the minimal mandatory result envelope")
 	})
 }

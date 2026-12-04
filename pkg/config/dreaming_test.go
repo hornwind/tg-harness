@@ -18,8 +18,8 @@ import (
 // config-load behavior; presence is asserted through the captured logs.
 const (
 	dreamingCronDisabledWarnMsg = "dreaming jobs are configured but cron_tasks.enabled is false; dreaming registration is skipped and dreaming stays disabled"
-	dreamingEmptyPromptWarnMsg  = "contextCompactionPrompt is empty while dreaming is enabled; the dreaming tail summary will use the documented fallback prompt"
-	dreamingContextLengthMsg    = "dreaming word budget's conservative token estimate exceeds the summarization backend's declared contextLength; the estimate is advisory only and bounds nothing"
+	dreamingEmptyPromptWarnMsg  = "context_compaction_prompt is empty while dreaming is enabled; the dreaming tail summary will use the documented fallback prompt"
+	dreamingContextLengthMsg    = "dreaming word budget's conservative token estimate exceeds the summarization backend's declared context_length; the estimate is advisory only and bounds nothing"
 )
 
 // dreamingTestConfig returns a valid config with one dreaming job, cron
@@ -316,7 +316,7 @@ models:
   - name: "main-model"
     model: "m1"
     url: "https://api.example.com/v1"
-    apiKey: "sk-test"
+    api_key: "sk-test"
 dreaming:
   model: "main-model"
   word_budget: 50000
@@ -340,7 +340,7 @@ dreaming:
 	})
 
 	t.Run("absent section resolves to defaults with no jobs", func(t *testing.T) {
-		cfg := loadDreamingYAML(t, "logLevel: \"debug\"\n")
+		cfg := loadDreamingYAML(t, "log_level: \"debug\"\n")
 		d := cfg.GetDreamingConfig()
 		assert.Equal(t, DefaultDreamingConfig(), *d)
 		require.NoError(t, cfg.validateDreaming())

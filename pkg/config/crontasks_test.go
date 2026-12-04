@@ -602,12 +602,12 @@ cron_tasks:
 // TestUnmarshal_WithoutCronTasks tests YAML unmarshaling when cron_tasks is absent
 func TestUnmarshal_WithoutCronTasks(t *testing.T) {
 	yamlContent := `
-tgToken: "test-token"
+tg_token: "test-token"
 models:
   - name: "gpt-4"
-    apiKey: "test-key"
+    api_key: "test-key"
     model: "gpt-4"
-    maxTokens: 1000
+    max_tokens: 1000
 `
 
 	cfg := &Config{}

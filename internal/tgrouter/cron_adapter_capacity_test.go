@@ -3,9 +3,9 @@ package tgrouter
 import (
 	"testing"
 
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms/openai"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/hornwind/tg-harness/pkg/langchaingo/llms/openai"
 
 	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/models"
@@ -27,8 +27,8 @@ func TestCronAdapterForwardsCapacity(t *testing.T) {
 	modelCfg := config.ModelConfig{
 		Name:          "cron-capacity-model",
 		Model:         "test-model",
-		Url:           "http://127.0.0.1:0",
-		ApiKey:        "test-key",
+		URL:           "http://127.0.0.1:0",
+		APIKey:        "test-key",
 		ContextLength: 131072,
 	}
 	registry := core.GetBackendRegistry()

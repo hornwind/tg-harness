@@ -13,9 +13,9 @@ import (
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/ctxbuild"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms/openai"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/hornwind/tg-harness/pkg/langchaingo/llms/openai"
 )
 
 // Fresh chat, no history: the gate must return a no-op before any plan
@@ -150,8 +150,8 @@ func TestForceCompaction_DelegatesAndCommits(t *testing.T) {
 	modelCfg := config.ModelConfig{
 		Name:   "test-model",
 		Model:  "test-model",
-		Url:    server.URL,
-		ApiKey: "test-key",
+		URL:    server.URL,
+		APIKey: "test-key",
 	}
 	require.NoError(t, registry.RegisterBackend(backendName, modelCfg, true, models.ModelPurposeSummarization, fakeLLM))
 	t.Cleanup(func() { assert.NoError(t, registry.RemoveBackend(backendName)) })
@@ -298,8 +298,8 @@ func TestForceFullCompaction_FullSplit_Commits(t *testing.T) {
 	modelCfg := config.ModelConfig{
 		Name:   "test-model",
 		Model:  "test-model",
-		Url:    server.URL,
-		ApiKey: "test-key",
+		URL:    server.URL,
+		APIKey: "test-key",
 	}
 	require.NoError(t, registry.RegisterBackend(backendName, modelCfg, true, models.ModelPurposeSummarization, fakeLLM))
 	t.Cleanup(func() { assert.NoError(t, registry.RemoveBackend(backendName)) })

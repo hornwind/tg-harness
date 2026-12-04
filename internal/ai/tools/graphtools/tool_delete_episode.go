@@ -246,7 +246,7 @@ func (t *DeleteEpisodeTool) Call(ctx context.Context, input string) (string, err
 		// below the floor the configuration validation should have
 		// rejected.
 		callErr := fmt.Errorf(
-			"delete_episode completed but its result envelope cannot be encoded within the %d-byte result budget: %s; raise graphmemory.search.result_budget_bytes above the mandatory envelope size",
+			"delete_episode completed but its result envelope cannot be encoded within the %d-byte result budget: %s; raise graph_memory.search.result_budget_bytes above the mandatory envelope size",
 			t.caps.ResultBudgetBytes, err.Error())
 		logToolFailure(ctx, t.Name(), callErr)
 		return "", callErr

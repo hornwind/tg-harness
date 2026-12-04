@@ -98,8 +98,8 @@ func registerStatusBackend(t *testing.T, name string, purpose models.ModelPurpos
 	modelCfg := config.ModelConfig{
 		Name:          "test-model",
 		Model:         "test-model",
-		Url:           serverURL,
-		ApiKey:        "test-key",
+		URL:           serverURL,
+		APIKey:        "test-key",
 		ThinkingMode:  "low",
 		ContextLength: contextLength,
 	}

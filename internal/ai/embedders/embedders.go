@@ -53,7 +53,7 @@ func NewRegistry() *Registry {
 // it. Duplicate names are rejected. The API key never appears in errors.
 func (r *Registry) Register(e Entry) error {
 	if e.Name == "" {
-		return fmt.Errorf("embedder registration failed: name is empty; set a unique name so the registry and graphmemory.embedderName can reference this entry")
+		return fmt.Errorf("embedder registration failed: name is empty; set a unique name so the registry and graph_memory.embedder_name can reference this entry")
 	}
 	if e.BaseURL == "" {
 		return fmt.Errorf("embedder entry %q registration failed: baseURL is empty; set the absolute OpenAI-compatible base URL, e.g. https://api.example.com/v1", e.Name)
@@ -100,7 +100,7 @@ func InitFromConfig(entries []config.EmbedderConfig) (*Registry, error) {
 	for _, cfg := range entries {
 		timeout, err := time.ParseDuration(cfg.RequestTimeout)
 		if err != nil {
-			return nil, fmt.Errorf("embedder initialization from config failed for entry %q: requestTimeout %q is not a valid duration; use a string like \"30s\" or \"1m\"", cfg.Name, cfg.RequestTimeout)
+			return nil, fmt.Errorf("embedder initialization from config failed for entry %q: request_timeout %q is not a valid duration; use a string like \"30s\" or \"1m\"", cfg.Name, cfg.RequestTimeout)
 		}
 		if err := r.Register(Entry{
 			Name:       cfg.Name,
@@ -124,7 +124,7 @@ func (r *Registry) Get(name string) (Registered, error) {
 	defer r.mu.RUnlock()
 	reg, ok := r.entries[name]
 	if !ok {
-		return Registered{}, fmt.Errorf("embedder %q is not registered; registered embedders: %v; fix graphmemory.embedderName or add the entry to the embedders config section", name, r.namesLocked())
+		return Registered{}, fmt.Errorf("embedder %q is not registered; registered embedders: %v; fix graph_memory.embedder_name or add the entry to the embedders config section", name, r.namesLocked())
 	}
 	return reg, nil
 }

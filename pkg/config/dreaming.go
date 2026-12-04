@@ -56,7 +56,7 @@ type DreamingJobConfig struct {
 // dreaming is fully disabled: nothing registers, captures, or runs.
 type DreamingConfig struct {
 	// Model names the backend for the dreaming graph agent, following the
-	// graphmemory.backends reference rules: a models[].name entry, the
+	// graph_memory.llm_backends reference rules: a models[].name entry, the
 	// implicit "default" alias, or empty for the chat default backend.
 	Model string `yaml:"model" mapstructure:"model"`
 
@@ -203,9 +203,9 @@ func (c *Config) validateDreaming() error {
 }
 
 // warnDreaming emits the three non-fatal dreaming config-load warnings:
-// jobs configured while cron is disabled; an empty contextCompactionPrompt
+// jobs configured while cron is disabled; an empty context_compaction_prompt
 // while dreaming is enabled; and the word budget's conservative token
-// estimate exceeding a summarization backend's declared contextLength.
+// estimate exceeding a summarization backend's declared context_length.
 // None of them rejects the load or bounds anything at runtime.
 func (c *Config) warnDreaming(d *DreamingConfig) {
 	logger := logging.GetLogger().WithString("component", "config")
@@ -224,7 +224,7 @@ func (c *Config) warnDreaming(d *DreamingConfig) {
 
 	if c.ContextCompactionPrompt == "" {
 		logger.WithInt("jobs", len(d.Jobs)).
-			Warn("contextCompactionPrompt is empty while dreaming is enabled; the dreaming tail summary will use the documented fallback prompt")
+			Warn("context_compaction_prompt is empty while dreaming is enabled; the dreaming tail summary will use the documented fallback prompt")
 	}
 
 	budget := d.effectiveWordBudget()
@@ -238,7 +238,7 @@ func (c *Config) warnDreaming(d *DreamingConfig) {
 				WithInt64("word_budget", int64(budget)).
 				WithInt64("estimated_tokens", estimate).
 				WithInt64("context_length", int64(m.ContextLength)).
-				Warn("dreaming word budget's conservative token estimate exceeds the summarization backend's declared contextLength; the estimate is advisory only and bounds nothing")
+				Warn("dreaming word budget's conservative token estimate exceeds the summarization backend's declared context_length; the estimate is advisory only and bounds nothing")
 		}
 	}
 }

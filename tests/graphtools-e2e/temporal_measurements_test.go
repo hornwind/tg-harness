@@ -159,14 +159,14 @@ func TestTemporalMeasurements(t *testing.T) {
 		dir := t.TempDir()
 		deployed := filepath.Join(dir, "deployed.yaml")
 		copied := filepath.Join(dir, "copy.yaml")
-		writeTemporalTestFile(t, deployed, "graphmemory:\n  enabled: false\n  database_backend: \"memgraph\"\nsearch:\n  node_cap: 10\n")
-		writeTemporalTestFile(t, copied, "graphmemory:\n  enabled: true\n  database_backend: \"memgraph\"\nsearch:\n  node_cap: 10\n")
+		writeTemporalTestFile(t, deployed, "graph_memory:\n  enabled: false\n  database_backend: \"memgraph\"\nsearch:\n  node_cap: 10\n")
+		writeTemporalTestFile(t, copied, "graph_memory:\n  enabled: true\n  database_backend: \"memgraph\"\nsearch:\n  node_cap: 10\n")
 
 		got := compareConfigFiles(deployed, copied, "")
 		if want := []int{2}; !slices.Equal(got.DifferingLines, want) {
 			t.Fatalf("differing lines = %v, want %v", got.DifferingLines, want)
 		}
-		if want := "line 2: graphmemory.enabled: false -> true"; got.FieldChange != want {
+		if want := "line 2: graph_memory.enabled: false -> true"; got.FieldChange != want {
 			t.Fatalf("field change = %q, want %q", got.FieldChange, want)
 		}
 		if got.DeployedFingerprint == "" || got.LoadedFingerprint == "" {
@@ -184,15 +184,15 @@ func TestTemporalMeasurements(t *testing.T) {
 		dir := t.TempDir()
 		deployed := filepath.Join(dir, "deployed.yaml")
 		copied := filepath.Join(dir, "copy.yaml")
-		writeTemporalTestFile(t, deployed, "graphmemory:\n  enabled: false\nsearch:\n  node_cap: 10\n")
-		writeTemporalTestFile(t, copied, "graphmemory:\n  enabled: true\nsearch:\n  node_cap: 10\n")
+		writeTemporalTestFile(t, deployed, "graph_memory:\n  enabled: false\nsearch:\n  node_cap: 10\n")
+		writeTemporalTestFile(t, copied, "graph_memory:\n  enabled: true\nsearch:\n  node_cap: 10\n")
 		_, loadTime, err := configFileFingerprint(copied)
 		if err != nil {
 			t.Fatal(err)
 		}
 		// The copy is edited after the run loaded it: two lines now differ from
 		// the deployed file, and the edit must not be adopted as the loaded bytes.
-		writeTemporalTestFile(t, copied, "graphmemory:\n  enabled: true\nsearch:\n  node_cap: 20\n")
+		writeTemporalTestFile(t, copied, "graph_memory:\n  enabled: true\nsearch:\n  node_cap: 20\n")
 
 		got := compareConfigFiles(deployed, copied, loadTime)
 		if got.LoadedFingerprint != loadTime {
@@ -222,14 +222,14 @@ func TestTemporalMeasurements(t *testing.T) {
 		dir := t.TempDir()
 		deployed := filepath.Join(dir, "deployed.yaml")
 		copied := filepath.Join(dir, "copy.yaml")
-		writeTemporalTestFile(t, deployed, fmt.Sprintf("graphmemory:\n  api_token: %s\n", secretA))
-		writeTemporalTestFile(t, copied, fmt.Sprintf("graphmemory:\n  api_token: %s\n", secretB))
+		writeTemporalTestFile(t, deployed, fmt.Sprintf("graph_memory:\n  api_token: %s\n", secretA))
+		writeTemporalTestFile(t, copied, fmt.Sprintf("graph_memory:\n  api_token: %s\n", secretB))
 
 		got := compareConfigFiles(deployed, copied, "")
 		if strings.Contains(got.FieldChange, secretA) || strings.Contains(got.FieldChange, secretB) {
 			t.Fatal("the field change carries a non-boolean value")
 		}
-		if !strings.Contains(got.FieldChange, "graphmemory.api_token") || !strings.Contains(got.FieldChange, "value omitted") {
+		if !strings.Contains(got.FieldChange, "graph_memory.api_token") || !strings.Contains(got.FieldChange, "value omitted") {
 			t.Fatalf("field change = %q, want the key named with its value omitted", got.FieldChange)
 		}
 	})
@@ -237,7 +237,7 @@ func TestTemporalMeasurements(t *testing.T) {
 	t.Run("direct load records no runtime copy", func(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "deployed.yaml")
-		writeTemporalTestFile(t, path, "graphmemory:\n  enabled: true\n")
+		writeTemporalTestFile(t, path, "graph_memory:\n  enabled: true\n")
 
 		got := compareConfigFiles(path, path, "")
 		if len(got.DifferingLines) != 0 {

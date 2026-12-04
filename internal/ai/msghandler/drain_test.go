@@ -123,8 +123,8 @@ func TestHandleImmediateResponse_DrainWiresBothReturnSites(t *testing.T) {
 	modelCfg := config.ModelConfig{
 		Name:   "test-model",
 		Model:  "test-model",
-		Url:    server.URL,
-		ApiKey: "test-key",
+		URL:    server.URL,
+		APIKey: "test-key",
 	}
 	require.NoError(t, registry.RegisterBackend("default", modelCfg, true, models.ModelPurposeDefault, fakeLLM))
 	t.Cleanup(func() { assert.NoError(t, registry.RemoveBackend("default")) })

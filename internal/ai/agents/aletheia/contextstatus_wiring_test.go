@@ -11,9 +11,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms/openai"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/hornwind/tg-harness/pkg/langchaingo/llms/openai"
 
 	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/models"
@@ -61,8 +61,8 @@ func newAletheiaBackend(t *testing.T, backendName string, contextLength int, scr
 	modelCfg := config.ModelConfig{
 		Name:          backendName,
 		Model:         "test-model",
-		Url:           server.URL,
-		ApiKey:        "test-key",
+		URL:           server.URL,
+		APIKey:        "test-key",
 		ContextLength: contextLength,
 	}
 	require.NoError(t, core.GetBackendRegistry().RegisterBackend(backendName, modelCfg, true, models.ModelPurposeDefault, fakeLLM))
