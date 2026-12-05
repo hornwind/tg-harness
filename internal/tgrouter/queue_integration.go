@@ -131,16 +131,20 @@ func (qi *QueueIntegration) StartResponseMonitoring(ctx context.Context, respons
 					// Try to get a message without blocking
 					carriage, err := chatQueue.Outputs.Get()
 					if err == nil && carriage != nil {
-						logging.GetLogger().
-							WithInt64("chatID", carriage.ChatID).
-							Debug("response dequeued for send")
+						if carriage.MsgType != models.MsgTypeNotifier {
+							logging.GetLogger().
+								WithInt64("chatID", carriage.ChatID).
+								Debug("response dequeued for send")
+						}
 						sendStart := time.Now()
 						// Handle the response
 						handler(ctx, carriage)
-						logging.GetLogger().
-							WithInt64("chatID", carriage.ChatID).
-							WithInt64("elapsedMs", time.Since(sendStart).Milliseconds()).
-							Debug("telegram send completed")
+						if carriage.MsgType != models.MsgTypeNotifier {
+							logging.GetLogger().
+								WithInt64("chatID", carriage.ChatID).
+								WithInt64("elapsedMs", time.Since(sendStart).Milliseconds()).
+								Debug("telegram send completed")
+						}
 					}
 				}
 			}
