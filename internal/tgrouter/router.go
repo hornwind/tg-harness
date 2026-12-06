@@ -752,10 +752,9 @@ func (o *routerOptions) aiStoreHandler(ctx context.Context, c tele.Context) erro
 		chatType = models.MsgTypeChannel
 	}
 	repliedMsg := c.Message().ReplyTo
-	repliedText := ""
+	repliedText := buildRelatedMessage(chatID, repliedMsg)
 	if repliedMsg != nil && repliedMsg.Text != "" {
 		logger.Debugf("Received message from sender %s, chat id %d, chatUsername %s, replied message: %s", tgMsg.Sender.Username, chatID, c.Chat().Username, repliedMsg.Text)
-		repliedText = repliedMsg.Text
 	}
 	//  Received entities:  [{mention 28 9  <nil>  }]
 	entities := c.Message().Entities
@@ -813,31 +812,18 @@ func (o *routerOptions) imageIntakeHandler(ctx context.Context, c tele.Context, 
 	chatID := c.Chat().ID
 	msgID := tgMsg.ID
 
-	// Step 2: obtain the file identifier and extension.
+	// Step 2: obtain the file identifier.
 	var fileID string
-	var ext string
 	if isDocument && tgMsg.Document != nil {
 		fileID = tgMsg.Document.FileID
-		ext = filepath.Ext(tgMsg.Document.FileName)
-		if ext == "" { // need sec reeview
-			ext = ".jpg"
-		}
 	} else if tgMsg.Photo != nil {
 		fileID = tgMsg.Photo.FileID
-		ext = ".jpg"
 	} else {
 		return nil
 	}
 
-	// Step 3: compose the unique filename (no sequence suffix - Decision Q13).
-	// localPath uses fmt.Sprintf (NOT filepath.Join): Join runs filepath.Clean,
-	// which strips the leading "./" from the package default "./images". The
-	// <list_of_images> block and the vision_analyze schema/examples render the
-	// path WITH the "./" prefix, so the rendered path must match. The trailing
-	// os.MkdirAll(imagesDir, ...) and Download(&file, localPath) below work
-	// identically on this CWD-relative form.
-	filename := fmt.Sprintf("tg_%d_%d%s", chatID, msgID, ext)
-	localPath := fmt.Sprintf("%s/%s", imagesDir, filename)
+	// Step 3: use the same local path when downloading and quoting an image.
+	localPath := localImagePath(chatID, tgMsg)
 
 	// Step 4: ensure imagesDir exists, check context, then download.
 	if err := os.MkdirAll(imagesDir, 0o755); err != nil {
@@ -888,10 +874,7 @@ func (o *routerOptions) imageIntakeHandler(ctx context.Context, c tele.Context, 
 	// must do this dispatch itself. replyToBot mirrors the nil-guarded check
 	// in album.go; relatedMsg mirrors aiReplyHandler.
 	replyToBot := o.isReplyToBot(tgMsg)
-	relatedMsg := ""
-	if tgMsg.ReplyTo != nil {
-		relatedMsg = tgMsg.ReplyTo.Text
-	}
+	relatedMsg := buildRelatedMessage(chatID, tgMsg.ReplyTo)
 
 	chatTypeDefault := selectMsgType(c.Chat().Type)
 	msgType, caption := o.classifyImageTurn(replyToBot, tgMsg.Caption, tgMsg.CaptionEntities, chatTypeDefault)
@@ -1016,10 +999,7 @@ func (o *routerOptions) aiAnswerByMention(ctx context.Context, c tele.Context) e
 	chat := c.Chat().Type
 	recipient := c.Chat().Recipient()
 	chatID := c.Chat().ID
-	repliedMsg := ""
-	if c.Message().ReplyTo != nil {
-		repliedMsg = c.Message().ReplyTo.Text
-	}
+	repliedMsg := buildRelatedMessage(chatID, msg.ReplyTo)
 
 	if c.Chat().Type == tele.ChatSuperGroup {
 		logger.Debug("Reset supergroup thread id")
@@ -1079,10 +1059,7 @@ func (o *routerOptions) aiReplyHandler(ctx context.Context, c tele.Context) erro
 	chat := c.Chat().Type
 	recipient := c.Chat().Recipient()
 	chatID := c.Chat().ID
-	repliedMsg := ""
-	if c.Message().ReplyTo != nil {
-		repliedMsg = c.Message().ReplyTo.Text
-	}
+	repliedMsg := buildRelatedMessage(chatID, msg.ReplyTo)
 
 	if c.Chat().Type == tele.ChatSuperGroup {
 		logger.Debug("Reset supergroup thread id")

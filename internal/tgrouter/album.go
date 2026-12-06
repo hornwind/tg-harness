@@ -58,7 +58,7 @@ type albumBatch struct {
 	files           []albumFile
 	caption         string // first non-empty caption in arrival order
 	replyToBot      bool   // leader's reply-to-bot flag (parity with single-photo intake)
-	replyToText     string // leader's ReplyTo.Text, empty if no reply (parity with aiReplyHandler)
+	replyToText     string // leader's related message, including any available image path
 	captionEntities tele.Entities
 	timer           *time.Timer
 	// generation is the sequencing value of the most recent timer arming;
@@ -163,10 +163,7 @@ func (b *albumBuffer) add(c tele.Context, localPath, caption string) error {
 			sender = tgMsg.Sender.Username
 		}
 		replyToBot := b.router.isReplyToBot(tgMsg)
-		replyToText := ""
-		if tgMsg.ReplyTo != nil {
-			replyToText = tgMsg.ReplyTo.Text
-		}
+		replyToText := buildRelatedMessage(c.Chat().ID, tgMsg.ReplyTo)
 		batch = &albumBatch{
 			chatID:      c.Chat().ID,
 			recipient:   c.Chat().Recipient(),
