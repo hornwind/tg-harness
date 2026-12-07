@@ -70,8 +70,9 @@ type chatHandler interface {
 
 // ConsumerConfig holds configuration for the consumer
 type ConsumerConfig struct {
-	Repository models.Repository `validate:"required"`
-	Handler    chatHandler
+	Repository      models.Repository `validate:"required"`
+	Handler         chatHandler
+	PrepareStickers func(context.Context, *models.Carriage) error
 	// RecoverAccumulationAck is a storage lifecycle hook (recover a leftover
 	// accumulation acknowledgment intent), not a handler method: it needs the
 	// repository, which the handler seam deliberately does not expose.
@@ -209,6 +210,12 @@ func (mr *MessageRuler) msgRuler(ctx context.Context) (turnErr error) {
 	log.WithString("requestID", requestID).
 		WithInt64("chatID", mr.chatID).
 		Debug("Processing message with request lifecycle")
+
+	if cfg := GetConsumerConfig(); cfg != nil && cfg.PrepareStickers != nil {
+		if err := cfg.PrepareStickers(ctx, carriage); err != nil {
+			return err
+		}
+	}
 
 	switch carriage.MsgType {
 	case models.MsgTypePrivate, models.MsgTypeMention, models.MsgTypeReply:

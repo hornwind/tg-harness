@@ -3,7 +3,6 @@ package vision
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"sync"
 	"testing"
 
@@ -87,7 +86,7 @@ func visionPlainResp(content string, total int64) *llms.ContentResponse {
 // returns the captured llmOpts and the final history.
 func runVisionExecution(t *testing.T, ctx context.Context, backend visionBackend) ([]llms.CallOption, []llms.MessageContent) {
 	t.Helper()
-	inside := writeTestImage(t)
+	inside := testImage(t)
 
 	var capturedOpts []llms.CallOption
 	var finalHistory []llms.MessageContent
@@ -99,8 +98,8 @@ func runVisionExecution(t *testing.T, ctx context.Context, backend visionBackend
 			return &agentpool.AgentResult{Response: resp}, err
 		})
 
-	input := fmt.Sprintf(`{"image_path":%q,"question":"describe this image"}`, inside)
-	_, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(ctx, input)
+	input := "describe this image"
+	_, err := Analyze(ctx, inside, input)
 	require.NoError(t, err)
 	return capturedOpts, finalHistory
 }

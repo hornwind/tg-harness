@@ -31,7 +31,7 @@ func generateJPEG(t *testing.T, w, h int) []byte {
 func TestPrepareImage_UnderCap_Unchanged(t *testing.T) {
 	// 1000x1000 = 1,000,000 px <= 2,000,000 - must be returned byte-identical.
 	original := generateJPEG(t, 1000, 1000)
-	out, mime, err := PrepareImage(context.Background(), original)
+	out, mime, err := prepareImage(context.Background(), original)
 	require.NoError(t, err)
 	assert.Equal(t, original, out, "image under cap must be byte-identical (unchanged)")
 	assert.Equal(t, "image/jpeg", mime)
@@ -40,7 +40,7 @@ func TestPrepareImage_UnderCap_Unchanged(t *testing.T) {
 func TestPrepareImage_OverCap_Resized(t *testing.T) {
 	// 2000x2000 = 4,000,000 px > 2,000,000 - must be resized to <= 2,000,000.
 	original := generateJPEG(t, 2000, 2000)
-	out, mime, err := PrepareImage(context.Background(), original)
+	out, mime, err := prepareImage(context.Background(), original)
 	require.NoError(t, err)
 
 	// Must not be byte-identical (a resize actually happened).
@@ -65,7 +65,7 @@ func TestPrepareImage_Rectangle_PreservesAspect(t *testing.T) {
 	// 4000x1500 = 6,000,000 px > cap; aspect ratio 4000/1500 = 2.667.
 	// A non-square input ensures the single scale factor preserves the ratio.
 	original := generateJPEG(t, 4000, 1500)
-	out, _, err := PrepareImage(context.Background(), original)
+	out, _, err := prepareImage(context.Background(), original)
 	require.NoError(t, err)
 
 	resized := bimg.NewImage(out)
@@ -84,7 +84,7 @@ func TestPrepareImage_CancelledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()                                // pre-cancel so the resize step is never reached
 	original := generateJPEG(t, 2000, 2000) // oversized so the resize branch is taken
-	_, _, err := PrepareImage(ctx, original)
+	_, _, err := prepareImage(ctx, original)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "canceled")
 	// The original bytes must not be modified on cancellation; since the resize
@@ -98,14 +98,14 @@ func TestPrepareImage_CancelledContext_UnderCapNotResized(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	original := generateJPEG(t, 1000, 1000) // 1Mpx, under cap
-	out, _, err := PrepareImage(ctx, original)
+	out, _, err := prepareImage(ctx, original)
 	require.NoError(t, err, "under-cap image must be returned even with a canceled context")
 	assert.Equal(t, original, out)
 }
 
 func TestPrepareImage_DecodeFailure_ActionableError(t *testing.T) {
 	// Non-image bytes must surface an actionable decode error (not a raw %w wrap).
-	_, _, err := PrepareImage(context.Background(), []byte("not an image at all"))
+	_, _, err := prepareImage(context.Background(), []byte("not an image at all"))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "could not be decoded")
 	assert.NotContains(t, err.Error(), "%!w", "error must not leak a raw wrapped Go error verb")
@@ -119,7 +119,7 @@ func TestPrepareImage_ThinOversizedImage(t *testing.T) {
 	// exercises a feasible thin image that still exceeds the cap: result must be
 	// <= cap with no panic, and both dims >= 1.
 	original := generateJPEG(t, 100, 30_000)
-	out, _, err := PrepareImage(context.Background(), original)
+	out, _, err := prepareImage(context.Background(), original)
 	require.NoError(t, err, "thin oversized image must resize without error")
 
 	resized := bimg.NewImage(out)

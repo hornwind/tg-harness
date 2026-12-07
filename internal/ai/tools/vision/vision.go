@@ -4,24 +4,18 @@ package vision
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/h2non/bimg"
-	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
-	cstool "github.com/hornwind/tg-harness/internal/ai/tools/contextstatus"
+	imagevision "github.com/hornwind/tg-harness/internal/ai/vision"
 	"github.com/hornwind/tg-harness/internal/metrics"
-	"github.com/hornwind/tg-harness/internal/models"
-	"github.com/hornwind/tg-harness/pkg/agentpool"
-	"github.com/hornwind/tg-harness/pkg/contextstatus"
 	llms "github.com/hornwind/tg-harness/pkg/langchaingo/llms"
-	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/hornwind/tg-harness/pkg/logging"
 )
 
@@ -63,7 +57,7 @@ type visionTool struct {
 	// from a URL.
 	fetchUserAgent string
 	// fetchTimeout caps a single URL-download attempt. It is distinct from
-	// defaultVisionTimeout, which caps the vision-LLM call.
+	// the shared analyzer timeout, which caps the vision-LLM call.
 	fetchTimeout time.Duration
 }
 
@@ -250,56 +244,7 @@ func scopeImagePath(imagePath string) (string, error) {
 	return resolvedPath, nil
 }
 
-// supportedImageMIME reports whether a bimg type name is one of the formats v1
-// supports (Decision Q9: JPEG, PNG, WebP). GIF and others are out of scope
-// because the resize/re-encode path only handles these three.
-func supportedImageMIME(bimgType string) (mime string, ok bool) {
-	switch bimgType {
-	case "jpeg", "jpg":
-		return "image/jpeg", true
-	case "png":
-		return "image/png", true
-	case "webp":
-		return "image/webp", true
-	default:
-		return "", false
-	}
-}
-
-// validateImage decodes the bytes via bimg and confirms the format is supported
-// (FR-5 / Decision Q9). Supported: JPEG, PNG, WebP. GIF and unknown/non-image
-// inputs are rejected with an actionable error. A successful decode + supported
-// type returns the detected MIME. Size() is used as the decode-forcing call
-// (consistent with resize.go); it reads dimensions, which requires a full decode.
-func validateImage(imgBytes []byte) (mime string, err error) {
-	img := bimg.NewImage(imgBytes)
-
-	// Force a decode to confirm the bytes are a real image. Size() reads
-	// dimensions, which requires parsing the image header/data.
-	if _, err = img.Size(); err != nil {
-		return "", fmt.Errorf(
-			"the file is not a valid or decodable image (bimg decode failed). Supported formats are JPEG, PNG, and WebP. Original error: %s",
-			err.Error(),
-		)
-	}
-
-	bimgType := img.Type()
-	mime, ok := supportedImageMIME(bimgType)
-	if !ok {
-		return "", fmt.Errorf(
-			"the image format %q is not supported. vision_analyze supports JPEG, PNG, and WebP only (GIF and other formats are rejected). Convert the image to a supported format and try again", bimgType,
-		)
-	}
-	return mime, nil
-}
-
-// Call executes the vision_analyze tool (Algorithm C).
-//
-// Steps 1-4 (TASK-003): validate parameters, scope the path (SEC-1), read the
-// file, and validate the image (format + decodability).
-// Steps 5-9 (TASK-004): resize via PrepareImage, resolve the vision LLM via
-// GetBackendByPurpose(ModelPurposeVision), call the vision subagent, and return
-// the text answer.
+// Call validates and acquires the image source, then delegates analysis.
 func (t *visionTool) Call(ctx context.Context, input string) (string, error) {
 	callResult := metrics.ToolResultError
 	defer func() {
@@ -361,12 +306,10 @@ func (t *visionTool) Call(ctx context.Context, input string) (string, error) {
 		}
 	}
 
-	// Step 4: validate the image (bimg decode + supported format). Decode is
-	// authoritative; the observed Content-Type enriches only the URL-branch
-	// failure message, never the data URL.
-	mime, err := validateImage(imgBytes)
+	prompt := fmt.Sprintf("Fully describe and explain everything about this image, then answer the following question: %s", in.Question)
+	answer, err := analyzeImage(ctx, imgBytes, prompt)
 	if err != nil {
-		if fetchedContentType != "" {
+		if _, invalid := errors.AsType[*imagevision.InvalidImageError](err); invalid && fetchedContentType != "" {
 			// URL source: the decode failure is authoritative, but the observed
 			// Content-Type tells the model "server returned text/html" vs "corrupt
 			// image". The truncation hint is conditional on the body being close
@@ -386,215 +329,11 @@ func (t *visionTool) Call(ctx context.Context, input string) (string, error) {
 		}
 		return "", err
 	}
-	log.WithString("mime", mime).WithInt("bytes", len(imgBytes)).Debug("image validated")
-
-	// Step 5: resize if > 2Mpx (TASK-002's PrepareImage).
-	payloadBytes, payloadMime, err := PrepareImage(ctx, imgBytes)
-	if err != nil {
-		return "", err
-	}
-	// PrepareImage returns the re-encoded mime when it resizes; otherwise the original.
-	mime = payloadMime
-
-	// Step 6: resolve the vision LLM via the standard backend registry (Decision 3).
-	backend, err := resolveVisionBackend()
-	if err != nil {
-		// resolveVisionBackend surfaces actionable errors: registry failure, or
-		// the silent GetBackendByPurpose fallback to a non-vision default backend
-		// (the MANDATORY purpose check at the seam). No %w: the message is self-contained.
-		return "", err
-	}
-	llm := backend.GetLLM() // *openai.LLM, satisfies llms.Model
-	if llm == nil {
-		// Defensive: resolveVisionBackend confirmed the backend is registered
-		// with purpose 'vision', but the backend may still have no model wired
-		// up (misconfiguration). Fail closed with an actionable message rather
-		// than passing nil to lightweight.New and panicking deep in the agent.
-		return "", fmt.Errorf(
-			"vision_analyze backend resolved but has no LLM configured; register a vision-purpose backend with a valid model and retry")
-	}
-
-	// Step 7: build the vision message and call the vision LLM via the standard subagent.
-	// Message shape (Algorithm C "Subagent call construction"): a single human-turn
-	// message whose Parts hold BOTH the text prompt and the base64 data-URL image part.
-	prompt := fmt.Sprintf(
-		`Fully describe and explain everything about this image, then answer the following question: %s`,
-		in.Question,
-	)
-	dataURL := fmt.Sprintf("data:%s;base64,%s", mime, base64.StdEncoding.EncodeToString(payloadBytes))
-
-	history := []llms.MessageContent{
-		{
-			Role: llms.ChatMessageTypeHuman,
-			Parts: []llms.ContentPart{
-				llms.TextContent{Text: prompt},
-				llms.ImageURLContent{Detail: visionImageDetail, URL: dataURL},
-			},
-		},
-	}
-
-	// The vision request carries exactly one tool: the status schema from the
-	// registered adapter. Long vision loops need context-utilization warnings,
-	// but vision must not gain general tool capabilities. WithReturnThinking(true)
-	// is REQUIRED for reasoning-model safety (DeepSeek/o1 reject without it); see
-	// .claude/rules/tool-calls-history.md.
-	statusTool := cstool.New()
-	llmOpts := []llms.CallOption{
-		llms.WithThinkingBudget(8000),
-		llms.WithReturnThinking(true),
-		llms.WithThinkingMode(backend.GetThinkingMode()),
-		llms.WithTools([]llms.Tool{statusTool.GetOpenAISchema()}),
-	}
-
-	// Create the lightweight agent with a minimal executor that runs only the
-	// status tool by delegating to the stateless adapter; any other tool name
-	// is rejected with an actionable error. The shared loop binds a fresh
-	// tracker per Execute using the capacity below, so each vision execution
-	// reports its own utilization and never inherits caller state.
-	agentLogger := logging.GetLogger().WithString("component", "vision-subagent")
-	agent := lightweight.New(llm, &statusOnlyExecutor{adapter: statusTool},
-		lightweight.WithMaxIterations(10),
-		lightweight.WithLogger(agentLogger),
-		lightweight.WithContextCapacity(int64(backend.GetContextLength())),
-	)
-
-	// Step 8: extract the answer via the standard agent pool.
-	result, err := submitVisionTask(ctx, agent, &history, llmOpts)
-	if err != nil {
-		// submitVisionTask is a thin pass-through seam; translate its error into an
-		// actionable message here so every error path (including a mocked seam) is
-		// self-contained per .claude/rules/tool-error-messages.md.
-		return "", fmt.Errorf(
-			"the vision model call failed during submission: %s. Retry the request or try a different image", err.Error(),
-		)
-	}
-	if result.Error != nil {
-		return "", fmt.Errorf(
-			"the vision model returned an error during analysis: %s. The image may be unsupported by the provider or the model may be unavailable. Retry or try a different image", result.Error.Error(),
-		)
-	}
-	if result.Response == nil || len(result.Response.Choices) == 0 {
-		return "", fmt.Errorf(
-			"the vision model returned no response. Retry the request or try a different image")
-	}
-	answer := result.Response.Choices[0].Content
-	if answer == "" {
-		return "", fmt.Errorf(
-			"the vision model returned an empty analysis. Retry the request or rephrase the question")
-	}
-
-	// Step 9: return the text answer (no image bytes enter conversation history).
-	log.WithInt("answerLength", len(answer)).Info("vision analysis completed")
 	callResult = resultAnalyzed
 	return answer, nil
 }
 
-// defaultVisionTimeout caps the vision LLM call duration. Package var per
-// Decision 7; aligned with delegatetask.defaultTimeout (20m) for consistency with
-// the sibling subagent tool.
-var defaultVisionTimeout = 20 * time.Minute
-
-// visionImageDetail is the detail level sent to the vision provider ("auto"
-// lets the provider choose fidelity). Package var so tests can override.
-// The langchaingo fork models this as a plain string (no const exported).
-var visionImageDetail = "auto"
-
-// visionBackend is the minimal backend surface Call needs. Defined locally so
-// tests can inject a fake without depending on *core.Backend's full API. The
-// GetLLM return type is llms.Model (the lightweight-agent constructor's input),
-// which *core.Backend satisfies via its *openai.LLM (an llms.Model implementation).
-type visionBackend interface {
-	GetLLM() llms.Model
-	GetPurpose() models.ModelPurpose
-	GetThinkingMode() llms.ThinkingMode
-	GetContextLength() int
-}
-
-// statusOnlyExecutor is the vision subagent's entire tool surface: it
-// executes only the status tool, delegating to the stateless adapter's Call
-// with the execution-bound context (the adapter reports the execution's own
-// tracker and advances its watermark on success). Any other tool name is
-// rejected with a self-contained, actionable error.
-type statusOnlyExecutor struct {
-	adapter *cstool.Tool
-}
-
-func (e *statusOnlyExecutor) ProcessToolCall(ctx context.Context, tc llms.ToolCall) (interface{}, error) {
-	if tc.FunctionCall == nil {
-		return nil, fmt.Errorf(
-			"vision executor supports only the %s tool; the call carries no function. Retry with a valid function call",
-			contextstatus.ToolName,
-		)
-	}
-	if tc.FunctionCall.Name != contextstatus.ToolName {
-		return nil, fmt.Errorf(
-			"vision executor supports only the %s tool; %q is not available in this execution. Ask the user instead or answer from the image directly",
-			contextstatus.ToolName, tc.FunctionCall.Name,
-		)
-	}
-	return e.adapter.Call(ctx, tc.FunctionCall.Arguments)
-}
-
-// visionBackendAdapter wraps a *core.Backend so it satisfies visionBackend
-// (translating *openai.LLM to llms.Model). *core.Backend.GetLLM returns
-// *openai.LLM directly, so without this adapter the interface would not be
-// satisfied; the adapter is a one-line indirection that makes the seam mockable.
-type visionBackendAdapter struct{ b *core.Backend }
-
-func (a visionBackendAdapter) GetLLM() llms.Model                 { return a.b.GetLLM() }
-func (a visionBackendAdapter) GetPurpose() models.ModelPurpose    { return a.b.GetPurpose() }
-func (a visionBackendAdapter) GetThinkingMode() llms.ThinkingMode { return a.b.GetThinkingMode() }
-func (a visionBackendAdapter) GetContextLength() int              { return a.b.GetContextLength() }
-
-// resolveVisionBackend resolves the vision-purpose backend via the standard
-// registry. It is a package-level seam (var) so tests can inject a fake backend
-// without touching the project's global singleton registry.
-//
-// GetBackendByPurpose silently falls back to the "default" backend when no
-// vision-purpose backend is registered (internal/ai/core/registry.go:347-361),
-// so the purpose check here is the MANDATORY "no vision model configured" gate
-// (Option A per TASK-004; accessor Backend.GetPurpose at registry.go:98).
-var resolveVisionBackend = func() (visionBackend, error) {
-	backend, err := core.GetBackendRegistry().GetBackendByPurpose(models.ModelPurposeVision)
-	if err != nil {
-		// Defensive: GetBackendByPurpose currently never returns an error (it
-		// falls back), but this branch future-proofs against a registry change.
-		return nil, fmt.Errorf(
-			"failed to resolve the vision model: %s. Ensure a backend with purpose 'vision' is registered in config", err.Error(),
-		)
-	}
-	if backend.GetPurpose() != models.ModelPurposeVision {
-		return nil, fmt.Errorf(
-			"no vision model is configured: the resolved backend is not registered with purpose 'vision'. Register a backend with 'purpose: vision' in config and retry")
-	}
-	return visionBackendAdapter{b: backend}, nil
-}
-
-// submitVisionTask builds the AgentTask, resolves the agent pool, and submits
-// synchronously with the vision timeout. It is a package-level seam so tests
-// can inject a fake submission (capturing history/llmOpts) without the global
-// agentpool singleton. It is a thin pass-through: actionable error translation
-// is Call's responsibility (so every path, mocked or real, is consistently
-// surfaced). The only exception is pool-nil, which cannot be expressed by the
-// caller and is therefore reported here.
-var submitVisionTask = func(ctx context.Context, agent *lightweight.Agent, history *[]llms.MessageContent, llmOpts []llms.CallOption) (*agentpool.AgentResult, error) {
-	pool := agentpool.GetManager().Pool()
-	if pool == nil {
-		return nil, fmt.Errorf(
-			"the agent pool is not initialized; the vision model could not be called. Report this to the operator")
-	}
-
-	task := &agentpool.AgentTask{
-		Agent:      agent,
-		History:    history,
-		LLMOptions: llmOpts,
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, defaultVisionTimeout)
-	defer cancel()
-
-	return pool.SubmitSync(ctx, task)
-}
+var analyzeImage = imagevision.Analyze
 
 // paramsMap converts a visionInput into the map shape ValidateParameters expects.
 // Used by Call to feed parsed values back through the same validation path.

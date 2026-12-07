@@ -1,7 +1,7 @@
 // Package vision implements the vision_analyze tool for image analysis via a
 // vision-capable LLM subagent.
 //
-// BUILD/RUNTIME PREREQUISITE: this package depends on github.com/h2non/bimg,
+// BUILD/RUNTIME PREREQUISITE: the shared analyzer depends on github.com/h2non/bimg,
 // which wraps the libvips C library. libvips must be installed on the build
 // host (dev headers) and present at runtime. CGO must be enabled (it is by
 // default when a C compiler is present); do not set CGO_ENABLED=0 or the
@@ -16,5 +16,3 @@
 // install the system package for your platform using the command above and
 // rebuild.
 package vision
-
-import _ "github.com/h2non/bimg"

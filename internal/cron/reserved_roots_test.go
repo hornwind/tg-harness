@@ -19,6 +19,11 @@ import (
 // tool_summaries cache bucket.
 const summaryRecordName = "mcp__x__y"
 
+const (
+	stickerRecordID = "shared-sticker"
+	stickerCaption  = "A fox waving."
+)
+
 // chatRoot is a realistic Telegram chat id; chat buckets keep the exact id
 // as their top-level bucket name.
 const chatRoot = "4211"
@@ -48,35 +53,39 @@ func readSummaryRecord(t *testing.T, repo *bboltstor.Repository) []byte {
 	return raw
 }
 
-// assertToolSummariesUntouched fails when the summary cache root gained
-// chat-context children (nested ctx/accumulation/runs buckets, current
-// keys) or when the stored record bytes changed.
-func assertToolSummariesUntouched(t *testing.T, repo *bboltstor.Repository, wantRaw []byte) {
+// assertApplicationCachesUntouched checks that chat scans preserve cache
+// records and never initialize chat-context children inside their roots.
+func assertApplicationCachesUntouched(t *testing.T, repo *bboltstor.Repository, wantRaw []byte) {
 	t.Helper()
 	require.NoError(t, repo.DB.View(func(tx *bbolt.Tx) error {
-		bucket := tx.Bucket([]byte(toolsearch.ToolSummariesBucket))
-		if bucket == nil {
-			return fmt.Errorf("bucket %q disappeared", toolsearch.ToolSummariesBucket)
-		}
-		for _, name := range contextChildBuckets {
-			if bucket.Bucket([]byte(name)) != nil {
-				return fmt.Errorf("bucket %q gained nested bucket %q", toolsearch.ToolSummariesBucket, name)
+		for _, root := range []string{toolsearch.ToolSummariesBucket, "sticker_captions"} {
+			bucket := tx.Bucket([]byte(root))
+			if bucket == nil {
+				return fmt.Errorf("bucket %q disappeared", root)
 			}
-		}
-		for _, key := range contextKeys {
-			if bucket.Get([]byte(key)) != nil {
-				return fmt.Errorf("bucket %q gained key %q", toolsearch.ToolSummariesBucket, key)
+			for _, name := range contextChildBuckets {
+				if bucket.Bucket([]byte(name)) != nil {
+					return fmt.Errorf("bucket %q gained nested bucket %q", root, name)
+				}
+			}
+			for _, key := range contextKeys {
+				if bucket.Get([]byte(key)) != nil {
+					return fmt.Errorf("bucket %q gained key %q", root, key)
+				}
 			}
 		}
 		return nil
 	}))
 	assert.Equal(t, string(wantRaw), string(readSummaryRecord(t, repo)),
 		"stored summary record must stay byte-identical")
+	caption, found, err := bboltstor.NewStickerCaptionStore(repo).Get(stickerRecordID)
+	require.NoError(t, err)
+	assert.True(t, found)
+	assert.Equal(t, stickerCaption, caption)
 }
 
-// newReservedRootFixture opens a real bbolt repository holding one cached
-// tool summary plus the given runs in the chat root, and returns the
-// repository together with the summary bytes captured before any scan.
+// newReservedRootFixture opens a real bbolt repository holding cached tool
+// and sticker descriptions plus chat runs, and captures the summary bytes.
 func newReservedRootFixture(t *testing.T, runs ...*models.Run) (*bboltstor.Repository, []byte) {
 	t.Helper()
 	repo, err := bboltstor.OpenOrCreateRepository(filepath.Join(t.TempDir(), "cron.db"), "")
@@ -88,6 +97,7 @@ func newReservedRootFixture(t *testing.T, runs ...*models.Run) (*bboltstor.Repos
 		Summary:    "Summarizes the y tool of the x MCP server",
 		SourceHash: "0123456789abcdef",
 	}))
+	require.NoError(t, bboltstor.NewStickerCaptionStore(repo).Put(stickerRecordID, stickerCaption))
 
 	runBucket, err := repo.GetRunBucket(chatRoot)
 	require.NoError(t, err)
@@ -113,7 +123,7 @@ func TestRecoverRunningRuns_SkipsReservedApplicationRoots(t *testing.T) {
 	c := &Controller{ctx: t.Context(), repo: repo}
 	c.recoverRunningRuns()
 
-	assertToolSummariesUntouched(t, repo, wantRaw)
+	assertApplicationCachesUntouched(t, repo, wantRaw)
 
 	runBucket, err := repo.GetRunBucket(chatRoot)
 	require.NoError(t, err)
@@ -168,7 +178,7 @@ func TestReconcile_SkipsReservedApplicationRoots(t *testing.T) {
 	c := &Controller{repo: repo, promptSubmitter: failingSubmitter{}}
 	c.reconcile()
 
-	assertToolSummariesUntouched(t, repo, wantRaw)
+	assertApplicationCachesUntouched(t, repo, wantRaw)
 
 	runBucket, err := repo.GetRunBucket(chatRoot)
 	require.NoError(t, err)
@@ -205,7 +215,7 @@ func TestArchiveOldRuns_SkipsReservedApplicationRoots(t *testing.T) {
 	}
 	c.archiveOldRuns()
 
-	assertToolSummariesUntouched(t, repo, wantRaw)
+	assertApplicationCachesUntouched(t, repo, wantRaw)
 
 	runBucket, err := repo.GetRunBucket(chatRoot)
 	require.NoError(t, err)
