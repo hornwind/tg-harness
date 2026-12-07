@@ -11,6 +11,7 @@ import (
 // never initialize context state inside them.
 var reservedApplicationRoots = []string{
 	toolsearch.ToolSummariesBucket,
+	stickerCaptionsBucket,
 	JournalTargetBucketName,
 }
 

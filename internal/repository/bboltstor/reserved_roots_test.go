@@ -11,6 +11,7 @@ import (
 func TestIsReservedApplicationRoot(t *testing.T) {
 	t.Run("application cache root is reserved", func(t *testing.T) {
 		assert.True(t, bboltstor.IsReservedApplicationRoot(toolsearch.ToolSummariesBucket))
+		assert.True(t, bboltstor.IsReservedApplicationRoot("sticker_captions"))
 	})
 
 	t.Run("chat roots and legacy names are not reserved", func(t *testing.T) {

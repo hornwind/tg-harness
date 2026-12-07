@@ -9,15 +9,13 @@ import (
 	"github.com/hornwind/tg-harness/pkg/logging"
 )
 
-// maxPixels is the 2-megapixel cap; images above this are resized down to
-// <= maxPixels aspect-preserving. Package var per spec Decision 7 (no config;
-// auditable in one place).
+// maxPixels caps image payloads at two megapixels while preserving aspect ratio.
 const maxPixels = 2_000_000
 
-// resizeQuality is the re-encode quality for resized images (Decision Q10).
+// resizeQuality is the re-encode quality for resized images.
 const resizeQuality = 85
 
-// PrepareImage caps the image pixel count at maxPixels (2 megapixels).
+// prepareImage caps the image pixel count at maxPixels (2 megapixels).
 // If the image is at or under the cap, the original bytes are returned unchanged.
 // If it exceeds the cap, it is resized aspect-preserving (no cropping) to <= maxPixels,
 // re-encoded in the detected format at quality 85, and the resized bytes are returned.
@@ -37,7 +35,7 @@ const resizeQuality = 85
 //   - bytes: the (possibly resized) image bytes
 //   - mime: the detected MIME type (e.g. "image/jpeg")
 //   - error: actionable error if decode fails, resize fails, or context is canceled
-func PrepareImage(ctx context.Context, imgBytes []byte) (bytes []byte, mime string, err error) {
+func prepareImage(ctx context.Context, imgBytes []byte) (bytes []byte, mime string, err error) {
 	log := logging.GetLogger().WithString("component", "vision-resize")
 
 	img := bimg.NewImage(imgBytes)
@@ -125,8 +123,8 @@ func PrepareImage(ctx context.Context, imgBytes []byte) (bytes []byte, mime stri
 
 // bimgTypeToMIME maps a bimg image type name string (e.g. "jpeg", "png", "webp",
 // as returned by bimg.Image.Type()) to its MIME type. Unknown types map to a
-// generic "application/octet-stream"; they should not reach here because TASK-003
-// rejects unsupported formats (GIF, etc.) before calling PrepareImage.
+// generic "application/octet-stream"; validation rejects unsupported formats
+// before calling prepareImage.
 func bimgTypeToMIME(t string) string {
 	switch t {
 	case "jpeg", "jpg":
