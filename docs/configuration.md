@@ -1,0 +1,389 @@
+# Configuration reference
+
+Use [getting started](getting-started.md) for a minimal configuration. The [template](../config-template.yaml) is a collection of examples, including commented options and illustrative values. Defaults below come from [configuration loading](../pkg/config/config.go) and section constructors or consumer fallbacks; template values are not automatically defaults.
+
+## Files, flags, and environment
+
+Use `--config ./config.yaml` to select a file. Without it, configuration searches for `config.yaml` in the working directory, `./config`, then `$HOME/.openai-tgbot`. A missing default file is accepted, but required values still apply. Changed flags override environment values, which override the file, which overrides defaults.
+
+| Flag | YAML key |
+| --- | --- |
+| `--config` | Selects the configuration file. |
+| `--token` | `tg_token` |
+| `--db-path` | `db_path` |
+| `--log-level` | `log_level` |
+
+Flat environment names use the `TG_BOT_` prefix: `TG_BOT_TG_TOKEN`, `TG_BOT_DB_PATH`, `TG_BOT_LOG_LEVEL`, and `TG_BOT_OPENAI_API_KEY` have explicit bindings. Automatic lookup also handles flat fields, for example `TG_BOT_ALWAYS_LOADED_SKILLS` (comma-separated names).
+
+**Use YAML for nested settings unless an explicit alias is listed below.** Automatic lookup replaces dashes, not dots: it does not generally turn `aletheia.max_attempts` into `TG_BOT_ALETHEIA_MAX_ATTEMPTS`. Despite comments in the template, generic snake-case aliases for Aletheia, cron, worker, and other nested sections are not explicitly bound. The whole-struct decode can resolve dotted names such as `TG_BOT_WORKER.POOL_MAX_WORKERS`; these are awkward in shells and should not be assumed equivalent to underscore names. Arrays of models, jobs, servers, and providers are clearest in YAML.
+
+Explicit graph aliases use `TG_BOT_GRAPHMEMORY_` (no underscore between GRAPH and MEMORY), followed by:
+
+- `USER_CONTEXT_ENABLED`, `USER_CONTEXT_USE_MESSAGE_EMBEDDING`, `USER_CONTEXT_TOP_N`, `USER_CONTEXT_MESSAGE_TOP_N`, `USER_CONTEXT_CANDIDATE_LIMIT`, `USER_CONTEXT_MAX_CONTEXT_BYTES`, `USER_CONTEXT_TIMEOUT`.
+- `SEARCH_NODE_MIN_COSINE_SCORE`, `SEARCH_FACTS_MIN_COSINE_SCORE`, `SEARCH_NODE_MIN_BM25_SCORE`, `SEARCH_FACTS_MIN_BM25_SCORE`, `SEARCH_RERANKER_MIN_SCORE`.
+- `SEARCH_FUSION_METHOD`, `SEARCH_FUSION_RANK_CONSTANT`, `SEARCH_FUSION_BM25_WEIGHT`, `SEARCH_FUSION_COSINE_WEIGHT`, `SEARCH_FUSION_BM25_TEMPERATURE`, `SEARCH_FUSION_COSINE_TEMPERATURE`, `SEARCH_FUSION_NORMALIZATION`, `SEARCH_FUSION_POWER`.
+- `RERANKER_NAME`.
+
+Environment overrides are not shell interpolation inside YAML. A model key containing `${SOME_KEY}` remains that configured string. Restart after configuration changes; do not assume hot reload.
+
+## Reading the tables
+
+Keys use dotted notation for nesting and `[]` for list entries. `""`, `[]`, and `{}` mean empty string, list, and map. Unless noted, unset strings/numbers/bools have Go zero values; no provider-side generation default is implied. Durations use Go duration syntax such as `30s`, `5m`, or `2h` (`1d` is not a Go duration). Byte budgets measure UTF-8 bytes, not characters or tokens.
+
+Startup validates the Telegram token and many optional sections even when their features are disabled. The router additionally requires at least one model. Successful validation does not test credentials, endpoint availability, model support, or a live answer.
+
+## Bot, access, and prompts
+
+Source: [root configuration](../pkg/config/config.go), [router](../internal/tgrouter/router.go), and [context construction](../internal/ai/msghandler/context.go).
+
+| Key | Default | Meaning and constraints |
+| --- | --- | --- |
+| `tg_token` | `""` | Required Telegram bot token. |
+| `db_path` | `""` | Directory containing `data.db`; empty means the working directory. Create the parent before startup. Template uses `./data`. |
+| `log_level` | `debug` | Global logging verbosity; normal choices `debug`, `info`, `warn`, `error`. |
+| `parse_mode` | `""` | Optional Telegram parse mode; unset leaves the bot default. |
+| `character_name` | `""` | Character name used in application prompts. |
+| `allow_users` | `[]` | Numeric sender IDs allowed for private intake and command checks. Empty admits no private users. |
+| `allow_groups` | `[]` | Numeric group chat IDs admitted for group intake. Does not itself grant sender admin privileges. |
+| `admin_users` | `[]` | Admin command senders; every ID must be positive and also in `allow_users`. Omitted means no admins. |
+| `steering_mode_enabled` | `true` | Admit eligible queued messages into an active main-chat tool loop. |
+| `main_system_prompt_file_path` | `""` | Readable system-prompt file, required for usable chat context; no prompt file is supplied at the template path. |
+| `openai_api_key` | `""` | Legacy root key passed into router options; configure each actual backend under `models[].api_key`. |
+| `greet_prompt` | `""` | Greeting instruction used by the router. |
+| `cooldown_answer_prompt` | `""` | Additional instruction used in reply/context summarization flows. |
+| `context_compaction_prompt` | `""` | Prompt for compacting stored conversation context; Dreaming tail summary uses a built-in fallback when empty. |
+| `summarization_prompt` | `""` | Prompt for accumulation/context summaries. |
+| `reply_answer_prompt` | `""` | Instruction appended for reply/steering answer flows. |
+| `example_dialogue` | `[]` | Seed messages inserted before stored conversation history. Use `username`, `role`, and `text`, as in the template. |
+| `enable_merkle_compaction` | `false` | Enable static-context Merkle change detection; independent of ordinary conversation/orchestrator compaction. |
+
+`example_dialogue` decodes the internal Message structure rather than a dedicated schema. In addition to the template's `username`, `role`, and `text`, its field-name keys include `id` (0), `instructions` (empty), `relatedmsg` (empty), `timestamp` (empty), `toolcalls` (empty raw JSON bytes), and `reasoningcontent` (empty). These have no YAML/mapstructure tags: JSON spellings such as `related_message` do not define the configuration spelling. Prefer the three documented text fields rather than synthesizing stored tool-call state. See [Message](../internal/models/models.go).
+
+## Models
+
+Source: [ModelConfig](../pkg/config/config.go), [backend construction](../internal/ai/core/fillregistry.go), and [registry](../internal/ai/core/registry.go). `models` defaults to `[]`; configure at least one entry.
+
+| Key | Default | Meaning and constraints |
+| --- | --- | --- |
+| `models[].name` | `""` | Backend registry name; must be nonempty for registration. Name an entry `default` or the first entry supplies that alias. |
+| `models[].url` | OpenAI client default | OpenAI-compatible base URL; empty resolves to `https://api.openai.com/v1`. Application construction explicitly passes this field even when empty, overriding the client’s initial `OPENAI_BASE_URL` lookup. Set `url` explicitly for non-OpenAI endpoints. |
+| `models[].api_key` | `""` | Provider credential, passed directly to the client. |
+| `models[].model` | `""` | Provider model ID. Use an ID your endpoint actually serves. |
+| `models[].temperature` | `0` | Sampling temperature; provider/model restrictions apply. |
+| `models[].top_p` | `0` | Nucleus sampling parameter; provider/model restrictions apply. |
+| `models[].frequency_penalty` | `0` | Frequency penalty. |
+| `models[].presence_penalty` | `0` | Presence penalty. |
+| `models[].max_tokens` | `0` | Generation token setting; zero is not a documented provider-independent output limit. |
+| `models[].request_timeout` | `15m` consumer fallback | One HTTP request timeout; empty or invalid duration falls back to 15 minutes. |
+| `models[].context_length` | `0` | Declared model context size in tokens; set accurately for context planning. |
+| `models[].trigger_compaction_at` | 75% of `context_length` when zero | Compaction threshold in tokens; with both unset the derived value is zero. |
+| `models[].thinking_mode` | `xhigh` after registration | Allowed: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `auto`. Omitted configuration normalizes to `xhigh` at registration. Explicit `none` or `auto` does not set `reasoning_effort` in the normal backend-mode path; the empty wire field is omitted. |
+| `models[].purpose` | empty | Backend selection purpose: `chat`, `agent`, `vision`, `default`, or `summarization` are the documented choices. |
+| `models[].capabilities` | `[text]` at registration | Input modalities: `text`, `image-understanding`, `video-understanding`, `audio-understanding`; unknown values fail configuration validation. |
+| `models[].json_schema_response_format` | `false` | Opt into native JSON Schema output for graph-memory structured calls. False uses schema-as-prompt fallback; enable only if the endpoint supports it. |
+| `models[].health_check` | omitted | Parsed optional health-check object with the same leaf keys as the global section; the current checker does not consume per-model overrides. |
+| `models[].scaling` | omitted | Optional context-utilization scaling; each configured sampling range replaces the corresponding static value. |
+
+Within `models[].scaling`, each of `temperature`, `top_p`, `frequency_penalty`, and `presence_penalty` has `start_val`, `end_val`, and `default` float fields (all zero if absent). Start/end cover 0%/100% context utilization; `default` is used when no stored token count exists. Temperature and top-p use linear scaling; penalties use the existing power scaler. Configure complete ranges intentionally.
+
+Backend construction logs and skips errors; registration does not make an inference request. Reasoning mode and sampling compatibility depend on your provider. Do not copy model-specific claims from template examples as universal requirements.
+
+## Health checks
+
+Source: [HealthCheckConfig](../pkg/config/config.go), [checker startup](../internal/ai/core/fillregistry.go), and [health checker](../internal/ai/core/healthchecker.go). The same leaf keys are parsed under `health_check` and `models[].health_check`, but only the global enabled switch, interval, and custom headers affect the current checker. Per-model health-check objects are parsed but unused.
+
+| Key | Default | Meaning and constraints |
+| --- | --- | --- |
+| `health_check.enabled` | `false` | Start the global checker. It checks all registered backends except the backend named `default`; per-model enabled values do not opt individual backends in or out. |
+| `health_check.interval` | `60s` | Global cadence; empty or invalid duration falls back to 60 seconds. |
+| `health_check.timeout` | `10s` configured default | Parsed but not used by the current checker; its HTTP client independently uses a fixed 10-second timeout. |
+| `health_check.max_failures` | `3` configured default | Parsed but not used as a failure threshold. A request transport failure immediately marks the backend unavailable. |
+| `health_check.headers` | `{}` | Global custom HTTP headers for checks. Authorization comes from the model API key; a custom Authorization header is skipped. |
+
+Checks use each backend's configured base URL with `/models` appended. Consecutive failures feed the existing retry backoff, but `max_failures` does not control availability. The template describes per-model overrides and failure thresholds that are not implemented by the current checker; setting those fields does not provide those behaviors.
+
+## LangChain history and conversion
+
+Source: [root defaults](../pkg/config/config.go) and [LangChain accessors](../pkg/config/langchain.go). These are history/conversion settings, separate from graph memory and model context size.
+
+| Key | Default | Meaning and constraints |
+| --- | --- | --- |
+| `langchain.chat_history.max_messages_per_session` | `1000` | Per-session message capacity. |
+| `langchain.chat_history.max_concurrent_sessions` | `10000` | Concurrent session capacity. |
+| `langchain.chat_history.operation_timeout` | `30s` | History operation timeout; invalid parse falls back to 30 seconds in the accessor. |
+| `langchain.memory.conversation_buffer.max_token_limit` | `2000` | Conversation buffer token setting. |
+| `langchain.memory.conversation_buffer.summary_buffer.max_token_limit` | `4000` | Summary buffer token setting. |
+| `langchain.conversion.preserve_unknown_types` | `true` | Preserve unknown message types as generic messages. |
+| `langchain.conversion.log_unsupported_types` | `true` | Log unsupported message conversions. |
+| `langchain.conversion.sanitize_content` | `true` | Sanitize converted message content. |
+
+Positive capacities/token limits and a parseable operation timeout are the dedicated LangChain validator contract; the main startup validator does not call that dedicated validator. Do not assume every invalid value is rejected at startup.
+
+## Media and skills
+
+Source: [tool initialization](../internal/ai/tools/langchain_integration.go) and [root fields](../pkg/config/config.go).
+
+| Key | Default | Meaning and constraints |
+| --- | --- | --- |
+| `image_generation_endpoint` | `https://127.0.0.1` consumer fallback | External image-generation API; template uses `http://localhost:5000`, which is an example rather than a deployed service. |
+| `images_dir` | `/tmp/generated_images` in tool initialization | Generated-image directory. Template uses `./images`; the lower-level image constructor has its own `./images` fallback, but application tool initialization supplies `/tmp/generated_images` when unset. |
+| `attach_files_allowed_dirs` | `[./images]` consumer fallback | Directories the attach-files tool may upload from. Relative paths resolve once at startup. Expanding this list exposes more host files to model-requested uploads. |
+| `vision_fetch_user_agent` | `Mozilla/5.0 (compatible; VisionTool/1.0)` | HTTP image-fetch User-Agent; blank/whitespace selects fallback. |
+| `vision_fetch_timeout_seconds` | `30` consumer fallback | Per-attempt image download timeout in seconds; zero or negative uses 30. |
+| `agents_dir` | `./agents` | Directory of Markdown agent definitions with YAML frontmatter. |
+| `always_loaded_skills` | `[]` | Skill names whose bodies enter every built context. Unknown names warn and are skipped; read when the manager is constructed, so restart after changes. |
+
+## MCP
+
+Source: [MCP configuration](../pkg/config/config.go). See [tools and agents](tools-and-agents.md) for the execution boundary.
+
+| Key | Default | Meaning and constraints |
+| --- | --- | --- |
+| `mcp.enabled` | `false` | When false, no MCP server initialization or connection. |
+| `mcp.servers` | `{}` | Map from unique server name to the following settings. |
+| `mcp.servers.<name>.command` | `""` | Executable in PATH or absolute path; it runs on the bot host. |
+| `mcp.servers.<name>.args` | `[]` | Argument list; each item is one argument. |
+| `mcp.servers.<name>.env` | `{}` | Environment map passed to the server process. |
+| `mcp.servers.<name>.timeout` | `30s` getter fallback | Server response timeout; zero/unset selects 30 seconds. Use a duration string. |
+
+## Aletheia
+
+Source: [Aletheia defaults](../pkg/config/aletheia.go). These configure the verification workflow; they do not mean every ordinary message automatically enters it. See [tools and agents](tools-and-agents.md).
+
+| Key | Default | Meaning and constraints |
+| --- | --- | --- |
+| `aletheia.enabled` | `true` | Verification workflow switch. |
+| `aletheia.max_attempts` | `5` | Maximum revision attempts. |
+| `aletheia.verifier_threshold` | `0.8` | Acceptance score threshold, intended range 0–1. |
+| `aletheia.timeout` | `600s` | Whole-workflow duration; empty getter fallback 600 seconds. Invalid duration returns an error. |
+| `aletheia.generator_backend` | `default` | Initial-answer backend name. |
+| `aletheia.verifier_backend` | `default` | Verification backend name. |
+| `aletheia.reviser_backend` | `default` | Revision backend name. |
+
+## Shared agents and chat workers
+
+Sources: [agent pool](../pkg/config/agentpool.go), [worker](../pkg/config/worker.go), and [delegation](../pkg/config/delegatetask.go).
+
+| Key | Default | Meaning and constraints |
+| --- | --- | --- |
+| `agent_pool.max_workers` | `32` | Global concurrent lightweight-agent workers, shared across consumers including delegated work. |
+| `agent_pool.queue_size` | `32` | Shared pending-task queue capacity. |
+| `agent_pool.non_blocking` | `true` | Full pool returns an error rather than blocking submission. |
+| `agent_pool.task_timeout` | `60m` | Per-pool-task timeout; empty getter fallback 60 minutes. |
+| `worker.pool_max_workers` | `10` | Concurrent expensive chat turns; integer ≥1. |
+| `worker.pool_queue_size` | `100` | Queued expensive turns; integer ≥1. Zero is rejected to preserve bounded admission. |
+| `worker.idle_retire_timeout` | `10m` | Retire fully idle chat actors; nonempty, strictly positive duration. |
+| `worker.suspend_cooldown` | `1m` | Delay between suspended-chat retry attempts; nonempty, strictly positive duration. |
+| `delegate_task.timeout` | `70m` | Delegated task timeout. Empty selects 70m; values below 60m warn and fall back to 70m; invalid duration returns an error. |
+
+Delegated subagents share the application's global agent pool; they do not create an independent worker budget per task. Chat-worker capacity, shared pool admission/queueing, per-task timeouts, and orchestrator dispatch limits are distinct constraints. Raising `max_subagents` alone does not raise pool capacity or guarantee concurrent progress. The `worker` section rejects unknown keys, nested values, noninteger capacities, and nonstring durations; other sections retain tolerant decoding.
+
+## Orchestrator
+
+Source: [orchestrator defaults](../pkg/config/orchestrator.go).
+
+| Key | Default | Meaning and constraints |
+| --- | --- | --- |
+| `orchestrator.system_prompt_file` | `""` | Empty uses built-in orchestrator prompt. |
+| `orchestrator.rules_dir` | `""` | Rule documents; empty or missing directory simply loads no rules. |
+| `orchestrator.max_subagents` | `48` | Per-session subagent dispatch limit, separate from the shared pool. |
+| `orchestrator.max_iterations` | `256` | Orchestrator tool-loop cap; zero means unlimited. |
+| `orchestrator.compaction.enabled` | `true` | Enable mid-session history compaction. |
+| `orchestrator.compaction.trigger_ratio` | `0.75` | Context usage fraction that triggers compaction. |
+| `orchestrator.compaction.char_fallback_ceiling` | `400000` | History-character fallback when token usage is unavailable; an uncalibrated heuristic. |
+| `orchestrator.compaction.compact_ratio` | `0.5` | Fraction of unpinned history archived per compaction. |
+| `orchestrator.compaction.archive_dir` | `./orchestrator_archive` | Filesystem archive location. |
+| `orchestrator.compaction.cleanup_prompt` | `""` | Empty uses built-in transcript-cleanup prompt. |
+| `orchestrator.compaction.leaf_enabled` | `false` | Opt delegate-task leaf agents into compaction. |
+
+## Wiki
+
+Source: [Wiki defaults](../pkg/config/chatwiki.go) and [startup validation](../pkg/config/config.go). See the separate [Wiki example](memory.md).
+
+| Key | Default | Meaning and constraints |
+| --- | --- | --- |
+| `chat_wiki.enabled` | `false` | Enable Wiki subsystem; distinct from graph memory. |
+| `chat_wiki.wiki_dir` | `./wiki` | Page storage; required when enabled. Root/system directory values `/`, `/etc`, `/usr`, `/bin`, `/sbin`, `/var`, `/sys`, `/proc`, `/dev` are rejected. |
+| `chat_wiki.index_prompt` | built-in English prefix | Default: "Below is the wiki index of knowledge compiled from past conversations. Use it as persistent context." |
+| `chat_wiki.sparse_threshold` | `50` | Word count below which pages are sparse; must be ≥1. |
+| `chat_wiki.auto_compile` | `false` | Automatic compilation after compaction; false does not remove enabled Wiki tools. |
+| `chat_wiki.auto_compile_interval` | `60m` | Cooldown between automatic compilations; nonempty values must parse and be ≥1 minute. |
+| `chat_wiki.timeout` | `1200s` | Whole lint/compile pipeline duration; must parse. |
+| `chat_wiki.max_files_per_run` | `8` | Archive files per compilation; integer 1–50. |
+| `chat_wiki.context_window` | `200000` | Token budget for estimation; must be positive. |
+
+## Embedders and rerankers
+
+Sources: [embedders](../pkg/config/embedders.go) and [rerankers](../pkg/config/rerankers.go). Both root lists default to `[]`. Every present entry is validated, even if graph memory is disabled; names must be unique within each list.
+
+| Key | Default | Meaning and constraints |
+| --- | --- | --- |
+| `embedders[].name` | `""` | Required registry name referenced by `graph_memory.embedder_name`. |
+| `embedders[].url` | `""` | Required absolute OpenAI-compatible embedding base URL. |
+| `embedders[].api_key` | `""` | Embedding credential. |
+| `embedders[].model` | `""` | Required embedding model ID. |
+| `embedders[].dimensions` | `0` | Required positive vector width; must match actual output and graph vector dimension. |
+| `embedders[].request_timeout` | no default | Required positive duration; bounds the whole embedding invocation including retries/waits. |
+| `rerankers[].name` | `""` | Required registry name referenced by `graph_memory.reranker_name`. |
+| `rerankers[].url` | `""` | Required absolute base URL; requests post to `<url>/rerank`. |
+| `rerankers[].api_key` | `""` | Bearer credential; empty sends no authorization header. |
+| `rerankers[].model` | `""` | Required reranker model ID. |
+| `rerankers[].protocol` | `tei` when empty | Exactly `tei` or `llamacpp`, case-sensitive. |
+| `rerankers[].request_timeout` | no default | Required positive duration for one full round trip. |
+
+## Graph memory
+
+Source: [graph configuration and validation](../pkg/config/graphmemory.go). See [Memory](memory.md) for Memgraph/local-embedder setup and [Deployment](deployment.md) for the disposable database fixtures.
+
+| Key | Default | Meaning and constraints |
+| --- | --- | --- |
+| `graph_memory.enabled` | `false` | Construct graph service and register tools; disabled requires no model/provider references. |
+| `graph_memory.allow_delegated` | `false` | Allow graph tools in delegate-task and orchestrator scopes. Cron and Wiki agents remain excluded; main chat and Dreaming have their own allowed paths. |
+| `graph_memory.database_backend` | `falkordb` | Exactly `falkordb`, `memgraph`, or `neo4j`; empty resolves to FalkorDB. |
+| `graph_memory.single_episode_extraction` | `separate` | Exactly `separate` or `combined_english`; empty selects separate. Combined mode is experimental for English-source text only; avoid mixed-language traffic. |
+| `graph_memory.addr` | `localhost:6379` | FalkorDB host:port only; required when enabled with FalkorDB, ignored for Bolt providers. |
+| `graph_memory.username` | `""` | FalkorDB username only. |
+| `graph_memory.password` | `""` | FalkorDB password only. |
+| `graph_memory.bolt.uri` | `""` | Required for enabled Memgraph/Neo4j: direct `bolt://`, `bolt+s://`, or `bolt+ssc://` with host and no embedded credentials. `neo4j://` routing schemes are rejected. |
+| `graph_memory.bolt.database` | provider default | Empty selects `memgraph` or `neo4j` according to provider; control characters rejected. |
+| `graph_memory.bolt.username` | `""` | Bolt authentication username; empty with empty password selects no authentication. |
+| `graph_memory.bolt.password` | `""` | Bolt password; password without username is invalid, even while disabled. |
+| `graph_memory.connect_timeout` | `5s` | Connection timeout; parseable when set, strictly positive when enabled. |
+| `graph_memory.read_timeout` | `30s` | FalkorDB socket timeout; not the Bolt operation timeout. |
+| `graph_memory.write_timeout` | `30s` | FalkorDB socket timeout; not the Bolt operation timeout. |
+| `graph_memory.query_timeout` | `60s` | Graph operation duration; strictly positive when enabled. |
+| `graph_memory.vector_dimension` | `1024` | Nonnegative; positive when enabled and must equal selected embedder dimension at construction. |
+| `graph_memory.metric` | `cosine` | Enabled configuration accepts only empty or `cosine`. |
+| `graph_memory.llm_backends.default` | `""` | Required enabled extraction tier: configured `models[].name` or implicit `default` alias. |
+| `graph_memory.llm_backends.small` | `""` | Required enabled small tier; same name rules. |
+| `graph_memory.embedder_name` | `""` | Required when enabled; must match an embedder entry. |
+| `graph_memory.reranker_name` | `""` | Optional matching reranker; empty disables cross-encoder reranking. |
+| `graph_memory.language_instruction` | built-in English extraction instruction | Appended to extraction system messages. Nonempty value replaces default; explicit empty appends nothing. |
+
+The default `language_instruction` is: "Write ALL extracted information - entity names, facts, summaries, and attribute values - in English. Keep proper names, product names, and identifiers exactly as written in the source text." It is prefixed by two newlines in source.
+
+Provider fields are independent: FalkorDB credentials/address never supply Bolt credentials/address. Invalid provider names, extraction modes, nonempty Bolt URI forms, numeric limits, search floors, and duration syntax can fail loading even when graph memory is disabled. Construction also verifies runtime registrations; startup may continue without graph memory after a wiring failure.
+
+## Graph journal, tools, and entity types
+
+All keys below are nested under `graph_memory`. Source: [graph configuration](../pkg/config/graphmemory.go). Numeric limits cannot be negative and must be positive when enabled. Journal durations must parse when nonempty and be positive when enabled.
+
+| Key | Default | Meaning and constraints |
+| --- | --- | --- |
+| `graph_memory.journal.worker_concurrency` | `4` | Cross-chat durable-write workers. |
+| `graph_memory.journal.retry_base` | `30s` | Base retry delay. |
+| `graph_memory.journal.retry_cap` | `10m` | Maximum retry delay; must be ≥ retry_base. |
+| `graph_memory.journal.max_attempts` | `5` | Maximum engine attempts per journal job. |
+| `graph_memory.journal.job_timeout` | `15m` | One journal job execution timeout. |
+| `graph_memory.journal.drain_grace` | `30s` | Shutdown drain grace period. |
+| `graph_memory.journal.per_chat_limit` | `128` | Retained journal entries per chat, including retained failures. |
+| `graph_memory.journal.global_limit` | `4096` | Retained entries across chats. |
+| `graph_memory.journal.max_entry_bytes` | `65536` | Maximum encoded journal-entry bytes. |
+| `graph_memory.tools.max_raw_args_bytes` | `65536` | Raw tool JSON bytes. |
+| `graph_memory.tools.max_name_bytes` | `256` | Episode-name bytes. |
+| `graph_memory.tools.max_text_bytes` | `32768` | Episode-text bytes. |
+| `graph_memory.tools.max_source_description_bytes` | `2048` | Source-description bytes. |
+| `graph_memory.tools.max_query_bytes` | `2048` | Search-query bytes. |
+| `graph_memory.entity_types.custom` | `[]` | Custom type list; each entry has `name` and `description` strings, empty by default. Safe labels, uniqueness, reserved built-in labels and exclusions are checked by engine construction. |
+| `graph_memory.entity_types.excluded` | `[]` | Entity type names to exclude; construction validates known exclusions. |
+| `graph_memory.entity_types.max_name_bytes` | `64` | Maximum custom type-name bytes. |
+| `graph_memory.entity_types.max_description_bytes` | `4096` | Maximum custom type-description bytes. |
+
+## Graph search
+
+Source: [configuration](../pkg/config/graphmemory.go) and [fusion implementation](../internal/graphmemory/search/fusion.go). Numeric result caps must be nonnegative and positive when enabled.
+
+| Key | Default | Meaning and constraints |
+| --- | --- | --- |
+| `graph_memory.search.node_cap` | `10` | Maximum node search results. |
+| `graph_memory.search.facts_cap` | `20` | Maximum fact search results. |
+| `graph_memory.search.overfetch_factor` | `3` | Fact candidate multiplier. Product with facts_cap must fit signed 32-bit bound. |
+| `graph_memory.search.episodes_default_limit` | `10` | Default episode-list limit; cannot exceed episodes_max_limit. |
+| `graph_memory.search.episodes_max_limit` | `50` | Hard episode-list cap. |
+| `graph_memory.search.result_budget_bytes` | `16384` | Budget for complete encoded tool result envelopes. When enabled it must fit the largest mandatory envelope; raising candidate limits can require a larger budget. |
+| `graph_memory.search.node_min_cosine_score` | unset → `0.6` | Finite normalized score in [0,1], computed as (1 + raw cosine)/2. Explicit zero is a value, distinct from omitted. |
+| `graph_memory.search.facts_min_cosine_score` | unset → `0.6` | Same normalized scale and omission semantics as node cosine floor. |
+| `graph_memory.search.node_min_bm25_score` | `0` | Finite nonnegative provider-score floor; zero disables lexical filtering. |
+| `graph_memory.search.facts_min_bm25_score` | `0` | Finite nonnegative provider-score floor; zero disables lexical filtering. |
+| `graph_memory.search.reranker_min_score` | unset | Finite sigmoid probability in [0,1], inclusive score ≥ floor. Unset/zero disables floor; ignored without reranker. |
+| `graph_memory.search.fusion.method` | `rrf` | `rrf`, `softmax`, `smooth_rrf`, `linear`, `power`, or `exponential`. |
+| `graph_memory.search.fusion.rank_constant` | `0` | Finite nonnegative rank constant. |
+| `graph_memory.search.fusion.bm25_weight` | `1` | Finite nonnegative lexical weight; at least one of the two weights must be positive. |
+| `graph_memory.search.fusion.cosine_weight` | `1` | Finite nonnegative vector weight. |
+| `graph_memory.search.fusion.bm25_temperature` | `1` | Finite positive for softmax, smooth_rrf, exponential methods. |
+| `graph_memory.search.fusion.cosine_temperature` | `1` | Finite positive for softmax, smooth_rrf, exponential methods. |
+| `graph_memory.search.fusion.normalization` | `minmax` | Exactly `minmax` or `l2`; score-based fusion normalization. |
+| `graph_memory.search.fusion.power` | `1` | Finite positive exponent when method is power. |
+
+`reranker_enabled` is derived during wiring and is not a configuration option. Do not copy the template’s explicit zero cosine-floor examples unless you intend to lower the inherited floor.
+
+## Participant context
+
+Source: [configuration validation](../pkg/config/graphmemory.go). Both graph-memory and user-context enabled switches are required; this is request-only retrieval, independent of graph-tool exposure.
+
+| Key | Default | Meaning and constraints |
+| --- | --- | --- |
+| `graph_memory.user_context.enabled` | `false` | Automatically retrieve participant facts for eligible main-chat messages. |
+| `graph_memory.user_context.use_message_embedding` | `true` | Add topical facts for messages over five words using the graph embedder. False uses exact graph reads without model calls. |
+| `graph_memory.user_context.top_n` | `5` | Nickname-fact limit; positive when active. |
+| `graph_memory.user_context.message_top_n` | `3` | Additional distinct topical-fact limit; positive when message embedding active. |
+| `graph_memory.user_context.candidate_limit` | `30` | Candidates per pool, not combined; positive and ≥ each active top-N. |
+| `graph_memory.user_context.max_context_bytes` | `2048` | Shared byte budget for complete injected XML plus separator; positive when active. |
+| `graph_memory.user_context.timeout` | `30s` | End-to-end retrieval duration; at least 5 seconds when active. |
+
+## Scheduled tasks
+
+Source: [cron configuration](../pkg/config/crontasks.go). See [scheduled tasks](scheduled-tasks.md) for runnable job examples. Jobs are structurally validated even when disabled.
+
+| Key | Default | Meaning and constraints |
+| --- | --- | --- |
+| `cron_tasks.enabled` | `false` | Master scheduling switch. |
+| `cron_tasks.timezone` | `UTC` | IANA timezone for ordinary cron schedules. |
+| `cron_tasks.controller_interval` | `30s` | Pending-run polling duration. |
+| `cron_tasks.archive_interval` | `5m` | Archive polling duration. |
+| `cron_tasks.archive_after` | `1h` | Age threshold for terminal-run archival; use Go durations such as 24h, not 1d. |
+| `cron_tasks.archive_dir` | `./archive/cron` | Required nonempty when cron enabled; writable archive directory. |
+| `cron_tasks.jobs` | `[]` | Ordinary scheduled job entries. |
+| `cron_tasks.jobs[].name` | no default | Required unique name, 1–100 characters. |
+| `cron_tasks.jobs[].schedule` | no default | Required five-field cron expression. |
+| `cron_tasks.jobs[].chat_id` | `0` invalid | Required nonzero numeric Telegram chat ID. |
+| `cron_tasks.jobs[].prompt` | no default | Required nonempty task prompt. |
+| `cron_tasks.jobs[].timeout` | `5m` getter fallback | Job duration. Nonempty configured value must parse. |
+| `cron_tasks.jobs[].enabled` | `false` when omitted | Set true explicitly. A source comment says true, but the bool field has no per-entry defaulting. |
+| `cron_tasks.jobs[].run_as_subagent` | `false` | Run through the tool-capable agent path. |
+| `cron_tasks.jobs[].agent` | `""` | Agent definition name for the job prompt. |
+| `cron_tasks.jobs[].fork_context` | `false` | Include conversation context. |
+| `cron_tasks.jobs[].silent` | `false` | Suppress visible Telegram output. |
+
+## Dreaming
+
+Source: [Dreaming configuration](../pkg/config/dreaming.go). No separate enabled flag: per-chat jobs plus `cron_tasks.enabled` enable capture/registration. No jobs means no capture or run.
+
+| Key | Default | Meaning and constraints |
+| --- | --- | --- |
+| `dreaming.model` | `""` | Empty selects chat default; otherwise configured model name or implicit default alias. |
+| `dreaming.word_budget` | `100000` | Whitespace-word input-window budget; zero selects default, negative rejected. Provisional; token estimate warnings are advisory, not a runtime model-context bound. |
+| `dreaming.run_timeout` | `2h` | Cooperative deadline across phases; empty selects default, nonpositive/unparseable rejected. Does not guarantee wall-clock completion. |
+| `dreaming.graph_agent_max_iterations` | `64` | Outer graph-agent loop cap; zero selects default, negative rejected. |
+| `dreaming.buffer_dir` | `./dreaming_buffer` | Per-chat buffer root; empty selects default. |
+| `dreaming.jobs` | `[]` | One job per target chat; with cron disabled, configuration warns and stays inactive. |
+| `dreaming.jobs[].chat_id` | no default | Required canonical decimal int64 string, nonzero, no leading zeros, plus sign, prefixes, or whitespace; unique per chat. |
+| `dreaming.jobs[].schedule` | no default | Required five-field cron with explicit TZ= or CRON_TZ= timezone prefix; does not inherit cron_tasks.timezone. |
+
+## Metrics and deferred tool discovery
+
+Sources: [metrics](../pkg/config/metrics.go), [startup validation](../pkg/config/config.go), and [tool search](../pkg/config/toolsearch.go).
+
+| Key | Default | Meaning and constraints |
+| --- | --- | --- |
+| `metrics.enabled` | `false` | Start Prometheus HTTP endpoint. No built-in authentication or authorization. |
+| `metrics.addr` | `0.0.0.0:2112` | Listen address. Prefer loopback/private binding or protected network. |
+| `metrics.path` | `/metrics` | When enabled: nonempty, starts with /, contains no `..`. |
+| `tool_search.enabled` | `false` | Opt into deferred-tool discovery; absent from consumers while disabled. |
+| `tool_search.always_eager` | `[]` | Exact registered tool names to keep native; precedence resolved at tool finalization. |
+| `tool_search.extra_deferred` | `[]` | Exact tool names to defer beyond normal policy. |
+| `tool_search.search_limit` | `5` | Default discovery count, range 1–10. Zero silently defaults; out of range warns and falls back to 5. |
+| `tool_search.schema_budget_bytes` | `8192` | Per-entry disclosed-schema byte budget; zero defaults, negative warns and falls back. |
+| `tool_search.search_result_budget_bytes` | `32768` | Serialized discovery response budget; zero defaults, negative warns and falls back. Finalization additionally checks required envelope reserve. |
+
+For metrics access, data handling, and troubleshooting, continue with [operations](operations.md).
