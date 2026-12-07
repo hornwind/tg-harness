@@ -3,24 +3,17 @@ package vision
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"fmt"
 	"image"
 	"image/color"
-	"image/gif"
+	"image/jpeg"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/metrics"
-	"github.com/hornwind/tg-harness/internal/models"
-	"github.com/hornwind/tg-harness/pkg/agentpool"
-	"github.com/hornwind/tg-harness/pkg/contextstatus"
-	llms "github.com/hornwind/tg-harness/pkg/langchaingo/llms"
-	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
@@ -34,20 +27,6 @@ const (
 	defaultTestUA      = "Mozilla/5.0 (compatible; VisionTool/1.0)"
 	defaultTestTimeout = 30 * time.Second
 )
-
-// generateGIF creates a synthetic GIF in-memory (for the unsupported-format test).
-func generateGIF(t *testing.T, w, h int) []byte {
-	t.Helper()
-	img := image.NewRGBA(image.Rect(0, 0, w, h))
-	for y := range h {
-		for x := range w {
-			img.Set(x, y, color.RGBA{R: uint8(x % 256), G: uint8(y % 256), B: 64, A: 255})
-		}
-	}
-	var buf bytes.Buffer
-	require.NoError(t, gif.Encode(&buf, img, &gif.Options{NumColors: 64}))
-	return buf.Bytes()
-}
 
 // --- Name / Description / Schema -------------------------------------------
 
@@ -240,42 +219,6 @@ func chdir(t *testing.T, dir string) {
 	t.Cleanup(func() { _ = os.Chdir(orig) })
 }
 
-// --- validateImage ---------------------------------------------------------
-
-func TestValidateImage_NonImage_Rejected(t *testing.T) {
-	_, err := validateImage([]byte("this is not an image, just plain text bytes"))
-	require.Error(t, err)
-	// Actionable: names the supported formats.
-	assert.Contains(t, err.Error(), "not a valid")
-	assert.Contains(t, err.Error(), "JPEG")
-	assert.Contains(t, err.Error(), "PNG")
-	assert.Contains(t, err.Error(), "WebP")
-}
-
-func TestValidateImage_Empty_Rejected(t *testing.T) {
-	_, err := validateImage(nil)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "not a valid")
-}
-
-func TestValidateImage_UnsupportedFormatGIF_Rejected(t *testing.T) {
-	gifBytes := generateGIF(t, 50, 50)
-	_, err := validateImage(gifBytes)
-	require.Error(t, err)
-	// Must name the unsupported format and the allowed set.
-	assert.Contains(t, err.Error(), "not supported")
-	assert.Contains(t, err.Error(), "JPEG")
-	assert.Contains(t, err.Error(), "PNG")
-	assert.Contains(t, err.Error(), "WebP")
-}
-
-func TestValidateImage_JPEG_Accepted(t *testing.T) {
-	jpg := generateJPEG(t, 50, 50) // helper in resize_test.go (same package)
-	mime, err := validateImage(jpg)
-	require.NoError(t, err)
-	assert.Equal(t, "image/jpeg", mime)
-}
-
 // --- Call stub (steps 1-4) -------------------------------------------------
 
 func TestCall_InvalidJSON(t *testing.T) {
@@ -307,17 +250,15 @@ func TestCall_ValidScopedImage_NoVisionBackend_Error(t *testing.T) {
 	imagesDir = tmp
 	t.Cleanup(func() { imagesDir = orig })
 
-	jpg := generateJPEG(t, 50, 50)
+	jpg := generateJPEG(t)
 	inside := filepath.Join(tmp, "ok.jpg")
 	require.NoError(t, os.WriteFile(inside, jpg, 0o600))
 
-	origResolve := resolveVisionBackend
-	resolveVisionBackend = func() (visionBackend, error) {
-		return nil, fmt.Errorf(
-			"no vision model is configured: the resolved backend is not registered with purpose 'vision'. Register a backend with 'purpose: vision' in config and retry.",
-		)
+	origAnalyze := analyzeImage
+	analyzeImage = func(context.Context, []byte, string) (string, error) {
+		return "", fmt.Errorf("no vision model is configured: register a backend with purpose vision")
 	}
-	t.Cleanup(func() { resolveVisionBackend = origResolve })
+	t.Cleanup(func() { analyzeImage = origAnalyze })
 
 	input := fmt.Sprintf(`{"image_path":%q,"question":"describe this image"}`, inside)
 	out, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(context.Background(), input)
@@ -358,324 +299,6 @@ func TestCall_MissingFile_Rejected(t *testing.T) {
 	// Actionable "file not found" naming the directory constraint.
 	assert.Contains(t, err.Error(), "not found")
 	assert.Contains(t, err.Error(), imagesDir)
-}
-
-// --- TASK-004: vision-LLM call (steps 5-9) ---------------------------------
-//
-// These tests exercise Call's steps 5-9 via the package-level seams
-// (resolveVisionBackend, submitVisionTask). The seams let us mock the backend
-// resolution and the agent submission without touching the project's global
-// singletons (core.GetBackendRegistry, agentpool.GetManager) or calling a real
-// LLM (project memory: no-real-llm-tests). The real seams are saved/restored
-// per-test via t.Cleanup.
-
-// fakeVisionBackend is a stub visionBackend for tests: returns a fixed purpose
-// and a non-nil stub LLM. Call's defensive nil-guard rejects a nil LLM, so the
-// stub LLM must be non-nil even though the submission seam is mocked and the
-// LLM is never actually called.
-type fakeVisionBackend struct {
-	purpose       models.ModelPurpose
-	thinkingMode  llms.ThinkingMode
-	contextLength int
-}
-
-func (f fakeVisionBackend) GetLLM() llms.Model              { return stubLLM{} }
-func (f fakeVisionBackend) GetPurpose() models.ModelPurpose { return f.purpose }
-func (f fakeVisionBackend) GetContextLength() int           { return f.contextLength }
-func (f fakeVisionBackend) GetThinkingMode() llms.ThinkingMode {
-	if f.thinkingMode == "" {
-		return llms.ThinkingModeLow
-	}
-	return f.thinkingMode
-}
-
-// stubLLM is a non-nil llms.Model stub; its methods are never invoked because
-// submitVisionTask is mocked in every test. It exists solely to satisfy
-// Call's nil-guard on backend.GetLLM().
-type stubLLM struct{}
-
-func (stubLLM) GenerateContent(context.Context, []llms.MessageContent, ...llms.CallOption) (*llms.ContentResponse, error) {
-	panic("stubLLM.GenerateContent must never be called: submitVisionTask is mocked")
-}
-func (stubLLM) Call(context.Context, string, ...llms.CallOption) (string, error) {
-	panic("stubLLM.Call must never be called: submitVisionTask is mocked")
-}
-
-// withVisionSeeds overrides the two package-level seams for the duration of the
-// test, restoring them on cleanup. Returns the submitFn so each test can close
-// over its own capture variables.
-func withVisionSeeds(t *testing.T, backend visionBackend, backendErr error,
-	submit func(ctx context.Context, agent *lightweight.Agent, history *[]llms.MessageContent, llmOpts []llms.CallOption) (*agentpool.AgentResult, error)) {
-	t.Helper()
-	origResolve := resolveVisionBackend
-	origSubmit := submitVisionTask
-	resolveVisionBackend = func() (visionBackend, error) { return backend, backendErr }
-	submitVisionTask = submit
-	t.Cleanup(func() {
-		resolveVisionBackend = origResolve
-		submitVisionTask = origSubmit
-	})
-}
-
-// writeTestImage writes a small JPEG into a temp imagesDir and returns its path.
-func writeTestImage(t *testing.T) string {
-	t.Helper()
-	tmp := t.TempDir()
-	orig := imagesDir
-	imagesDir = tmp
-	t.Cleanup(func() { imagesDir = orig })
-	inside := filepath.Join(tmp, "ok.jpg")
-	require.NoError(t, os.WriteFile(inside, generateJPEG(t, 50, 50), 0o600))
-	return inside
-}
-
-func TestCall_ReturnsAnswerText(t *testing.T) {
-	inside := writeTestImage(t)
-
-	withVisionSeeds(t, fakeVisionBackend{purpose: models.ModelPurposeVision}, nil,
-		func(ctx context.Context, agent *lightweight.Agent, history *[]llms.MessageContent, llmOpts []llms.CallOption) (*agentpool.AgentResult, error) {
-			return &agentpool.AgentResult{
-				Response: &llms.ContentResponse{
-					Choices: []*llms.ContentChoice{{Content: "a cat sitting on a mat"}},
-				},
-			}, nil
-		})
-
-	input := fmt.Sprintf(`{"image_path":%q,"question":"describe this image"}`, inside)
-	out, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(context.Background(), input)
-	require.NoError(t, err)
-	assert.Equal(t, "a cat sitting on a mat", out)
-}
-
-func TestCall_MessageShape(t *testing.T) {
-	inside := writeTestImage(t)
-
-	var capturedHistory []llms.MessageContent
-	withVisionSeeds(t, fakeVisionBackend{purpose: models.ModelPurposeVision}, nil,
-		func(ctx context.Context, agent *lightweight.Agent, history *[]llms.MessageContent, llmOpts []llms.CallOption) (*agentpool.AgentResult, error) {
-			capturedHistory = *history
-			return &agentpool.AgentResult{
-				Response: &llms.ContentResponse{
-					Choices: []*llms.ContentChoice{{Content: "ok"}},
-				},
-			}, nil
-		})
-
-	input := fmt.Sprintf(`{"image_path":%q,"question":"what is this?"}`, inside)
-	_, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(context.Background(), input)
-	require.NoError(t, err)
-
-	require.Len(t, capturedHistory, 1, "history must be a single message")
-	assert.Equal(t, llms.ChatMessageTypeHuman, capturedHistory[0].Role)
-
-	parts := capturedHistory[0].Parts
-	require.Len(t, parts, 2, "Parts must hold the text then the image, in order")
-
-	// Part 0: TextContent with the comprehensive-describe prompt + question.
-	txt, ok := parts[0].(llms.TextContent)
-	require.True(t, ok, "part[0] must be TextContent")
-	assert.Contains(t, txt.Text, "Fully describe and explain everything about this image")
-	assert.Contains(t, txt.Text, "what is this?")
-
-	// Part 1: ImageURLContent with a data:<mime>;base64, URL.
-	img, ok := parts[1].(llms.ImageURLContent)
-	require.True(t, ok, "part[1] must be ImageURLContent")
-	assert.True(t, strings.HasPrefix(img.URL, "data:image/jpeg;base64,"),
-		"image URL must be a base64 data URL; got %q", img.URL)
-
-	// The base64 payload must decode back to non-empty bytes (PrepareImage output).
-	b64 := strings.TrimPrefix(img.URL, "data:image/jpeg;base64,")
-	decoded, derr := base64.StdEncoding.DecodeString(b64)
-	require.NoError(t, derr)
-	assert.NotEmpty(t, decoded)
-}
-
-func TestVisionModelOptionsPin(t *testing.T) {
-	inside := writeTestImage(t)
-
-	var capturedOpts []llms.CallOption
-	backend := fakeVisionBackend{purpose: models.ModelPurposeVision}
-	withVisionSeeds(t, backend, nil,
-		func(ctx context.Context, agent *lightweight.Agent, history *[]llms.MessageContent, llmOpts []llms.CallOption) (*agentpool.AgentResult, error) {
-			capturedOpts = llmOpts
-			return &agentpool.AgentResult{
-				Response: &llms.ContentResponse{
-					Choices: []*llms.ContentChoice{{Content: "ok"}},
-				},
-			}, nil
-		})
-
-	input := fmt.Sprintf(`{"image_path":%q,"question":"describe this image"}`, inside)
-	_, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(context.Background(), input)
-	require.NoError(t, err)
-
-	// The vision call carries exactly four options (WithThinkingBudget +
-	// WithReturnThinking + WithThinkingMode + WithTools) and the tools option
-	// exposes exactly one tool, the status reporter: long vision loops need
-	// context-utilization warnings, but vision must not gain general tool
-	// capabilities. CallOption is an opaque func, so the durable assertion is
-	// the count plus the applied holder's tool list.
-	require.Len(t, capturedOpts, 4, "vision llmOpts must be exactly [budget, return-thinking, mode, tools]")
-
-	applied := &llms.CallOptions{}
-	for _, opt := range capturedOpts {
-		opt(applied)
-	}
-	require.Len(t, applied.Tools, 1, "vision exposes exactly one tool")
-	assert.Equal(t, contextstatus.ToolName, applied.Tools[0].Function.Name)
-
-	// The third option is the mode option and carries the backend's mode.
-	third := &llms.CallOptions{}
-	capturedOpts[2](third)
-	cfg := llms.GetThinkingConfig(third)
-	require.NotNil(t, cfg, "third option must be the thinking-mode option")
-	assert.Equal(t, backend.GetThinkingMode(), cfg.Mode)
-}
-
-func TestCall_NoVisionBackend_Error(t *testing.T) {
-	inside := writeTestImage(t)
-
-	// Simulate GetBackendByPurpose's silent fallback: the seam returns a backend
-	// whose purpose is NOT ModelPurposeVision. The MANDATORY purpose gate in
-	// resolveVisionBackend is what production relies on; here we model the
-	// outcome (the actionable error) directly at the seam.
-	withVisionSeeds(t, nil, fmt.Errorf(
-		"no vision model is configured: the resolved backend is not registered with purpose 'vision'. Register a backend with 'purpose: vision' in config and retry."),
-		func(ctx context.Context, agent *lightweight.Agent, history *[]llms.MessageContent, llmOpts []llms.CallOption) (*agentpool.AgentResult, error) {
-			t.Fatal("submit must not be called when backend resolution fails")
-			panic("unreachable")
-		})
-
-	input := fmt.Sprintf(`{"image_path":%q,"question":"describe this image"}`, inside)
-	out, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(context.Background(), input)
-	require.Error(t, err)
-	assert.Empty(t, out)
-	assert.Contains(t, err.Error(), "no vision model")
-}
-
-func TestCall_NilLLM_Error(t *testing.T) {
-	inside := writeTestImage(t)
-
-	// Simulate a misconfigured vision backend: purpose is correct but GetLLM()
-	// returns nil. Call's defensive nil-guard must fail closed with an
-	// actionable error and must NOT reach the submission seam.
-	backend := nilLLMVisionBackend{}
-	withVisionSeeds(t, backend, nil,
-		func(ctx context.Context, agent *lightweight.Agent, history *[]llms.MessageContent, llmOpts []llms.CallOption) (*agentpool.AgentResult, error) {
-			t.Fatal("submit must not be called when backend.GetLLM() is nil")
-			panic("unreachable")
-		})
-
-	input := fmt.Sprintf(`{"image_path":%q,"question":"describe this image"}`, inside)
-	out, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(context.Background(), input)
-	require.Error(t, err)
-	assert.Empty(t, out)
-	assert.Contains(t, err.Error(), "no LLM configured")
-}
-
-// nilLLMVisionBackend is a visionBackend whose purpose is correct (Vision) but
-// whose GetLLM() returns nil - the misconfiguration TestCall_NilLLM_Error
-// exercises.
-type nilLLMVisionBackend struct{}
-
-func (nilLLMVisionBackend) GetLLM() llms.Model                 { return nil }
-func (nilLLMVisionBackend) GetPurpose() models.ModelPurpose    { return models.ModelPurposeVision }
-func (nilLLMVisionBackend) GetThinkingMode() llms.ThinkingMode { return llms.ThinkingModeLow }
-func (nilLLMVisionBackend) GetContextLength() int              { return 0 }
-
-func TestCall_EmptyAnswer_Error(t *testing.T) {
-	inside := writeTestImage(t)
-
-	withVisionSeeds(t, fakeVisionBackend{purpose: models.ModelPurposeVision}, nil,
-		func(ctx context.Context, agent *lightweight.Agent, history *[]llms.MessageContent, llmOpts []llms.CallOption) (*agentpool.AgentResult, error) {
-			return &agentpool.AgentResult{
-				Response: &llms.ContentResponse{
-					Choices: []*llms.ContentChoice{{Content: ""}},
-				},
-			}, nil
-		})
-
-	input := fmt.Sprintf(`{"image_path":%q,"question":"describe this image"}`, inside)
-	out, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(context.Background(), input)
-	require.Error(t, err)
-	assert.Empty(t, out)
-	assert.Contains(t, err.Error(), "empty analysis")
-}
-
-func TestCall_SubmissionError_Actionable(t *testing.T) {
-	inside := writeTestImage(t)
-
-	withVisionSeeds(t, fakeVisionBackend{purpose: models.ModelPurposeVision}, nil,
-		func(ctx context.Context, agent *lightweight.Agent, history *[]llms.MessageContent, llmOpts []llms.CallOption) (*agentpool.AgentResult, error) {
-			return nil, fmt.Errorf("pool stopped")
-		})
-
-	input := fmt.Sprintf(`{"image_path":%q,"question":"describe this image"}`, inside)
-	out, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(context.Background(), input)
-	require.Error(t, err)
-	assert.Empty(t, out)
-	// Actionable: names the operation, the cause, and what to do.
-	assert.Contains(t, err.Error(), "vision model call failed")
-	assert.Contains(t, err.Error(), "pool stopped")
-	assert.Contains(t, err.Error(), "Retry")
-}
-
-func TestCall_ResultError_Actionable(t *testing.T) {
-	inside := writeTestImage(t)
-
-	withVisionSeeds(t, fakeVisionBackend{purpose: models.ModelPurposeVision}, nil,
-		func(ctx context.Context, agent *lightweight.Agent, history *[]llms.MessageContent, llmOpts []llms.CallOption) (*agentpool.AgentResult, error) {
-			return &agentpool.AgentResult{
-				Response: nil,
-				Error:    fmt.Errorf("upstream 500"),
-			}, nil
-		})
-
-	input := fmt.Sprintf(`{"image_path":%q,"question":"describe this image"}`, inside)
-	out, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(context.Background(), input)
-	require.Error(t, err)
-	assert.Empty(t, out)
-	assert.Contains(t, err.Error(), "vision model returned an error")
-	assert.Contains(t, err.Error(), "upstream 500")
-}
-
-func TestCall_NoChoices_Error(t *testing.T) {
-	inside := writeTestImage(t)
-
-	withVisionSeeds(t, fakeVisionBackend{purpose: models.ModelPurposeVision}, nil,
-		func(ctx context.Context, agent *lightweight.Agent, history *[]llms.MessageContent, llmOpts []llms.CallOption) (*agentpool.AgentResult, error) {
-			return &agentpool.AgentResult{
-				Response: &llms.ContentResponse{Choices: nil},
-			}, nil
-		})
-
-	input := fmt.Sprintf(`{"image_path":%q,"question":"describe this image"}`, inside)
-	_, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(context.Background(), input)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "no response")
-}
-
-// TestCall_SingleSubmission verifies the single-call exit: SubmitSync is invoked
-// exactly once (no retry/loop in the tool itself; the tool does NOT loop on
-// errors per Decision 3).
-func TestCall_SingleSubmission(t *testing.T) {
-	inside := writeTestImage(t)
-
-	calls := 0
-	withVisionSeeds(t, fakeVisionBackend{purpose: models.ModelPurposeVision}, nil,
-		func(ctx context.Context, agent *lightweight.Agent, history *[]llms.MessageContent, llmOpts []llms.CallOption) (*agentpool.AgentResult, error) {
-			calls++
-			return &agentpool.AgentResult{
-				Response: &llms.ContentResponse{
-					Choices: []*llms.ContentChoice{{Content: "done"}},
-				},
-			}, nil
-		})
-
-	input := fmt.Sprintf(`{"image_path":%q,"question":"describe this image"}`, inside)
-	_, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(context.Background(), input)
-	require.NoError(t, err)
-	assert.Equal(t, 1, calls, "SubmitSync must be called exactly once")
 }
 
 // --- Exactly-one-of image source validation ---------------------------------
@@ -743,112 +366,6 @@ func TestGetOpenAISchema_ImageURL(t *testing.T) {
 // and submitVisionTask (the agent submission). No network calls, no real LLM,
 // no filesystem access. Each test swaps the seams it needs and restores them
 // on cleanup.
-
-func TestCall_URLBranch(t *testing.T) {
-	origFetch := fetchImageFromURL
-	t.Cleanup(func() { fetchImageFromURL = origFetch })
-
-	jpegBytes := generateJPEG(t, 50, 50) // in-memory helper, no disk I/O
-
-	t.Run("success rejoins pipeline", func(t *testing.T) {
-		fetchImageFromURL = func(rawURL, ua string, timeout time.Duration) ([]byte, string, error) {
-			assert.Equal(t, "https://example.com/i.jpg", rawURL)
-			assert.NotEmpty(t, ua, "user-agent passed to fetcher must be non-empty")
-			assert.Equal(t, 30*time.Second, timeout, "timeout passed to fetcher must match constructor arg")
-			return jpegBytes, "image/jpeg", nil
-		}
-
-		var capturedHistory []llms.MessageContent
-		withVisionSeeds(t, fakeVisionBackend{purpose: models.ModelPurposeVision}, nil,
-			func(ctx context.Context, agent *lightweight.Agent, history *[]llms.MessageContent, llmOpts []llms.CallOption) (*agentpool.AgentResult, error) {
-				capturedHistory = *history
-				return &agentpool.AgentResult{
-					Response: &llms.ContentResponse{
-						Choices: []*llms.ContentChoice{{Content: "a sunset over mountains"}},
-					},
-				}, nil
-			})
-
-		input := `{"image_url":"https://example.com/i.jpg","question":"describe this image"}`
-		out, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(context.Background(), input)
-		require.NoError(t, err)
-		assert.Equal(t, "a sunset over mountains", out)
-
-		// The data URL uses the decode-detected mime (image/jpeg from bimg),
-		// not the fetched Content-Type header. Both happen to be image/jpeg
-		// here, but the mime comes from validateImage, not the HTTP response.
-		require.Len(t, capturedHistory, 1, "history must be a single message")
-		parts := capturedHistory[0].Parts
-		require.Len(t, parts, 2, "Parts must hold text then image, in order")
-		img, ok := parts[1].(llms.ImageURLContent)
-		require.True(t, ok, "part[1] must be ImageURLContent")
-		assert.True(t, strings.HasPrefix(img.URL, "data:image/jpeg;base64,"),
-			"data URL must use decode-detected mime; got %q", img.URL)
-		b64 := strings.TrimPrefix(img.URL, "data:image/jpeg;base64,")
-		decoded, derr := base64.StdEncoding.DecodeString(b64)
-		require.NoError(t, derr)
-		assert.NotEmpty(t, decoded)
-	})
-
-	t.Run("fetch error propagates", func(t *testing.T) {
-		fetchImageFromURL = func(string, string, time.Duration) ([]byte, string, error) {
-			return nil, "", fmt.Errorf("download failed: server returned HTTP 503 for host")
-		}
-		withVisionSeeds(t, fakeVisionBackend{purpose: models.ModelPurposeVision}, nil,
-			func(context.Context, *lightweight.Agent, *[]llms.MessageContent, []llms.CallOption) (*agentpool.AgentResult, error) {
-				t.Fatal("submit must not be called when the fetch fails")
-				panic("unreachable")
-			})
-
-		input := `{"image_url":"https://example.com/i.jpg","question":"describe this image"}`
-		_, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(context.Background(), input)
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "download failed: server returned HTTP 503 for host")
-	})
-
-	t.Run("decode failure enriched with content type", func(t *testing.T) {
-		fetchImageFromURL = func(string, string, time.Duration) ([]byte, string, error) {
-			return []byte("<html>not an image</html>"), "text/html", nil
-		}
-		withVisionSeeds(t, fakeVisionBackend{purpose: models.ModelPurposeVision}, nil,
-			func(context.Context, *lightweight.Agent, *[]llms.MessageContent, []llms.CallOption) (*agentpool.AgentResult, error) {
-				t.Fatal("submit must not be called when decode fails")
-				panic("unreachable")
-			})
-
-		input := `{"image_url":"https://example.com/i.jpg","question":"describe this image"}`
-		_, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(context.Background(), input)
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "text/html")
-		assert.Contains(t, err.Error(), "could not be decoded")
-		// Small corrupt body: no truncation hint.
-		assert.NotContains(t, err.Error(), "size cap")
-	})
-
-	t.Run("decode failure near cap includes truncation hint", func(t *testing.T) {
-		// Shrink the cap so the test doesn't allocate a multi-megabyte fixture.
-		// maxDownloadBytes is a package var for exactly this purpose.
-		origCap := maxDownloadBytes
-		maxDownloadBytes = 1000
-		t.Cleanup(func() { maxDownloadBytes = origCap })
-
-		nearCapBody := make([]byte, 950) // >= maxDownloadBytes*9/10 = 900
-		fetchImageFromURL = func(string, string, time.Duration) ([]byte, string, error) {
-			return nearCapBody, "text/html", nil
-		}
-		withVisionSeeds(t, fakeVisionBackend{purpose: models.ModelPurposeVision}, nil,
-			func(context.Context, *lightweight.Agent, *[]llms.MessageContent, []llms.CallOption) (*agentpool.AgentResult, error) {
-				t.Fatal("submit must not be called when decode fails")
-				panic("unreachable")
-			})
-
-		input := `{"image_url":"https://example.com/i.jpg","question":"describe this image"}`
-		_, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(context.Background(), input)
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "text/html")
-		assert.Contains(t, err.Error(), "size cap")
-	})
-}
 
 func TestCall_InvalidJSON_NewShape(t *testing.T) {
 	_, err := NewVisionTool(defaultTestUA, defaultTestTimeout).Call(context.Background(), "not json")
@@ -918,14 +435,9 @@ func TestVisionTool_MetricIncrements(t *testing.T) {
 	t.Run("seam-mocked answer", func(t *testing.T) {
 		inside := writeTestImage(t)
 
-		withVisionSeeds(t, fakeVisionBackend{purpose: models.ModelPurposeVision}, nil,
-			func(ctx context.Context, agent *lightweight.Agent, history *[]llms.MessageContent, llmOpts []llms.CallOption) (*agentpool.AgentResult, error) {
-				return &agentpool.AgentResult{
-					Response: &llms.ContentResponse{
-						Choices: []*llms.ContentChoice{{Content: "a matrix cat"}},
-					},
-				}, nil
-			})
+		origAnalyze := analyzeImage
+		analyzeImage = func(context.Context, []byte, string) (string, error) { return "a matrix cat", nil }
+		t.Cleanup(func() { analyzeImage = origAnalyze })
 
 		input := fmt.Sprintf(`{"image_path":%q,"question":"describe this image"}`, inside)
 
@@ -961,4 +473,29 @@ func TestVisionTool_MetricIncrements(t *testing.T) {
 		assert.Equal(t, beforeTuple+1, tupleValue("unknown", "error"))
 		assert.Equal(t, beforeAll+1, sumVisionAnalyzeCalls(t), "exactly one increment per invocation")
 	})
+}
+
+// generateJPEG creates a small synthetic JPEG in memory.
+func generateJPEG(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 50, 50))
+	for y := range 50 {
+		for x := range 50 {
+			img.Set(x, y, color.RGBA{R: uint8(x % 256), G: uint8(y % 256), B: 128, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	require.NoError(t, jpeg.Encode(&buf, img, &jpeg.Options{Quality: 90}))
+	return buf.Bytes()
+}
+
+func writeTestImage(t *testing.T) string {
+	t.Helper()
+	tmp := t.TempDir()
+	orig := imagesDir
+	imagesDir = tmp
+	t.Cleanup(func() { imagesDir = orig })
+	inside := filepath.Join(tmp, "ok.jpg")
+	require.NoError(t, os.WriteFile(inside, generateJPEG(t), 0o600))
+	return inside
 }

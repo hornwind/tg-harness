@@ -69,6 +69,15 @@ type Message struct {
 	ReasoningContent string          `json:"reasoning_content,omitempty"`
 }
 
+// StickerMetadata carries the image source until the chat consumer resolves it.
+type StickerMetadata struct {
+	UniqueID  string
+	ImagePath string
+	Emoji     string
+	// IsPreview remains meaningful for cached captions without an image path.
+	IsPreview bool
+}
+
 // container for message with additional information
 type Carriage struct {
 	ChatID    int64
@@ -79,7 +88,9 @@ type Carriage struct {
 	Images    []string
 	// Files carries validated local file paths to attach to the outgoing
 	// response, delivered by the router in the same cycle as the text.
-	Files []string
+	Files          []string
+	Sticker        *StickerMetadata
+	RelatedSticker *StickerMetadata
 }
 
 func NewMessage(addTimestamp bool, id int, username, role, text, instructions, relatedMsg string) *Message {

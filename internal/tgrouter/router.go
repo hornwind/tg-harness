@@ -19,6 +19,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/dreaming"
 	"github.com/hornwind/tg-harness/internal/ai/msghandler"
 	"github.com/hornwind/tg-harness/internal/ai/notifier"
+	"github.com/hornwind/tg-harness/internal/ai/stickers"
 	"github.com/hornwind/tg-harness/internal/ai/worker"
 	"github.com/hornwind/tg-harness/internal/commands"
 	"github.com/hornwind/tg-harness/internal/cron"
@@ -165,7 +166,8 @@ type routerOptions struct {
 	queueIntegration *QueueIntegration
 	// downloader abstracts Telegram file download for testability (TASK-006).
 	// nil defaults to a teleBotDownloader wrapping o.Bot at Run time.
-	downloader imageDownloader
+	downloader      imageDownloader
+	stickerCaptions stickers.Store
 	// albumBuffer batches Telegram media-group photos into one carriage
 	// (TASK-008, FR-7). nil until initialized in Run; intake tests that do not
 	// exercise albums leave it nil.
@@ -230,6 +232,7 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 		return err
 	}
 	o.DB = repo
+	o.stickerCaptions = bboltstor.NewStickerCaptionStore(repo)
 	defer o.DB.Close()
 
 	cfg := config.GetConfig()
@@ -346,8 +349,9 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 	// read this configuration at spawn time, and Start refuses to run with
 	// it missing.
 	consumerConfig := &worker.ConsumerConfig{
-		Repository: o.DB,
-		Handler:    msghandler.GetMessageHandler(),
+		Repository:      o.DB,
+		Handler:         msghandler.GetMessageHandler(),
+		PrepareStickers: stickers.NewService(o.stickerCaptions).Enrich,
 		RecoverAccumulationAck: func(ctx context.Context, chatID int64) error {
 			return msghandler.RecoverAccumulationAck(ctx, o.DB, chatID)
 		},
@@ -572,6 +576,9 @@ func (o *routerOptions) registerHandlers(ctx context.Context) {
 	o.Bot.Handle(tele.OnDocument, func(c tele.Context) error {
 		return o.imageIntakeHandler(ctx, c, true)
 	}, o.ChatWhitelist())
+	o.Bot.Handle(tele.OnSticker, func(c tele.Context) error {
+		return o.stickerIntakeHandler(ctx, c)
+	}, o.ChatWhitelist())
 
 	logger.Debug("Registering slash command endpoints")
 	o.registerCommandEndpoints(ctx)
@@ -767,10 +774,11 @@ func (o *routerOptions) aiStoreHandler(ctx context.Context, c tele.Context) erro
 	logger.Debugf("Received message from sender %s, chat id %d, chatUsername %s", tgMsg.Sender.Username, chatID, c.Chat().Username)
 	msg := models.NewMessage(true, c.Message().ID, tgMsg.Sender.Username, goopenai.ChatMessageRoleUser, tgMsg.Text, "", repliedText)
 	carriage := models.Carriage{
-		Recipient: recipient,
-		ChatID:    chatID,
-		MsgType:   chatType,
-		Msg:       msg,
+		Recipient:      recipient,
+		ChatID:         chatID,
+		MsgType:        chatType,
+		Msg:            msg,
+		RelatedSticker: stickerMetadata(tgMsg.ReplyTo),
 	}
 	// Send to queue instead of lmConnection
 	if err := o.queueIntegration.SendMessageToQueue(ctx, &carriage); err != nil {
@@ -898,12 +906,13 @@ func (o *routerOptions) imageIntakeHandler(ctx context.Context, c tele.Context, 
 	}
 	msg := models.NewMessage(true, msgID, sender, goopenai.ChatMessageRoleUser, userText, "", relatedMsg)
 	carriage := models.Carriage{
-		Recipient: recipient,
-		ChatID:    chatID,
-		MsgType:   msgType,
-		ReplyTo:   replyToID,
-		Msg:       msg,
-		Images:    imagePaths,
+		Recipient:      recipient,
+		ChatID:         chatID,
+		MsgType:        msgType,
+		ReplyTo:        replyToID,
+		Msg:            msg,
+		Images:         imagePaths,
+		RelatedSticker: stickerMetadata(tgMsg.ReplyTo),
 	}
 
 	// Step 7: enqueue.
@@ -1012,11 +1021,12 @@ func (o *routerOptions) aiAnswerByMention(ctx context.Context, c tele.Context) e
 	msgToLLM := models.NewMessage(true, c.Message().ID, msg.Sender.Username, goopenai.ChatMessageRoleUser, msgText, "", repliedMsg)
 	// Send to queue instead of lmConnection
 	carriage := models.Carriage{
-		MsgType:   models.MsgTypeMention,
-		ReplyTo:   c.Message().ID,
-		Recipient: recipient,
-		ChatID:    chatID,
-		Msg:       msgToLLM,
+		MsgType:        models.MsgTypeMention,
+		ReplyTo:        c.Message().ID,
+		Recipient:      recipient,
+		ChatID:         chatID,
+		Msg:            msgToLLM,
+		RelatedSticker: stickerMetadata(msg.ReplyTo),
 	}
 	if err := o.queueIntegration.SendMessageToQueue(ctx, &carriage); err != nil {
 		logger.Errorf("Failed to send message to queue: %v", err)
@@ -1069,11 +1079,12 @@ func (o *routerOptions) aiReplyHandler(ctx context.Context, c tele.Context) erro
 	msgToLLM := models.NewMessage(true, c.Message().ID, msg.Sender.Username, goopenai.ChatMessageRoleUser, msg.Text, "", repliedMsg)
 	// Send to queue instead of lmConnection
 	carriage := models.Carriage{
-		ReplyTo:   c.Message().ID,
-		MsgType:   models.MsgTypeReply,
-		Recipient: recipient,
-		ChatID:    chatID,
-		Msg:       msgToLLM,
+		ReplyTo:        c.Message().ID,
+		MsgType:        models.MsgTypeReply,
+		Recipient:      recipient,
+		ChatID:         chatID,
+		Msg:            msgToLLM,
+		RelatedSticker: stickerMetadata(msg.ReplyTo),
 	}
 	if err := o.queueIntegration.SendMessageToQueue(ctx, &carriage); err != nil {
 		logger.Errorf("Failed to send message to queue: %v", err)

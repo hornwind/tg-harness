@@ -59,6 +59,7 @@ type albumBatch struct {
 	caption         string // first non-empty caption in arrival order
 	replyToBot      bool   // leader's reply-to-bot flag (parity with single-photo intake)
 	replyToText     string // leader's related message, including any available image path
+	relatedSticker  *models.StickerMetadata
 	captionEntities tele.Entities
 	timer           *time.Timer
 	// generation is the sequencing value of the most recent timer arming;
@@ -165,13 +166,14 @@ func (b *albumBuffer) add(c tele.Context, localPath, caption string) error {
 		replyToBot := b.router.isReplyToBot(tgMsg)
 		replyToText := buildRelatedMessage(c.Chat().ID, tgMsg.ReplyTo)
 		batch = &albumBatch{
-			chatID:      c.Chat().ID,
-			recipient:   c.Chat().Recipient(),
-			chatType:    selectMsgType(c.Chat().Type),
-			sender:      sender,
-			leaderMsgID: tgMsg.ID,
-			replyToBot:  replyToBot,
-			replyToText: replyToText,
+			chatID:         c.Chat().ID,
+			recipient:      c.Chat().Recipient(),
+			chatType:       selectMsgType(c.Chat().Type),
+			sender:         sender,
+			leaderMsgID:    tgMsg.ID,
+			replyToBot:     replyToBot,
+			replyToText:    replyToText,
+			relatedSticker: stickerMetadata(tgMsg.ReplyTo),
 		}
 		b.batches[albumID] = batch
 	}
@@ -272,12 +274,13 @@ func (b *albumBuffer) extractAndEnqueue(albumID string, gen uint64, requireGen b
 	text := buildAlbumText(caption, len(paths), paths)
 
 	carriage := models.Carriage{
-		Recipient: batch.recipient,
-		ChatID:    batch.chatID,
-		MsgType:   msgType,
-		ReplyTo:   replyToID,
-		Msg:       models.NewMessage(true, batch.leaderMsgID, batch.sender, goopenai.ChatMessageRoleUser, text, "", batch.replyToText),
-		Images:    paths,
+		Recipient:      batch.recipient,
+		ChatID:         batch.chatID,
+		MsgType:        msgType,
+		ReplyTo:        replyToID,
+		Msg:            models.NewMessage(true, batch.leaderMsgID, batch.sender, goopenai.ChatMessageRoleUser, text, "", batch.replyToText),
+		Images:         paths,
+		RelatedSticker: batch.relatedSticker,
 	}
 	// The per-update ctx is gone by timer-fire time. The queue Offer is an
 	// immediate, non-blocking operation and cannot be canceled mid-flight;

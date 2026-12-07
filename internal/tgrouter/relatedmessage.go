@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/hornwind/tg-harness/internal/models"
 	tele "gopkg.in/telebot.v4"
 )
 
@@ -35,6 +36,10 @@ func buildRelatedMessage(chatID int64, replied *tele.Message) string {
 	if text == "" {
 		text = replied.Caption
 	}
+	if replied.Sticker != nil && replied.Sender != nil && replied.Sender.Username != "" {
+		text = fmt.Sprintf("%s\nSticker from %s.", text, replied.Sender.Username)
+		text = strings.TrimSpace(text)
+	}
 	path := localImagePath(chatID, replied)
 	if path == "" {
 		return text
@@ -44,4 +49,15 @@ func buildRelatedMessage(chatID int64, replied *tele.Message) string {
 		return text
 	}
 	return buildImageText(text, []string{path})
+}
+
+func stickerMetadata(msg *tele.Message) *models.StickerMetadata {
+	if msg == nil || msg.Sticker == nil {
+		return nil
+	}
+	return &models.StickerMetadata{
+		UniqueID:  msg.Sticker.UniqueID,
+		Emoji:     msg.Sticker.Emoji,
+		IsPreview: msg.Sticker.Animated || msg.Sticker.Video,
+	}
 }
