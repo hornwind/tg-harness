@@ -256,7 +256,8 @@ type Config struct {
 	LogLevel string `yaml:"log_level" mapstructure:"log_level"`
 
 	// Telegram configuration
-	TgToken string `yaml:"tg_token" mapstructure:"tg_token"`
+	TgToken    string `yaml:"tg_token" mapstructure:"tg_token"`
+	StickerSet string `yaml:"sticker_set" mapstructure:"sticker_set"`
 
 	// Database configuration
 	DBPath string `yaml:"db_path" mapstructure:"db_path"`

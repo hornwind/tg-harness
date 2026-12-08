@@ -18,6 +18,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/tools/attachfiles"
 	"github.com/hornwind/tg-harness/internal/ai/tools/contextcompaction"
 	"github.com/hornwind/tg-harness/internal/ai/tools/sendmessage"
+	"github.com/hornwind/tg-harness/internal/ai/tools/sendsticker"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/hornwind/tg-harness/pkg/config"
@@ -116,9 +117,10 @@ func CloseToolExecutor() error {
 func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID int64, carriage *models.Carriage) (*models.Carriage, error) {
 	ctx, poll := steering.Consume(ctx)
 	ctx, sender := sendmessage.Consume(ctx)
+	ctx, stickerSender := sendsticker.Consume(ctx)
 	var steeringRun *chatSteeringRun
-	if poll != nil || sender != nil {
-		steeringRun = &chatSteeringRun{poll: poll, sender: sender, accumulationOwned: ctx.Value(accumulationOwnerKey{}) == true}
+	if poll != nil || sender != nil || stickerSender != nil {
+		steeringRun = &chatSteeringRun{poll: poll, sender: sender, stickerSender: stickerSender, accumulationOwned: ctx.Value(accumulationOwnerKey{}) == true}
 	}
 	// Extract request ID from context and setup cleanup when the entire request completes
 	requestID, hasRequestID := requeststate.GetRequestIDFromContext(ctx)
@@ -208,12 +210,18 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 	var toolsList []llms.Tool
 	if mh.toolExecutor != nil {
 		toolsList = mh.toolExecutor.GetToolSchemas()
-		if sender == nil {
+		if sender == nil || stickerSender == nil {
 			filtered := make([]llms.Tool, 0, len(toolsList))
 			for _, tool := range toolsList {
-				if tool.Function == nil || tool.Function.Name != sendmessage.Name {
-					filtered = append(filtered, tool)
+				if tool.Function != nil {
+					if sender == nil && tool.Function.Name == sendmessage.Name {
+						continue
+					}
+					if stickerSender == nil && tool.Function.Name == sendsticker.Name {
+						continue
+					}
 				}
+				filtered = append(filtered, tool)
 			}
 			toolsList = filtered
 		}
@@ -420,7 +428,7 @@ func (mh *MessageHandler) toolCallHandler(ctx context.Context, chatID int64, bac
 
 	// Execute tool calls from first response
 	if len(firstResp.Choices[0].ToolCalls) > 0 && mh.toolExecutor != nil {
-		if err := executeToolCallsWith(ctx, sendingProcessor{processor: mh.toolExecutor, sender: senderForRun(steeringRun)}, firstResp.Choices[0].ToolCalls, historyptr); err != nil {
+		if err := executeToolCallsWith(ctx, sendingProcessor{processor: mh.toolExecutor, sender: senderForRun(steeringRun), stickerSender: stickerSenderForRun(steeringRun)}, firstResp.Choices[0].ToolCalls, historyptr); err != nil {
 			log.WithError(err).Error("Failed to execute tool calls")
 			// Continue without tool execution - will try to get response from LLM
 		}

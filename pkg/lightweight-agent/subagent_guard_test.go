@@ -102,7 +102,7 @@ func TestSubagentExcludedTools_CanonicalContents(t *testing.T) {
 		"image_generation",
 		"context_compaction",
 		"attach_files",
-		"send_message",
+		"send_message", "send_sticker",
 		"add_memory",
 		"search_nodes",
 		"search_memory_facts",
