@@ -6,7 +6,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/models"
 )
 
-type Poll func(context.Context, func(*models.Carriage) bool) (*models.Carriage, error)
+type Poll func(context.Context, func(*models.Carriage) bool) ([]*models.Carriage, error)
 type contextKey struct{}
 
 func Bind(ctx context.Context, poll Poll) context.Context {
