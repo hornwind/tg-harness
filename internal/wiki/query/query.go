@@ -272,6 +272,7 @@ type toolProvider interface {
 // (not imported) because the tools package imports query.
 var queryExcludedTools = []string{
 	"send_message",
+	"send_sticker",
 	"delegate_task",
 	"agent",
 	"orchestrator_status",

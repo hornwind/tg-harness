@@ -80,12 +80,13 @@ type StickerMetadata struct {
 
 // container for message with additional information
 type Carriage struct {
-	ChatID    int64
-	ReplyTo   int
-	Msg       *Message
-	MsgType   MsgType
-	Recipient string
-	Images    []string
+	ChatID        int64
+	ReplyTo       int
+	Msg           *Message
+	MsgType       MsgType
+	Recipient     string
+	Images        []string
+	StickerFileID string
 	// Files carries validated local file paths to attach to the outgoing
 	// response, delivered by the router in the same cycle as the text.
 	Files          []string
@@ -236,6 +237,7 @@ const (
 	MsgTypeIntervalResponse MsgType = "interval_response" // Can we use "response" instead?
 	MsgTypeSummary          MsgType = "summary"
 	MsgTypeOutputImages     MsgType = "output_images"
+	MsgTypeOutputSticker    MsgType = "output_sticker"
 
 	// System types
 	MsgTypeNotifier MsgType = "notifier"

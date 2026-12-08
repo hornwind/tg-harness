@@ -707,7 +707,7 @@ func TestRunLoop_ToolsetExclusion(t *testing.T) {
 	want := []string{
 		"agent", "aletheia_solve", "image_generation",
 		"context_compaction", "orchestrator_status", "orchestrator_stop",
-		"attach_files", "send_message",
+		"attach_files", "send_message", "send_sticker",
 		"add_memory", "search_nodes", "search_memory_facts",
 		"get_episodes", "delete_entity_edge",
 		"get_episode_entities", "delete_episode", "add_triplet",
@@ -737,7 +737,7 @@ func TestRunLoop_ToolsetExclusion_DelegatedGraphTools(t *testing.T) {
 	assert.ElementsMatch(t, []string{
 		"agent", "aletheia_solve", "image_generation",
 		"context_compaction", "orchestrator_status", "orchestrator_stop",
-		"attach_files", "send_message",
+		"attach_files", "send_message", "send_sticker",
 	}, h.bridge.exclusion)
 	assert.NotContains(t, h.bridge.exclusion, "delegate_task")
 }

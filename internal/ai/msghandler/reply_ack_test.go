@@ -1,6 +1,7 @@
 package msghandler
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -13,6 +14,8 @@ import (
 	"time"
 
 	"github.com/hornwind/tg-harness/internal/ai/core"
+	"github.com/hornwind/tg-harness/internal/ai/tools"
+	"github.com/hornwind/tg-harness/internal/ai/tools/sendsticker"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/hornwind/tg-harness/pkg/config"
@@ -578,28 +581,37 @@ func TestReplyTurn_SuccessOrder_IntentBeforeWorkThenAck(t *testing.T) {
 	env := newAckTestEnv(t, 600016)
 	env.registerDefaultBackend()
 	env.seedAccumulation("m1", "m2", "m3", "m4", "m5")
+	executor, err := tools.NewToolExecutor(env.repo)
+	require.NoError(t, err)
+	env.mh.toolExecutor = executor
+	checkedSender := false
+	require.NoError(t, executor.RegisterTool(&nestedSendProbe{check: func(ctx context.Context) {
+		checkedSender = true
+		_, sender := sendsticker.Consume(ctx)
+		require.Nil(t, sender, "summarization tools cannot inherit the interactive sticker sender")
+	}}))
 
 	sawStage := make(chan string, 1)
 	env.sumRespond = func(w http.ResponseWriter) {
+		if env.sumCalls > 1 {
+			writeFakeCompletion(w, "This is a summary.")
+			return
+		}
 		intent := env.readIntent()
 		if intent != nil {
 			sawStage <- intent.Stage
 		} else {
 			sawStage <- "missing"
 		}
-		writeFakeCompletion(w, "This is a summary.")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"probe","type":"function","function":{"name":"nested_send_probe","arguments":"{}"}}]}}]}`))
 	}
 
-	carriage := &models.Carriage{
-		MsgType:   models.MsgTypeReply,
-		ChatID:    env.chatID,
-		Recipient: "rcpt",
-		Msg:       &models.Message{Role: "user", Username: "u", Text: "reply text"},
-	}
-
-	result, err := env.mh.HandleReplyResponse(t.Context(), env.chatID, carriage)
+	carriage := &models.Carriage{MsgType: models.MsgTypeReply, ChatID: env.chatID, Recipient: "rcpt", Msg: &models.Message{Role: "user", Username: "u", Text: "reply text"}}
+	ctx := sendsticker.Bind(t.Context(), func(context.Context, string) error { t.Fatal("summarization must not send a sticker"); return nil })
+	result, err := env.mh.HandleReplyResponse(ctx, env.chatID, carriage)
 	require.NoError(t, err)
 	require.NotNil(t, result)
+	require.True(t, checkedSender)
 
 	assert.Equal(t, ackStageGenerating, <-sawStage,
 		"the intent must be durable before the summarization work runs")

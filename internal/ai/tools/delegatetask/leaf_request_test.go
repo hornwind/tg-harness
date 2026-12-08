@@ -85,6 +85,7 @@ func seededSortedTools() []llms.Tool {
 		"search_memory_facts",
 		"search_nodes",
 		"send_message",
+		"send_sticker",
 	}
 	tools := make([]llms.Tool, 0, len(names))
 	for _, name := range names {

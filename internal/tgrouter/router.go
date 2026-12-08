@@ -300,6 +300,9 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 	// eliminating the need for manual deferred registration.
 	msghandler.NewMessageHandler(o.DB)
 	logger.Info("Message handler initialized with tool factories")
+	if executor := msghandler.GetMessageHandler().GetToolExecutor(); executor != nil {
+		initializeStickerTool(cfg.StickerSet, bot.StickerSet, executor.RegisterTool)
+	}
 
 	// Graph-memory wiring sits between handler construction and the first
 	// registry consumer: the handler's tool executor and its current tools
@@ -1223,7 +1226,7 @@ func (o *routerOptions) handleQueueResponse(ctx context.Context, carriage *model
 	if isTerminalResponse(carriage.MsgType) {
 		defer o.stopTyping(carriage.ChatID)
 	}
-	if carriage.Msg == nil && carriage.MsgType != models.MsgTypeOutputImages {
+	if carriage.Msg == nil && carriage.MsgType != models.MsgTypeOutputImages && carriage.MsgType != models.MsgTypeOutputSticker {
 		logger.Debug("Skipping empty message send")
 		return
 	}
@@ -1253,6 +1256,16 @@ func (o *routerOptions) handleQueueResponse(ctx context.Context, carriage *model
 
 	// Send message based on message type
 	switch carriage.MsgType {
+	case models.MsgTypeOutputSticker:
+		if carriage.StickerFileID == "" {
+			logger.Warn("Skipping outgoing sticker without file ID")
+			return
+		}
+		if err := sendWithRetry(ctx, "sticker", func() error {
+			return o.Bot.NewContext(commonTeleUpdate).Send(&tele.Sticker{File: tele.File{FileID: carriage.StickerFileID}})
+		}); err != nil {
+			logger.WithError(err).Error("Failed to send sticker")
+		}
 	case models.MsgTypeReply, models.MsgTypeReplyResponse:
 		plan := planAttachments(carriage)
 		hasAttachments := plan.mode != attachmentNone

@@ -9,6 +9,7 @@ import (
 
 	"github.com/hornwind/tg-harness/internal/ai/steering"
 	"github.com/hornwind/tg-harness/internal/ai/tools/sendmessage"
+	"github.com/hornwind/tg-harness/internal/ai/tools/sendsticker"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/hornwind/tg-harness/pkg/config"
@@ -18,6 +19,7 @@ import (
 type accumulationOwnerKey struct{}
 type chatSteeringRun struct {
 	sender            sendmessage.Sender
+	stickerSender     sendsticker.Sender
 	poll              steering.Poll
 	accumulationOwned bool
 }

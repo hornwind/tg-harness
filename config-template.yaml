@@ -8,6 +8,8 @@
 log_level: "debug"  # Options: debug, info, warn, error
 
 # Telegram bot configuration
+# Optional regular sticker pack short name; empty disables send_sticker. Reloads on restart.
+sticker_set: ""
 tg_token: "your-telegram-bot-token-here"
 # Optional Telegram message parse mode; leave unset to use the bot default.
 # parse_mode: "HTML"
