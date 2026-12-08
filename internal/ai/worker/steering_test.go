@@ -25,7 +25,7 @@ func TestSteeringEligibility(t *testing.T) {
 			require.Equal(t, 1, mr.queue.Inputs.Size())
 			got, err = poll(t.Context(), func(*models.Carriage) bool { return true })
 			require.NoError(t, err)
-			require.Same(t, input, got)
+			require.Equal(t, []*models.Carriage{input}, got)
 		})
 	}
 }
@@ -50,9 +50,10 @@ func TestSteeringSoleReaderWithConcurrentProducer(t *testing.T) {
 	require.Same(t, barrier, head)
 	peeked := make(chan struct{})
 	offerResult := make(chan error, 1)
+	later := dispatchCarriage(chatID, models.MsgTypePrivate)
 	go func() {
 		<-peeked
-		offerResult <- mr.queue.Inputs.Offer(dispatchCarriage(chatID, models.MsgTypePrivate))
+		offerResult <- mr.queue.Inputs.Offer(later)
 	}()
 	got, err = poll(t.Context(), func(*models.Carriage) bool {
 		// The reader has peeked but not removed its head while the producer appends.
@@ -61,12 +62,55 @@ func TestSteeringSoleReaderWithConcurrentProducer(t *testing.T) {
 		return true
 	})
 	require.NoError(t, err)
-	require.Same(t, first, got)
+	require.Equal(t, []*models.Carriage{first}, got)
 	require.Equal(t, 1, mr.queue.Inputs.Size())
+	got, err = poll(t.Context(), accept)
+	require.NoError(t, err)
+	require.Equal(t, []*models.Carriage{later}, got, "the next injection must include later arrivals")
+	require.True(t, mr.queue.Inputs.IsEmpty())
 	cause := errors.New("model failed")
 	require.ErrorIs(t, finish(cause), cause)
-	require.Len(t, fq.offered, 1)
+	require.Len(t, fq.offered, 2)
 	require.Equal(t, first.ReplyTo, fq.offered[0].ReplyTo)
+}
+
+func TestSteeringBatchStopsBeforeBlocker(t *testing.T) {
+	for _, kind := range []string{"image", "file", "sticker", "related_sticker", "command", "accumulation"} {
+		t.Run(kind, func(t *testing.T) {
+			const chatID int64 = 1705
+			first := dispatchCarriage(chatID, models.MsgTypePrivate)
+			second := dispatchCarriage(chatID, models.MsgTypeMention)
+			barrier := dispatchCarriage(chatID, models.MsgTypeReply)
+			suffix := dispatchCarriage(chatID, models.MsgTypePrivate)
+			switch kind {
+			case "image":
+				barrier.Images = []string{"queued.png"}
+			case "file":
+				barrier.Files = []string{"queued.txt"}
+			case "sticker":
+				barrier.Sticker = &models.StickerMetadata{UniqueID: "queued"}
+			case "related_sticker":
+				barrier.RelatedSticker = &models.StickerMetadata{UniqueID: "queued"}
+			case "command":
+				barrier.MsgType = models.MsgTypeCommand
+			}
+			mr := newDispatchMR(t, chatID, first, &fakeQueue{})
+			mr.queue.Inputs = queue.NewBlocking([]*models.Carriage{first, second, barrier, suffix}, queue.WithCapacity(8))
+			bound, _ := mr.steeringContext(t.Context())
+			_, poll := steering.Consume(bound)
+			batch, err := poll(t.Context(), func(c *models.Carriage) bool {
+				return kind != "accumulation" || c != barrier
+			})
+			require.NoError(t, err)
+			require.Equal(t, []*models.Carriage{first, second}, batch)
+			head, err := mr.queue.Inputs.Get()
+			require.NoError(t, err)
+			require.Same(t, barrier, head)
+			head, err = mr.queue.Inputs.Get()
+			require.NoError(t, err)
+			require.Same(t, suffix, head)
+		})
+	}
 }
 
 func TestSteeringCanceledLeavesQueue(t *testing.T) {
@@ -106,7 +150,7 @@ func TestSteeringCanceledAfterGetRemainsOwned(t *testing.T) {
 	_, poll := steering.Consume(bound)
 	got, err := poll(ctx, func(*models.Carriage) bool { return true })
 	require.NoError(t, err)
-	require.Same(t, input, got)
+	require.Equal(t, []*models.Carriage{input}, got)
 	require.ErrorIs(t, ctx.Err(), context.Canceled)
 	require.ErrorIs(t, finish(ctx.Err()), context.Canceled)
 	require.True(t, mr.queue.Inputs.IsEmpty(), "owned canceled input must not be replayed")

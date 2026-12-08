@@ -185,7 +185,7 @@ func TestSessionToolsetExclusionTracksGraphToolsSwitch(t *testing.T) {
 	assert.ElementsMatch(t, []string{
 		"agent", "aletheia_solve", "image_generation",
 		"context_compaction", "orchestrator_status", "orchestrator_stop",
-		"attach_files", "send_message",
+		"attach_files", "send_message", "send_sticker",
 	}, on)
 	for _, name := range graphtools.ToolNames() {
 		assert.NotContains(t, on, name)

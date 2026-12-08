@@ -14,6 +14,7 @@ import (
 	"github.com/cenkalti/backoff/v5"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/ai/tools/sendmessage"
+	"github.com/hornwind/tg-harness/internal/ai/tools/sendsticker"
 	"github.com/hornwind/tg-harness/internal/commands"
 	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/internal/models"
@@ -221,6 +222,7 @@ func (mr *MessageRuler) msgRuler(ctx context.Context) (turnErr error) {
 	case models.MsgTypePrivate, models.MsgTypeMention, models.MsgTypeReply:
 		var finish func(error) error
 		ctx = sendmessage.Bind(ctx, mr.sendMessage)
+		ctx = sendsticker.Bind(ctx, mr.sendSticker)
 		if cfg := config.GetConfig(); cfg == nil || cfg.SteeringModeEnabled {
 			ctx, finish = mr.steeringContext(ctx)
 		} else {

@@ -3,10 +3,13 @@ package msghandler
 import (
 	"context"
 	"encoding/json"
+	"github.com/hornwind/tg-harness/internal/ai/stickers"
 	"github.com/hornwind/tg-harness/internal/ai/tools/sendmessage"
+	"github.com/hornwind/tg-harness/internal/ai/tools/sendsticker"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"github.com/stretchr/testify/require"
+	tele "gopkg.in/telebot.v4"
 	"testing"
 )
 
@@ -89,4 +92,52 @@ func TestOrdinaryToolCannotInheritSender(t *testing.T) {
 	_, err := mh.HandleImmediateResponse(ctx, 1904, statusCarriage(1904))
 	require.NoError(t, err)
 	require.True(t, checked)
+}
+
+func TestSendStickerDuringMainTurn(t *testing.T) {
+	server, bodies := newStatusCaptureServer(t, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"sticker1","type":"function","function":{"name":"send_sticker","arguments":"{\"emoji\":\"🙂\"}"}}]}}]}`, `{"choices":[{"message":{"role":"assistant","content":"done"}}]}`)
+	registerStatusBackend(t, "default", models.ModelPurposeDefault, server.URL, 0)
+	mh := newStatusTestHandler(t)
+	catalog, err := stickers.LoadCatalog("test_pack", func(string) (*tele.StickerSet, error) {
+		return &tele.StickerSet{Type: tele.StickerRegular, Stickers: []tele.Sticker{{File: tele.File{FileID: "sticker-file"}, Emoji: "🙂"}}}, nil
+	})
+	require.NoError(t, err)
+	require.NoError(t, mh.toolExecutor.RegisterTool(sendsticker.New(catalog)))
+	calls := 0
+	ctx := sendsticker.Bind(t.Context(), func(_ context.Context, id string) error { calls++; require.Equal(t, "sticker-file", id); return nil })
+	answer, err := mh.HandleImmediateResponse(ctx, 1906, statusCarriage(1906))
+	require.NoError(t, err)
+	require.Equal(t, "done", answer.Msg.Text)
+	require.Equal(t, 1, calls)
+	require.Contains(t, bodies()[0], `"name":"send_sticker"`)
+	require.Contains(t, bodies()[1], "queued")
+}
+
+type stickerScopeProcessor struct{ t *testing.T }
+
+func (p stickerScopeProcessor) ProcessToolCall(ctx context.Context, call llms.ToolCall) (interface{}, error) {
+	_, sender := sendsticker.Consume(ctx)
+	if call.FunctionCall.Name == sendsticker.Name {
+		require.NotNil(p.t, sender)
+	} else {
+		require.Nil(p.t, sender)
+	}
+	return "checked", nil
+}
+func TestStickerSenderOnlyDirectInvocation(t *testing.T) {
+	p := sendingProcessor{processor: stickerScopeProcessor{t}, stickerSender: func(context.Context, string) error { return nil }}
+	for _, name := range []string{"delegate_task", sendmessage.Name, sendsticker.Name, "context_compaction"} {
+		_, err := p.ProcessToolCall(t.Context(), llms.ToolCall{FunctionCall: &llms.FunctionCall{Name: name}})
+		require.NoError(t, err)
+	}
+}
+
+func TestStickerUnavailableWithoutSender(t *testing.T) {
+	server, bodies := newStatusCaptureServer(t, `{"choices":[{"message":{"role":"assistant","content":"done"}}]}`)
+	registerStatusBackend(t, "default", models.ModelPurposeDefault, server.URL, 0)
+	mh := newStatusTestHandler(t)
+	require.NoError(t, mh.toolExecutor.RegisterTool(sendsticker.New(nil)))
+	_, err := mh.HandleImmediateResponse(t.Context(), 1907, statusCarriage(1907))
+	require.NoError(t, err)
+	require.NotContains(t, bodies()[0], `"name":"send_sticker"`)
 }

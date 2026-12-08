@@ -19,7 +19,7 @@ func TestExcludedToolsAccessor(t *testing.T) {
 		"context_compaction",
 		"orchestrator_status",
 		"orchestrator_stop",
-		"attach_files", "send_message",
+		"attach_files", "send_message", "send_sticker",
 		"add_memory",
 		"search_nodes",
 		"search_memory_facts",
@@ -53,7 +53,7 @@ func TestExcludedToolsAccessor_DelegatedGraphTools(t *testing.T) {
 		"context_compaction",
 		"orchestrator_status",
 		"orchestrator_stop",
-		"attach_files", "send_message",
+		"attach_files", "send_message", "send_sticker",
 	}, got)
 	for _, name := range graphtools.ToolNames() {
 		assert.NotContains(t, got, name)

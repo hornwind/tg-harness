@@ -26,6 +26,7 @@ var SubagentExcludedTools = []string{
 	"context_compaction",
 	"attach_files",
 	"send_message",
+	"send_sticker",
 	// Graph memory tools: the main chat is their execution scope by default.
 	// Cron surfaces never see their schemas; delegate_task leaves see them
 	// only when graph_memory.allow_delegated is set. That switch is applied

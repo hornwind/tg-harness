@@ -44,6 +44,7 @@ func ScopeExclusions(scope requeststate.ToolScope, orchestratorExclusions []stri
 // either list drifts, so changes stay conscious on both sides.
 var wikiScopeExclusions = []string{
 	"send_message",
+	"send_sticker",
 	"delegate_task",
 	"agent",
 	"orchestrator_status",

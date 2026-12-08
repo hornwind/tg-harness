@@ -40,3 +40,15 @@ func TestSteeringSwitchKeepsSender(t *testing.T) {
 		require.NoError(t, mr.msgRuler(t.Context()))
 	}
 }
+
+func TestSendStickerOrdinaryOutput(t *testing.T) {
+	const id int64 = 1905
+	mr := newDispatchMR(t, id, dispatchCarriage(id, models.MsgTypePrivate), &fakeQueue{})
+	require.NoError(t, mr.sendSticker(t.Context(), "sticker-file"))
+	c := mr.queue.Outputs.(*fakeQueue).offered[0]
+	require.Equal(t, id, c.ChatID)
+	require.Equal(t, models.MsgTypeOutputSticker, c.MsgType)
+	require.Equal(t, "sticker-file", c.StickerFileID)
+	require.Nil(t, c.Msg)
+	require.Zero(t, c.ReplyTo)
+}

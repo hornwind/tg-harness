@@ -17,6 +17,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/skills"
 	"github.com/hornwind/tg-harness/internal/ai/tools"
 	"github.com/hornwind/tg-harness/internal/ai/tools/sendmessage"
+	"github.com/hornwind/tg-harness/internal/ai/tools/sendsticker"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/wiki/pipeline"
 	"github.com/hornwind/tg-harness/pkg/config"
@@ -664,7 +665,7 @@ func (mh *MessageHandler) summarizeMessagesWithInstructions(
 	// Get tools from tool executor (only thinking tools for summarization)
 	var toolsList []llms.Tool
 	if mh.toolExecutor != nil {
-		toolsList = mh.toolExecutor.GetToolSchemas(tools.WithoutTools(sendmessage.Name))
+		toolsList = mh.toolExecutor.GetToolSchemas(tools.WithoutTools(sendmessage.Name, sendsticker.Name))
 		log.WithInt("toolsCount", len(toolsList)).Debug("Loaded thinking tools from executor for summarization with instructions")
 	} else {
 		toolsList = make([]llms.Tool, 0)

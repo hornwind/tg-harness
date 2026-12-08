@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/hornwind/tg-harness/internal/ai/steering"
 	"github.com/hornwind/tg-harness/internal/ai/tools/sendmessage"
+	"github.com/hornwind/tg-harness/internal/ai/tools/sendsticker"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/hornwind/tg-harness/pkg/config"
@@ -18,6 +20,7 @@ import (
 type accumulationOwnerKey struct{}
 type chatSteeringRun struct {
 	sender            sendmessage.Sender
+	stickerSender     sendsticker.Sender
 	poll              steering.Poll
 	accumulationOwned bool
 }
@@ -44,7 +47,7 @@ func (mh *MessageHandler) persistIncoming(chatID int64, msg *models.Message) err
 
 func (mh *MessageHandler) injectSteering(ctx context.Context, chatID int64, run *chatSteeringRun, history *[]llms.MessageContent, assistantIndex int) error {
 	var preparationErr error
-	carriage, err := run.poll(ctx, func(c *models.Carriage) bool {
+	carriages, err := run.poll(ctx, func(c *models.Carriage) bool {
 		if c.MsgType == models.MsgTypePrivate || run.accumulationOwned {
 			return true
 		}
@@ -67,26 +70,44 @@ func (mh *MessageHandler) injectSteering(ctx context.Context, chatID int64, run 
 	if preparationErr != nil {
 		return fmt.Errorf("check steering accumulation: %w", preparationErr)
 	}
-	if carriage == nil {
+	if len(carriages) == 0 {
 		return nil
 	}
-	if err := ctx.Err(); err != nil {
-		return err
+	type messageMetadata struct {
+		Type      models.MsgType `json:"type"`
+		MessageID int            `json:"message_id"`
+		Username  string         `json:"username"`
+		ReplyTo   int            `json:"reply_to,omitempty"`
+		Recipient string         `json:"recipient,omitempty"`
 	}
-	prepared, err := mh.prepareIncoming(ctx, chatID, carriage)
-	if err != nil {
-		return err
-	}
-	if err := mh.persistIncoming(chatID, carriage.Msg); err != nil {
-		return err
+	metadata := make([]messageMetadata, 0, len(carriages))
+	var content strings.Builder
+	for i, carriage := range carriages {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		prepared, err := mh.prepareIncoming(ctx, chatID, carriage)
+		if err != nil {
+			return err
+		}
+		if i > 0 {
+			if carriage.Msg.Username == carriages[i-1].Msg.Username {
+				content.WriteByte('\n')
+			} else {
+				content.WriteString("\n---\n")
+			}
+		}
+		content.WriteString(prepared.GetContent())
+		metadata = append(metadata, messageMetadata{
+			Type: carriage.MsgType, MessageID: carriage.Msg.ID,
+			Username: carriage.Msg.Username,
+			ReplyTo:  carriage.ReplyTo, Recipient: carriage.Recipient,
+		})
 	}
 	payload, err := json.Marshal(struct {
-		Type      models.MsgType  `json:"type"`
-		Message   *models.Message `json:"message"`
-		ReplyTo   int             `json:"reply_to,omitempty"`
-		Recipient string          `json:"recipient,omitempty"`
-		Content   string          `json:"content"`
-	}{carriage.MsgType, carriage.Msg, carriage.ReplyTo, carriage.Recipient, prepared.GetContent()})
+		Messages []messageMetadata `json:"messages"`
+		Content  string            `json:"content"`
+	}{Messages: metadata, Content: content.String()})
 	if err != nil {
 		return fmt.Errorf("encode steering input: %w", err)
 	}

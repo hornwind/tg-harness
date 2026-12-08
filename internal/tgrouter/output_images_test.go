@@ -88,6 +88,8 @@ func newRecordingBotAPI(t *testing.T) *fakeAPI {
 		switch method {
 		case "getMe":
 			_, _ = w.Write([]byte(getMe))
+		case "sendSticker":
+			_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":1,"chat":{"id":42,"type":"private"},"sticker":{"file_id":"sticker-file","file_unique_id":"unique","width":1,"height":1}}}`))
 		case "sendMediaGroup":
 			// SendAlbum decodes an ARRAY of messages - one per media item:
 			// it indexes result[i] for every uploaded attach://i with no

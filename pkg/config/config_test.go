@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -2931,4 +2932,17 @@ func TestConfigString_AdminUsersListed(t *testing.T) {
 	nilAdmins := (&Config{TgToken: "test-token-12345"}).String()
 	assert.Contains(t, nilAdmins, "Admin users:")
 	assert.NotContains(t, nilAdmins, "111222")
+}
+
+func TestStickerSetConfigDecoding(t *testing.T) {
+	for _, name := range []string{"", "test_pack"} {
+		var cfg Config
+		require.NoError(t, yaml.Unmarshal([]byte(fmt.Sprintf("sticker_set: %q\n", name)), &cfg))
+		require.Equal(t, name, cfg.StickerSet)
+		v := viper.New()
+		v.Set("sticker_set", name)
+		var decoded Config
+		require.NoError(t, v.Unmarshal(&decoded))
+		require.Equal(t, name, decoded.StickerSet)
+	}
 }
