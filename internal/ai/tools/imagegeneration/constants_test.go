@@ -8,56 +8,64 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestDefaultAPIEndpoint(t *testing.T) {
-	expected := "http://localhost:5000"
-	assert.Equal(t, expected, DefaultAPIEndpoint, "DefaultAPIEndpoint should match expected value")
-}
-
-func TestDefaultImagesDir(t *testing.T) {
-	expected := "./images"
-	assert.Equal(t, expected, DefaultImagesDir, "DefaultImagesDir should match expected value")
-}
-
-func TestDefaultGenerateTimeout(t *testing.T) {
-	expected := 20 * time.Minute
-	assert.Equal(t, expected, DefaultGenerateTimeout, "DefaultGenerateTimeout should be 20 minutes")
-	assert.True(t, DefaultGenerateTimeout > 0, "DefaultGenerateTimeout should be positive")
-}
-
-func TestDefaultHealthTimeout(t *testing.T) {
-	expected := 5 * time.Second
-	assert.Equal(t, expected, DefaultHealthTimeout, "DefaultHealthTimeout should be 5 seconds")
-	assert.True(t, DefaultHealthTimeout > 0, "DefaultHealthTimeout should be positive")
+func TestCentralizedDefaults(t *testing.T) {
+	assert.Equal(t, "./images", DefaultImagesDir)
+	assert.Equal(t, 30*time.Minute, DefaultGenerateTimeout, "the per-attempt deadline is 30 minutes")
+	assert.Equal(t, 1, MinImageCount)
+	assert.Equal(t, 4, MaxImageCount)
+	assert.Equal(t, 1, DefaultImageCount)
+	assert.Equal(t, "auto", DefaultAspectRatio)
+	assert.Equal(t, 16384, MaxCombinedPromptLength)
+	assert.Equal(t, 32<<20, MaxDecodedImageBytes)
 }
 
 func TestAllowedAspectRatios(t *testing.T) {
-	require.NotNil(t, AllowedAspectRatios, "AllowedAspectRatios should not be nil")
+	expected := []string{"auto", "9:16", "4:5", "1:1", "4:3", "3:2", "16:9", "21:9"}
+	require.Equal(t, expected, AllowedAspectRatios)
+}
 
-	expectedRatios := []string{"9:16", "4:5", "1:1", "4:3", "3:2", "16:9", "21:9"}
-
-	// Check length
-	assert.Equal(t, len(expectedRatios), len(AllowedAspectRatios),
-		"AllowedAspectRatios should contain exactly 7 aspect ratios")
-
-	// Check each expected ratio is present
-	for _, expected := range expectedRatios {
-		found := false
-		for _, actual := range AllowedAspectRatios {
-			if actual == expected {
-				found = true
-				break
-			}
-		}
-		assert.True(t, found, "AllowedAspectRatios should contain %s", expected)
+func TestSizeForAspectRatio(t *testing.T) {
+	tests := []struct {
+		ratio string
+		want  string
+		ok    bool
+	}{
+		{ratio: "auto"},
+		{ratio: ""},
+		{ratio: "unknown"},
+		{ratio: "1:1", want: "1024x1024", ok: true},
+		{ratio: "4:3", want: "1152x864", ok: true},
+		{ratio: "3:2", want: "1248x832", ok: true},
+		{ratio: "16:9", want: "1344x768", ok: true},
+		{ratio: "21:9", want: "1792x768", ok: true},
+		{ratio: "4:5", want: "896x1120", ok: true},
+		{ratio: "9:16", want: "768x1344", ok: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.ratio, func(t *testing.T) {
+			size, ok := sizeForAspectRatio(tt.ratio)
+			assert.Equal(t, tt.ok, ok)
+			assert.Equal(t, tt.want, size)
+		})
 	}
 }
 
-func TestAllowedAspectRatiosOrder(t *testing.T) {
-	// Verify the specific order of aspect ratios
-	expectedOrder := []string{"9:16", "4:5", "1:1", "4:3", "3:2", "16:9", "21:9"}
-
-	for i, expected := range expectedOrder {
-		assert.Equal(t, expected, AllowedAspectRatios[i],
-			"Aspect ratio at index %d should be %s", i, expected)
+func TestSupportsNegativePrompt(t *testing.T) {
+	tests := []struct {
+		model string
+		want  bool
+	}{
+		{model: "qwen-image-3.0", want: true},
+		{model: "qwen-image-3.0-pro", want: true},
+		{model: "qwen-image-2.1-pro", want: false},
+		{model: "qwen-image-2.1-turbo", want: false},
+		{model: "Qwen-Image-3.0", want: true},
+		{model: "generic-model", want: true},
+		{model: "", want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.model, func(t *testing.T) {
+			assert.Equal(t, tt.want, supportsNegativePrompt(tt.model))
+		})
 	}
 }

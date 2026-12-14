@@ -17,3 +17,11 @@ import (
 func TestWikiMirrorMatchesToolprovider(t *testing.T) {
 	assert.Equal(t, toolprovider.DefaultExcludedTools, toolsearch.ScopeExclusions(requeststate.ScopeWiki, nil))
 }
+
+// TestWikiScopeExcludesImageGeneration pins the deferred-scope and wiki
+// surface exclusion for the billed image-generation tool.
+func TestWikiScopeExcludesImageGeneration(t *testing.T) {
+	wikiScope := toolsearch.ScopeExclusions(requeststate.ScopeWiki, nil)
+	assert.Contains(t, wikiScope, "image_generation")
+	assert.Contains(t, toolsearch.ScopeExclusions(requeststate.ScopeCron, nil), "image_generation")
+}

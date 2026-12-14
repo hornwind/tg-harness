@@ -415,3 +415,9 @@ func TestWikiQuery_ExcludesTaskTools(t *testing.T) {
 		assert.Contains(t, queryExcludedTools, name)
 	}
 }
+
+// TestWikiQuery_ExcludesImageGeneration pins the query-local mirror: wiki
+// query agents must not see the billed image-generation tool either.
+func TestWikiQuery_ExcludesImageGeneration(t *testing.T) {
+	assert.Contains(t, queryExcludedTools, "image_generation")
+}

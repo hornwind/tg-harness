@@ -231,9 +231,28 @@ langchain:
     log_unsupported_types: true      # Log warnings for unsupported message types
     sanitize_content: true          # Sanitize message content before storage
 
-# Image generation tool configuration
-image_generation_endpoint: "http://localhost:5000"  # API endpoint for image generation service
-images_dir: "./images"                              # Directory where generated images are saved
+# Image generation tool configuration (optional - disabled by default)
+# When enabled, startup validation requires endpoint and model.
+# type selects the backend: openai (default) or dashscope.
+# For openai, the endpoint is the API base URL and the SDK appends
+# images/generations. For dashscope, the endpoint is the full generation URL
+# and is used verbatim.
+# A non-empty api_key requires an HTTPS endpoint for openai; dashscope
+# requires HTTPS and a non-empty api_key.
+# image_generation:
+#   enabled: false                       # Explicit opt-in; the tool is not registered when false
+#   type: openai                         # Backend: openai (default) or dashscope
+#   endpoint: "https://example.com/v1"   # openai: API base URL; dashscope: full generation URL
+#   api_key: ""                          # Bearer credential; never logged
+#   model: "qwen-image-3.0"              # Provider image model
+#   prompt_extend: false                 # Provider prompt-extension flag
+#
+# DashScope: set type: dashscope and use the regional full generation URL,
+# for example
+#   type: dashscope
+#   endpoint: "https://ap-southeast-1.maas.qwencloudapi.com/api/v1/services/aigc/multimodal-generation/generation"
+#   model: "qwen-image-3.0"
+images_dir: "./images"                   # Directory where generated images are saved
 
 # Vision tool URL fetching (optional - defaults apply when omitted)
 vision_fetch_user_agent: "Mozilla/5.0 (compatible; VisionTool/1.0)"  # User-Agent sent when downloading images from URLs

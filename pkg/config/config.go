@@ -298,7 +298,9 @@ type Config struct {
 	// non-positive ID. Absent key means no admins (fail-closed).
 	AdminUsers []int64 `yaml:"admin_users" mapstructure:"admin_users"`
 
-	ImageGenerationEndpoint string `yaml:"image_generation_endpoint" mapstructure:"image_generation_endpoint"`
+	// ImageGeneration configuration: nested provider settings for the
+	// image_generation tool. Disabled unless enabled explicitly.
+	ImageGeneration ImageGenerationConfig `yaml:"image_generation" mapstructure:"image_generation"`
 
 	ImagesDir string `yaml:"images_dir" mapstructure:"images_dir"`
 
@@ -421,20 +423,21 @@ var (
 			Enabled: false,
 			Servers: make(map[string]*MCPServerConfig),
 		},
-		AgentsDir:    "./agents",
-		Aletheia:     DefaultAletheiaConfig(),
-		AgentPool:    DefaultAgentPoolConfig(),
-		Worker:       DefaultWorkerConfig(),
-		CronTasks:    DefaultCronTasksConfig(),
-		ChatWiki:     DefaultChatWikiConfig(),
-		Embedders:    []EmbedderConfig{},
-		Rerankers:    []RerankerConfig{},
-		GraphMemory:  DefaultGraphMemoryConfig(),
-		Orchestrator: DefaultOrchestratorConfig(),
-		DelegateTask: DefaultDelegateTaskConfig(),
-		Dreaming:     DefaultDreamingConfig(),
-		Metrics:      DefaultMetricsConfig(),
-		ToolSearch:   DefaultToolSearchConfig(),
+		AgentsDir:       "./agents",
+		Aletheia:        DefaultAletheiaConfig(),
+		AgentPool:       DefaultAgentPoolConfig(),
+		Worker:          DefaultWorkerConfig(),
+		CronTasks:       DefaultCronTasksConfig(),
+		ChatWiki:        DefaultChatWikiConfig(),
+		Embedders:       []EmbedderConfig{},
+		Rerankers:       []RerankerConfig{},
+		GraphMemory:     DefaultGraphMemoryConfig(),
+		Orchestrator:    DefaultOrchestratorConfig(),
+		DelegateTask:    DefaultDelegateTaskConfig(),
+		Dreaming:        DefaultDreamingConfig(),
+		Metrics:         DefaultMetricsConfig(),
+		ToolSearch:      DefaultToolSearchConfig(),
+		ImageGeneration: DefaultImageGenerationConfig(),
 	}
 
 	// Global config instance with thread-safe access
@@ -719,6 +722,16 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("tool_search.search_limit", defaultConfig.ToolSearch.SearchLimit)
 	v.SetDefault("tool_search.schema_budget_bytes", defaultConfig.ToolSearch.SchemaBudgetBytes)
 	v.SetDefault("tool_search.search_result_budget_bytes", defaultConfig.ToolSearch.SearchResultBudgetBytes)
+
+	// image_generation defaults. Every leaf gets a default so an
+	// environment-only configuration resolves through the dotted
+	// AutomaticEnv spelling during the whole-struct decode.
+	v.SetDefault("image_generation.enabled", defaultConfig.ImageGeneration.Enabled)
+	v.SetDefault("image_generation.type", defaultConfig.ImageGeneration.Type)
+	v.SetDefault("image_generation.endpoint", defaultConfig.ImageGeneration.Endpoint)
+	v.SetDefault("image_generation.api_key", defaultConfig.ImageGeneration.APIKey)
+	v.SetDefault("image_generation.model", defaultConfig.ImageGeneration.Model)
+	v.SetDefault("image_generation.prompt_extend", defaultConfig.ImageGeneration.PromptExtend)
 }
 
 func SetFlags(cmd *cobra.Command) {
@@ -974,6 +987,12 @@ func loadFromViper(v *viper.Viper, cfg *Config) error {
 		return fmt.Errorf("failed to unmarshal metrics: %w", err)
 	}
 
+	// Image generation configuration. The whole-struct decode after this
+	// function resolves environment overrides for the nested leaves.
+	if err := v.UnmarshalKey("image_generation", &cfg.ImageGeneration); err != nil {
+		return fmt.Errorf("failed to unmarshal image_generation: %w", err)
+	}
+
 	return nil
 }
 
@@ -1067,6 +1086,13 @@ func formatModelValidationError(m *ModelConfig, index int, err error) error {
 func (c *Config) validate() error {
 	if c.TgToken == "" {
 		return fmt.Errorf("telegram bot token is required")
+	}
+
+	// ImageGeneration provider completeness: fatal at startup, before any
+	// subsystem starts. Executor construction logs and degrades instead,
+	// so this must stay in configuration validation.
+	if err := c.ImageGeneration.validate(); err != nil {
+		return err
 	}
 
 	// Validate CronTasks configuration

@@ -18,7 +18,7 @@ Deferred discovery respects the execution surface's restrictions. It is not a wa
 |---|---|---|
 | Search for information on the public web | `websearch` | Outbound access to DuckDuckGo's HTML search endpoint. Returns titles, snippets, and URLs; it is not a general page reader. No separate search API key is configured for this built-in. |
 | Analyze a photo or diagram | `vision_analyze` | A configured model with purpose `vision`, supported image decoding, and a readable local image or reachable HTTP(S) image URL. Returns an answer to a question about the image. |
-| Generate an illustration | `image_generation` | Working `image_generation_endpoint` and writable `images_dir`. Returns acceptance first and delivers a Telegram photo later if successful. |
+| Generate an illustration | `image_generation` | Disabled by default. Requires `image_generation.enabled: true` with a valid `endpoint` and `model`, plus a writable `images_dir`. Returns acceptance first and delivers Telegram photos later if generation succeeds. No health endpoint. |
 | Send existing local files | `attach_files` | Files under `attach_files_allowed_dirs`, default `./images`, each smaller than 50 MiB. Valid files accompany the next text reply. |
 | Send an intermediate message | `send_message` | Main conversation delivery context. Lets the model send a message during a tool-driven turn. |
 | Inspect context usage | `context_status` | Reports the current execution's context observation; usage depends on available provider token information and configured context capacity. |
@@ -29,7 +29,7 @@ For example, `Search the release notes and list three changes with links` can us
 
 For image analysis, `vision_analyze` takes a `question` and exactly one of `image_path` or `image_url`. Telegram image intake already places local image references in the conversation. HTTP image retrieval uses `vision_fetch_user_agent` and `vision_fetch_timeout_seconds`. Vision builds need CGO and libvips; see [deployment](deployment.md).
 
-`image_generation` accepts `prompt`, optional `aspectRatio` (default `1:1`), and optional `negativePrompt`. A configured endpoint is necessary: its loopback fallback does not provide an image service. Generation and Telegram delivery can fail after acceptance; inspect logs if no image arrives.
+`image_generation` is disabled by default. The nested `image_generation` section selects a backend with `type: openai` (default) or `type: dashscope` and requires an endpoint and model when enabled, plus an API key (optional for OpenAI local providers; required for DashScope) and prompt-extension switch. For `openai`, the endpoint is the API base URL and the SDK appends `/images/generations`; for `dashscope`, it is the full generation URL used verbatim. DashScope requires an HTTPS endpoint and a non-empty API key. The tool accepts `prompt`, optional `negative_prompt` (only for models that support it), optional `aspect_ratio` (default `auto`), and optional `n` (1 through 4, default 1). The schema and behavior are the same for both backends. It returns acceptance immediately; generation runs in the background, and successful images are delivered as Telegram photos. At most one generation runs per chat, but concurrent chats are not globally capped, so provider-side quotas remain the operational spend control. Failures after acceptance are logged and recorded only in bot history; the user receives no separate error message. There is no health endpoint.
 
 `attach_files` accepts `files`, an array of local paths. Paths are checked after symlink resolution, and rejected paths are reported individually. Allow only directories whose contents chat users may receive. It does not create a file or grant filesystem read/write tools. Such tools, when needed, must come from an enabled MCP server. See [usage](usage.md) for inbound media limits.
 
@@ -78,7 +78,7 @@ The same pool also serves Aletheia's generation/verification/revision, vision an
 
 ### Leaf tool restrictions
 
-A leaf cannot start nested `delegate_task` or `agent` work, inspect or stop orchestration, invoke `aletheia_solve`, compact the main context, attach files, or call `send_message`. It returns findings to its caller instead. Isolated leaves receive filtered schemas. Forked leaves may see schemas retained for a shared prompt prefix, but an execution guard still rejects these restricted calls.
+A leaf cannot start nested `delegate_task` or `agent` work, inspect or stop orchestration, invoke `aletheia_solve`, compact the main context, attach files, or call `send_message`. It returns findings to its caller instead. Isolated leaves receive filtered schemas. Forked leaves may see schemas retained for a shared prompt prefix; the execution guard still rejects these restricted calls, except that fork mode may execute `image_generation` directly, bounded by its per-chat gate. Isolated leaves have no `image_generation` schema entry and no execution guard for it.
 
 Graph-memory tools are excluded by default. `graph_memory.allow_delegated: true` permits them on delegated leaf and orchestrator surfaces when graph memory is available; this broadens access to shared graph state, including available mutation tools. It does not remove other leaf restrictions. See [memory](memory.md).
 
@@ -136,7 +136,7 @@ Save this as `skills/release-checklist/SKILL.md`, then ask the bot to load `rele
 
 Ask `Use Aletheia to verify this proposed answer and explain remaining uncertainty` to request `aletheia_solve`. It generates an answer, verifies it, and revises as needed. The tool acknowledges accepted work and delivers the result later. Its generator, verifier, and reviser use the same configured shared agent pool as delegation, not a separate reserve of workers.
 
-`aletheia.enabled` defaults to `true`, but enabling registration does not verify every normal reply automatically. The model must invoke the tool. Configure `generator_backend`, `verifier_backend`, and `reviser_backend` with available backend names; all default to `default`. Defaults are five attempts, a verifier threshold of 0.8, and a whole-workflow timeout of `600s`. Different backend names do not guarantee independent evidence or a correct answer. Aletheia's tool provider excludes graph-memory tools.
+`aletheia.enabled` defaults to `true`, but enabling registration does not verify every normal reply automatically. The model must invoke the tool. Configure `generator_backend`, `verifier_backend`, and `reviser_backend` with available backend names; all default to `default`. Defaults are five attempts, a verifier threshold of 0.8, and a whole-workflow timeout of `600s`. Different backend names do not guarantee independent evidence or a correct answer. Aletheia's tool provider excludes graph-memory and image-generation tools.
 
 ## MCP and memory capabilities
 

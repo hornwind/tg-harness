@@ -118,16 +118,19 @@ func installTestConfig(t *testing.T, dreamingChats ...int64) {
 		})
 	}
 	config.SetConfig(&config.Config{
-		CharacterName:           "TestBot",
-		AgentsDir:               t.TempDir(),
-		TgToken:                 "test_token",
-		DBPath:                  filepath.Join(t.TempDir(), "unused.db"),
-		Models:                  []config.ModelConfig{},
-		OpenAIAPIKey:            "test_api_key",
-		LogLevel:                "error",
-		ImageGenerationEndpoint: "https://127.0.0.1:8080",
-		ImagesDir:               t.TempDir(),
-		Dreaming:                config.DreamingConfig{Jobs: jobs},
+		CharacterName: "TestBot",
+		AgentsDir:     t.TempDir(),
+		TgToken:       "test_token",
+		DBPath:        filepath.Join(t.TempDir(), "unused.db"),
+		Models:        []config.ModelConfig{},
+		OpenAIAPIKey:  "test_api_key",
+		LogLevel:      "error",
+		ImageGeneration: config.ImageGenerationConfig{
+			Endpoint: "https://127.0.0.1:8080",
+			Model:    "qwen-image-3.0",
+		},
+		ImagesDir: t.TempDir(),
+		Dreaming:  config.DreamingConfig{Jobs: jobs},
 	})
 }
 

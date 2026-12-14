@@ -25,6 +25,10 @@ var (
 	replyMessageTimeout = 100 * time.Minute
 )
 
+// imageGenerationToolName is excluded from summarization helper schemas:
+// summarization must never start a billed image generation.
+const imageGenerationToolName = "image_generation"
+
 // HandleReplyResponse processes reply messages with AI-powered context injection and summarization.
 //
 // This function implements the core reply message workflow that enhances AI responses by
@@ -475,7 +479,7 @@ func (mh *MessageHandler) summarizeMessages(ctx context.Context, chatID int64, p
 	// Get tools from tool executor (only thinking tools for summarization)
 	var toolsList []llms.Tool
 	if mh.toolExecutor != nil {
-		toolsList = mh.toolExecutor.GetToolSchemas(tools.WithoutTools(sendmessage.Name, sendsticker.Name))
+		toolsList = mh.toolExecutor.GetToolSchemas(tools.WithoutTools(sendmessage.Name, sendsticker.Name, imageGenerationToolName))
 		log.WithInt("toolsCount", len(toolsList)).Debug("Loaded thinking tools from executor for summarization")
 	} else {
 		toolsList = make([]llms.Tool, 0)

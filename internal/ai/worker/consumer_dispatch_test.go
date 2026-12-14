@@ -335,3 +335,204 @@ func TestCheckAccumulation_AccumulationFailure_ErrorBeforeResets(t *testing.T) {
 	assert.Equal(t, la, *mr.lastAnswer,
 		"the error must return before the success-tail lastAnswer reset")
 }
+
+// nonDispatchHandler fails the test if any handler method is invoked: the
+// tool-notice branch must never resolve or call a handler.
+func nonDispatchHandler(t *testing.T) *fakeHandler {
+	t.Helper()
+	fail := func(method string) {
+		t.Errorf("%s must not be called for a tool notice", method)
+	}
+	return &fakeHandler{
+		immediateFunc: func(context.Context, int64, *models.Carriage) (*models.Carriage, error) {
+			fail("HandleImmediateResponse")
+			return nil, nil
+		},
+		internalFunc: func(context.Context, int64, *models.Carriage) error {
+			fail("HandleInternalThinking")
+			return nil
+		},
+		replyFunc: func(context.Context, int64, *models.Carriage) (*models.Carriage, error) {
+			fail("HandleReplyResponse")
+			return nil, nil
+		},
+		cleanupFunc: func(context.Context, int64) error {
+			fail("CleanupAccumulation")
+			return nil
+		},
+		accumulationFunc: func(context.Context, int64) (*models.Carriage, error) {
+			fail("HandleAccumulationResponse")
+			return nil, nil
+		},
+	}
+}
+
+// A tool notice is history-only: it lands unchanged (plus a filled timestamp)
+// in the chat's main history bucket as an assistant-role message, with no
+// handler call, no turn, no output offer, and no accumulation write.
+func TestMsgRuler_ToolNotice_StoredAsAssistantHistoryWithoutDispatch(t *testing.T) {
+	const chatID = int64(880221)
+	repo, repoErr := bboltstor.OpenOrCreateRepository(
+		filepath.Join(t.TempDir(), "tool_notice.db"), "contexts")
+	require.NoError(t, repoErr)
+	t.Cleanup(repo.Close)
+
+	bucketAny, bucketErr := repo.GetCtxBucket(strconv.FormatInt(chatID, 10))
+	require.NoError(t, bucketErr)
+	require.NoError(t, bucketAny.StoreMessages("accumulation", []models.Message{
+		{Role: "user", Username: "tester", Text: "pending accumulation"},
+	}))
+
+	withFakeHandler(t, nonDispatchHandler(t))
+	GetConsumerConfig().Repository = repo
+
+	original := models.NewMessage(false, 7, "tester", "assistant",
+		"image_generation failed (rate-limited): wait before retrying",
+		"instructions text", "related text")
+	notice := &models.Carriage{
+		MsgType:   models.MsgTypeToolNotice,
+		ChatID:    chatID,
+		Recipient: "rcpt",
+		Msg:       original,
+	}
+
+	fq := &fakeQueue{}
+	mr := newDispatchMR(t, chatID, notice, fq)
+
+	require.NoError(t, mr.msgRuler(t.Context()))
+
+	assert.False(t, mr.turnDispatched, "a tool notice must not count as a dispatched turn")
+	assert.Equal(t, 0, fq.offers(), "a tool notice must offer no output")
+	select {
+	case <-mr.triggerCh:
+		t.Error("a tool notice must not wake the accumulation trigger")
+	default:
+	}
+
+	history, err := bucketAny.GetCurrentContext("")
+	require.NoError(t, err)
+	require.Len(t, history, 1, "the notice must land in the chat's main history bucket")
+
+	stored := history[0]
+	assert.NotEmpty(t, stored.Timestamp, "a missing timestamp must be filled in")
+	assert.Equal(t, "assistant", stored.Role, "the notice role must stay assistant")
+
+	want := *original
+	want.Timestamp = stored.Timestamp
+	assert.Equal(t, &want, stored, "the stored notice must be unchanged apart from the timestamp")
+	assert.Empty(t, original.Timestamp, "the caller's carriage message must not be mutated")
+
+	accumulated, err := bucketAny.GetCurrentContext("accumulation")
+	require.NoError(t, err)
+	require.Len(t, accumulated, 1, "the accumulation bucket must be untouched")
+	assert.Equal(t, "pending accumulation", accumulated[0].Text)
+}
+
+// An empty tool notice is ignored: nothing stored in history or accumulation,
+// no handler call, no turn, and no output.
+func TestMsgRuler_ToolNotice_EmptyIgnored(t *testing.T) {
+	const chatID = int64(880222)
+	repo, repoErr := bboltstor.OpenOrCreateRepository(
+		filepath.Join(t.TempDir(), "empty_tool_notice.db"), "contexts")
+	require.NoError(t, repoErr)
+	t.Cleanup(repo.Close)
+
+	withFakeHandler(t, nonDispatchHandler(t))
+	GetConsumerConfig().Repository = repo
+
+	cases := map[string]*models.Message{
+		"nil message":     nil,
+		"whitespace text": models.NewMessage(false, 1, "", "assistant", "  \t\n ", "", ""),
+	}
+	for name, msg := range cases {
+		t.Run(name, func(t *testing.T) {
+			fq := &fakeQueue{}
+			mr := newDispatchMR(t, chatID, &models.Carriage{
+				MsgType: models.MsgTypeToolNotice,
+				ChatID:  chatID,
+				Msg:     msg,
+			}, fq)
+
+			require.NoError(t, mr.msgRuler(t.Context()))
+
+			assert.False(t, mr.turnDispatched, "an empty notice must not create a turn")
+			assert.Equal(t, 0, fq.offers(), "an empty notice must offer no output")
+			select {
+			case <-mr.triggerCh:
+				t.Error("an empty notice must not wake the accumulation trigger")
+			default:
+			}
+		})
+	}
+
+	bucketAny, bucketErr := repo.GetCtxBucket(strconv.FormatInt(chatID, 10))
+	require.NoError(t, bucketErr)
+	history, err := bucketAny.GetCurrentContext("")
+	require.NoError(t, err)
+	assert.Empty(t, history, "an empty notice must store nothing in history")
+	accumulated, err := bucketAny.GetCurrentContext("accumulation")
+	require.NoError(t, err)
+	assert.Empty(t, accumulated, "an empty notice must not touch accumulation")
+}
+
+// noticeErrorRepository forces the notice path's bucket-resolution or storage
+// failure. The embedded interfaces are nil: the notice path only calls the
+// overridden methods, and anything else would panic in the test.
+type noticeErrorRepository struct {
+	models.Repository
+	bucketErr error
+	storeErr  error
+}
+
+func (r noticeErrorRepository) GetCtxBucket(string) (models.ContextBucket, error) {
+	if r.bucketErr != nil {
+		return nil, r.bucketErr
+	}
+	return noticeErrorBucket{storeErr: r.storeErr}, nil
+}
+
+type noticeErrorBucket struct {
+	models.ContextBucket
+	storeErr error
+}
+
+func (b noticeErrorBucket) StoreMessages(string, []models.Message) error {
+	return b.storeErr
+}
+
+// A notice storage failure is logged and swallowed: no error, retry, output,
+// handler call, or turn.
+func TestMsgRuler_ToolNotice_StorageFailure_LoggedOnly(t *testing.T) {
+	const chatID = int64(880223)
+
+	cases := map[string]noticeErrorRepository{
+		"bucket resolution fails": {bucketErr: errors.New("bucket unavailable")},
+		"message storage fails":   {storeErr: errors.New("disk full")},
+	}
+	for name, repo := range cases {
+		t.Run(name, func(t *testing.T) {
+			withFakeHandler(t, nonDispatchHandler(t))
+			GetConsumerConfig().Repository = repo
+
+			original := models.NewMessage(false, 1, "", "assistant", "notice text", "", "")
+			fq := &fakeQueue{}
+			mr := newDispatchMR(t, chatID, &models.Carriage{
+				MsgType: models.MsgTypeToolNotice,
+				ChatID:  chatID,
+				Msg:     original,
+			}, fq)
+
+			require.NoError(t, mr.msgRuler(t.Context()),
+				"a notice storage failure is logged, not escalated")
+
+			assert.False(t, mr.turnDispatched)
+			assert.Equal(t, 0, fq.offers())
+			assert.Empty(t, original.Timestamp, "the caller's message must not be mutated")
+			select {
+			case <-mr.triggerCh:
+				t.Error("a failed notice must not wake the accumulation trigger")
+			default:
+			}
+		})
+	}
+}

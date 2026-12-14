@@ -37,10 +37,10 @@ import (
 	"github.com/hornwind/tg-harness/pkg/agentpool"
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/ctxbuild"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/hornwind/tg-harness/pkg/sessioncompact"
-	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // langchainToolCore defines the core methods for a LangChain tool.
@@ -130,6 +130,10 @@ func withLeafActor(ctx context.Context, subagentType string) context.Context {
 	return requeststate.WithActor(ctx, cmp.Or(subagentType, "general_purpose"))
 }
 
+// imageGenerationToolName is the one excluded tool that delegate-task fork
+// mode is explicitly allowed to execute.
+const imageGenerationToolName = "image_generation"
+
 // leafExcludedTools returns the tool names withheld from delegate_task
 // leaves. The shared subagent exclusion list is the base; the graph memory
 // tools leave it only when the configuration allows them on delegated
@@ -142,14 +146,31 @@ func leafExcludedTools(graphToolsAllowed bool) []string {
 	return graphtools.WithoutGraphTools(lightweight.SubagentExcludedTools)
 }
 
+// forkGuardExcludedTools derives the fork execution guard's effective list
+// from the leaf basis by removing only image_generation. The basis is never
+// mutated; the result is a fresh slice. The graph-tools switch is already
+// applied by leafExcludedTools before this narrowing.
+func forkGuardExcludedTools(excluded []string) []string {
+	effective := make([]string, 0, len(excluded))
+	for _, name := range excluded {
+		if name == imageGenerationToolName {
+			continue
+		}
+		effective = append(effective, name)
+	}
+	return effective
+}
+
 // leafExecutorFor picks the executor handed to the leaf agent: runs on a
 // real fork construction get the guard that rejects the names in excluded
 // at execution time, isolated runs (requested or fallback) get the plain
-// shared executor, exactly as before the guard existed. excluded is the
-// leaf's effective exclusion list (see leafExcludedTools). Keying on the
-// reported mode means a fork request that degraded to the isolated
-// construction is treated as isolated. identity labels rejection logs with
-// the originating run.
+// shared executor, exactly as before the guard existed. The caller supplies
+// the mode-specific effective list: production passes the fork guard list
+// from forkGuardExcludedTools for fork construction and the plain shared
+// executor needs no list for isolated construction. Keying on the reported
+// mode means a fork request that degraded to the isolated construction is
+// treated as isolated. identity labels rejection logs with the originating
+// run.
 func leafExecutorFor(mode constructionMode, inner lightweight.ToolExecutor, excluded []string, identity string) lightweight.ToolExecutor {
 	if mode != constructionFork {
 		return inner
@@ -355,7 +376,8 @@ You MUST include:
 2. The exact objective and specific steps you want the sub-agent to take.
 3. Precisely what information or format it should return to you.
 Optionally specify 'subagent_type' to use a specialized agent (e.g., 'agent-critic', 'go-expert-developer').
-The sub-agent has access to most tools (except %s).`, strings.Join(leafExcludedTools(graphtools.DelegatedAllowed()), ", "))
+The sub-agent has access to most tools (except %s).
+Fork mode (fork_context: true) additionally permits image_generation.`, strings.Join(leafExcludedTools(graphtools.DelegatedAllowed()), ", "))
 }
 
 // DelegateTaskInput defines the parameters for creating a subagent.
@@ -516,6 +538,7 @@ func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, erro
 	// the context grant below) derives from this single value.
 	graphToolsAllowed := graphtools.DelegatedAllowed()
 	excluded := leafExcludedTools(graphToolsAllowed)
+	forkGuardExcluded := forkGuardExcludedTools(excluded)
 
 	// 6. Build the outgoing leaf request (tools, options, backend) through
 	// the single construction helper, keyed on the effective mode: a real
@@ -536,7 +559,7 @@ func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, erro
 	leafExecutor := leafExecutorFor(
 		mode,
 		t.executor,
-		excluded,
+		forkGuardExcluded,
 		fmt.Sprintf("delegate_task chat %d", chatID),
 	)
 	agentOpts := []lightweight.Option{

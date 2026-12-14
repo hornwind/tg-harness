@@ -331,6 +331,12 @@ func (mr *MessageRuler) msgRuler(ctx context.Context) (turnErr error) {
 
 	case models.MsgTypeCommand:
 		return mr.executeCommand(ctx, carriage)
+
+	case models.MsgTypeToolNotice:
+		// History-only: store the notice and stop. No handler, no turn, no
+		// accumulation write, and no output carriage.
+		storeToolNotice(mr.chatID, carriage)
+		return nil
 	}
 
 	// Accumulate message
@@ -418,6 +424,46 @@ func accumulationMessage(chatID int64, carriage *models.Carriage) error {
 
 	log.Debugf("[RunConsumer] successfully stored message for chat %d", chatID)
 	return nil
+}
+
+// storeToolNotice persists an assistant-role background-failure notice in the
+// chat's main history bucket (the empty prefix) and does nothing else: a tool
+// notice is bot-only history for later context builds, so this path never
+// resolves a handler, creates a turn, touches accumulation state, or offers
+// output. Storage is best-effort: the queue item is already consumed and the
+// producer logged the generation outcome, so a failure is logged and swallowed
+// instead of retried or escalated.
+func storeToolNotice(chatID int64, carriage *models.Carriage) {
+	logger := log.WithInt64("chatID", chatID).
+		WithString("msgType", string(carriage.MsgType))
+
+	if carriage.Msg == nil || strings.TrimSpace(carriage.Msg.Text) == "" {
+		logger.Warn("ignoring empty tool notice")
+		return
+	}
+
+	cfg := GetConsumerConfig()
+	if cfg == nil || cfg.Repository == nil {
+		logger.Warn("repository not configured, tool notice not stored")
+		return
+	}
+
+	bucketName := strconv.FormatInt(chatID, 10)
+	ctxBucket, err := cfg.Repository.GetCtxBucket(bucketName)
+	if err != nil {
+		logger.WithError(err).Warn("failed to resolve history bucket for tool notice")
+		return
+	}
+
+	// Copy before filling the timestamp: the caller's carriage message is
+	// shared and must never be mutated by the storage path.
+	msg := *carriage.Msg
+	if msg.Timestamp == "" {
+		msg.Timestamp = time.Now().Format(time.RFC1123Z)
+	}
+	if err := ctxBucket.StoreMessages("", []models.Message{msg}); err != nil {
+		logger.WithError(err).Warn("failed to store tool notice")
+	}
 }
 
 // isSilentAnswer reports whether c is a "stay silent" answer: the trimmed

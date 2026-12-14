@@ -66,7 +66,7 @@ func TestGraphTools_DelegatedSwitchOn_ForkGuardPassesGraphCalls(t *testing.T) {
 	inner := &guardRecordingExecutor{}
 	got := leafExecutorFor(
 		constructionFork, inner,
-		leafExcludedTools(graphtools.DelegatedAllowed()),
+		forkGuardExcludedTools(leafExcludedTools(graphtools.DelegatedAllowed())),
 		"delegate_task chat 42",
 	)
 
@@ -80,11 +80,21 @@ func TestGraphTools_DelegatedSwitchOn_ForkGuardPassesGraphCalls(t *testing.T) {
 	}
 	assert.Equal(t, graphToolNames, inner.calls, "every graph call must reach the wrapped executor")
 
+	// Fork mode is allowed to execute image_generation directly.
+	inner.calls = nil
+	result, err := got.ProcessToolCall(t.Context(), llms.ToolCall{
+		ID:           "c-image",
+		FunctionCall: &llms.FunctionCall{Name: "image_generation", Arguments: "{}"},
+	})
+	require.NoError(t, err, "fork mode must allow a direct image_generation call")
+	assert.Equal(t, "allowed", result)
+	assert.Equal(t, []string{"image_generation"}, inner.calls)
+
 	// A literal list, not the helper under test: an empty helper result would
 	// otherwise make this half pass without checking anything.
 	nonGraphExcluded := []string{
 		"delegate_task", "agent", "orchestrator_status", "orchestrator_stop",
-		"aletheia_solve", "image_generation", "context_compaction", "attach_files",
+		"aletheia_solve", "context_compaction", "attach_files",
 	}
 	inner.calls = nil
 	for _, name := range nonGraphExcluded {
