@@ -77,15 +77,18 @@ func newAgentsRig(t *testing.T, pool TaskPool, cfg *config.DreamingConfig, execu
 	prev := config.GetConfig()
 	t.Cleanup(func() { config.SetConfig(prev) })
 	config.SetConfig(&config.Config{
-		CharacterName:           "TestBot",
-		AgentsDir:               t.TempDir(),
-		TgToken:                 "test_token",
-		DBPath:                  "/tmp/test.db",
-		Models:                  []config.ModelConfig{},
-		OpenAIAPIKey:            "test_api_key",
-		LogLevel:                "error",
-		ImageGenerationEndpoint: "https://127.0.0.1:8080",
-		ImagesDir:               "/tmp/generated_images",
+		CharacterName: "TestBot",
+		AgentsDir:     t.TempDir(),
+		TgToken:       "test_token",
+		DBPath:        "/tmp/test.db",
+		Models:        []config.ModelConfig{},
+		OpenAIAPIKey:  "test_api_key",
+		LogLevel:      "error",
+		ImageGeneration: config.ImageGenerationConfig{
+			Endpoint: "https://127.0.0.1:8080",
+			Model:    "qwen-image-3.0",
+		},
+		ImagesDir: "/tmp/generated_images",
 	})
 	logs := captureLogs(t)
 	repo := newTestRepo(t)

@@ -7,66 +7,92 @@
 //
 // Usage:
 //
-//	tool := imagegeneration.NewImageGenerationTool("http://localhost:5000")
+//	tool := imagegeneration.NewImageGenerationTool(cfg.ImageGeneration, "/tmp/images")
 //	params := map[string]interface{}{
 //	    "prompt": "a sunset over mountains",
-//	    "aspectRatio": "16:9",
+//	    "aspect_ratio": "16:9",
 //	}
 //	paramsJSON, _ := json.Marshal(params)
 //	result, err := tool.Call(ctx, string(paramsJSON))
 package imagegeneration
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
-	"strconv"
+	"slices"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
-	"github.com/go-playground/validator/v10"
+	"github.com/adrianbrad/queue"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
-	"github.com/hornwind/tg-harness/pkg/logging"
+	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/logging"
 )
 
-// ImageGenClientInterface defines the interface for image generation client operations.
-// This interface enables mocking in unit tests while maintaining the production
-// implementation's functionality.
-type ImageGenClientInterface interface {
-	CheckHealth(ctx context.Context) (bool, error)
-	Generate(ctx context.Context, prompt, aspectRatio, negativePrompt string) ([]byte, error)
-	Close()
-}
+const (
+	// imageGeneratorIdentity is the assistant identity attached to success and
+	// failure messages. It is repeated in notice text because context building
+	// drops stored username metadata.
+	imageGeneratorIdentity = "image_generator"
 
-// ImageGenerationParams defines the parameters for image generation with validation tags.
+	// acceptanceMessage is returned before the detached generation starts.
+	acceptanceMessage = "Image generation request accepted. The requested images are being generated and will be delivered shortly."
+
+	// maxNoticeRunes bounds a failure notice before it enters chat history.
+	maxNoticeRunes = 1000
+
+	// maxNoticeDetailRunes bounds provider detail inside a notice so the saved
+	// paths and regeneration warning are never truncated away.
+	maxNoticeDetailRunes = 300
+
+	// maxFilenameAttempts bounds exclusive-creation retries per image.
+	maxFilenameAttempts = 5
+)
+
+// ImageGenerationParams is the validated parameter set for one invocation.
 type ImageGenerationParams struct {
-	Prompt         string `validate:"required,min=1,max=4000"`
-	NegativePrompt string `validate:"omitempty,max=4000"`
-	AspectRatio    string `validate:"omitempty,oneof=9:16 4:5 1:1 4:3 3:2 16:9 21:9"`
+	Prompt         string
+	NegativePrompt string
+	AspectRatio    string
+	Count          int
 }
 
 // ImageGenerationTool implements the tools.LangChainTool interface for image generation.
 // It wraps the ImageGenClient to provide a tool interface that can be used
 // in LangChain-based AI workflows.
 //
-// The tool uses a stateless, concurrency-controlled design with a semaphore
-// to limit parallel image generation requests, preventing resource exhaustion
-// when multiple goroutines attempt to generate images simultaneously.
+// The tool is stateless per request: it accepts the call immediately, runs the
+// generation in a detached background operation, and uses a per-chat gate to
+// allow at most one active generation per conversation.
 type ImageGenerationTool struct {
-	client         ImageGenClientInterface
-	apiEndpoint    string
-	imagesDir      string
-	concurrencySem chan struct{}
-	log            *logging.Logger
+	client    ImageGenClientInterface
+	imagesDir string
+	model     string
+	schema    llms.Tool
+	gate      *chatGate
+	queues    chatQueueSource
+	log       *logging.Logger
+
+	// now returns the current time in Unix nanoseconds. It is a field so tests
+	// can deterministically exercise exclusive-creation collisions.
+	now func() int64
 }
 
-// NewImageGenerationTool creates a new ImageGenerationTool with the specified API endpoint and images directory.
+// NewImageGenerationTool creates a new ImageGenerationTool from the nested
+// provider configuration and images directory.
 //
 // Parameters:
-//   - apiEndpoint: The base URL of the image generation API service
+//   - cfg: Provider settings (endpoint, API key, model, prompt-extension flag)
 //   - imagesDir: Directory path where generated images will be saved. If empty string is provided,
 //     DefaultImagesDir will be used. The directory will be created if it does not exist.
 //
@@ -75,28 +101,24 @@ type ImageGenerationTool struct {
 //
 // The constructor creates the images directory using os.MkdirAll with permissions 0755.
 // If the directory creation fails, a panic occurs since a working images directory is essential.
-//
-// Example:
-//
-//	tool := imagegeneration.NewImageGenerationTool("http://localhost:5000", "/tmp/images")
-//	defer tool.Close()
-func NewImageGenerationTool(apiEndpoint, imagesDir string) *ImageGenerationTool {
-	// Use DefaultImagesDir if empty string provided
+func NewImageGenerationTool(cfg config.ImageGenerationConfig, imagesDir string) *ImageGenerationTool {
 	if imagesDir == "" {
 		imagesDir = DefaultImagesDir
 	}
 
-	// Create the images directory during construction
 	if err := os.MkdirAll(imagesDir, 0755); err != nil {
 		panic(fmt.Sprintf("failed to create images directory %s: %v", imagesDir, err))
 	}
 
 	return &ImageGenerationTool{
-		client:         NewClient(apiEndpoint),
-		apiEndpoint:    apiEndpoint,
-		imagesDir:      imagesDir,
-		concurrencySem: make(chan struct{}, 1), // Allow 1 concurrent generation
-		log:            logging.GetLogger(),
+		client:    NewClient(cfg),
+		imagesDir: imagesDir,
+		model:     cfg.Model,
+		schema:    buildSchema(cfg.Model),
+		gate:      newChatGate(),
+		queues:    defaultChatQueueSource(),
+		log:       logging.GetLogger(),
+		now:       func() int64 { return time.Now().UnixNano() },
 	}
 }
 
@@ -112,344 +134,510 @@ func (t *ImageGenerationTool) Name() string {
 	return "image_generation"
 }
 
-// Description returns the tool description for AI understanding.
-// This description explains the tool's purpose, model, async delivery, parameters, and usage guidelines.
+// Description returns the tool description built for the configured model.
 func (t *ImageGenerationTool) Description() string {
-	return `Generate images using Z-Image, a state-of-the-art text-to-image model, with customizable aspect ratios.
-This tool creates high-quality images using Z-Image AI model and delivers them asynchronously via file paths.
-
-Model: Z-Image with 4B text encoder model. The model also understands json very well.
-
-Async Delivery: Images are generated asynchronously and delivered as file paths rather than inline data.
-The tool returns a file path to the saved image, which can be shared or displayed after generation completes.
-
-When to use this tool:
-- User requests image generation, visual content, or artwork creation
-- User asks for AI-generated illustrations, graphics, or visual representations
-- User wants images depicting concepts, scenes, objects, or abstract ideas
-- User requests specific visual styles, compositions, or artistic interpretations
-- User needs images with particular dimensions, aspect ratios, or formats
-
-How to use:
-1. If the user hasn't given enough details or hasn't described what the resulting image should look like, think through the possible details and enrich the prompt.
-2. Always think through the prompt thoroughly in several steps and imagine enough details
-3. Craft prompts in 3-8 sentences or structured json carefully to avoid ambiguity or misinterpretation by the text encoder model. Use explicit, concrete descriptions rather than abstract or metaphorical language that could be interpreted in multiple ways
-4. Optionally specify an aspect ratio based on the intended use case
-5. Optionally specify a negative prompt to guide generation away from unwanted content
-6. The tool generates the image and returns a file path for access
-
-Supported aspect ratios:
-- 9:16 (Portrait/Vertical - best for mobile wallpapers, Stories)
-- 4:5 (Portrait - Instagram feed, social media posts)
-- 1:1 (Square - best for avatars, Instagram posts, thumbnails)
-- 4:3 (Standard - traditional photo format, presentations)
-- 3:2 (Classic - 35mm film format, photography)
-- 16:9 (Landscape/Standard Widescreen - best for desktop, YouTube, banners)
-- 21:9 (Ultrawide - cinematic format, panoramic views)
-
-Parameters:
-- prompt (required): Json or text description of the image to generate. Prompt must be only in English. Be descriptive and specific for best results.
-  Include details about style, composition, lighting, mood, and key elements.
-- aspectRatio (optional): Aspect ratio for the generated image. Defaults to "1:1" if not specified.
-- negativePrompt (optional): Negative prompt to guide generation away from unwanted content.
-  Use to specify elements to avoid (e.g., 'blurry, low quality, distorted, watermark, text').
-
-Hints:
-- Prefer structured json prompt for best results.
-- Load skills related to image generation, if any.
-`
+	return t.schema.Function.Description
 }
 
 // GetOpenAISchema returns the OpenAI function calling schema for this tool.
+// The schema is built once at construction; a model change requires a restart.
 func (t *ImageGenerationTool) GetOpenAISchema() llms.Tool {
+	return t.schema
+}
+
+// buildSchema builds the parameter schema for the configured model. The
+// negative prompt is exposed only for models that accept it.
+func buildSchema(model string) llms.Tool {
+	properties := map[string]any{
+		"prompt": map[string]any{
+			"type":        "string",
+			"description": "Text description of the image to generate. Be descriptive and specific about subject, style, composition, lighting, and mood.",
+			"minLength":   1,
+		},
+		"aspect_ratio": map[string]any{
+			"type":        "string",
+			"description": fmt.Sprintf("Aspect ratio for the generated image. Defaults to %s, which lets the provider choose the dimensions.", DefaultAspectRatio),
+			"enum":        AllowedAspectRatios,
+			"default":     DefaultAspectRatio,
+		},
+		"n": map[string]any{
+			"type":        "integer",
+			"description": fmt.Sprintf("Number of images to generate, from %d to %d. Defaults to %d.", MinImageCount, MaxImageCount, DefaultImageCount),
+			"minimum":     MinImageCount,
+			"maximum":     MaxImageCount,
+			"default":     DefaultImageCount,
+		},
+	}
+	if supportsNegativePrompt(model) {
+		properties["negative_prompt"] = map[string]any{
+			"type":        "string",
+			"description": "Elements to avoid in the generated image (for example: blurry, low quality, watermark). Optional.",
+		}
+	}
 	return llms.Tool{
 		Type: "function",
 		Function: &llms.FunctionDefinition{
 			Name:        "image_generation",
-			Description: t.Description(),
-			Parameters: map[string]interface{}{
-				"type": "object",
-				"properties": map[string]interface{}{
-					"prompt": map[string]interface{}{
-						"type":        "string",
-						"description": "Text description of the image to generate. Be descriptive and specific for best results.",
-						"minLength":   1,
-						"maxLength":   8000,
-					},
-					"aspectRatio": map[string]interface{}{
-						"type":        "string",
-						"description": "Aspect ratio for the generated image. Supported: 9:16, 4:5, 1:1, 4:3, 3:2, 16:9, 21:9. Defaults to 1:1.",
-						"enum":        AllowedAspectRatios,
-						"default":     "1:1",
-					},
-					"negativePrompt": map[string]interface{}{
-						"type":        "string",
-						"description": "Negative prompt to guide generation away from unwanted content (e.g., 'blurry, low quality, distorted'). Optional.",
-						"maxLength":   8000,
-					},
-				},
-				"required": []string{"prompt"},
+			Description: buildDescription(model),
+			Parameters: map[string]any{
+				"type":       "object",
+				"properties": properties,
+				"required":   []string{"prompt"},
 			},
 		},
 	}
 }
 
-// ValidateParameters validates the input parameters for the tool using go-playground/validator.
-// It converts the map to ImageGenerationParams struct and validates against struct tags.
+// buildDescription describes the provider generically and states the defaults,
+// count range, and the negative-prompt behavior of the configured model.
+func buildDescription(model string) string {
+	var b strings.Builder
+	b.WriteString("Generate images from a text prompt using the configured text-to-image provider. ")
+	b.WriteString("The request is accepted immediately; generation runs asynchronously and delivers image files when complete. ")
+	b.WriteString("The prompt parameter (required) describes the image to generate. ")
+	fmt.Fprintf(&b, "The aspect_ratio parameter defaults to %q and accepts one of: %s. ", DefaultAspectRatio, strings.Join(AllowedAspectRatios, ", "))
+	fmt.Fprintf(&b, "The n parameter requests %d to %d images and defaults to %d. ", MinImageCount, MaxImageCount, DefaultImageCount)
+	if supportsNegativePrompt(model) {
+		b.WriteString("The optional negative_prompt parameter lists elements to avoid. ")
+	} else {
+		fmt.Fprintf(&b, "The configured model %q does not support negative_prompt; do not supply that parameter. ", model)
+	}
+	b.WriteString("Craft a detailed, concrete prompt covering subject, style, composition, lighting, and mood.")
+	return b.String()
+}
+
+// ValidateParameters validates the input parameters for the tool.
 func (t *ImageGenerationTool) ValidateParameters(params map[string]interface{}) error {
+	_, err := t.parseParameters(params)
+	return err
+}
+
+// parseParameters type-checks and validates the argument object, returning the
+// normalized descriptor used to build the provider request.
+func (t *ImageGenerationTool) parseParameters(params map[string]interface{}) (ImageGenerationParams, error) {
+	var parsed ImageGenerationParams
 	if params == nil {
-		return fmt.Errorf("parameter validation failed: parameters cannot be nil")
+		return parsed, fmt.Errorf("parameter validation failed: %w: pass a JSON object containing a non-empty prompt", ErrInvalidPrompt)
 	}
 
-	// Convert map to struct for validation
-	var validateParams ImageGenerationParams
-
-	// Extract prompt with safe type assertion
-	prompt, exists := params["prompt"]
+	rawPrompt, exists := params["prompt"]
 	if !exists {
-		return fmt.Errorf("parameter validation failed: %w: missing prompt", ErrInvalidPrompt)
+		return parsed, fmt.Errorf("parameter validation failed: %w: the prompt field is required; describe the image to generate", ErrInvalidPrompt)
 	}
-
-	promptStr, ok := prompt.(string)
+	prompt, ok := rawPrompt.(string)
 	if !ok {
-		return fmt.Errorf("parameter validation failed: %w: prompt must be a string", ErrInvalidPrompt)
+		return parsed, fmt.Errorf("parameter validation failed: %w: the prompt field must be a string, got %T", ErrInvalidPrompt, rawPrompt)
 	}
-	validateParams.Prompt = promptStr
+	if prompt == "" {
+		return parsed, fmt.Errorf("parameter validation failed: %w: the prompt field must not be empty; describe the image to generate", ErrInvalidPrompt)
+	}
+	parsed.Prompt = prompt
 
-	// Extract aspect_ratio with safe type assertion (optional)
-	if aspectRatio, exists := params["aspectRatio"]; exists {
-		aspectRatioStr, ok := aspectRatio.(string)
+	negativePrompt := ""
+	if rawNegative, exists := params["negative_prompt"]; exists {
+		negative, ok := rawNegative.(string)
 		if !ok {
-			return fmt.Errorf("parameter validation failed: aspectRatio parameter must be a string")
+			return parsed, fmt.Errorf("parameter validation failed: the negative_prompt field must be a string, got %T", rawNegative)
 		}
-		validateParams.AspectRatio = aspectRatioStr
+		if !supportsNegativePrompt(t.model) {
+			return parsed, fmt.Errorf("parameter validation failed: the configured model %q does not support negative_prompt; remove the negative_prompt field and retry", t.model)
+		}
+		negativePrompt = negative
+	}
+	parsed.NegativePrompt = negativePrompt
+
+	if combined := utf8.RuneCountInString(prompt) + utf8.RuneCountInString(negativePrompt); combined > MaxCombinedPromptLength {
+		return parsed, fmt.Errorf(
+			"parameter validation failed: prompt and negative_prompt contain %d characters combined, which exceeds the %d-character limit; shorten the prompt and retry",
+			combined, MaxCombinedPromptLength,
+		)
 	}
 
-	// Extract negativePrompt with safe type assertion (optional)
-	if negativePrompt, exists := params["negativePrompt"]; exists {
-		negativePromptStr, ok := negativePrompt.(string)
+	aspectRatio := DefaultAspectRatio
+	if rawRatio, exists := params["aspect_ratio"]; exists {
+		ratio, ok := rawRatio.(string)
 		if !ok {
-			return fmt.Errorf("parameter validation failed: negativePrompt parameter must be a string")
+			return parsed, fmt.Errorf("parameter validation failed: %w: the aspect_ratio field must be a string, got %T", ErrInvalidAspectRatio, rawRatio)
 		}
-		validateParams.NegativePrompt = negativePromptStr
+		if ratio != "" {
+			aspectRatio = ratio
+		}
 	}
-
-	// Create validator with required struct enabled
-	validate := validator.New(validator.WithRequiredStructEnabled())
-
-	// Validate struct
-	if err := validate.Struct(validateParams); err != nil {
-		return fmt.Errorf("parameter validation failed: %w", err)
+	if !slices.Contains(AllowedAspectRatios, aspectRatio) {
+		return parsed, fmt.Errorf(
+			"parameter validation failed: %w: %q is not supported; use one of: %s",
+			ErrInvalidAspectRatio, aspectRatio, strings.Join(AllowedAspectRatios, ", "),
+		)
 	}
+	parsed.AspectRatio = aspectRatio
 
-	return nil
+	count := DefaultImageCount
+	if rawCount, exists := params["n"]; exists {
+		parsedCount, err := parseImageCount(rawCount)
+		if err != nil {
+			return parsed, err
+		}
+		count = parsedCount
+	}
+	parsed.Count = count
+
+	return parsed, nil
 }
 
-// extractChatID parses the chat ID from a request ID string.
-// The request ID format must be: req_<chatID>_<timestamp>
-//
-// Parameters:
-//   - requestID: The request ID string to parse
-//
-// Returns:
-//   - int64: The parsed chat ID
-//   - error: An error if the format is invalid or chatID cannot be parsed
-//
-// Example:
-//
-//	chatID, err := extractChatID("req_123456789_1705612345678900")
-//	// chatID == 123456789, err == nil
-func extractChatID(requestID string) (int64, error) {
-	// Expected format: req_<chatID>_<timestamp>
-	parts := strings.Split(requestID, "_")
-	if len(parts) != 3 || parts[0] != "req" {
-		return 0, fmt.Errorf("invalid requestID format: %s", requestID)
+// parseImageCount normalizes and range-checks the image count. JSON numbers
+// arrive as float64; direct map callers may pass int or int64.
+func parseImageCount(value any) (int, error) {
+	var count float64
+	switch v := value.(type) {
+	case float64:
+		count = v
+	case int:
+		count = float64(v)
+	case int64:
+		count = float64(v)
+	default:
+		return 0, fmt.Errorf(
+			"parameter validation failed: n must be an integer between %d and %d, got %T; omit n to use the default of %d",
+			MinImageCount, MaxImageCount, value, DefaultImageCount,
+		)
 	}
-	chatID, err := strconv.ParseInt(parts[1], 10, 64)
+	if math.Trunc(count) != count {
+		return 0, fmt.Errorf(
+			"parameter validation failed: n must be a whole number between %d and %d, got %v; omit n to use the default of %d",
+			MinImageCount, MaxImageCount, count, DefaultImageCount,
+		)
+	}
+	if count < MinImageCount || count > MaxImageCount {
+		return 0, fmt.Errorf(
+			"parameter validation failed: n must be between %d and %d, got %v; omit n to use the default of %d",
+			MinImageCount, MaxImageCount, count, DefaultImageCount,
+		)
+	}
+	return int(count), nil
+}
+
+// chatGate tracks at most one active generation per chat. Entries exist only
+// while a generation holds the gate, so the map cannot grow with idle chats.
+type chatGate struct {
+	mu   sync.Mutex
+	held map[int64]bool
+}
+
+func newChatGate() *chatGate {
+	return &chatGate{held: make(map[int64]bool)}
+}
+
+// tryAcquire marks the chat as generating without blocking.
+func (g *chatGate) tryAcquire(chatID int64) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.held[chatID] {
+		return false
+	}
+	g.held[chatID] = true
+	return true
+}
+
+// release clears the chat's active generation and deletes the entry.
+func (g *chatGate) release(chatID int64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.held, chatID)
+}
+
+// Call implements the tools.LangChainTool interface. It validates the input,
+// acquires the per-chat gate, starts the detached generation, and returns the
+// acceptance text without waiting for the provider.
+func (t *ImageGenerationTool) Call(ctx context.Context, input string) (string, error) {
+	var params map[string]interface{}
+	if err := json.Unmarshal([]byte(input), &params); err != nil {
+		return "", fmt.Errorf("failed to parse image_generation arguments as JSON: %v; pass a JSON object with a non-empty prompt field", err)
+	}
+
+	parsed, err := t.parseParameters(params)
 	if err != nil {
-		return 0, fmt.Errorf("invalid chatID in requestID: %w", err)
+		return "", err
 	}
-	return chatID, nil
+
+	requestID, ok := requeststate.GetRequestIDFromContext(ctx)
+	if !ok {
+		return "", fmt.Errorf("image generation failed: the request context has no request identifier; request an image from a normal chat turn instead of a background task")
+	}
+	chatID, ok := requeststate.GetChatIDFromRequestID(requestID)
+	if !ok {
+		return "", fmt.Errorf("image generation failed: the request context identifier %q does not contain a chat identifier; request an image from a normal chat turn", requestID)
+	}
+
+	if !t.gate.tryAcquire(chatID) {
+		return "", fmt.Errorf("%w: wait for the current image generation in this chat to finish, then retry", ErrGenerationInProgress)
+	}
+
+	req := GenerationRequest(parsed)
+	started := time.Now()
+
+	t.log.WithInt64("chat_id", chatID).
+		WithString("request_id", requestID).
+		WithString("model", t.model).
+		WithInt("image_count", req.Count).
+		WithString("aspect_ratio", req.AspectRatio).
+		WithInt("prompt_length", utf8.RuneCountInString(req.Prompt)).
+		Info("Image generation accepted")
+
+	go t.generate(chatID, requestID, req, started)
+
+	return acceptanceMessage, nil
 }
 
-// saveImage saves image data to disk with a unique timestamp-based filename
-// in the format YYYYMMDD_HHMMSS_milliseconds.png (e.g., img_20250118_143052.123.png).
-// The millisecond component ensures uniqueness for rapid sequential image generation.
-func (t *ImageGenerationTool) saveImage(data []byte) (string, error) {
-	// Ensure images directory exists
+// failureReport carries the observable outcome of a failed background
+// generation for the audit log and the history notice.
+type failureReport struct {
+	outcome           ProviderOutcome
+	providerStatus    int
+	providerRequestID string
+	detail            string
+	savedPaths        []string
+}
+
+// generate runs one detached generation attempt and releases the per-chat
+// gate on every exit path.
+func (t *ImageGenerationTool) generate(chatID int64, requestID string, req GenerationRequest, started time.Time) {
+	defer t.gate.release(chatID)
+
+	ctx, cancel := context.WithTimeout(context.Background(), DefaultGenerateTimeout)
+	defer cancel()
+
+	result, err := t.client.Generate(ctx, req)
+	if err != nil {
+		t.fail(chatID, requestID, req, time.Since(started), failureFromError(err))
+		return
+	}
+
+	savedPaths, rejected, saveFailures := t.saveImages(chatID, result.Images)
+	if rejected > 0 || saveFailures > 0 {
+		t.log.WithInt64("chat_id", chatID).
+			WithString("request_id", requestID).
+			WithInt("saved_images", len(savedPaths)).
+			WithInt("rejected_images", rejected).
+			WithInt("failed_saves", saveFailures).
+			Warn("Some generated images could not be saved")
+	}
+	if len(savedPaths) == 0 {
+		t.fail(chatID, requestID, req, time.Since(started), failureReport{
+			outcome:           OutcomeBilledUndelivered,
+			providerRequestID: result.ProviderRequestID,
+			detail: fmt.Sprintf(
+				"the provider returned %d image(s), but none could be saved: %d invalid and %d failed to write",
+				result.ProviderImageCount, rejected, saveFailures,
+			),
+		})
+		return
+	}
+
+	if result.ProviderImageCount < req.Count {
+		t.log.WithInt64("chat_id", chatID).
+			WithString("request_id", requestID).
+			WithString("provider_request_id", result.ProviderRequestID).
+			WithInt("requested_images", req.Count).
+			WithInt("returned_images", result.ProviderImageCount).
+			WithInt("delivered_images", len(savedPaths)).
+			Warn("Image generation provider returned fewer images than requested")
+	}
+
+	if err := enqueueImageDelivery(t.queues, chatID, savedPaths, req.Prompt); err != nil {
+		detail := "the generated images were saved but could not be queued for delivery"
+		if errors.Is(err, queue.ErrQueueIsFull) {
+			detail = "the chat output queue is full; the images were saved but not delivered and remain on disk for manual recovery"
+		}
+		t.fail(chatID, requestID, req, time.Since(started), failureReport{
+			outcome:           OutcomeBilledUndelivered,
+			providerRequestID: result.ProviderRequestID,
+			detail:            detail,
+			savedPaths:        savedPaths,
+		})
+		return
+	}
+
+	t.log.WithInt64("chat_id", chatID).
+		WithString("request_id", requestID).
+		WithString("provider_request_id", result.ProviderRequestID).
+		WithString("model", t.model).
+		WithInt("image_count", req.Count).
+		WithString("aspect_ratio", req.AspectRatio).
+		WithInt64("duration_ms", time.Since(started).Milliseconds()).
+		WithString("outcome", "delivered").
+		WithInt("prompt_length", utf8.RuneCountInString(req.Prompt)).
+		WithInt("delivered_count", len(savedPaths)).
+		Info("Image generation completed")
+}
+
+// failureFromError maps an adapter error to its outcome class. Unexpected
+// errors are treated as an unknown outcome; their text is not copied into
+// history.
+func failureFromError(err error) failureReport {
+	providerErr, ok := errors.AsType[*ProviderError](err)
+	if !ok {
+		return failureReport{
+			outcome: OutcomeUnknown,
+			detail:  "the generation failed before an outcome could be classified; the request may have been billed; check before retrying",
+		}
+	}
+	return failureReport{
+		outcome:           providerErr.Outcome,
+		providerStatus:    providerErr.StatusCode,
+		providerRequestID: providerErr.RequestID,
+		detail:            providerErr.Message,
+	}
+}
+
+// fail writes one audit log entry joining the chat, internal request, and
+// provider request identifiers, then offers one assistant-role tool notice.
+func (t *ImageGenerationTool) fail(chatID int64, requestID string, req GenerationRequest, duration time.Duration, report failureReport) {
+	log := t.log.WithInt64("chat_id", chatID).
+		WithString("request_id", requestID).
+		WithString("provider_request_id", report.providerRequestID).
+		WithInt("provider_status", report.providerStatus).
+		WithString("model", t.model).
+		WithInt("image_count", req.Count).
+		WithString("aspect_ratio", req.AspectRatio).
+		WithInt64("duration_ms", duration.Milliseconds()).
+		WithString("outcome", string(report.outcome)).
+		WithInt("prompt_length", utf8.RuneCountInString(req.Prompt))
+	if report.detail != "" {
+		log = log.WithString("detail", report.detail)
+	}
+	log.Error("Image generation failed")
+
+	if err := enqueueToolNotice(t.queues, chatID, buildNoticeText(report)); err != nil {
+		t.log.WithInt64("chat_id", chatID).
+			WithString("request_id", requestID).
+			WithError(err).
+			Error("Failed to enqueue image generation failure notice")
+	}
+}
+
+// buildNoticeText builds the assistant-role history notice: generator
+// identity, outcome class, retry guidance, provider detail, and saved paths.
+func buildNoticeText(report failureReport) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s: image generation failed (%s). ", imageGeneratorIdentity, report.outcome)
+	switch report.outcome {
+	case OutcomeRejected:
+		b.WriteString("The provider rejected the request before generation; adjust the prompt, model, or settings and retry.")
+	case OutcomeRateLimited:
+		b.WriteString("The provider rate limited the request and no retry was attempted; wait before trying again.")
+	case OutcomeBilledUndelivered:
+		b.WriteString("No image was delivered and the request may already be billed; check before regenerating.")
+	default:
+		b.WriteString("The outcome is unknown and the request may still be processing or billed; check before retrying.")
+	}
+	if len(report.savedPaths) > 0 {
+		fmt.Fprintf(&b, " Saved files: %s. Regenerating may duplicate a billed request.", strings.Join(report.savedPaths, ", "))
+	}
+	if report.detail != "" {
+		fmt.Fprintf(&b, " Detail: %s", truncateRunes(report.detail, maxNoticeDetailRunes))
+	}
+	return truncateRunes(b.String(), maxNoticeRunes)
+}
+
+// truncateRunes bounds text to a number of Unicode code points.
+func truncateRunes(text string, limit int) string {
+	runes := []rune(text)
+	if len(runes) <= limit {
+		return text
+	}
+	return fmt.Sprintf("%s...", string(runes[:limit]))
+}
+
+// saveImages validates and writes every payload, reporting rejected payloads
+// and file-write failures separately from saved paths.
+func (t *ImageGenerationTool) saveImages(chatID int64, payloads [][]byte) (savedPaths []string, rejected, failed int) {
 	if err := os.MkdirAll(t.imagesDir, 0755); err != nil {
 		t.log.WithString("path", t.imagesDir).
 			WithError(err).
 			Error("Failed to create images directory")
-		return "", fmt.Errorf("failed to create images directory: %w", err)
+		return nil, 0, len(payloads)
 	}
 
-	// Generate unique filename using timestamp with milliseconds
-	now := time.Now()
-	timestamp := now.Format("20060102_150405")
-	milliseconds := now.Nanosecond() / 1000000
-	filename := fmt.Sprintf("img_%s_%d.png", timestamp, milliseconds)
-
-	// Use filepath.Join for safe path construction
-	filePath := filepath.Join(t.imagesDir, filename)
-
-	// Write image data to file
-	if err := os.WriteFile(filePath, data, 0644); err != nil {
-		t.log.WithString("path", filePath).
-			WithError(err).
-			Error("Failed to write image file")
-		return "", fmt.Errorf("failed to write image file: %w", err)
-	}
-
-	// Log successful save
-	t.log.WithString("path", filePath).
-		WithInt("size", len(data)).
-		Info("Image saved successfully")
-
-	return filePath, nil
-}
-
-// Call implements the tools.LangChainTool interface for LangChain compatibility.
-// It parses JSON input, validates parameters, and executes image generation.
-func (t *ImageGenerationTool) Call(ctx context.Context, input string) (string, error) {
-	// Parse input as JSON parameters
-	var params map[string]interface{}
-	if err := json.Unmarshal([]byte(input), &params); err != nil {
-		return "", fmt.Errorf("failed to parse input: %w", err)
-	}
-
-	// Validate parameters first
-	if err := t.ValidateParameters(params); err != nil {
-		return "", fmt.Errorf("parameter validation failed: %w", err)
-	}
-
-	// Extract prompt with safe type assertion
-	prompt, ok := params["prompt"].(string)
-	if !ok {
-		return "", fmt.Errorf("prompt parameter is not a string")
-	}
-
-	// Extract aspect_ratio with safe type assertion, default to '1:1' if not provided
-	aspectRatio := "1:1"
-	if ar, exists := params["aspectRatio"]; exists {
-		if arStr, ok := ar.(string); ok {
-			aspectRatio = arStr
+	for index, payload := range payloads {
+		ext, ok := detectImageExtension(payload)
+		if !ok {
+			rejected++
+			t.log.WithInt64("chat_id", chatID).
+				WithInt("index", index).
+				WithInt("size", len(payload)).
+				Warn("Rejected generated image with an empty, oversized, or unsupported payload")
+			continue
 		}
-	}
-
-	// Extract negativePrompt with safe type assertion, default to empty string
-	negativePrompt := ""
-	if np, exists := params["negativePrompt"]; exists {
-		if npStr, ok := np.(string); ok {
-			negativePrompt = npStr
-		}
-	}
-
-	// Extract chatID from request state context for queue delivery
-	requestID, exists := requeststate.GetRequestIDFromContext(ctx)
-	if !exists {
-		t.log.Error("Request ID not found in context")
-		return "", fmt.Errorf("request ID not found in context")
-	}
-
-	// Parse requestID format: req_<chatID>_<timestamp>
-	chatID, err := extractChatID(requestID)
-	if err != nil {
-		t.log.WithString("request_id", requestID).
-			WithError(err).
-			Error("Failed to parse chatID from request ID")
-		return "", fmt.Errorf("failed to parse chatID from request ID '%s': %w", requestID, err)
-	}
-
-	// Log the generation request
-	t.log.WithString("prompt", prompt).
-		WithString("aspect_ratio", aspectRatio).
-		WithInt64("chat_id", chatID).
-		WithString("request_id", requestID).
-		Info("Executing image generation tool")
-
-	// Health check - ensure API is available before proceeding
-	healthy, err := t.client.CheckHealth(ctx)
-	if err != nil || !healthy {
-		t.log.WithBool("healthy", healthy).
-			WithError(err).
-			Warn("Image generation API health check failed")
+		filePath, err := t.writeImageFile(chatID, index, ext, payload)
 		if err != nil {
-			return "", fmt.Errorf("API unhealthy: %w: %w", ErrAPIUnhealthy, err)
-		}
-		return "", fmt.Errorf("API unhealthy: %w", ErrAPIUnhealthy)
-	}
-
-	// Semaphore-based concurrency control
-	select {
-	case t.concurrencySem <- struct{}{}:
-		// Acquired semaphore
-	default:
-		// Semaphore full
-		return "", ErrGenerationInProgress
-	}
-
-	// Spawn background goroutine for async generation
-	go func(chatID int64, prompt string, aspectRatio string, negativePrompt string) {
-		defer func() { <-t.concurrencySem }()
-
-		// Create fresh context with timeout
-		genCtx, cancel := context.WithTimeout(context.Background(), DefaultGenerateTimeout)
-		defer cancel()
-
-		// Log generation start
-		t.log.WithString("prompt", prompt).
-			WithString("aspect_ratio", aspectRatio).
-			WithInt64("chat_id", chatID).
-			Info("Starting background image generation")
-
-		// Generate the image
-		imageData, err := t.client.Generate(genCtx, prompt, aspectRatio, negativePrompt)
-		if err != nil {
-			t.log.WithString("prompt", prompt).
-				WithString("aspect_ratio", aspectRatio).
-				WithInt64("chat_id", chatID).
-				WithBool("success", false).
-				WithError(err).
-				Error("Background image generation failed")
-			return
-		}
-
-		// Save image to file
-		filePath, err := t.saveImage(imageData)
-		if err != nil {
-			t.log.WithString("prompt", prompt).
-				WithString("aspect_ratio", aspectRatio).
-				WithInt64("chat_id", chatID).
-				WithBool("success", false).
+			failed++
+			t.log.WithInt64("chat_id", chatID).
+				WithInt("index", index).
+				WithString("path", t.imagesDir).
 				WithError(err).
 				Error("Failed to save generated image")
-			return
+			continue
 		}
+		savedPaths = append(savedPaths, filePath)
+	}
+	return savedPaths, rejected, failed
+}
 
-		// Enqueue image for delivery
-		if err := enqueueImage(chatID, filePath, prompt); err != nil {
-			t.log.WithString("prompt", prompt).
-				WithString("aspect_ratio", aspectRatio).
-				WithInt64("chat_id", chatID).
-				WithString("file_path", filePath).
-				WithBool("success", false).
-				WithError(err).
-				Error("Failed to enqueue generated image")
-			return
+// detectImageExtension chooses the file extension from the payload signature.
+// Empty and oversized payloads are rejected before any file work.
+func detectImageExtension(data []byte) (string, bool) {
+	if len(data) == 0 || len(data) > MaxDecodedImageBytes {
+		return "", false
+	}
+	switch {
+	case bytes.HasPrefix(data, pngSignature):
+		return ".png", true
+	case bytes.HasPrefix(data, jpegSignature):
+		return ".jpg", true
+	case len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP":
+		return ".webp", true
+	}
+	return "", false
+}
+
+var (
+	pngSignature  = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+	jpegSignature = []byte{0xFF, 0xD8, 0xFF}
+)
+
+// writeImageFile creates the file exclusively and writes the payload. A name
+// collision retries with a fresh timestamp; it never overwrites.
+func (t *ImageGenerationTool) writeImageFile(chatID int64, index int, ext string, data []byte) (string, error) {
+	timestamp := t.now()
+	for attempt := 0; attempt < maxFilenameAttempts; attempt++ {
+		filePath := filepath.Join(t.imagesDir, imageFilename(chatID, timestamp, index, ext))
+		file, err := os.OpenFile(filePath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+		if errors.Is(err, fs.ErrExist) {
+			timestamp = t.now()
+			continue
 		}
+		if err != nil {
+			return "", fmt.Errorf("failed to create image file: %w", err)
+		}
+		_, writeErr := file.Write(data)
+		closeErr := file.Close()
+		if writeErr != nil {
+			_ = os.Remove(filePath)
+			return "", fmt.Errorf("failed to write image file: %w", writeErr)
+		}
+		if closeErr != nil {
+			_ = os.Remove(filePath)
+			return "", fmt.Errorf("failed to close image file: %w", closeErr)
+		}
+		return filePath, nil
+	}
+	return "", fmt.Errorf("could not create a unique image file after %d attempts", maxFilenameAttempts)
+}
 
-		// Log successful generation
-		t.log.WithString("file_path", filePath).
-			WithInt("file_size", len(imageData)).
-			WithInt64("chat_id", chatID).
-			WithString("aspect_ratio", aspectRatio).
-			WithBool("success", true).
-			Info("Background image generation completed successfully")
-	}(chatID, prompt, aspectRatio, negativePrompt)
-
-	// Return acceptance message with prompt for LLM context
-	return "Image generation request accepted. Your image is being generated and will be delivered shortly.", nil
+// imageFilename builds a chat-scoped name that distinguishes concurrent chats
+// completing in the same nanosecond and images within one invocation.
+func imageFilename(chatID int64, timestamp int64, index int, ext string) string {
+	return fmt.Sprintf("img_%d_%d_%d%s", chatID, timestamp, index, ext)
 }
 
 // HasRequestScopedState returns false to indicate this tool is stateless and does not

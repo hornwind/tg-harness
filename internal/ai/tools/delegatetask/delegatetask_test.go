@@ -1199,6 +1199,11 @@ func TestDelegateTaskTool_DescriptionListsExcludedTools(t *testing.T) {
 	}
 	expectedSentence := fmt.Sprintf("The sub-agent has access to most tools (except %s).", strings.Join(lightweight.SubagentExcludedTools, ", "))
 	assert.Contains(t, desc, expectedSentence)
+
+	// Fork mode is the one delegated surface allowed to execute image
+	// generation; the exception is a separate sentence so the exact
+	// exclusion sentence above stays stable.
+	assert.Contains(t, desc, "Fork mode (fork_context: true) additionally permits image_generation.")
 }
 
 // --- metrics assertion matrix -----------------------------------------------

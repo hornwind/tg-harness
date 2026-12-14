@@ -231,9 +231,20 @@ langchain:
     log_unsupported_types: true      # Log warnings for unsupported message types
     sanitize_content: true          # Sanitize message content before storage
 
-# Image generation tool configuration
-image_generation_endpoint: "http://localhost:5000"  # API endpoint for image generation service
-images_dir: "./images"                              # Directory where generated images are saved
+# Image generation tool configuration (optional - disabled by default)
+# When enabled, startup validation requires endpoint and model.
+# The endpoint is the full OpenAI-compatible API base URL: the SDK appends
+# images/generations to it.
+# A non-empty api_key requires an HTTPS endpoint because the SDK rejects an
+# authenticated plain-HTTP request; an empty api_key is the supported
+# plain-HTTP local case.
+# image_generation:
+#   enabled: false                       # Explicit opt-in; the tool is not registered when false
+#   endpoint: "https://example.com/v1"   # Full OpenAI-compatible API base URL
+#   api_key: ""                          # Bearer credential; never logged
+#   model: "qwen-image-3.0"              # Provider image model
+#   prompt_extend: false                 # Provider prompt-extension flag
+images_dir: "./images"                   # Directory where generated images are saved
 
 # Vision tool URL fetching (optional - defaults apply when omitted)
 vision_fetch_user_agent: "Mozilla/5.0 (compatible; VisionTool/1.0)"  # User-Agent sent when downloading images from URLs

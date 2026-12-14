@@ -30,8 +30,12 @@ func setupTestConfig() {
 			SummarizationPrompt:      "",
 			ReplyAnswerPrompt:        "",
 			LogLevel:                 "error",
-			ImageGenerationEndpoint:  "https://127.0.0.1:8080",
-			ImagesDir:                "/tmp/generated_images",
+			ImageGeneration: config.ImageGenerationConfig{
+				Enabled:  true,
+				Endpoint: "https://127.0.0.1:8080",
+				Model:    "qwen-image-3.0",
+			},
+			ImagesDir: "/tmp/generated_images",
 		}
 		config.SetConfig(testConfig)
 	}

@@ -150,3 +150,11 @@ func TestDefaultExcludedTools_ContainsTaskTools(t *testing.T) {
 		}
 	}
 }
+
+// TestDefaultExcludedTools_ContainsImageGeneration pins the wiki compiler
+// boundary: a wiki agent must never see the billed image-generation tool.
+func TestDefaultExcludedTools_ContainsImageGeneration(t *testing.T) {
+	if !slices.Contains(DefaultExcludedTools, "image_generation") {
+		t.Error("DefaultExcludedTools must contain \"image_generation\"")
+	}
+}

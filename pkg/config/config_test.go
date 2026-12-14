@@ -2946,3 +2946,166 @@ func TestStickerSetConfigDecoding(t *testing.T) {
 		require.Equal(t, name, decoded.StickerSet)
 	}
 }
+
+func TestDefaultImageGenerationConfig(t *testing.T) {
+	d := DefaultImageGenerationConfig()
+	assert.False(t, d.Enabled)
+	assert.False(t, d.PromptExtend)
+	assert.Empty(t, d.Endpoint)
+	assert.Empty(t, d.APIKey)
+	assert.Empty(t, d.Model)
+	assert.Equal(t, d, defaultConfig.ImageGeneration)
+}
+
+func TestImageGenerationConfigValidate(t *testing.T) {
+	tests := []struct {
+		name    string
+		cfg     ImageGenerationConfig
+		wantErr string
+	}{
+		{name: "disabled requires no provider fields", cfg: ImageGenerationConfig{}},
+		{name: "disabled ignores provider field values", cfg: ImageGenerationConfig{Endpoint: "not a url"}},
+		{
+			name: "enabled valid https with empty key",
+			cfg:  ImageGenerationConfig{Enabled: true, Endpoint: "https://api.example.com/v1", Model: "qwen-image-3.0"},
+		},
+		{
+			name: "enabled valid http with empty key",
+			cfg:  ImageGenerationConfig{Enabled: true, Endpoint: "http://localhost:8080/v1", Model: "local-model"},
+		},
+		{
+			name:    "enabled missing endpoint",
+			cfg:     ImageGenerationConfig{Enabled: true, Model: "qwen-image-3.0"},
+			wantErr: "image_generation.endpoint",
+		},
+		{
+			name:    "enabled relative endpoint",
+			cfg:     ImageGenerationConfig{Enabled: true, Endpoint: "/v1", Model: "qwen-image-3.0"},
+			wantErr: "image_generation.endpoint",
+		},
+		{
+			name:    "enabled schemeless endpoint",
+			cfg:     ImageGenerationConfig{Enabled: true, Endpoint: "localhost:5000", Model: "qwen-image-3.0"},
+			wantErr: "image_generation.endpoint",
+		},
+		{
+			name:    "enabled non-http scheme",
+			cfg:     ImageGenerationConfig{Enabled: true, Endpoint: "ftp://api.example.com/v1", Model: "qwen-image-3.0"},
+			wantErr: "image_generation.endpoint",
+		},
+		{
+			name:    "enabled endpoint without host",
+			cfg:     ImageGenerationConfig{Enabled: true, Endpoint: "https://", Model: "qwen-image-3.0"},
+			wantErr: "image_generation.endpoint",
+		},
+		{
+			name:    "enabled missing model",
+			cfg:     ImageGenerationConfig{Enabled: true, Endpoint: "https://api.example.com/v1"},
+			wantErr: "image_generation.model",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.cfg.validate()
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.wantErr)
+		})
+	}
+}
+
+// TestConfigValidate_ImageGeneration proves the section check runs inside
+// the startup validator, not only as a standalone helper.
+func TestConfigValidate_ImageGeneration(t *testing.T) {
+	base := func() Config {
+		cfg := defaultConfig
+		cfg.TgToken = "test-token"
+		return cfg
+	}
+
+	t.Run("defaults are disabled and valid", func(t *testing.T) {
+		cfg := base()
+		require.NoError(t, cfg.validate())
+	})
+
+	t.Run("enabled incomplete section fails validation", func(t *testing.T) {
+		cfg := base()
+		cfg.ImageGeneration = ImageGenerationConfig{Enabled: true}
+		err := cfg.validate()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "image_generation.endpoint")
+	})
+
+	t.Run("enabled valid section passes validation", func(t *testing.T) {
+		cfg := base()
+		cfg.ImageGeneration = ImageGenerationConfig{
+			Enabled:  true,
+			Endpoint: "https://api.example.com/v1",
+			Model:    "qwen-image-3.0",
+		}
+		require.NoError(t, cfg.validate())
+	})
+}
+
+func TestImageGenerationSectionDefaults(t *testing.T) {
+	cfg, err := loadWorkerYAMLErr(t, "tg_token: token\n")
+	require.NoError(t, err)
+	assert.Equal(t, DefaultImageGenerationConfig(), cfg.ImageGeneration)
+}
+
+// The production decode sequence resolves nested leaves through the dotted
+// AutomaticEnv spelling; the flat spelling does not resolve for a nested key.
+func TestImageGenerationSection_EnvOverrideBehavior(t *testing.T) {
+	t.Run("dotted AutomaticEnv spelling populates an env-only section", func(t *testing.T) {
+		t.Setenv("TG_BOT_IMAGE_GENERATION.ENABLED", "true")
+		t.Setenv("TG_BOT_IMAGE_GENERATION.ENDPOINT", "https://api.example.com/v1")
+		t.Setenv("TG_BOT_IMAGE_GENERATION.API_KEY", "secret-from-env")
+		t.Setenv("TG_BOT_IMAGE_GENERATION.MODEL", "qwen-image-3.0")
+		t.Setenv("TG_BOT_IMAGE_GENERATION.PROMPT_EXTEND", "true")
+
+		cfg, err := loadWorkerYAMLErr(t, "tg_token: token\n")
+		require.NoError(t, err)
+		assert.Equal(t, ImageGenerationConfig{
+			Enabled:      true,
+			Endpoint:     "https://api.example.com/v1",
+			APIKey:       "secret-from-env",
+			Model:        "qwen-image-3.0",
+			PromptExtend: true,
+		}, cfg.ImageGeneration)
+		require.NoError(t, cfg.validate())
+	})
+
+	t.Run("flat spelling does not populate the nested endpoint", func(t *testing.T) {
+		t.Setenv("TG_BOT_IMAGE_GENERATION_ENDPOINT", "https://api.example.com/v1")
+
+		cfg, err := loadWorkerYAMLErr(t, "tg_token: token\n")
+		require.NoError(t, err)
+		assert.Empty(t, cfg.ImageGeneration.Endpoint)
+	})
+
+	t.Run("unknown top-level provider key does not populate the nested endpoint", func(t *testing.T) {
+		// Viper lowercases config keys, so this exercises the same unknown
+		// top-level key path while keeping the removed key out of the source.
+		cfg, err := loadWorkerYAMLErr(t, "tg_token: token\nIMAGE_GENERATION_ENDPOINT: https://api.example.com/v1\n")
+		require.NoError(t, err)
+		assert.Empty(t, cfg.ImageGeneration.Endpoint)
+	})
+}
+
+func TestConfigString_OmitsImageGenerationSection(t *testing.T) {
+	cfg := defaultConfig
+	cfg.TgToken = "test-token"
+	cfg.ImageGeneration = ImageGenerationConfig{
+		Enabled:  true,
+		Endpoint: "https://api.example.com/v1",
+		APIKey:   "sk-image-generation-recognizable-raw-key",
+		Model:    "qwen-image-3.0",
+	}
+
+	out := cfg.String()
+	assert.NotContains(t, out, "sk-image-generation-recognizable-raw-key")
+	assert.NotContains(t, out, "image_generation")
+}

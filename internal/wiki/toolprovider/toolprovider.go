@@ -62,6 +62,9 @@ var DefaultExcludedTools = []string{
 	"orchestrator_status",
 	"orchestrator_stop",
 	"aletheia_solve",
+	// Image generation is main/fork-only; wiki agents must not start billed
+	// provider work.
+	"image_generation",
 	// Graph memory tools are main-conversation-only; wiki agents never see
 	// their schemas and their scope guard would reject any call anyway.
 	"add_memory",

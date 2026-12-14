@@ -10,841 +10,616 @@ import (
 	"time"
 
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/internal/models"
+	"github.com/hornwind/tg-harness/pkg/config"
+	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 )
 
-// mockImageGenClient is a mock implementation of ImageGenClientInterface for testing.
+// mockImageGenClient is a controllable ImageGenClientInterface for tool tests.
 type mockImageGenClient struct {
-	healthCheckResult bool
-	healthCheckError  error
-	generateResult    []byte
-	generateError     error
-	generateDelay     time.Duration
-	generateDone      chan struct{}
+	mu       sync.Mutex
+	result   GenerationResult
+	err      error
+	delay    time.Duration
+	calls    int
+	requests []GenerationRequest
+	lastCtx  context.Context
+	ctxErr   error
+	done     chan struct{}
 }
 
-func (m *mockImageGenClient) CheckHealth(ctx context.Context) (bool, error) {
-	return m.healthCheckResult, m.healthCheckError
-}
+func (m *mockImageGenClient) Generate(ctx context.Context, req GenerationRequest) (GenerationResult, error) {
+	m.mu.Lock()
+	m.calls++
+	m.requests = append(m.requests, req)
+	m.lastCtx = ctx
+	result, genErr := m.result, m.err
+	m.mu.Unlock()
 
-func (m *mockImageGenClient) Generate(ctx context.Context, prompt, aspectRatio, negativePrompt string) ([]byte, error) {
-	if m.generateDelay > 0 {
-		time.Sleep(m.generateDelay)
+	if m.delay > 0 {
+		timer := time.NewTimer(m.delay)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+		}
 	}
-	if m.generateDone != nil {
-		m.generateDone <- struct{}{}
+	m.mu.Lock()
+	m.ctxErr = ctx.Err()
+	m.mu.Unlock()
+
+	if m.done != nil {
+		select {
+		case m.done <- struct{}{}:
+		default:
+		}
 	}
-	return m.generateResult, m.generateError
+	return result, genErr
 }
 
 func (m *mockImageGenClient) Close() {}
 
-// setupTestContext creates a context with a request ID for testing.
-func setupTestContext() context.Context {
-	ctx := context.Background()
-	chatID := 123456789 + time.Now().UnixNano()%1000
-	requestID := fmt.Sprintf("req_%d_%d", chatID, time.Now().UnixNano())
-	return requeststate.SetRequestIDInContext(ctx, requestID)
+func (m *mockImageGenClient) callCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.calls
 }
 
-// ============================================================================
-// Async Generation Tests
-// ============================================================================
-
-// TestCall_Async_ReturnsAcceptanceMessage tests that Call
-// returns an acceptance message immediately without waiting for generation to complete.
-func TestCall_Async_ReturnsAcceptanceMessage(t *testing.T) {
-	tempDir := t.TempDir()
-	tool := NewImageGenerationTool("http://test", tempDir)
-	defer tool.Close()
-
-	// Replace client with mock that has significant delay
-	mockClient := &mockImageGenClient{
-		healthCheckResult: true,
-		healthCheckError:  nil,
-		generateResult:    []byte("fake png image data"),
-		generateError:     nil,
-		generateDelay:     5 * time.Second, // 5 second delay - much longer than test timeout
+func (m *mockImageGenClient) lastRequest() GenerationRequest {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.requests) == 0 {
+		return GenerationRequest{}
 	}
-	tool.client = mockClient
+	return m.requests[len(m.requests)-1]
+}
 
-	// Set up context with request ID
-	ctx := setupTestContext()
-	params := map[string]interface{}{
-		"prompt":      "a beautiful sunset",
-		"aspectRatio": "16:9",
+func (m *mockImageGenClient) contextError() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.ctxErr
+}
+
+func (m *mockImageGenClient) setOutcome(result GenerationResult, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.result, m.err = result, err
+}
+
+// testProviderConfigForModel builds a minimal enabled configuration for a model.
+func testProviderConfigForModel(model string) config.ImageGenerationConfig {
+	return config.ImageGenerationConfig{
+		Enabled:  true,
+		Endpoint: "https://test.example.com/v1",
+		Model:    model,
 	}
-	paramsJSON, err := json.Marshal(params)
+}
+
+// testProviderConfig is the default configuration for tool tests.
+func testProviderConfig() config.ImageGenerationConfig {
+	return testProviderConfigForModel("qwen-image-3.0")
+}
+
+// testRequestContext returns a context carrying a valid request ID and the
+// chat ID encoded in it.
+func testRequestContext(chatID int64) (context.Context, int64) {
+	requestID := requeststate.GenerateRequestID(chatID)
+	return requeststate.SetRequestIDInContext(context.Background(), requestID), chatID
+}
+
+// requeststateWithRequestID places an arbitrary request ID in a context.
+func requeststateWithRequestID(requestID string) context.Context {
+	return requeststate.SetRequestIDInContext(context.Background(), requestID)
+}
+
+// mustJSON marshals tool arguments.
+func mustJSON(t *testing.T, params map[string]any) string {
+	t.Helper()
+	data, err := json.Marshal(params)
 	require.NoError(t, err)
+	return string(data)
+}
 
-	// Measure time to return
+// testPNGData returns a minimal payload with a PNG signature.
+func testPNGData() []byte {
+	return []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 't', 'e', 's', 't'}
+}
+
+// testJPEGData returns a minimal payload with a JPEG signature.
+func testJPEGData() []byte {
+	return []byte{0xFF, 0xD8, 0xFF, 0xE0, 't', 'e', 's', 't'}
+}
+
+// testWebPData returns a minimal payload with a WebP signature.
+func testWebPData() []byte {
+	return []byte("RIFF\x04\x00\x00\x00WEBP")
+}
+
+// testGenerationResult builds a result with count PNG payloads.
+func testGenerationResult(count int) GenerationResult {
+	result := GenerationResult{ProviderImageCount: count, ProviderRequestID: "provider-request-1"}
+	for i := 0; i < count; i++ {
+		result.Images = append(result.Images, testPNGData())
+	}
+	return result
+}
+
+// newAsyncTestTool builds a tool with a mock client and real test queues.
+func newAsyncTestTool(t *testing.T, mock *mockImageGenClient) (*ImageGenerationTool, *testQueueSource) {
+	t.Helper()
+	return newAsyncTestToolWithCapacity(t, mock, 8)
+}
+
+// newAsyncTestToolWithCapacity builds a tool whose queues have the given capacity.
+func newAsyncTestToolWithCapacity(t *testing.T, mock *mockImageGenClient, capacity int) (*ImageGenerationTool, *testQueueSource) {
+	t.Helper()
+	tool := NewImageGenerationTool(testProviderConfig(), t.TempDir())
+	t.Cleanup(tool.Close)
+	tool.client = mock
+	source := newTestQueueSource(capacity)
+	tool.queues = source
+	return tool, source
+}
+
+// gateHeld reports whether a chat currently holds the gate.
+func (t *ImageGenerationTool) gateHeld(chatID int64) bool {
+	t.gate.mu.Lock()
+	defer t.gate.mu.Unlock()
+	return t.gate.held[chatID]
+}
+
+// gateEntryCount reports the number of gate entries, including stale entries.
+func (t *ImageGenerationTool) gateEntryCount() int {
+	t.gate.mu.Lock()
+	defer t.gate.mu.Unlock()
+	return len(t.gate.held)
+}
+
+func waitForGateFree(t *testing.T, tool *ImageGenerationTool, chatID int64) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		return !tool.gateHeld(chatID)
+	}, 3*time.Second, 5*time.Millisecond, "gate for chat %d was not released", chatID)
+}
+
+// captureLogs swaps the logging singleton's zap logger for an observer and
+// restores it on cleanup.
+func captureLogs(t *testing.T) *observer.ObservedLogs {
+	t.Helper()
+	core, observed := observer.New(zapcore.DebugLevel)
+	logger := logging.GetLogger()
+	original := logger.SugaredLogger
+	logger.SugaredLogger = zap.New(core).Sugar()
+	t.Cleanup(func() { logger.SugaredLogger = original })
+	return observed
+}
+
+func TestCall_ReturnsAcceptanceBeforeGenerationCompletes(t *testing.T) {
+	mock := &mockImageGenClient{
+		result: testGenerationResult(1),
+		delay:  300 * time.Millisecond,
+		done:   make(chan struct{}, 1),
+	}
+	tool, _ := newAsyncTestTool(t, mock)
+	ctx, chatID := testRequestContext(101)
+
 	start := time.Now()
-
-	// Execute - should return immediately with acceptance message
-	result, err := tool.Call(ctx, string(paramsJSON))
-
+	result, err := tool.Call(ctx, mustJSON(t, map[string]any{"prompt": "a lighthouse at dusk"}))
 	elapsed := time.Since(start)
 
-	// Verify success
-	require.NoError(t, err, "Call() should succeed")
-	require.NotEmpty(t, result, "Call() should return result")
+	require.NoError(t, err)
+	assert.Contains(t, result, "accepted")
+	assert.Contains(t, result, "generated")
+	assert.Less(t, elapsed, 100*time.Millisecond, "Call must not wait for generation")
+	assert.True(t, tool.gateHeld(chatID), "gate should be held while generation is active")
 
-	// Verify result contains acceptance message
-	assert.Contains(t, result, "accepted", "Result should contain 'accepted'")
-	assert.Contains(t, result, "generated", "Result should mention generation")
-
-	// Verify it returned quickly (within 100ms, not 5 seconds)
-	assert.Less(t, elapsed.Milliseconds(), int64(100),
-		"Call() should return acceptance message within 100ms, not wait for generation (took %v)", elapsed)
+	<-mock.done
+	waitForGateFree(t, tool, chatID)
 }
 
-// TestCall_Async_GoroutineExecutes tests that the background goroutine
-// actually executes and completes the generation.
-func TestCall_Async_GoroutineExecutes(t *testing.T) {
-	tempDir := t.TempDir()
-	tool := NewImageGenerationTool("http://test", tempDir)
-	defer tool.Close()
-
-	// Replace client with mock with short delay
-	mockClient := &mockImageGenClient{
-		healthCheckResult: true,
-		healthCheckError:  nil,
-		generateResult:    []byte("fake png data"),
-		generateError:     nil,
-		generateDelay:     50 * time.Millisecond,
+func TestCall_BackgroundGenerationExecutes(t *testing.T) {
+	mock := &mockImageGenClient{
+		result: testGenerationResult(2),
+		done:   make(chan struct{}, 1),
 	}
-	tool.client = mockClient
+	tool, source := newAsyncTestTool(t, mock)
+	ctx, chatID := testRequestContext(102)
 
-	// Set up context with request ID
-	ctx := setupTestContext()
-	params := map[string]interface{}{
-		"prompt": "test prompt",
+	result, err := tool.Call(ctx, mustJSON(t, map[string]any{"prompt": "two lighthouses", "n": 2}))
+	require.NoError(t, err)
+	assert.Contains(t, result, "accepted")
+
+	<-mock.done
+	waitForGateFree(t, tool, chatID)
+	assert.Equal(t, 1, mock.callCount())
+
+	files, err := os.ReadDir(tool.imagesDir)
+	require.NoError(t, err)
+	require.Len(t, files, 2)
+	for _, file := range files {
+		assert.NotEmpty(t, file.Name())
 	}
-	paramsJSON, err := json.Marshal(params)
+
+	chatQueue := source.GetChatQueue(chatID)
+	waitForQueueSize(t, chatQueue.Outputs, 1)
+	waitForQueueSize(t, chatQueue.Inputs, 1)
+
+	outputs := drainQueue(t, chatQueue.Outputs)
+	require.Len(t, outputs, 1)
+	assert.Equal(t, 2, len(outputs[0].Images))
+}
+
+func TestCall_AdapterReceivesNormalizedRequest(t *testing.T) {
+	mock := &mockImageGenClient{
+		result: testGenerationResult(3),
+		done:   make(chan struct{}, 1),
+	}
+	tool, _ := newAsyncTestTool(t, mock)
+	ctx, chatID := testRequestContext(103)
+
+	_, err := tool.Call(ctx, mustJSON(t, map[string]any{
+		"prompt":          "a lighthouse",
+		"negative_prompt": "blurry, watermark",
+		"aspect_ratio":    "16:9",
+		"n":               3,
+	}))
+	require.NoError(t, err)
+	<-mock.done
+	waitForGateFree(t, tool, chatID)
+
+	assert.Equal(t, GenerationRequest{
+		Prompt:         "a lighthouse",
+		NegativePrompt: "blurry, watermark",
+		AspectRatio:    "16:9",
+		Count:          3,
+	}, mock.lastRequest())
+}
+
+func TestCall_SameChatFailsFast(t *testing.T) {
+	mock := &mockImageGenClient{
+		result: testGenerationResult(1),
+		delay:  200 * time.Millisecond,
+		done:   make(chan struct{}, 2),
+	}
+	tool, _ := newAsyncTestTool(t, mock)
+	ctx, chatID := testRequestContext(104)
+
+	_, err := tool.Call(ctx, mustJSON(t, map[string]any{"prompt": "first"}))
 	require.NoError(t, err)
 
-	// Execute - should return immediately
-	result, err := tool.Call(ctx, string(paramsJSON))
-	require.NoError(t, err, "Call() should succeed")
+	_, err = tool.Call(ctx, mustJSON(t, map[string]any{"prompt": "second"}))
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrGenerationInProgress)
+	assert.Contains(t, err.Error(), "wait")
 
-	// Verify acceptance message
-	assert.Contains(t, result, "accepted", "Should return acceptance message")
-
-	// Wait for goroutine to complete
-	time.Sleep(200 * time.Millisecond)
-
-	// Verify files were created (goroutine executed)
-	files, err := os.ReadDir(tempDir)
-	require.NoError(t, err, "Should be able to read temp directory")
-	assert.Greater(t, len(files), 0, "Goroutine should have created at least one image file")
+	<-mock.done
+	waitForGateFree(t, tool, chatID)
+	assert.Equal(t, 1, mock.callCount(), "the second call must not start a generation")
 }
 
-// TestCall_Async_SemaphoreReleased tests that the semaphore is
-// properly released after the goroutine completes (even on error).
-func TestCall_Async_SemaphoreReleased(t *testing.T) {
-	tests := []struct {
-		name          string
-		generateError error
-		description   string
-	}{
-		{
-			name:          "successful generation",
-			generateError: nil,
-			description:   "Semaphore should be released after successful generation",
-		},
-		{
-			name:          "failed generation",
-			generateError: fmt.Errorf("generation failed"),
-			description:   "Semaphore should be released even when generation fails",
-		},
+func TestCall_SameChatRaceAdmitsExactlyOne(t *testing.T) {
+	mock := &mockImageGenClient{
+		result: testGenerationResult(1),
+		delay:  150 * time.Millisecond,
+		done:   make(chan struct{}, 1),
 	}
+	tool, _ := newAsyncTestTool(t, mock)
+	ctx, chatID := testRequestContext(105)
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			// Create separate tool instance for each subtest to avoid race conditions
-			tempDir := t.TempDir()
-			tool := NewImageGenerationTool("http://test", tempDir)
-			defer tool.Close()
-
-			// Replace client with mock
-			mockClient := &mockImageGenClient{
-				healthCheckResult: true,
-				healthCheckError:  nil,
-				generateResult:    []byte("fake png data"),
-				generateError:     tt.generateError,
-				generateDelay:     50 * time.Millisecond,
-				generateDone:      make(chan struct{}),
-			}
-			tool.client = mockClient
-
-			// Set up context with request ID
-			ctx := setupTestContext()
-			params := map[string]interface{}{
-				"prompt": "test prompt",
-			}
-			paramsJSON, err := json.Marshal(params)
-			require.NoError(t, err)
-
-			// Execute - should return immediately
-			result, err := tool.Call(ctx, string(paramsJSON))
-			require.NoError(t, err, "Call() should succeed")
-			require.NotEmpty(t, result, "Should return acceptance message")
-
-			// Wait for Generate() to complete using generateDone channel
-			<-mockClient.generateDone
-			// Small sleep to ensure goroutine finishes and releases semaphore
-			time.Sleep(10 * time.Millisecond)
-
-			// Verify semaphore is released by attempting to acquire it again
-			// This second call should succeed if the semaphore was properly released
-			ctx2 := setupTestContext()
-			params2 := map[string]interface{}{
-				"prompt": "another test prompt",
-			}
-			params2JSON, err := json.Marshal(params2)
-			require.NoError(t, err)
-
-			// This should succeed because the first goroutine completed and released the semaphore
-			result2, err2 := tool.Call(ctx2, string(params2JSON))
-			require.NoError(t, err2, "Second call should succeed if semaphore was released")
-			require.NotEmpty(t, result2, "Second call should return result")
-
-			// Clean up - wait for second goroutine
-			time.Sleep(100 * time.Millisecond)
-		})
-	}
-}
-
-// TestCall_Async_NoBlocking tests that multiple calls don't block
-// the main thread when using the async pattern.
-func TestCall_Async_NoBlocking(t *testing.T) {
-	tempDir := t.TempDir()
-	tool := NewImageGenerationTool("http://test", tempDir)
-	defer tool.Close()
-
-	// Replace client with mock that has significant delay
-	mockClient := &mockImageGenClient{
-		healthCheckResult: true,
-		healthCheckError:  nil,
-		generateResult:    []byte("fake png data"),
-		generateError:     nil,
-		generateDelay:     2 * time.Second,
-	}
-	tool.client = mockClient
-
-	// Number of concurrent calls
-	numConcurrent := 3
-
-	// Channel to collect results
-	results := make(chan struct {
-		success bool
-		err     error
-		elapsed time.Duration
-	}, numConcurrent)
-
+	const contenders = 8
+	args := mustJSON(t, map[string]any{"prompt": "race"})
+	start := make(chan struct{})
+	errs := make(chan error, contenders)
 	var wg sync.WaitGroup
-
-	// Launch concurrent calls
-	for i := 0; i < numConcurrent; i++ {
+	for i := 0; i < contenders; i++ {
 		wg.Add(1)
-		go func(index int) {
+		go func() {
 			defer wg.Done()
-
-			ctx := setupTestContext()
-			params := map[string]interface{}{
-				"prompt": fmt.Sprintf("test prompt %d", index),
-			}
-			paramsJSON, err := json.Marshal(params)
-			if !assert.NoError(t, err) {
-				return
-			}
-
-			start := time.Now()
-			result, err := tool.Call(ctx, string(paramsJSON))
-			elapsed := time.Since(start)
-
-			results <- struct {
-				success bool
-				err     error
-				elapsed time.Duration
-			}{
-				success: err == nil,
-				err:     err,
-				elapsed: elapsed,
-			}
-			_ = result // We don't need to check the result
-		}(i)
+			<-start
+			_, err := tool.Call(ctx, args)
+			errs <- err
+		}()
 	}
-
-	// Wait for all goroutines to complete
+	close(start)
 	wg.Wait()
-	close(results)
+	close(errs)
 
-	// Analyze results
-	successCount := 0
-	inProgressCount := 0
-	fastReturnCount := 0
-
-	for r := range results {
-		if r.success {
-			successCount++
-			// Check if it returned quickly (within 100ms)
-			if r.elapsed < 100*time.Millisecond {
-				fastReturnCount++
-			}
-		} else if r.err != nil && assert.ErrorIs(t, r.err, ErrGenerationInProgress) {
-			inProgressCount++
+	successes := 0
+	inProgress := 0
+	for err := range errs {
+		switch {
+		case err == nil:
+			successes++
+		case assert.ErrorIs(t, err, ErrGenerationInProgress):
+			inProgress++
 		}
 	}
+	assert.Equal(t, 1, successes, "exactly one contender should acquire the gate")
+	assert.Equal(t, contenders-1, inProgress)
 
-	// At most one should succeed (acquired the semaphore first)
-	assert.LessOrEqual(t, successCount, 1, "At most one call should acquire the semaphore")
-
-	// The successful call should have returned quickly (async)
-	if successCount > 0 {
-		assert.Greater(t, fastReturnCount, 0, "Successful call should return acceptance message quickly")
-	}
-
-	// Others should get ErrGenerationInProgress
-	assert.Equal(t, numConcurrent-successCount, inProgressCount, "Other calls should receive ErrGenerationInProgress")
+	<-mock.done
+	waitForGateFree(t, tool, chatID)
+	assert.Equal(t, 1, mock.callCount())
 }
 
-// TestCall_Async_SequentialExecutions tests that sequential executions
-// work correctly with the async pattern.
-func TestCall_Async_SequentialExecutions(t *testing.T) {
-	tempDir := t.TempDir()
-	tool := NewImageGenerationTool("http://test", tempDir)
-	defer tool.Close()
-
-	// Replace client with mock
-	mockClient := &mockImageGenClient{
-		healthCheckResult: true,
-		healthCheckError:  nil,
-		generateResult:    []byte("fake png data"),
-		generateError:     nil,
-		generateDelay:     50 * time.Millisecond,
+func TestCall_CrossChatIndependent(t *testing.T) {
+	mock := &mockImageGenClient{
+		result: testGenerationResult(1),
+		delay:  150 * time.Millisecond,
+		done:   make(chan struct{}, 2),
 	}
-	tool.client = mockClient
+	tool, source := newAsyncTestTool(t, mock)
 
-	// Execute multiple times sequentially
-	numIterations := 3
-	for i := 0; i < numIterations; i++ {
-		ctx := setupTestContext()
-		params := map[string]interface{}{
-			"prompt": fmt.Sprintf("test prompt %d", i),
-		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
+	ctxA, chatA := testRequestContext(106)
+	ctxB, chatB := testRequestContext(107)
+	_, errA := tool.Call(ctxA, mustJSON(t, map[string]any{"prompt": "chat A"}))
+	_, errB := tool.Call(ctxB, mustJSON(t, map[string]any{"prompt": "chat B"}))
+	require.NoError(t, errA)
+	require.NoError(t, errB)
+	assert.True(t, tool.gateHeld(chatA))
+	assert.True(t, tool.gateHeld(chatB))
 
-		result, err := tool.Call(ctx, string(paramsJSON))
-
-		// Each should succeed and return acceptance message
-		require.NoError(t, err, "Iteration %d should succeed", i)
-		require.NotEmpty(t, result, "Iteration %d should return result", i)
-
-		assert.Contains(t, result, "accepted", "Iteration %d should return acceptance message", i)
-
-		// Wait for goroutine to complete before next iteration
-		time.Sleep(100 * time.Millisecond)
-	}
-
-	// Verify that all images were created (count should equal numIterations)
-	files, err := os.ReadDir(tempDir)
-	require.NoError(t, err, "Should be able to read temp directory")
-	assert.GreaterOrEqual(t, len(files), numIterations, "Sequential executions should create at least %d image files", numIterations)
+	<-mock.done
+	<-mock.done
+	waitForGateFree(t, tool, chatA)
+	waitForGateFree(t, tool, chatB)
+	assert.Equal(t, 2, mock.callCount())
+	assert.Equal(t, 0, tool.gateEntryCount(), "gate map should not keep stale entries")
+	waitForQueueSize(t, source.GetChatQueue(chatA).Outputs, 1)
+	waitForQueueSize(t, source.GetChatQueue(chatB).Outputs, 1)
 }
 
-// TestCall_Async_TenMinuteTimeout verifies that the constant
-// is set correctly to 20 minutes.
-func TestCall_Async_TenMinuteTimeout(t *testing.T) {
-	// Verify the constant is set to 20 minutes
-	assert.Equal(t, 20*time.Minute, DefaultGenerateTimeout,
-		"DefaultGenerateTimeout should be 20 minutes")
+func TestCall_DetachedContextSurvivesCallerCancellation(t *testing.T) {
+	mock := &mockImageGenClient{
+		result: testGenerationResult(1),
+		delay:  150 * time.Millisecond,
+		done:   make(chan struct{}, 1),
+	}
+	tool, _ := newAsyncTestTool(t, mock)
+
+	baseCtx, chatID := testRequestContext(108)
+	ctx, cancel := context.WithCancel(baseCtx)
+	_, err := tool.Call(ctx, mustJSON(t, map[string]any{"prompt": "detached"}))
+	require.NoError(t, err)
+
+	cancel()
+
+	<-mock.done
+	waitForGateFree(t, tool, chatID)
+	assert.NoError(t, mock.contextError(), "the background generation must not inherit caller cancellation")
 }
 
-// ============================================================================
-// Goroutine Error Handling Tests (subtask #8.6)
-// ============================================================================
-
-// TestGoroutineErrorHandling_GenerationFailure tests that when generation fails,
-// the goroutine logs the error and properly releases the semaphore.
-// This verifies that errors in the Generate call are handled gracefully.
-func TestGoroutineErrorHandling_GenerationFailure(t *testing.T) {
-	tempDir := t.TempDir()
-	tool := NewImageGenerationTool("http://test", tempDir)
-	defer tool.Close()
-
-	// Replace client with mock that fails on Generate
-	mockClient := &mockImageGenClient{
-		healthCheckResult: true,
-		healthCheckError:  nil,
-		generateResult:    nil,
-		generateError:     fmt.Errorf("generation API error: timeout"),
-		generateDelay:     50 * time.Millisecond,
-		generateDone:      make(chan struct{}),
-	}
-	tool.client = mockClient
-
-	// Set up context with request ID
-	ctx := setupTestContext()
-	params := map[string]interface{}{
-		"prompt":      "test prompt",
-		"aspectRatio": "1:1",
-	}
-	paramsJSON, err := json.Marshal(params)
-	require.NoError(t, err)
-
-	// Execute - should return acceptance message immediately
-	result, err := tool.Call(ctx, string(paramsJSON))
-
-	// Verify success - acceptance message returned immediately (before goroutine fails)
-	require.NoError(t, err, "Call() should succeed and return acceptance message")
-	require.NotEmpty(t, result, "Should return acceptance message")
-
-	assert.Contains(t, result, "accepted", "Should return acceptance message")
-
-	// Wait for goroutine to fail and complete
-	<-mockClient.generateDone
-
-	// Small sleep to ensure goroutine finishes and releases semaphore
-	time.Sleep(10 * time.Millisecond)
-
-	// CRITICAL: Verify semaphore is released by attempting another call
-	// This second call should succeed if the semaphore was properly released after error
-	ctx2 := setupTestContext()
-	params2 := map[string]interface{}{
-		"prompt": "another test prompt",
-	}
-	params2JSON, err := json.Marshal(params2)
-	require.NoError(t, err)
-
-	// Replace client with successful mock for second call
-	mockClient2 := &mockImageGenClient{
-		healthCheckResult: true,
-		healthCheckError:  nil,
-		generateResult:    []byte("fake png data"),
-		generateError:     nil,
-		generateDelay:     50 * time.Millisecond,
-		generateDone:      make(chan struct{}),
-	}
-	tool.client = mockClient2
-
-	result2, err2 := tool.Call(ctx2, string(params2JSON))
-
-	// If this succeeds, semaphore was properly released
-	require.NoError(t, err2, "Second call should succeed if semaphore was released after generation failure")
-	require.NotNil(t, result2, "Second call should return result")
-}
-
-// TestGoroutineErrorHandling_SaveFailure tests that when saveImage fails,
-// the goroutine logs the error and properly releases the semaphore.
-// This simulates a disk write failure scenario.
-func TestGoroutineErrorHandling_SaveFailure(t *testing.T) {
-	tempDir := t.TempDir()
-	tool := NewImageGenerationTool("http://test", tempDir)
-	defer tool.Close()
-
-	// Replace client with mock that returns image data
-	mockClient := &mockImageGenClient{
-		healthCheckResult: true,
-		healthCheckError:  nil,
-		generateResult:    []byte("fake png image data"),
-		generateError:     nil,
-		generateDelay:     50 * time.Millisecond,
-		generateDone:      make(chan struct{}),
-	}
-	tool.client = mockClient
-
-	// Set up context with request ID
-	ctx := setupTestContext()
-	params := map[string]interface{}{
-		"prompt":      "test prompt",
-		"aspectRatio": "1:1",
-	}
-	paramsJSON, err := json.Marshal(params)
-	require.NoError(t, err)
-
-	// Make the directory read-only to trigger save failure
-	// This will cause os.WriteFile in saveImage to fail
-	err = os.Chmod(tempDir, 0444) // read-only
-	require.NoError(t, err, "Should be able to make directory read-only")
-	// Ensure we restore permissions when done
-	defer func() {
-		_ = os.Chmod(tempDir, 0755) // restore write permissions
-	}()
-
-	// Execute - should return acceptance message immediately
-	result, err := tool.Call(ctx, string(paramsJSON))
-
-	// Verify success - acceptance message returned immediately (before goroutine fails)
-	require.NoError(t, err, "Call() should succeed and return acceptance message")
-	require.NotEmpty(t, result, "Should return acceptance message")
-
-	assert.Contains(t, result, "accepted", "Should return acceptance message")
-
-	// Wait for goroutine to fail on save and complete
-	<-mockClient.generateDone
-
-	// Small sleep to ensure goroutine finishes and releases semaphore
-	time.Sleep(10 * time.Millisecond)
-
-	// Restore write permissions for second call
-	err = os.Chmod(tempDir, 0755)
-	require.NoError(t, err, "Should be able to restore write permissions")
-
-	// CRITICAL: Verify semaphore is released by attempting another call
-	ctx2 := setupTestContext()
-	params2 := map[string]interface{}{
-		"prompt": "another test prompt",
-	}
-	params2JSON, err := json.Marshal(params2)
-	require.NoError(t, err)
-
-	result2, err2 := tool.Call(ctx2, string(params2JSON))
-
-	// If this succeeds, semaphore was properly released after save failure
-	require.NoError(t, err2, "Second call should succeed if semaphore was released after save failure")
-	require.NotNil(t, result2, "Second call should return result")
-
-	// Wait for second goroutine
-	time.Sleep(100 * time.Millisecond)
-}
-
-// TestGoroutineErrorHandling_EnqueueFailure tests that when enqueueImage fails,
-// the goroutine logs the error and properly releases the semaphore.
-// This simulates a queue pool unavailability scenario.
-func TestGoroutineErrorHandling_EnqueueFailure(t *testing.T) {
-	tempDir := t.TempDir()
-	tool := NewImageGenerationTool("http://test", tempDir)
-	defer tool.Close()
-
-	// Replace client with mock that returns image data
-	// Note: Queue pool will be nil in test environment, causing enqueueImage to fail
-	mockClient := &mockImageGenClient{
-		healthCheckResult: true,
-		healthCheckError:  nil,
-		generateResult:    []byte("fake png image data"),
-		generateError:     nil,
-		generateDelay:     50 * time.Millisecond,
-		generateDone:      make(chan struct{}),
-	}
-	tool.client = mockClient
-
-	// Set up context with request ID
-	ctx := setupTestContext()
-	params := map[string]interface{}{
-		"prompt":      "test prompt",
-		"aspectRatio": "1:1",
-	}
-	paramsJSON, err := json.Marshal(params)
-	require.NoError(t, err)
-
-	// Execute - should return acceptance message immediately
-	result, err := tool.Call(ctx, string(paramsJSON))
-
-	// Verify success - acceptance message returned immediately (before goroutine fails)
-	require.NoError(t, err, "Call() should succeed and return acceptance message")
-	require.NotEmpty(t, result, "Should return acceptance message")
-
-	assert.Contains(t, result, "accepted", "Should return acceptance message")
-
-	// Wait for goroutine to fail on enqueue and complete
-	<-mockClient.generateDone
-
-	// Small sleep to ensure goroutine finishes and releases semaphore
-	time.Sleep(10 * time.Millisecond)
-
-	// CRITICAL: Verify semaphore is released by attempting another call
-	ctx2 := setupTestContext()
-	params2 := map[string]interface{}{
-		"prompt": "another test prompt",
-	}
-	params2JSON, err := json.Marshal(params2)
-	require.NoError(t, err)
-
-	result2, err2 := tool.Call(ctx2, string(params2JSON))
-
-	// If this succeeds, semaphore was properly released after enqueue failure
-	require.NoError(t, err2, "Second call should succeed if semaphore was released after enqueue failure")
-	require.NotNil(t, result2, "Second call should return result")
-
-	// Wait for second goroutine
-	time.Sleep(100 * time.Millisecond)
-}
-
-// TestGoroutineErrorHandling_FullSuccessFlow tests that the full success path
-// executes correctly and logs success=true.
-// This verifies all three steps succeed: generate, save, enqueue.
-func TestGoroutineErrorHandling_FullSuccessFlow(t *testing.T) {
-	t.Parallel()
-
-	tempDir := t.TempDir()
-	tool := NewImageGenerationTool("http://test", tempDir)
-	defer tool.Close()
-
-	// Replace client with mock that succeeds
-	mockClient := &mockImageGenClient{
-		healthCheckResult: true,
-		healthCheckError:  nil,
-		generateResult:    []byte("fake png image data for success test"),
-		generateError:     nil,
-		generateDelay:     50 * time.Millisecond,
-	}
-	tool.client = mockClient
-
-	// Set up context with request ID
-	ctx := setupTestContext()
-	params := map[string]interface{}{
-		"prompt":      "beautiful sunset over mountains",
-		"aspectRatio": "16:9",
-	}
-	paramsJSON, err := json.Marshal(params)
-	require.NoError(t, err)
-
-	// Execute - should return acceptance message immediately
-	result, err := tool.Call(ctx, string(paramsJSON))
-
-	// Verify success - acceptance message returned immediately
-	require.NoError(t, err, "Call() should succeed")
-	require.NotEmpty(t, result, "Should return result")
-
-	assert.Contains(t, result, "accepted", "Should return acceptance message")
-
-	// Wait for goroutine to complete all steps successfully
-	time.Sleep(200 * time.Millisecond)
-
-	// Verify image file was created (generation and save succeeded)
-	files, err := os.ReadDir(tempDir)
-	require.NoError(t, err, "Should be able to read temp directory")
-	assert.Greater(t, len(files), 0, "Image file should be created after successful generation")
-
-	// CRITICAL: Verify semaphore is released by checking channel size directly
-	// The semaphore should have capacity 1, and should be empty (released) after goroutine completes
-	select {
-	case <-tool.concurrencySem:
-		// Successfully acquired - semaphore was released
-		// Put it back for cleanup
-		tool.concurrencySem <- struct{}{}
-	default:
-		// Semaphore is available (not acquired) - this is correct
-	}
-
-	// Verify a second call can succeed
-	ctx2 := setupTestContext()
-	params2 := map[string]interface{}{
-		"prompt": "another test prompt",
-	}
-	params2JSON, err := json.Marshal(params2)
-	require.NoError(t, err)
-
-	result2, err2 := tool.Call(ctx2, string(params2JSON))
-	require.NoError(t, err2, "Second call should succeed")
-	require.NotNil(t, result2, "Second call should return result")
-
-	// Wait for second goroutine
-	time.Sleep(100 * time.Millisecond)
-}
-
-// TestGoroutineErrorHandling_SemaphoreReleasedInAllScenarios is a comprehensive test
-// that verifies the semaphore is properly released in all error scenarios.
-// It uses direct channel inspection to verify the semaphore state.
-func TestGoroutineErrorHandling_SemaphoreReleasedInAllScenarios(t *testing.T) {
+func TestCall_GateReleasedOnEveryOutcome(t *testing.T) {
 	tests := []struct {
-		name          string
-		generateError error
-		makeReadOnly  bool
-		description   string
+		name        string
+		result      GenerationResult
+		generateErr error
+		fillOutputs bool
+		wantNotices int
+		wantOutputs int
 	}{
 		{
-			name:          "generation error - semaphore released",
-			generateError: fmt.Errorf("generation failed"),
-			makeReadOnly:  false,
-			description:   "Semaphore should be released when generation fails",
+			name:        "success",
+			result:      testGenerationResult(1),
+			wantOutputs: 1,
 		},
 		{
-			name:          "save error (read-only) - semaphore released",
-			generateError: nil,
-			makeReadOnly:  true,
-			description:   "Semaphore should be released when save fails",
+			name:        "provider rejected",
+			generateErr: &ProviderError{Outcome: OutcomeRejected, StatusCode: 400, Message: "rejected"},
+			wantNotices: 1,
 		},
 		{
-			name:          "enqueue error (nil queue) - semaphore released",
-			generateError: nil,
-			makeReadOnly:  false,
-			description:   "Semaphore should be released when enqueue fails",
+			name:        "provider unknown",
+			generateErr: &ProviderError{Outcome: OutcomeUnknown, Message: "unknown"},
+			wantNotices: 1,
 		},
 		{
-			name:          "full success - semaphore released",
-			generateError: nil,
-			makeReadOnly:  false,
-			description:   "Semaphore should be released on full success",
+			name:        "no usable images",
+			result:      GenerationResult{ProviderImageCount: 0},
+			wantNotices: 1,
+		},
+		{
+			name:        "output queue full",
+			result:      testGenerationResult(1),
+			fillOutputs: true,
+			wantNotices: 1,
+			wantOutputs: 1,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			tempDir := t.TempDir()
-			tool := NewImageGenerationTool("http://test", tempDir)
-			defer tool.Close()
-
-			// Set up mock client
-			mockClient := &mockImageGenClient{
-				healthCheckResult: true,
-				healthCheckError:  nil,
-				generateResult:    []byte("fake png data"),
-				generateError:     tt.generateError,
-				generateDelay:     50 * time.Millisecond,
+			mock := &mockImageGenClient{
+				result: tt.result,
+				err:    tt.generateErr,
+				done:   make(chan struct{}, 1),
 			}
-			tool.client = mockClient
-
-			// Make directory read-only if testing save failure
-			if tt.makeReadOnly {
-				err := os.Chmod(tempDir, 0444)
-				require.NoError(t, err, "Should be able to make directory read-only")
-				// Restore permissions when done
-				defer func() {
-					_ = os.Chmod(tempDir, 0755)
-				}()
+			capacity := 8
+			if tt.fillOutputs {
+				capacity = 1
+			}
+			tool, source := newAsyncTestToolWithCapacity(t, mock, capacity)
+			chatID := int64(109)
+			ctx, _ := testRequestContext(chatID)
+			chatQueue := source.GetChatQueue(chatID)
+			if tt.fillOutputs {
+				require.NoError(t, chatQueue.Outputs.Offer(&models.Carriage{ChatID: chatID}))
 			}
 
-			// Set up context and execute
-			ctx := setupTestContext()
-			params := map[string]interface{}{
-				"prompt": "test prompt",
-			}
-			paramsJSON, err := json.Marshal(params)
+			_, err := tool.Call(ctx, mustJSON(t, map[string]any{"prompt": "gate lifecycle"}))
 			require.NoError(t, err)
 
-			// Execute - should return acceptance message
-			result, err := tool.Call(ctx, string(paramsJSON))
-			require.NoError(t, err, "Should return acceptance message")
-			require.NotNil(t, result, "Should return result")
+			<-mock.done
+			waitForGateFree(t, tool, chatID)
 
-			// Wait for goroutine to complete
-			time.Sleep(200 * time.Millisecond)
-
-			// Restore write permissions for verification
-			if tt.makeReadOnly {
-				err := os.Chmod(tempDir, 0755)
-				require.NoError(t, err, "Should be able to restore write permissions")
+			if tt.wantNotices > 0 {
+				waitForQueueSize(t, chatQueue.Inputs, tt.wantNotices)
 			}
-
-			// CRITICAL: Verify semaphore is released using direct channel inspection
-			// The semaphore channel should have capacity 1 and be available (not full) after goroutine completes
-			semaphoreSize := len(tool.concurrencySem)
-			semaphoreCap := cap(tool.concurrencySem)
-
-			// For a properly released semaphore:
-			// - Capacity should be 1 (as constructed in NewImageGenerationTool)
-			// - Size should be 0 (semaphore released, not acquired)
-			assert.Equal(t, 1, semaphoreCap, "Semaphore capacity should be 1")
-			assert.Equal(t, 0, semaphoreSize,
-				"Semaphore should be released (size=0) after goroutine completes, but size=%d", semaphoreSize)
-
-			// Additional verification: try to acquire the semaphore
-			select {
-			case tool.concurrencySem <- struct{}{}:
-				// Successfully acquired - semaphore was available (released)
-				// Release it for cleanup
-				<-tool.concurrencySem
-			default:
-				// Should not happen - semaphore should be available
-				t.Fatal("Semaphore should be available (released) but channel is full")
-			}
+			assert.Equal(t, tt.wantOutputs, chatQueue.Outputs.Size())
+			assert.Equal(t, 0, tool.gateEntryCount())
 		})
 	}
 }
 
-// TestGoroutineErrorHandling_NoPanicOnAnyErrorPath runs all error scenarios
-// and verifies that no panics occur on any path.
-// This is a comprehensive panic-safety test.
-func TestGoroutineErrorHandling_NoPanicOnAnyErrorPath(t *testing.T) {
-	tempDir := t.TempDir()
-	tool := NewImageGenerationTool("http://test", tempDir)
-	defer tool.Close()
-
-	errorScenarios := []struct {
-		name          string
-		generateError error
-		makeReadOnly  bool
-	}{
-		{
-			name:          "generation API timeout",
-			generateError: fmt.Errorf("context deadline exceeded"),
-		},
-		{
-			name:          "generation connection refused",
-			generateError: fmt.Errorf("connection refused"),
-		},
-		{
-			name:          "generation rate limit",
-			generateError: fmt.Errorf("rate limit exceeded"),
-		},
-		{
-			name:          "generation internal error",
-			generateError: fmt.Errorf("internal server error: 500"),
-		},
-		{
-			name:         "save permission denied",
-			makeReadOnly: true,
-		},
-		{
-			name:          "enqueue queue unavailable",
-			generateError: nil, // Will fail at enqueue due to nil queue pool
-		},
+func TestCall_RetryAfterFailureSucceeds(t *testing.T) {
+	providerErr := &ProviderError{Outcome: OutcomeRejected, StatusCode: 400, Message: "rejected"}
+	mock := &mockImageGenClient{
+		err:  providerErr,
+		done: make(chan struct{}, 2),
 	}
+	tool, source := newAsyncTestTool(t, mock)
+	ctx, chatID := testRequestContext(110)
 
-	for _, scenario := range errorScenarios {
-		t.Run(scenario.name, func(t *testing.T) {
-			// Create a fresh tool for each scenario
-			testDir := t.TempDir()
-			testTool := NewImageGenerationTool("http://test", testDir)
-			defer testTool.Close()
+	_, err := tool.Call(ctx, mustJSON(t, map[string]any{"prompt": "first attempt"}))
+	require.NoError(t, err)
+	<-mock.done
+	waitForGateFree(t, tool, chatID)
 
-			// Set up mock client
-			mockClient := &mockImageGenClient{
-				healthCheckResult: true,
-				healthCheckError:  nil,
-				generateResult:    []byte("test data"),
-				generateError:     scenario.generateError,
-				generateDelay:     50 * time.Millisecond,
-			}
-			testTool.client = mockClient
+	mock.setOutcome(testGenerationResult(1), nil)
+	_, err = tool.Call(ctx, mustJSON(t, map[string]any{"prompt": "second attempt"}))
+	require.NoError(t, err)
+	<-mock.done
+	waitForGateFree(t, tool, chatID)
 
-			// Make directory read-only if testing save failure
-			if scenario.makeReadOnly {
-				err := os.Chmod(testDir, 0444)
-				require.NoError(t, err, "Should be able to make directory read-only")
-				defer func() {
-					_ = os.Chmod(testDir, 0755)
-				}()
-			}
+	chatQueue := source.GetChatQueue(chatID)
+	waitForQueueSize(t, chatQueue.Outputs, 1)
+	waitForQueueSize(t, chatQueue.Inputs, 2) // failure notice plus success note
 
-			// Set up context and execute
-			ctx := setupTestContext()
-			params := map[string]interface{}{
-				"prompt": fmt.Sprintf("test prompt for %s", scenario.name),
-			}
-			paramsJSON, err := json.Marshal(params)
-			require.NoError(t, err)
+	inputs := drainQueue(t, chatQueue.Inputs)
+	assert.Equal(t, models.MsgType("tool_notice"), inputs[0].MsgType)
+	assert.Equal(t, models.MsgType("mention"), inputs[1].MsgType)
+}
 
-			// This should NOT panic
-			assert.NotPanics(t, func() {
-				result, err := testTool.Call(ctx, string(paramsJSON))
-				// Should return acceptance message regardless of what will happen in goroutine
-				assert.NoError(t, err, "Should return acceptance message")
-				assert.NotEmpty(t, result, "Should return result")
-			}, "Call should not panic for scenario: %s", scenario.name)
-
-			// Wait for goroutine to complete
-			time.Sleep(200 * time.Millisecond)
-
-			// Restore permissions for next test
-			if scenario.makeReadOnly {
-				_ = os.Chmod(testDir, 0755)
-			}
-			// If we got here without panic, the error path is safe
-		})
+func TestCall_FailureNoticeIsAssistantRoleToolNotice(t *testing.T) {
+	mock := &mockImageGenClient{
+		err: &ProviderError{
+			Outcome:    OutcomeRejected,
+			StatusCode: 422,
+			RequestID:  "prov-rejected",
+			Message:    "image generation request was rejected by the provider (HTTP 422): adjust the prompt and retry",
+		},
+		done: make(chan struct{}, 1),
 	}
+	tool, source := newAsyncTestTool(t, mock)
+	ctx, chatID := testRequestContext(111)
+
+	_, err := tool.Call(ctx, mustJSON(t, map[string]any{"prompt": "rejected"}))
+	require.NoError(t, err)
+	<-mock.done
+	waitForGateFree(t, tool, chatID)
+
+	chatQueue := source.GetChatQueue(chatID)
+	waitForQueueSize(t, chatQueue.Inputs, 1)
+	assert.Equal(t, 0, chatQueue.Outputs.Size())
+
+	notices := drainQueue(t, chatQueue.Inputs)
+	require.Len(t, notices, 1)
+	notice := notices[0]
+	assert.Equal(t, models.MsgType("tool_notice"), notice.MsgType)
+	require.NotNil(t, notice.Msg)
+	assert.Equal(t, "assistant", notice.Msg.Role)
+	require.NotEqual(t, "system", notice.Msg.Role)
+	assert.Equal(t, imageGeneratorIdentity, notice.Msg.Username)
+	assert.Contains(t, notice.Msg.Text, "rejected")
+	assert.Contains(t, notice.Msg.Text, imageGeneratorIdentity)
+	assert.Contains(t, notice.Msg.Text, "retry")
+}
+
+func TestCall_QueueFullKeepsFilesAndWritesBilledNotice(t *testing.T) {
+	mock := &mockImageGenClient{
+		result: testGenerationResult(1),
+		done:   make(chan struct{}, 1),
+	}
+	tool := NewImageGenerationTool(testProviderConfig(), t.TempDir())
+	t.Cleanup(tool.Close)
+	tool.client = mock
+	source := newTestQueueSource(1)
+	tool.queues = source
+	chatID := int64(112)
+	ctx, _ := testRequestContext(chatID)
+	chatQueue := source.GetChatQueue(chatID)
+	require.NoError(t, chatQueue.Outputs.Offer(&models.Carriage{ChatID: chatID}))
+
+	_, err := tool.Call(ctx, mustJSON(t, map[string]any{"prompt": "queue full"}))
+	require.NoError(t, err)
+	<-mock.done
+	waitForGateFree(t, tool, chatID)
+
+	waitForQueueSize(t, chatQueue.Inputs, 1)
+	notices := drainQueue(t, chatQueue.Inputs)
+	require.Len(t, notices, 1)
+	assert.Equal(t, models.MsgType("tool_notice"), notices[0].MsgType)
+	assert.Contains(t, notices[0].Msg.Text, string(OutcomeBilledUndelivered))
+	assert.Contains(t, notices[0].Msg.Text, "Saved files:")
+
+	files, err := os.ReadDir(tool.imagesDir)
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+	assert.Contains(t, notices[0].Msg.Text, files[0].Name())
+	assert.Equal(t, 1, chatQueue.Outputs.Size(), "the pre-existing output carriage should remain")
+}
+
+func TestCall_FewerImagesThanRequested(t *testing.T) {
+	observed := captureLogs(t)
+	result := GenerationResult{
+		Images:             [][]byte{testPNGData(), testPNGData()},
+		ProviderImageCount: 2,
+		ProviderRequestID:  "provider-partial",
+	}
+	mock := &mockImageGenClient{
+		result: result,
+		done:   make(chan struct{}, 1),
+	}
+	tool, source := newAsyncTestTool(t, mock)
+	ctx, chatID := testRequestContext(113)
+
+	_, err := tool.Call(ctx, mustJSON(t, map[string]any{"prompt": "four please", "n": 4}))
+	require.NoError(t, err)
+	<-mock.done
+	waitForGateFree(t, tool, chatID)
+
+	chatQueue := source.GetChatQueue(chatID)
+	waitForQueueSize(t, chatQueue.Outputs, 1)
+	waitForQueueSize(t, chatQueue.Inputs, 1)
+
+	outputs := drainQueue(t, chatQueue.Outputs)
+	require.Len(t, outputs, 1)
+	assert.Len(t, outputs[0].Images, 2)
+
+	notes := drainQueue(t, chatQueue.Inputs)
+	require.Len(t, notes, 1)
+	assert.Contains(t, notes[0].Msg.Text, "2 images delivered")
+
+	entries := observed.FilterMessage("Image generation provider returned fewer images than requested").All()
+	require.Len(t, entries, 1)
+	fields := entries[0].ContextMap()
+	assert.Equal(t, int64(4), fields["requested_images"])
+	assert.Equal(t, int64(2), fields["returned_images"])
+	assert.Equal(t, int64(2), fields["delivered_images"])
+}
+
+func TestCall_GenerationErrorUsesUnknownOutcomeForUnclassifiedErrors(t *testing.T) {
+	mock := &mockImageGenClient{
+		err:  fmt.Errorf("unexpected adapter failure"),
+		done: make(chan struct{}, 1),
+	}
+	tool, source := newAsyncTestTool(t, mock)
+	ctx, chatID := testRequestContext(114)
+
+	_, err := tool.Call(ctx, mustJSON(t, map[string]any{"prompt": "unexpected"}))
+	require.NoError(t, err)
+	<-mock.done
+	waitForGateFree(t, tool, chatID)
+
+	chatQueue := source.GetChatQueue(chatID)
+	waitForQueueSize(t, chatQueue.Inputs, 1)
+	notices := drainQueue(t, chatQueue.Inputs)
+	require.Len(t, notices, 1)
+	assert.Contains(t, notices[0].Msg.Text, string(OutcomeUnknown))
+	assert.NotContains(t, notices[0].Msg.Text, "unexpected adapter failure")
 }

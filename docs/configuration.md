@@ -121,17 +121,23 @@ Positive capacities/token limits and a parseable operation timeout are the dedic
 
 ## Media and skills
 
-Source: [tool initialization](../internal/ai/tools/langchain_integration.go) and [root fields](../pkg/config/config.go).
+Source: [tool initialization](../internal/ai/tools/langchain_integration.go), [root fields](../pkg/config/config.go), and [image-generation configuration](../pkg/config/imagegeneration.go).
 
 | Key | Default | Meaning and constraints |
 | --- | --- | --- |
-| `image_generation_endpoint` | `https://127.0.0.1` consumer fallback | External image-generation API; template uses `http://localhost:5000`, which is an example rather than a deployed service. |
+| `image_generation.enabled` | `false` | Explicit opt-in; when false the tool is not registered and the provider fields are not required. |
+| `image_generation.endpoint` | `""` | Full OpenAI-compatible API base URL; the SDK appends `images/generations`. Required when enabled and must be an absolute HTTP(S) URL with a host. |
+| `image_generation.api_key` | `""` | Bearer credential; never logged or rendered. Empty is allowed. The SDK rejects a non-empty key over an `http` base URL, so authenticated deployments must use `https`. |
+| `image_generation.model` | `""` | Provider image model. Required when enabled. |
+| `image_generation.prompt_extend` | `false` | Prompt-extension flag, always sent from this value. |
 | `images_dir` | `/tmp/generated_images` in tool initialization | Generated-image directory. Template uses `./images`; the lower-level image constructor has its own `./images` fallback, but application tool initialization supplies `/tmp/generated_images` when unset. |
 | `attach_files_allowed_dirs` | `[./images]` consumer fallback | Directories the attach-files tool may upload from. Relative paths resolve once at startup. Expanding this list exposes more host files to model-requested uploads. |
 | `vision_fetch_user_agent` | `Mozilla/5.0 (compatible; VisionTool/1.0)` | HTTP image-fetch User-Agent; blank/whitespace selects fallback. |
 | `vision_fetch_timeout_seconds` | `30` consumer fallback | Per-attempt image download timeout in seconds; zero or negative uses 30. |
 | `agents_dir` | `./agents` | Directory of Markdown agent definitions with YAML frontmatter. |
 | `always_loaded_skills` | `[]` | Skill names whose bodies enter every built context. Unknown names warn and are skipped; read when the manager is constructed, so restart after changes. |
+
+When `image_generation.enabled` is true, startup configuration validation fails and names `image_generation.endpoint` or `image_generation.model` when the endpoint is missing or is not an absolute HTTP(S) URL with a host, or when the model is empty. A disabled section requires no provider fields.
 
 ## MCP
 

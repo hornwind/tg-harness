@@ -139,6 +139,9 @@ func (a *langchaingoToolAdapter) GetOpenAISchema() llms.Tool {
 // provider boundary: the graph memory tools execute only in the main
 // conversation, and the verification loop runs a non-main scope.
 var aletheiaExcludedToolNames = []string{
+	// Image generation can start billed provider work; the verification
+	// loop runs a non-main scope and must not see it.
+	"image_generation",
 	"add_memory",
 	"search_nodes",
 	"search_memory_facts",
@@ -639,10 +642,11 @@ func (te *ToolExecutor) GetToolSchemas(opts ...ToolFilterOption) []llms.Tool {
 		}
 	}
 
-	// Log warnings for non-existent tools in exclude
+	// Excluding an absent tool is a documented no-op; keep this at debug level
+	// so conditionally registered tools do not warn on every filtered call.
 	for name := range cfg.exclude {
 		if _, exists := availableTools[name]; !exists {
-			log.Warnf("WithoutTools: tool '%s' not found in registry", name)
+			log.WithString("tool", name).Debug("WithoutTools: tool not found in registry")
 		}
 	}
 
@@ -778,19 +782,14 @@ func resolveVisionFetchConfig(cfg *config.Config) (string, time.Duration) {
 
 // initializeTools creates and registers the core tools
 func (te *ToolExecutor) initializeTools() error {
-	// Image generation configuration
-	imageGenAPIEndpoint := te.config.ImageGenerationEndpoint
-	if imageGenAPIEndpoint == "" {
-		imageGenAPIEndpoint = "https://127.0.0.1"
-	}
-	imagesDir := te.config.ImagesDir
-	if imagesDir == "" {
-		imagesDir = "/tmp/generated_images"
-	}
+	// Image generation configuration: startup validation owns the
+	// enabled-and-incomplete failure. The executor only registers the tool
+	// when the nested section is enabled; otherwise neither the adapter nor
+	// the tool is constructed.
+	imageGenConfig := te.config.GetImageGenerationConfig()
 
 	// Vision URL-fetch configuration: read the two flat config fields with
-	// hardcoded fallbacks (matching the imagegeneration precedent above), then
-	// pass them to the vision tool constructor.
+	// hardcoded fallbacks, then pass them to the vision tool constructor.
 	visionFetchUserAgent, visionFetchTimeout := resolveVisionFetchConfig(te.config)
 
 	// Create entity management tools
@@ -802,7 +801,6 @@ func (te *ToolExecutor) initializeTools() error {
 		sequentialthinking.NewSequentialThinkingTool(),
 		// thinkingtool.NewPlanTool(),
 		// thinkingtool.NewCriticizeTool(),
-		imagegeneration.NewImageGenerationTool(imageGenAPIEndpoint, imagesDir),
 		websearch.NewWebSearchTool(),
 		// context_status: reports this execution's context utilization.
 		// Stateless adapter; the mutable observation and watermark live on
@@ -818,6 +816,14 @@ func (te *ToolExecutor) initializeTools() error {
 		// allowed-dirs list is empty. Subagent and orchestrator toolsets
 		// exclude this tool by name in their own packages.
 		attachfiles.NewAttachFilesTool(te.config.AttachFilesAllowedDirs, requeststate.GetSharedManager()),
+	}
+
+	if imageGenConfig.Enabled {
+		imagesDir := te.config.ImagesDir
+		if imagesDir == "" {
+			imagesDir = "/tmp/generated_images"
+		}
+		entityTools = append(entityTools, imagegeneration.NewImageGenerationTool(*imageGenConfig, imagesDir))
 	}
 
 	// Register all tools in LangChainToolRegistry

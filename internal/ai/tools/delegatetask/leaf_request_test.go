@@ -97,6 +97,36 @@ func seededSortedTools() []llms.Tool {
 	return tools
 }
 
+// TestForkGuardExcludedTools_RemovesOnlyImageGeneration pins the mode-specific
+// fork guard list: image_generation is the sole name removed, the basis is not
+// mutated, and every other exclusion survives.
+func TestForkGuardExcludedTools_RemovesOnlyImageGeneration(t *testing.T) {
+	basis := leafExcludedTools(false)
+	effective := forkGuardExcludedTools(basis)
+
+	assert.NotContains(t, effective, imageGenerationToolName)
+	assert.Contains(t, effective, "delegate_task")
+	assert.Contains(t, effective, "send_message")
+	assert.Contains(t, effective, "context_compaction")
+	assert.Len(t, effective, len(basis)-1)
+	assert.Contains(t, basis, imageGenerationToolName, "the shared basis must not be mutated")
+}
+
+// TestForkGuardExcludedTools_PreservesGraphSwitch checks the helper after the
+// graph-tools switch has been applied to the basis: graph names may be absent
+// as a group, while image_generation is the only name the fork guard drops.
+func TestForkGuardExcludedTools_PreservesGraphSwitch(t *testing.T) {
+	setAllowDelegated(t, true)
+
+	basis := leafExcludedTools(true)
+	effective := forkGuardExcludedTools(basis)
+
+	assert.NotContains(t, effective, imageGenerationToolName)
+	assert.NotContains(t, effective, "add_memory")
+	assert.Contains(t, effective, "send_message")
+	assert.Len(t, effective, len(basis)-1)
+}
+
 func TestBuildLeafRequest_ForkModeSendsFullToolArray(t *testing.T) {
 	seeded := seededSortedTools()
 	schemas := &mockSchemaProvider{tools: seeded}

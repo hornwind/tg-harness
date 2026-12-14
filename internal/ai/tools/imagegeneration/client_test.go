@@ -1,8 +1,8 @@
 package imagegeneration
 
 import (
-	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,1216 +14,576 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hornwind/tg-harness/pkg/logging"
+	"github.com/hornwind/tg-harness/pkg/config"
+	"github.com/openai/openai-go/v4"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
-// TestNewClient_Success verifies that NewClient creates a valid ImageGenClient
-// with all fields properly initialized.
-func TestNewClient_Success(t *testing.T) {
-	tests := []struct {
-		name        string
-		apiEndpoint string
-	}{
-		{
-			name:        "localhost endpoint",
-			apiEndpoint: "http://localhost:5000",
-		},
-		{
-			name:        "default endpoint constant",
-			apiEndpoint: DefaultAPIEndpoint,
-		},
-		{
-			name:        "custom endpoint",
-			apiEndpoint: "https://api.example.com:8080",
-		},
-		{
-			name:        "endpoint with path",
-			apiEndpoint: "http://localhost:5000/api/v1",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			client := NewClient(tt.apiEndpoint)
-
-			// Verify client is not nil
-			if client == nil {
-				t.Fatal("NewClient() returned nil")
-			}
-
-			// Verify endpoint is set correctly
-			if client.apiEndpoint != tt.apiEndpoint {
-				t.Errorf("expected endpoint %q, got %q", tt.apiEndpoint, client.apiEndpoint)
-			}
-
-			// Verify HTTP client is initialized
-			if client.httpClient == nil {
-				t.Error("httpClient is nil")
-			}
-
-			// Verify logger is initialized
-			if client.log == nil {
-				t.Error("log is nil")
-			}
-
-			// Verify timeout is set to DefaultGenerateTimeout
-			if client.httpClient.Timeout != DefaultGenerateTimeout {
-				t.Errorf("expected timeout %v, got %v", DefaultGenerateTimeout, client.httpClient.Timeout)
-			}
-		})
+// testClientConfig returns a provider configuration aimed at endpoint.
+func testClientConfig(endpoint, apiKey string) config.ImageGenerationConfig {
+	return config.ImageGenerationConfig{
+		Enabled:  true,
+		Endpoint: endpoint,
+		APIKey:   apiKey,
+		Model:    "qwen-image-3.0",
 	}
 }
 
-// TestNewClient_EmptyEndpoint verifies that NewClient handles empty endpoint strings.
-// The client should still be created, though API calls will fail with invalid endpoint.
-func TestNewClient_EmptyEndpoint(t *testing.T) {
-	tests := []struct {
-		name        string
-		apiEndpoint string
-		wantNil     bool
-	}{
-		{
-			name:        "empty string",
-			apiEndpoint: "",
-			wantNil:     false, // Client is created, but invalid
-		},
-		{
-			name:        "whitespace only",
-			apiEndpoint: "   ",
-			wantNil:     false, // Client is created, but invalid
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			client := NewClient(tt.apiEndpoint)
-
-			if tt.wantNil && client != nil {
-				t.Error("expected nil client, got non-nil")
-			}
-			if !tt.wantNil && client == nil {
-				t.Error("expected non-nil client, got nil")
-			}
-			if !tt.wantNil && client != nil {
-				// Client should be created even with empty endpoint
-				// Validation happens at call time, not construction time
-				if client.apiEndpoint != tt.apiEndpoint {
-					t.Errorf("expected endpoint %q, got %q", tt.apiEndpoint, client.apiEndpoint)
-				}
-			}
-		})
-	}
+// newTLSClient builds the adapter against a TLS fake server and trusts the
+// server's test certificate through the server-provided HTTP client.
+func newTLSClient(t *testing.T, ts *httptest.Server, apiKey string) *ImageGenClient {
+	t.Helper()
+	return newClient(testClientConfig(fmt.Sprintf("%s/v1", ts.URL), apiKey), ts.Client())
 }
 
-// TestNewClient_Timeout verifies the HTTP client timeout is set correctly.
-func TestNewClient_Timeout(t *testing.T) {
-	client := NewClient(DefaultAPIEndpoint)
-
-	if client.httpClient.Timeout != DefaultGenerateTimeout {
-		t.Errorf("expected timeout %v, got %v", DefaultGenerateTimeout, client.httpClient.Timeout)
-	}
-
-	// Verify it's exactly 20 minutes
-	expectedTimeout := 20 * time.Minute
-	if client.httpClient.Timeout != expectedTimeout {
-		t.Errorf("expected timeout %v, got %v", expectedTimeout, client.httpClient.Timeout)
-	}
+// base64Text is a readable base64 payload for the fake provider responses.
+func base64Text(text string) string {
+	return base64.StdEncoding.EncodeToString([]byte(text))
 }
 
-// TestNewClient_Logger verifies the logger is properly initialized.
-func TestNewClient_Logger(t *testing.T) {
-	client := NewClient(DefaultAPIEndpoint)
-
-	if client.log == nil {
-		t.Fatal("log is nil")
+// imagesBody builds an OpenAI-compatible image response with the payloads.
+func imagesBody(payloads ...string) string {
+	data := make([]map[string]string, 0, len(payloads))
+	for _, payload := range payloads {
+		data = append(data, map[string]string{"b64_json": payload})
 	}
-
-	// Verify it's the singleton logger
-	expectedLogger := logging.GetLogger()
-	if client.log != expectedLogger {
-		t.Error("logger is not the singleton instance")
-	}
-}
-
-// TestImageGenClient_Getters verifies all getter methods return correct values.
-func TestImageGenClient_Getters(t *testing.T) {
-	endpoint := "http://test.example.com:8080"
-	client := NewClient(endpoint)
-
-	// Test GetEndpoint
-	if got := client.GetEndpoint(); got != endpoint {
-		t.Errorf("GetEndpoint() = %v, want %v", got, endpoint)
-	}
-
-	// Test GetHTTPClient
-	if got := client.GetHTTPClient(); got == nil {
-		t.Error("GetHTTPClient() returned nil")
-	}
-	if got := client.GetHTTPClient(); got != client.httpClient {
-		t.Error("GetHTTPClient() did not return the internal httpClient")
-	}
-
-	// Test GetLogger
-	if got := client.GetLogger(); got == nil {
-		t.Error("GetLogger() returned nil")
-	}
-	if got := client.GetLogger(); got != client.log {
-		t.Error("GetLogger() did not return the internal log")
-	}
-}
-
-// TestImageGenClient_Close verifies the Close method cleans up resources.
-func TestImageGenClient_Close(t *testing.T) {
-	client := NewClient(DefaultAPIEndpoint)
-
-	// Close should not panic
-	client.Close()
-
-	// Client should still be usable after Close
-	if client.httpClient == nil {
-		t.Error("httpClient is nil after Close")
-	}
-
-	// Calling Close multiple times should be safe
-	client.Close()
-	client.Close()
-}
-
-// TestImageGenClient_Concurrency verifies the client is safe for concurrent use.
-func TestImageGenClient_Concurrency(t *testing.T) {
-	client := NewClient(DefaultAPIEndpoint)
-
-	done := make(chan bool)
-	iter := 100
-
-	// Concurrent reads
-	for i := 0; i < iter; i++ {
-		go func() {
-			_ = client.GetEndpoint()
-			_ = client.GetHTTPClient()
-			_ = client.GetLogger()
-			done <- true
-		}()
-	}
-
-	// Wait for all goroutines
-	for i := 0; i < iter; i++ {
-		<-done
-	}
-}
-
-// TestImageGenClient_HTTPClientConfiguration verifies the HTTP client
-// is configured with appropriate settings for long-running operations.
-func TestImageGenClient_HTTPClientConfiguration(t *testing.T) {
-	client := NewClient(DefaultAPIEndpoint)
-
-	hc := client.GetHTTPClient()
-
-	// Verify timeout
-	if hc.Timeout != DefaultGenerateTimeout {
-		t.Errorf("HTTP client timeout = %v, want %v", hc.Timeout, DefaultGenerateTimeout)
-	}
-
-	// Verify client is not nil
-	if hc == nil {
-		t.Fatal("HTTP client is nil")
-	}
-
-	// Note: Transport and Jar are nil by default in Go's http.Client,
-	// which is correct. The client will use the default Transport when nil,
-	// and cookies are not handled by default (Jar is nil).
-}
-
-// TestCheckHealth_Success verifies that CheckHealth returns true when the service
-// returns a 200 status with "ok" status in the response body.
-func TestCheckHealth_Success(t *testing.T) {
-	// Create test server that returns healthy response
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/health" {
-			t.Errorf("expected request to /health, got %s", r.URL.Path)
-		}
-		if r.Method != http.MethodGet {
-			t.Errorf("expected GET request, got %s", r.Method)
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"status": "ok",
-			"model":  "flux-dev",
-		})
-	}))
-	defer ts.Close()
-
-	client := NewClient(ts.URL)
-	ctx := context.Background()
-
-	healthy, err := client.CheckHealth(ctx)
+	body, err := json.Marshal(map[string]any{"data": data})
 	if err != nil {
-		t.Fatalf("CheckHealth() returned unexpected error: %v", err)
+		panic(err)
 	}
-	if !healthy {
-		t.Error("CheckHealth() returned false, expected true")
-	}
+	return string(body)
 }
 
-// TestCheckHealth_Non200Status verifies that CheckHealth returns false with
-// ErrAPIUnhealthy when the service returns a non-200 status code.
-func TestCheckHealth_Non200Status(t *testing.T) {
-	tests := []struct {
-		name       string
-		statusCode int
-	}{
-		{
-			name:       "400 Bad Request",
-			statusCode: http.StatusBadRequest,
-		},
-		{
-			name:       "404 Not Found",
-			statusCode: http.StatusNotFound,
-		},
-		{
-			name:       "500 Internal Server Error",
-			statusCode: http.StatusInternalServerError,
-		},
-		{
-			name:       "503 Service Unavailable",
-			statusCode: http.StatusServiceUnavailable,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			// Create test server that returns error status
-			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.WriteHeader(tt.statusCode)
-			}))
-			defer ts.Close()
-
-			client := NewClient(ts.URL)
-			ctx := context.Background()
-
-			healthy, err := client.CheckHealth(ctx)
-			if healthy {
-				t.Error("CheckHealth() returned true, expected false")
-			}
-			if err == nil {
-				t.Fatal("CheckHealth() returned nil error, expected ErrAPIUnhealthy")
-			}
-			if !errors.Is(err, ErrAPIUnhealthy) {
-				t.Errorf("CheckHealth() error = %v, want ErrAPIUnhealthy", err)
-			}
-		})
-	}
+// writeProviderError writes an OpenAI-compatible error response.
+func writeProviderError(w http.ResponseWriter, status int, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("x-request-id", "req_error_1")
+	w.WriteHeader(status)
+	_, _ = fmt.Fprintf(w, `{"error":{"message":%q,"type":"invalid_request_error"}}`, message)
 }
 
-// TestCheckHealth_NetworkFailure verifies that CheckHealth returns false with
-// ErrNetworkFailure when the service is unreachable.
-func TestCheckHealth_NetworkFailure(t *testing.T) {
-	// Create a client with an invalid endpoint (server that doesn't exist)
-	client := NewClient("http://localhost:59999") // Port that's unlikely to be in use
-	ctx := context.Background()
-
-	healthy, err := client.CheckHealth(ctx)
-	if healthy {
-		t.Error("CheckHealth() returned true, expected false")
-	}
-	if err == nil {
-		t.Fatal("CheckHealth() returned nil error, expected ErrNetworkFailure")
-	}
-	// The error should wrap ErrNetworkFailure
-	if !strings.Contains(err.Error(), ErrNetworkFailure.Error()) {
-		t.Errorf("CheckHealth() error = %v, want error containing ErrNetworkFailure", err)
-	}
+// readRequest decodes the JSON request body captured by a fake server.
+func readRequest(t *testing.T, r *http.Request) map[string]any {
+	t.Helper()
+	body, err := io.ReadAll(r.Body)
+	require.NoError(t, err)
+	var decoded map[string]any
+	require.NoError(t, json.Unmarshal(body, &decoded))
+	return decoded
 }
 
-// TestCheckHealth_MalformedJSON verifies that CheckHealth returns an error
-// when the service returns malformed JSON response.
-func TestCheckHealth_MalformedJSON(t *testing.T) {
-	// Create test server that returns malformed JSON
+// TestNewClient_OwnsTransportWithoutResponseHeaderTimeout pins the transport
+// policy: the adapter owns its client, never the SDK default, and the
+// transport imposes no response-header timeout.
+func TestNewClient_OwnsTransportWithoutResponseHeaderTimeout(t *testing.T) {
+	client := NewClient(testClientConfig("https://api.example.com/v1", "test-key"))
+	defer client.Close()
+
+	require.NotNil(t, client.httpClient)
+	assert.NotSame(t, http.DefaultClient, client.httpClient, "the SDK default client must not be used")
+	transport, ok := client.httpClient.Transport.(*http.Transport)
+	require.True(t, ok, "the adapter must own a concrete transport")
+	assert.Zero(t, transport.ResponseHeaderTimeout, "image generation must not cap the response-header wait")
+}
+
+type closeTrackingTransport struct {
+	*http.Transport
+	closed atomic.Bool
+}
+
+func (t *closeTrackingTransport) CloseIdleConnections() {
+	t.closed.Store(true)
+	t.Transport.CloseIdleConnections()
+}
+
+// TestClose_ClosesIdleConnections verifies the adapter cleanup operation.
+func TestClose_ClosesIdleConnections(t *testing.T) {
+	transport := &closeTrackingTransport{Transport: http.DefaultTransport.(*http.Transport).Clone()}
+	client := newClient(testClientConfig("https://api.example.com/v1", "test-key"), &http.Client{Transport: transport})
+
+	client.Close()
+
+	assert.True(t, transport.closed.Load(), "Close must close the adapter-owned transport's idle connections")
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// TestGenerate_UsesAdapterOwnedHTTPClient proves provider requests go through
+// the adapter-supplied client rather than a default one.
+func TestGenerate_UsesAdapterOwnedHTTPClient(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("{invalid json}"))
+		_, _ = w.Write([]byte(imagesBody(base64Text("image"))))
 	}))
 	defer ts.Close()
 
-	client := NewClient(ts.URL)
-	ctx := context.Background()
+	var used atomic.Bool
+	client := newClient(testClientConfig(fmt.Sprintf("%s/v1", ts.URL), ""), &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			used.Store(true)
+			return http.DefaultTransport.RoundTrip(r)
+		}),
+	})
 
-	healthy, err := client.CheckHealth(ctx)
-	if healthy {
-		t.Error("CheckHealth() returned true, expected false")
-	}
-	if err == nil {
-		t.Fatal("CheckHealth() returned nil error, expected JSON decode error")
-	}
-	if !strings.Contains(err.Error(), "failed to decode") {
-		t.Errorf("CheckHealth() error = %v, want JSON decode error", err)
-	}
+	_, err := client.Generate(context.Background(), GenerationRequest{Prompt: "p", Count: 1})
+	require.NoError(t, err)
+	assert.True(t, used.Load(), "the request must use the adapter-owned HTTP client")
 }
 
-// TestCheckHealth_StatusNotOK verifies that CheckHealth returns false with
-// ErrAPIUnhealthy when the service returns status other than "ok".
-func TestCheckHealth_StatusNotOK(t *testing.T) {
-	tests := []struct {
-		name   string
-		status string
-	}{
-		{
-			name:   "status: error",
-			status: "error",
-		},
-		{
-			name:   "status: unhealthy",
-			status: "unhealthy",
-		},
-		{
-			name:   "status: degraded",
-			status: "degraded",
-		},
-		{
-			name:   "status: empty string",
-			status: "",
-		},
-	}
+// TestGenerate_WireContract freezes the provider request shape. SDK field
+// order is not a stable contract, so the decoded object is compared field by
+// field; every field and value is pinned.
+func TestGenerate_WireContract(t *testing.T) {
+	// Ambient variables only affect the ambient client constructor, which
+	// the adapter never calls; they must not appear on the wire.
+	t.Setenv("OPENAI_API_KEY", "ambient-key")
+	t.Setenv("OPENAI_BASE_URL", "https://ambient.example.com/v1")
+	t.Setenv("OPENAI_ORG_ID", "org-ambient")
+	t.Setenv("OPENAI_PROJECT_ID", "project-ambient")
+	t.Setenv("OPENAI_CUSTOM_HEADERS", `{"X-Ambient-Header":"ambient"}`)
 
+	type captured struct {
+		method string
+		path   string
+		header http.Header
+		body   map[string]any
+	}
+	requests := make(chan captured, 1)
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- captured{method: r.Method, path: r.URL.Path, header: r.Header.Clone(), body: readRequest(t, r)}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("x-request-id", "req_wire_1")
+		_, _ = w.Write([]byte(imagesBody(base64Text("first"), base64Text("second"))))
+	}))
+	defer ts.Close()
+
+	cfg := config.ImageGenerationConfig{
+		Enabled:      true,
+		Endpoint:     fmt.Sprintf("%s/v1", ts.URL),
+		APIKey:       "configured-key",
+		Model:        "qwen-image-3.0",
+		PromptExtend: true,
+	}
+	client := newClient(cfg, ts.Client())
+	defer client.Close()
+
+	result, err := client.Generate(context.Background(), GenerationRequest{
+		Prompt:         "a sunset over mountains",
+		NegativePrompt: "blurry",
+		AspectRatio:    "16:9",
+		Count:          2,
+	})
+	require.NoError(t, err)
+
+	req := <-requests
+	assert.Equal(t, http.MethodPost, req.method)
+	assert.Equal(t, "/v1/images/generations", req.path)
+	assert.Equal(t, "Bearer configured-key", req.header.Get("Authorization"))
+	assert.Empty(t, req.header.Get("OpenAI-Organization"), "no ambient organization header")
+	assert.Empty(t, req.header.Get("OpenAI-Project"), "no ambient project header")
+	assert.Empty(t, req.header.Get("X-Ambient-Header"), "no ambient custom header")
+	assert.Equal(t, "1800", req.header.Get("X-Stainless-Timeout"), "the 30-minute request deadline is applied")
+
+	want := map[string]any{
+		"model":           "qwen-image-3.0",
+		"prompt":          "a sunset over mountains",
+		"n":               float64(2),
+		"response_format": "b64_json",
+		"size":            "1344x768",
+		"prompt_extend":   true,
+		"negative_prompt": "blurry",
+	}
+	assert.Equal(t, want, req.body)
+
+	assert.Equal(t, [][]byte{[]byte("first"), []byte("second")}, result.Images)
+	assert.Equal(t, 2, result.ProviderImageCount)
+	assert.Equal(t, "req_wire_1", result.ProviderRequestID)
+}
+
+// TestGenerate_PromptExtendFalseIsSent pins that the configured false value
+// is still sent: the provider default is the opposite of the configured
+// default, so the field is always present.
+func TestGenerate_PromptExtendFalseIsSent(t *testing.T) {
+	requests := make(chan map[string]any, 1)
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- readRequest(t, r)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(imagesBody(base64Text("image"))))
+	}))
+	defer ts.Close()
+
+	cfg := testClientConfig(fmt.Sprintf("%s/v1", ts.URL), "test-key")
+	require.False(t, cfg.PromptExtend, "the fixture relies on the zero-value false")
+	client := newClient(cfg, ts.Client())
+	defer client.Close()
+
+	_, err := client.Generate(context.Background(), GenerationRequest{Prompt: "p", Count: 1})
+	require.NoError(t, err)
+
+	value, present := (<-requests)["prompt_extend"]
+	assert.True(t, present, "prompt_extend is always sent")
+	assert.Equal(t, false, value)
+}
+
+// TestGenerate_AspectRatioSize pins the explicit size map and the omission
+// for auto and empty selectors.
+func TestGenerate_AspectRatioSize(t *testing.T) {
+	tests := []struct {
+		ratio    string
+		wantSize string
+		wantSet  bool
+	}{
+		{ratio: "auto"},
+		{ratio: ""},
+		{ratio: "1:1", wantSize: "1024x1024", wantSet: true},
+		{ratio: "4:3", wantSize: "1152x864", wantSet: true},
+		{ratio: "3:2", wantSize: "1248x832", wantSet: true},
+		{ratio: "16:9", wantSize: "1344x768", wantSet: true},
+		{ratio: "21:9", wantSize: "1792x768", wantSet: true},
+		{ratio: "4:5", wantSize: "896x1120", wantSet: true},
+		{ratio: "9:16", wantSize: "768x1344", wantSet: true},
+	}
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			// Create test server that returns non-ok status
-			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Run(tt.ratio, func(t *testing.T) {
+			requests := make(chan map[string]any, 1)
+			ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests <- readRequest(t, r)
 				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusOK)
-				_ = json.NewEncoder(w).Encode(map[string]string{
-					"status": tt.status,
-					"model":  "flux-dev",
-				})
+				_, _ = w.Write([]byte(imagesBody(base64Text("image"))))
 			}))
 			defer ts.Close()
 
-			client := NewClient(ts.URL)
-			ctx := context.Background()
+			client := newTLSClient(t, ts, "test-key")
+			defer client.Close()
 
-			healthy, err := client.CheckHealth(ctx)
-			if healthy {
-				t.Error("CheckHealth() returned true, expected false")
-			}
-			if err == nil {
-				t.Fatal("CheckHealth() returned nil error, expected ErrAPIUnhealthy")
-			}
-			if !errors.Is(err, ErrAPIUnhealthy) {
-				t.Errorf("CheckHealth() error = %v, want ErrAPIUnhealthy", err)
+			_, err := client.Generate(context.Background(), GenerationRequest{
+				Prompt:      "p",
+				AspectRatio: tt.ratio,
+				Count:       1,
+			})
+			require.NoError(t, err)
+
+			size, present := (<-requests)["size"]
+			assert.Equal(t, tt.wantSet, present, "size presence for ratio %q", tt.ratio)
+			if tt.wantSet {
+				assert.Equal(t, tt.wantSize, size)
 			}
 		})
 	}
 }
 
-// TestCheckHealth_ContextCancellation verifies that CheckHealth respects context
-// cancellation and returns an error when the context is canceled.
-func TestCheckHealth_ContextCancellation(t *testing.T) {
-	// Create test server that delays response
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Sleep longer than the test context timeout
-		time.Sleep(200 * time.Millisecond)
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"status": "ok",
-			"model":  "flux-dev",
+// TestGenerate_NegativePromptCapability pins the exact-match model rule and
+// the non-empty requirement.
+func TestGenerate_NegativePromptCapability(t *testing.T) {
+	tests := []struct {
+		name     string
+		model    string
+		negative string
+		wantSent bool
+	}{
+		{name: "3.0 supports", model: "qwen-image-3.0", negative: "blurry", wantSent: true},
+		{name: "3.0-pro supports", model: "qwen-image-3.0-pro", negative: "blurry", wantSent: true},
+		{name: "2.1-pro hides", model: "qwen-image-2.1-pro", negative: "blurry", wantSent: false},
+		{name: "2.1-turbo hides", model: "qwen-image-2.1-turbo", negative: "blurry", wantSent: false},
+		{name: "unknown model keeps", model: "generic-image-model", negative: "blurry", wantSent: true},
+		{name: "empty negative not sent", model: "qwen-image-3.0", negative: "", wantSent: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			requests := make(chan map[string]any, 1)
+			ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests <- readRequest(t, r)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(imagesBody(base64Text("image"))))
+			}))
+			defer ts.Close()
+
+			cfg := testClientConfig(fmt.Sprintf("%s/v1", ts.URL), "test-key")
+			cfg.Model = tt.model
+			client := newClient(cfg, ts.Client())
+			defer client.Close()
+
+			_, err := client.Generate(context.Background(), GenerationRequest{
+				Prompt:         "p",
+				NegativePrompt: tt.negative,
+				Count:          1,
+			})
+			require.NoError(t, err)
+
+			negative, present := (<-requests)["negative_prompt"]
+			assert.Equal(t, tt.wantSent, present)
+			if tt.wantSent {
+				assert.Equal(t, tt.negative, negative)
+			}
 		})
+	}
+}
+
+// TestGenerate_EmptyAPIKeySendsNoAuthorization covers the supported plain
+// HTTP local case: an empty key is accepted and no ambient OPENAI_* variable
+// supplies credentials or headers.
+func TestGenerate_EmptyAPIKeySendsNoAuthorization(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "ambient-key")
+	t.Setenv("OPENAI_BASE_URL", "https://ambient.example.com/v1")
+	t.Setenv("OPENAI_ORG_ID", "org-ambient")
+	t.Setenv("OPENAI_PROJECT_ID", "project-ambient")
+	t.Setenv("OPENAI_CUSTOM_HEADERS", `{"X-Ambient-Header":"ambient"}`)
+
+	headers := make(chan http.Header, 1)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		headers <- r.Header.Clone()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(imagesBody(base64Text("image"))))
 	}))
 	defer ts.Close()
 
-	client := NewClient(ts.URL)
+	client := NewClient(testClientConfig(fmt.Sprintf("%s/v1", ts.URL), ""))
+	defer client.Close()
 
-	// Create a context with a short timeout
+	result, err := client.Generate(context.Background(), GenerationRequest{Prompt: "p", Count: 1})
+	require.NoError(t, err)
+	got := <-headers
+	assert.Empty(t, got.Get("Authorization"), "an empty configured API key must produce no Authorization header")
+	assert.Empty(t, got.Get("OpenAI-Organization"), "no ambient organization header")
+	assert.Empty(t, got.Get("OpenAI-Project"), "no ambient project header")
+	assert.Empty(t, got.Get("X-Ambient-Header"), "no ambient custom header")
+	assert.Len(t, result.Images, 1)
+}
+
+// TestGenerate_HTTPWithAPIKeyIsRejectedBeforeDispatch verifies the SDK's
+// credential-transport policy is not bypassed and is classified as unknown.
+func TestGenerate_HTTPWithAPIKeyIsRejectedBeforeDispatch(t *testing.T) {
+	var requests atomic.Int64
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(imagesBody(base64Text("image"))))
+	}))
+	defer ts.Close()
+
+	client := NewClient(testClientConfig(fmt.Sprintf("%s/v1", ts.URL), "secret-key"))
+	defer client.Close()
+
+	_, err := client.Generate(context.Background(), GenerationRequest{Prompt: "p", Count: 1})
+	var providerErr *ProviderError
+	require.True(t, errors.As(err, &providerErr))
+	assert.Equal(t, OutcomeUnknown, providerErr.Outcome)
+	assert.Contains(t, providerErr.Message, "requires an HTTPS endpoint")
+	assert.Equal(t, int64(0), requests.Load(), "the request must not reach the provider")
+}
+
+// TestGenerate_ZeroRetriesOnRateLimit pins that a retryable status yields
+// exactly one request.
+func TestGenerate_ZeroRetriesOnRateLimit(t *testing.T) {
+	var requests atomic.Int64
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		writeProviderError(w, http.StatusTooManyRequests, "rate limited")
+	}))
+	defer ts.Close()
+
+	client := newTLSClient(t, ts, "test-key")
+	defer client.Close()
+
+	_, err := client.Generate(context.Background(), GenerationRequest{Prompt: "p", Count: 1})
+	var providerErr *ProviderError
+	require.True(t, errors.As(err, &providerErr))
+	assert.Equal(t, OutcomeRateLimited, providerErr.Outcome)
+	assert.Equal(t, http.StatusTooManyRequests, providerErr.StatusCode)
+	assert.Equal(t, int64(1), requests.Load(), "no automatic retry may occur")
+}
+
+// TestGenerate_ErrorClassification pins the outcome classes, the preserved
+// status and request ID, key scrubbing, and retry guidance.
+func TestGenerate_ErrorClassification(t *testing.T) {
+	tests := []struct {
+		status  int
+		outcome ProviderOutcome
+	}{
+		{status: http.StatusBadRequest, outcome: OutcomeRejected},
+		{status: http.StatusUnauthorized, outcome: OutcomeRejected},
+		{status: http.StatusForbidden, outcome: OutcomeRejected},
+		{status: http.StatusUnprocessableEntity, outcome: OutcomeRejected},
+		{status: http.StatusTooManyRequests, outcome: OutcomeRateLimited},
+		{status: http.StatusInternalServerError, outcome: OutcomeUnknown},
+		{status: http.StatusServiceUnavailable, outcome: OutcomeUnknown},
+	}
+	for _, tt := range tests {
+		t.Run(http.StatusText(tt.status), func(t *testing.T) {
+			ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				writeProviderError(w, tt.status, "provider rejected key super-secret-key")
+			}))
+			defer ts.Close()
+
+			client := newTLSClient(t, ts, "super-secret-key")
+			defer client.Close()
+
+			_, err := client.Generate(context.Background(), GenerationRequest{Prompt: "p", Count: 1})
+			var providerErr *ProviderError
+			require.True(t, errors.As(err, &providerErr))
+			assert.Equal(t, tt.outcome, providerErr.Outcome)
+			assert.Equal(t, tt.status, providerErr.StatusCode)
+			assert.Equal(t, "req_error_1", providerErr.RequestID)
+			assert.Contains(t, providerErr.Message, "provider rejected key")
+			assert.Contains(t, providerErr.Message, "[redacted]", "the configured API key must be scrubbed")
+			assert.NotContains(t, providerErr.Message, "super-secret-key")
+		})
+	}
+}
+
+// TestGenerate_NetworkFailureIsUnknown verifies an unreachable provider is
+// classified as an unknown outcome with retry guidance.
+func TestGenerate_NetworkFailureIsUnknown(t *testing.T) {
+	client := NewClient(testClientConfig("https://127.0.0.1:1/v1", "test-key"))
+	defer client.Close()
+
+	_, err := client.Generate(context.Background(), GenerationRequest{Prompt: "p", Count: 1})
+	var providerErr *ProviderError
+	require.True(t, errors.As(err, &providerErr))
+	assert.Equal(t, OutcomeUnknown, providerErr.Outcome)
+	assert.Contains(t, providerErr.Message, "outcome is unknown")
+}
+
+// TestGenerate_TimeoutIsUnknown verifies a deadline is reported as an unknown
+// outcome rather than a promise that nothing was billed.
+func TestGenerate_TimeoutIsUnknown(t *testing.T) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(200 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(imagesBody(base64Text("image"))))
+	}))
+	defer ts.Close()
+
+	client := newTLSClient(t, ts, "test-key")
+	defer client.Close()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 
-	healthy, err := client.CheckHealth(ctx)
-	if healthy {
-		t.Error("CheckHealth() returned true, expected false")
-	}
-	if err == nil {
-		t.Fatal("CheckHealth() returned nil error, expected context error")
-	}
+	_, err := client.Generate(ctx, GenerationRequest{Prompt: "p", Count: 1})
+	var providerErr *ProviderError
+	require.True(t, errors.As(err, &providerErr))
+	assert.Equal(t, OutcomeUnknown, providerErr.Outcome)
+	assert.Contains(t, providerErr.Message, "timed out")
+	assert.Contains(t, providerErr.Message, "outcome is unknown")
 }
 
-// TestCheckHealth_Timeout verifies that CheckHealth respects the 5-second timeout
-// and returns an error when the health check takes too long.
-func TestCheckHealth_Timeout(t *testing.T) {
-	// Create test server that delays response beyond health timeout
-	requestReceived := make(chan bool)
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requestReceived <- true
-		// Sleep longer than DefaultHealthTimeout (5 seconds)
-		time.Sleep(6 * time.Second)
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"status": "ok",
-			"model":  "flux-dev",
-		})
-	}))
-	defer ts.Close()
-
-	client := NewClient(ts.URL)
-	ctx := context.Background()
-
-	// Track when we start
-	start := time.Now()
-
-	healthy, err := client.CheckHealth(ctx)
-
-	// Verify request was made
-	<-requestReceived
-
-	// Verify it timed out (should take approximately DefaultHealthTimeout)
-	elapsed := time.Since(start)
-	if elapsed < DefaultHealthTimeout {
-		t.Errorf("CheckHealth() completed in %v, expected at least %v (timeout)", elapsed, DefaultHealthTimeout)
-	}
-	if elapsed > DefaultHealthTimeout+time.Second {
-		t.Errorf("CheckHealth() took %v, expected approximately %v", elapsed, DefaultHealthTimeout)
-	}
-
-	if healthy {
-		t.Error("CheckHealth() returned true, expected false")
-	}
-	if err == nil {
-		t.Fatal("CheckHealth() returned nil error, expected timeout error")
-	}
-}
-
-// TestCheckHealth_ResponseCleanup verifies that CheckHealth properly closes
-// the response body even when errors occur.
-func TestCheckHealth_ResponseCleanup(t *testing.T) {
-	// Track if response body was closed
-	bodyClosed := false
-
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Return a non-200 status to trigger error path
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	defer ts.Close()
-
-	client := NewClient(ts.URL)
-	ctx := context.Background()
-
-	// We can't directly test if the body was closed, but we can verify
-	// that the test server properly handles the request without hanging
-	_, _ = client.CheckHealth(ctx)
-
-	// If we get here without hanging, the body was properly closed
-	bodyClosed = true
-
-	if !bodyClosed {
-		t.Error("Response body may not have been properly closed")
-	}
-}
-
-// TestCheckHealth_WithContext verifies that CheckHealth properly propagates
-// the parent context and respects cancellation.
-func TestCheckHealth_WithContext(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+// TestGenerate_NoImagesIsBilledUndelivered covers an empty provider result.
+func TestGenerate_NoImagesIsBilledUndelivered(t *testing.T) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"status": "ok",
-			"model":  "flux-dev",
-		})
+		w.Header().Set("x-request-id", "req_empty_1")
+		_, _ = w.Write([]byte(imagesBody()))
 	}))
 	defer ts.Close()
 
-	client := NewClient(ts.URL)
+	client := newTLSClient(t, ts, "test-key")
+	defer client.Close()
 
-	// Test with context with values
-	type contextKey string
-	key := contextKey("test-key")
-	ctx := context.WithValue(context.Background(), key, "test-value")
-
-	healthy, err := client.CheckHealth(ctx)
-	if err != nil {
-		t.Fatalf("CheckHealth() returned unexpected error: %v", err)
-	}
-	if !healthy {
-		t.Error("CheckHealth() returned false, expected true")
-	}
+	_, err := client.Generate(context.Background(), GenerationRequest{Prompt: "p", Count: 1})
+	var providerErr *ProviderError
+	require.True(t, errors.As(err, &providerErr))
+	assert.Equal(t, OutcomeBilledUndelivered, providerErr.Outcome)
+	assert.Equal(t, http.StatusOK, providerErr.StatusCode)
+	assert.Equal(t, "req_empty_1", providerErr.RequestID)
+	assert.Contains(t, providerErr.Message, "no images")
+	assert.Contains(t, providerErr.Message, "billed")
 }
 
-// TestCheckHealth_WithModelField verifies that CheckHealth correctly decodes
-// the model field from the health check response (even if not currently used).
-func TestCheckHealth_WithModelField(t *testing.T) {
-	expectedModel := "flux-pro-v1.1"
-
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"status": "ok",
-			"model":  expectedModel,
-		})
-	}))
-	defer ts.Close()
-
-	client := NewClient(ts.URL)
-	ctx := context.Background()
-
-	healthy, err := client.CheckHealth(ctx)
-	if err != nil {
-		t.Fatalf("CheckHealth() returned unexpected error: %v", err)
-	}
-	if !healthy {
-		t.Error("CheckHealth() returned false, expected true")
-	}
-	// The model field is decoded but not currently returned
-	// This test verifies the response is correctly parsed
-}
-
-// TestCheckHealth_Concurrent verifies that CheckHealth is safe for concurrent use.
-func TestCheckHealth_Concurrent(t *testing.T) {
-	var requestCount int64
-
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		atomic.AddInt64(&requestCount, 1)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"status": "ok",
-			"model":  "flux-dev",
-		})
-	}))
-	defer ts.Close()
-
-	client := NewClient(ts.URL)
-	ctx := context.Background()
-
-	done := make(chan bool)
-	iter := 50
-
-	// Concurrent health checks
-	for i := 0; i < iter; i++ {
-		go func() {
-			healthy, err := client.CheckHealth(ctx)
-			if err != nil {
-				t.Errorf("CheckHealth() returned error: %v", err)
-			}
-			if !healthy {
-				t.Error("CheckHealth() returned false, expected true")
-			}
-			done <- true
-		}()
-	}
-
-	// Wait for all goroutines
-	for i := 0; i < iter; i++ {
-		<-done
-	}
-
-	// Verify all requests were processed
-	actualCount := atomic.LoadInt64(&requestCount)
-	if actualCount != int64(iter) {
-		t.Errorf("Expected %d requests, got %d", iter, actualCount)
-	}
-}
-
-// TestGenerate_Success verifies that Generate returns valid PNG binary data
-// when the service returns a 200 status with image/png content-type.
-func TestGenerate_Success(t *testing.T) {
-	tests := []struct {
-		name        string
-		prompt      string
-		aspectRatio string
-	}{
-		{
-			name:        "simple prompt",
-			prompt:      "a sunset over mountains",
-			aspectRatio: "16:9",
-		},
-		{
-			name:        "complex prompt",
-			prompt:      "a detailed digital painting of a futuristic city with flying cars at sunset, cyberpunk style, neon lights, highly detailed",
-			aspectRatio: "21:9",
-		},
-		{
-			name:        "square aspect ratio",
-			prompt:      "a red apple on a wooden table",
-			aspectRatio: "1:1",
-		},
-		{
-			name:        "portrait aspect ratio",
-			prompt:      "a person standing in a park",
-			aspectRatio: "9:16",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			// Create a valid PNG image (minimal PNG with header)
-			pngData := []byte{
-				0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, // PNG signature
-				0x00, 0x00, 0x00, 0x0D, // IHDR length
-				0x49, 0x48, 0x44, 0x52, // IHDR type
-				// Minimal valid PNG data follows
-			}
-
-			requestReceived := false
-			var receivedPrompt, receivedAspectRatio string
-
-			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/generate" {
-					t.Errorf("expected request to /generate, got %s", r.URL.Path)
-				}
-				if r.Method != http.MethodPost {
-					t.Errorf("expected POST request, got %s", r.Method)
-				}
-
-				// Verify Content-Type header
-				if ct := r.Header.Get("Content-Type"); ct != "application/json" {
-					t.Errorf("expected Content-Type 'application/json', got '%s'", ct)
-				}
-
-				// Decode request body
-				var reqBody map[string]string
-				if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil {
-					t.Errorf("failed to decode request body: %v", err)
-				}
-
-				receivedPrompt = reqBody["prompt"]
-				receivedAspectRatio = reqBody["aspect_ratio"]
-				requestReceived = true
-
-				// Return PNG image
-				w.Header().Set("Content-Type", "image/png")
-				w.WriteHeader(http.StatusOK)
-				_, _ = w.Write(pngData)
-			}))
-			defer ts.Close()
-
-			client := NewClient(ts.URL)
-			ctx := context.Background()
-
-			imageData, err := client.Generate(ctx, tt.prompt, tt.aspectRatio, "")
-			if err != nil {
-				t.Fatalf("Generate() returned unexpected error: %v", err)
-			}
-
-			// Verify request was received
-			if !requestReceived {
-				t.Error("request was not received by test server")
-			}
-
-			// Verify request body parameters
-			if receivedPrompt != tt.prompt {
-				t.Errorf("prompt = %q, want %q", receivedPrompt, tt.prompt)
-			}
-			if receivedAspectRatio != tt.aspectRatio {
-				t.Errorf("aspect_ratio = %q, want %q", receivedAspectRatio, tt.aspectRatio)
-			}
-
-			// Verify PNG data is returned
-			if len(imageData) == 0 {
-				t.Fatal("Generate() returned empty image data")
-			}
-
-			// Verify PNG header
-			if len(imageData) < 8 {
-				t.Fatal("image data is too short to be a valid PNG")
-			}
-			pngHeader := []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}
-			if !bytes.Equal(imageData[:8], pngHeader) {
-				t.Error("returned data does not have PNG signature")
-			}
-		})
-	}
-}
-
-// TestGenerate_Non200Status verifies that Generate returns a descriptive error
-// when the service returns a non-200 status code.
-func TestGenerate_Non200Status(t *testing.T) {
-	tests := []struct {
-		name       string
-		statusCode int
-	}{
-		{
-			name:       "400 Bad Request",
-			statusCode: http.StatusBadRequest,
-		},
-		{
-			name:       "401 Unauthorized",
-			statusCode: http.StatusUnauthorized,
-		},
-		{
-			name:       "404 Not Found",
-			statusCode: http.StatusNotFound,
-		},
-		{
-			name:       "500 Internal Server Error",
-			statusCode: http.StatusInternalServerError,
-		},
-		{
-			name:       "503 Service Unavailable",
-			statusCode: http.StatusServiceUnavailable,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.WriteHeader(tt.statusCode)
-			}))
-			defer ts.Close()
-
-			client := NewClient(ts.URL)
-			ctx := context.Background()
-
-			imageData, err := client.Generate(ctx, "test prompt", "1:1", "")
-			if imageData != nil {
-				t.Error("Generate() returned non-nil image data, expected nil")
-			}
-			if err == nil {
-				t.Fatal("Generate() returned nil error, expected descriptive error")
-			}
-			if !strings.Contains(err.Error(), fmt.Sprintf("status code %d", tt.statusCode)) {
-				t.Errorf("error message = %v, want status code %d", err, tt.statusCode)
-			}
-		})
-	}
-}
-
-// TestGenerate_InvalidContentType verifies that Generate returns an error
-// when the service returns a content-type other than image/png.
-func TestGenerate_InvalidContentType(t *testing.T) {
+// TestGenerate_UnusableResponseIsBilledUndelivered covers a provider that
+// answered with a 2xx status but a body the adapter cannot use. The request
+// may already be billed, and the message must not claim no response arrived.
+func TestGenerate_UnusableResponseIsBilledUndelivered(t *testing.T) {
 	tests := []struct {
 		name        string
 		contentType string
+		body        string
 	}{
-		{
-			name:        "JSON response",
-			contentType: "application/json",
-		},
-		{
-			name:        "plain text",
-			contentType: "text/plain",
-		},
-		{
-			name:        "JPEG image",
-			contentType: "image/jpeg",
-		},
-		{
-			name:        "no content-type",
-			contentType: "",
-		},
+		{name: "non-json body", contentType: "text/html", body: "<html>not an image response</html>"},
+		{name: "malformed json body", contentType: "application/json", body: `{"data": [`},
 	}
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", tt.contentType)
+				w.Header().Set("x-request-id", "req_unusable_1")
 				w.WriteHeader(http.StatusOK)
-				_, _ = w.Write([]byte("not a png"))
+				_, _ = w.Write([]byte(tt.body))
 			}))
 			defer ts.Close()
 
-			client := NewClient(ts.URL)
-			ctx := context.Background()
+			client := newTLSClient(t, ts, "test-key")
+			defer client.Close()
 
-			imageData, err := client.Generate(ctx, "test prompt", "1:1", "")
-			if imageData != nil {
-				t.Error("Generate() returned non-nil image data, expected nil")
-			}
-			if err == nil {
-				t.Fatal("Generate() returned nil error, expected content-type error")
-			}
-			if !strings.Contains(err.Error(), "expected content-type 'image/png'") {
-				t.Errorf("error message = %v, want content-type error", err)
-			}
-			if !strings.Contains(err.Error(), tt.contentType) {
-				t.Errorf("error message = %v, want actual content-type %q", err, tt.contentType)
-			}
+			_, err := client.Generate(context.Background(), GenerationRequest{Prompt: "p", Count: 1})
+			var providerErr *ProviderError
+			require.True(t, errors.As(err, &providerErr))
+			assert.Equal(t, OutcomeBilledUndelivered, providerErr.Outcome)
+			assert.Equal(t, http.StatusOK, providerErr.StatusCode)
+			assert.Equal(t, "req_unusable_1", providerErr.RequestID)
+			assert.Contains(t, providerErr.Message, "response was unusable")
+			assert.Contains(t, providerErr.Message, "billed")
+			assert.NotContains(t, providerErr.Message, "before a response was received")
 		})
 	}
 }
 
-// TestGenerate_NetworkFailure verifies that Generate returns ErrNetworkFailure
-// when the service is unreachable.
-func TestGenerate_NetworkFailure(t *testing.T) {
-	// Create a client with an invalid endpoint (server that doesn't exist)
-	client := NewClient("http://localhost:59999") // Port that's unlikely to be in use
-	ctx := context.Background()
-
-	imageData, err := client.Generate(ctx, "test prompt", "1:1", "")
-	if imageData != nil {
-		t.Error("Generate() returned non-nil image data, expected nil")
-	}
-	if err == nil {
-		t.Fatal("Generate() returned nil error, expected ErrNetworkFailure")
-	}
-	// The error should wrap ErrNetworkFailure
-	if !strings.Contains(err.Error(), ErrNetworkFailure.Error()) {
-		t.Errorf("Generate() error = %v, want error containing ErrNetworkFailure", err)
-	}
-}
-
-// TestGenerate_BinaryDataIntegrity verifies that Generate returns complete
-// and intact binary data, preserving PNG header and content.
-func TestGenerate_BinaryDataIntegrity(t *testing.T) {
-	// Create a valid PNG image with known content
-	expectedPNGData := []byte{
-		0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, // PNG signature
-		0x00, 0x00, 0x00, 0x0D, // IHDR length
-		0x49, 0x48, 0x44, 0x52, // IHDR type
-		// Add some binary data that should be preserved
-		0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0xFF, 0xFE, 0xFD, 0xFC,
-	}
-
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "image/png")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(expectedPNGData)
+// TestGenerate_PerImageDefectsKeepValidImages verifies empty and malformed
+// payloads are rejected individually while valid images survive in order.
+func TestGenerate_PerImageDefectsKeepValidImages(t *testing.T) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(imagesBody(
+			base64Text("first"),
+			"",
+			"%%% not base64 %%%",
+			base64Text("second"),
+		)))
 	}))
 	defer ts.Close()
 
-	client := NewClient(ts.URL)
-	ctx := context.Background()
+	client := newTLSClient(t, ts, "test-key")
+	defer client.Close()
 
-	imageData, err := client.Generate(ctx, "test prompt", "1:1", "")
-	if err != nil {
-		t.Fatalf("Generate() returned unexpected error: %v", err)
-	}
-
-	// Verify data integrity
-	if !bytes.Equal(imageData, expectedPNGData) {
-		t.Error("Generate() did not return the original PNG data")
-	}
-
-	// Verify length matches
-	if len(imageData) != len(expectedPNGData) {
-		t.Errorf("imageData length = %d, want %d", len(imageData), len(expectedPNGData))
-	}
+	result, err := client.Generate(context.Background(), GenerationRequest{Prompt: "p", Count: 1})
+	require.NoError(t, err)
+	assert.Equal(t, [][]byte{[]byte("first"), []byte("second")}, result.Images)
+	assert.Equal(t, 4, result.ProviderImageCount)
 }
 
-// TestGenerate_ContextCancellation verifies that Generate respects context
-// cancellation and returns an error when the context is canceled.
-func TestGenerate_ContextCancellation(t *testing.T) {
-	requestReceived := make(chan bool)
-
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requestReceived <- true
-		// Sleep longer than the test context timeout
-		time.Sleep(200 * time.Millisecond)
-		w.Header().Set("Content-Type", "image/png")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte{0x89, 0x50, 0x4E, 0x47})
+// TestGenerate_AllImagesDefectiveIsBilledUndelivered covers the case where the
+// provider returned elements but none is usable.
+func TestGenerate_AllImagesDefectiveIsBilledUndelivered(t *testing.T) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(imagesBody("", "not-base64")))
 	}))
 	defer ts.Close()
 
-	client := NewClient(ts.URL)
+	client := newTLSClient(t, ts, "test-key")
+	defer client.Close()
 
-	// Create a context with a short timeout
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-
-	imageData, err := client.Generate(ctx, "test prompt", "1:1", "")
-	if imageData != nil {
-		t.Error("Generate() returned non-nil image data, expected nil")
-	}
-	if err == nil {
-		t.Fatal("Generate() returned nil error, expected context error")
-	}
-
-	// Verify the request was attempted
-	<-requestReceived
+	_, err := client.Generate(context.Background(), GenerationRequest{Prompt: "p", Count: 1})
+	var providerErr *ProviderError
+	require.True(t, errors.As(err, &providerErr))
+	assert.Equal(t, OutcomeBilledUndelivered, providerErr.Outcome)
+	assert.Contains(t, providerErr.Message, "none were usable")
 }
 
-// TestGenerate_Timeout verifies that Generate respects the 10-minute timeout
-// and returns an error when generation takes too long.
-func TestGenerate_Timeout(t *testing.T) {
-	requestReceived := make(chan bool)
+// TestDecodeImages_RejectsOversizedPayload verifies the decoded-size cap
+// rejects one image without discarding another.
+func TestDecodeImages_RejectsOversizedPayload(t *testing.T) {
+	oversized := strings.Repeat("A", base64.StdEncoding.EncodedLen(MaxDecodedImageBytes+1))
+	valid := base64Text("small")
 
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requestReceived <- true
-		// Simulate a very long-running generation (though not actually 10 minutes for test)
-		time.Sleep(100 * time.Millisecond)
-		w.Header().Set("Content-Type", "image/png")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte{0x89, 0x50, 0x4E, 0x47})
-	}))
-	defer ts.Close()
+	images := decodeImages([]openai.Image{
+		{B64JSON: oversized},
+		{B64JSON: valid},
+	})
 
-	// Create a client with a very short timeout for testing
-	client := NewClient(ts.URL)
-	client.httpClient.Timeout = 50 * time.Millisecond
-
-	ctx := context.Background()
-
-	start := time.Now()
-	imageData, err := client.Generate(ctx, "test prompt", "1:1", "")
-	elapsed := time.Since(start)
-
-	// Verify request was made
-	<-requestReceived
-
-	// Verify it timed out (should take approximately the client timeout)
-	if elapsed < 50*time.Millisecond {
-		t.Errorf("Generate() completed in %v, expected at least 50ms (timeout)", elapsed)
-	}
-	if elapsed > 200*time.Millisecond {
-		t.Errorf("Generate() took %v, expected approximately 50-100ms", elapsed)
-	}
-
-	if imageData != nil {
-		t.Error("Generate() returned non-nil image data, expected nil")
-	}
-	if err == nil {
-		t.Fatal("Generate() returned nil error, expected timeout error")
-	}
-}
-
-// TestGenerate_AllowedAspectRatios verifies that Generate works with all
-// allowed aspect ratio values from the AllowedAspectRatios constant.
-func TestGenerate_AllowedAspectRatios(t *testing.T) {
-	for _, aspectRatio := range AllowedAspectRatios {
-		t.Run(aspectRatio, func(t *testing.T) {
-			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				// Verify the aspect_ratio in the request
-				var reqBody map[string]string
-				if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil {
-					t.Errorf("failed to decode request body: %v", err)
-				}
-
-				if reqBody["aspect_ratio"] != aspectRatio {
-					t.Errorf("aspect_ratio = %q, want %q", reqBody["aspect_ratio"], aspectRatio)
-				}
-
-				w.Header().Set("Content-Type", "image/png")
-				w.WriteHeader(http.StatusOK)
-				_, _ = w.Write([]byte{0x89, 0x50, 0x4E, 0x47})
-			}))
-			defer ts.Close()
-
-			client := NewClient(ts.URL)
-			ctx := context.Background()
-
-			imageData, err := client.Generate(ctx, "test prompt", aspectRatio, "")
-			if err != nil {
-				t.Fatalf("Generate() returned unexpected error: %v", err)
-			}
-			if len(imageData) == 0 {
-				t.Error("Generate() returned empty image data")
-			}
-		})
-	}
-}
-
-// TestGenerate_EdgeCases verifies Generate handles edge cases correctly.
-func TestGenerate_EdgeCases(t *testing.T) {
-	tests := []struct {
-		name        string
-		prompt      string
-		aspectRatio string
-		wantErr     bool
-	}{
-		{
-			name:        "empty prompt",
-			prompt:      "",
-			aspectRatio: "1:1",
-			wantErr:     false, // API validates, not client
-		},
-		{
-			name:        "special characters in prompt",
-			prompt:      "a cat with emoji 😺 and symbols <>&\"'",
-			aspectRatio: "1:1",
-			wantErr:     false,
-		},
-		{
-			name:        "unicode characters in prompt",
-			prompt:      "a scenic view of 日本の風景 with snow-capped mountains",
-			aspectRatio: "1:1",
-			wantErr:     false,
-		},
-		{
-			name:        "very long prompt",
-			prompt:      strings.Repeat("a detailed description of ", 100),
-			aspectRatio: "1:1",
-			wantErr:     false,
-		},
-		{
-			name:        "newlines in prompt",
-			prompt:      "a landscape\nwith multiple\nlines",
-			aspectRatio: "1:1",
-			wantErr:     false,
-		},
-		{
-			name:        "tabs in prompt",
-			prompt:      "a landscape\twith\ttabs",
-			aspectRatio: "1:1",
-			wantErr:     false,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				// Decode and verify the request
-				var reqBody map[string]string
-				if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil {
-					t.Errorf("failed to decode request body: %v", err)
-				}
-
-				// Verify the prompt is preserved correctly
-				if reqBody["prompt"] != tt.prompt {
-					t.Errorf("prompt = %q, want %q", reqBody["prompt"], tt.prompt)
-				}
-
-				w.Header().Set("Content-Type", "image/png")
-				w.WriteHeader(http.StatusOK)
-				_, _ = w.Write([]byte{0x89, 0x50, 0x4E, 0x47})
-			}))
-			defer ts.Close()
-
-			client := NewClient(ts.URL)
-			ctx := context.Background()
-
-			imageData, err := client.Generate(ctx, tt.prompt, tt.aspectRatio, "")
-
-			if tt.wantErr {
-				if err == nil {
-					t.Error("Generate() returned nil error, expected error")
-				}
-			} else {
-				if err != nil {
-					t.Errorf("Generate() returned unexpected error: %v", err)
-				}
-				if len(imageData) == 0 {
-					t.Error("Generate() returned empty image data")
-				}
-			}
-		})
-	}
-}
-
-// TestGenerate_ResponseCleanup verifies that Generate properly closes
-// the response body even when errors occur.
-func TestGenerate_ResponseCleanup(t *testing.T) {
-	// Track if response body was closed
-	bodyClosed := false
-
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Return a non-200 status to trigger error path
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	defer ts.Close()
-
-	client := NewClient(ts.URL)
-	ctx := context.Background()
-
-	// We can't directly test if the body was closed, but we can verify
-	// that the test server properly handles the request without hanging
-	_, _ = client.Generate(ctx, "test prompt", "1:1", "")
-
-	// If we get here without hanging, the body was properly closed
-	bodyClosed = true
-
-	if !bodyClosed {
-		t.Error("Response body may not have been properly closed")
-	}
-}
-
-// TestGenerate_Concurrent verifies that Generate is safe for concurrent use.
-func TestGenerate_Concurrent(t *testing.T) {
-	var requestCount int64
-	pngData := []byte{0x89, 0x50, 0x4E, 0x47}
-
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		atomic.AddInt64(&requestCount, 1)
-		w.Header().Set("Content-Type", "image/png")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(pngData)
-	}))
-	defer ts.Close()
-
-	client := NewClient(ts.URL)
-	ctx := context.Background()
-
-	done := make(chan bool)
-	iter := 20
-
-	// Concurrent generate requests
-	for i := 0; i < iter; i++ {
-		go func(idx int) {
-			prompt := fmt.Sprintf("test prompt %d", idx)
-			aspectRatio := AllowedAspectRatios[idx%len(AllowedAspectRatios)]
-
-			imageData, err := client.Generate(ctx, prompt, aspectRatio, "")
-			if err != nil {
-				t.Errorf("Generate() returned error: %v", err)
-			}
-			if len(imageData) == 0 {
-				t.Error("Generate() returned empty image data")
-			}
-			done <- true
-		}(i)
-	}
-
-	// Wait for all goroutines
-	for i := 0; i < iter; i++ {
-		<-done
-	}
-
-	// Verify all requests were processed
-	actualCount := atomic.LoadInt64(&requestCount)
-	if actualCount != int64(iter) {
-		t.Errorf("Expected %d requests, got %d", iter, actualCount)
-	}
-}
-
-// TestGenerate_RequestBodyFormat verifies that Generate sends the correct
-// request body format with prompt and aspect_ratio keys.
-func TestGenerate_RequestBodyFormat(t *testing.T) {
-	var receivedBody []byte
-
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var err error
-		receivedBody, err = io.ReadAll(r.Body)
-		if err != nil {
-			t.Errorf("failed to read request body: %v", err)
-		}
-
-		w.Header().Set("Content-Type", "image/png")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte{0x89, 0x50, 0x4E, 0x47})
-	}))
-	defer ts.Close()
-
-	client := NewClient(ts.URL)
-	ctx := context.Background()
-
-	prompt := "a beautiful landscape"
-	aspectRatio := "16:9"
-
-	_, err := client.Generate(ctx, prompt, aspectRatio, "")
-	if err != nil {
-		t.Fatalf("Generate() returned unexpected error: %v", err)
-	}
-
-	// Verify request body is valid JSON
-	var reqBody map[string]string
-	if err := json.Unmarshal(receivedBody, &reqBody); err != nil {
-		t.Fatalf("failed to unmarshal request body: %v", err)
-	}
-
-	// Verify keys exist
-	if _, ok := reqBody["prompt"]; !ok {
-		t.Error("request body missing 'prompt' key")
-	}
-	if _, ok := reqBody["aspect_ratio"]; !ok {
-		t.Error("request body missing 'aspect_ratio' key")
-	}
-
-	// Verify values
-	if reqBody["prompt"] != prompt {
-		t.Errorf("prompt = %q, want %q", reqBody["prompt"], prompt)
-	}
-	if reqBody["aspect_ratio"] != aspectRatio {
-		t.Errorf("aspect_ratio = %q, want %q", reqBody["aspect_ratio"], aspectRatio)
-	}
+	require.Len(t, images, 1)
+	assert.Equal(t, []byte("small"), images[0])
 }

@@ -1092,6 +1092,44 @@ func TestBuild_PersistedSkillsContent_EmptyBodySkipped(t *testing.T) {
 	}
 }
 
+// TestBuild_IncludesToolNoticeInPlainTurn locks in the history-only notice
+// contract: an assistant-role tool notice stored in the main history bucket
+// (empty prefix) is visible to an ordinary Build, so a plain private turn can
+// decide to retry or tell the user. No reply/mention-specific path is used.
+func TestBuild_IncludesToolNoticeInPlainTurn(t *testing.T) {
+	const noticeText = "image_generation failed (rate-limited): wait before retrying"
+
+	repo := NewMockRepository()
+	bktRaw, _ := repo.GetCtxBucket("4600")
+	bkt := bktRaw.(*MockContextBucket)
+	storeHistory(t, bkt,
+		&models.Message{Role: "user", Text: "draw a cat"},
+		&models.Message{Role: "assistant", Text: noticeText},
+	)
+
+	m := New(repo, WithSystemPrompt("SP"))
+	result, err := m.Build(t.Context(), 4600)
+	if err != nil {
+		t.Fatalf("Build error: %v", err)
+	}
+	if result.Status != BuildStatusReady {
+		t.Fatalf("Status = %s, want %s", result.Status, BuildStatusReady)
+	}
+
+	found := false
+	for _, mc := range result.Messages {
+		if strings.Contains(msgContentToText(mc), noticeText) {
+			found = true
+			if mc.Role != llms.ChatMessageTypeAI {
+				t.Errorf("tool notice role = %s, want %s", mc.Role, llms.ChatMessageTypeAI)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("plain-turn build does not include the tool notice:\n%s", flattenMessages(result.Messages))
+	}
+}
+
 // TestBuild_NoAddSkillsParameter is a compile-time regression check: Build
 // must accept exactly two arguments. The test fails to compile if a third
 // parameter is re-added. It also verifies a ready result on a fresh chat.

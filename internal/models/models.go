@@ -230,6 +230,7 @@ const (
 	MsgTypeCron             MsgType = "system_cron"
 	MsgTypeInputImages      MsgType = "input_images"
 	MsgTypeInternalThinking MsgType = "internal_thinking"
+	MsgTypeToolNotice       MsgType = "tool_notice"
 
 	// Response types (from AI processing)
 	MsgTypeResponse         MsgType = "response"

@@ -8,91 +8,102 @@ import (
 	"github.com/hornwind/tg-harness/pkg/logging"
 )
 
-// Initialize logger for this package
+// log is the package-level logger; loggers are safe for concurrent use.
 var log = logging.GetLogger()
 
-// enqueueImage enqueues an image generation request to the chat's output queue.
-// It creates a Carriage struct with the image path and prompt message, then enqueues it for processing.
-func enqueueImage(chatID int64, imagePath string, prompt string) error {
-	// Get queue pool singleton
-	qp := queuepool.GetQueuePool()
-	if qp == nil {
-		err := fmt.Errorf("failed to get queue pool singleton")
-		log.WithInt64("chatID", chatID).
-			WithString("imagePath", imagePath).
-			WithError(err).
-			Error("failed to enqueue image: queue pool is nil")
+// chatQueueSource resolves the input and output queues for one chat. The
+// production implementation is the queue pool singleton; tests inject a source
+// that returns real queues.
+type chatQueueSource interface {
+	GetChatQueue(chatID int64) *queuepool.ChatQueue
+}
+
+// defaultChatQueueSource returns the production queue source.
+func defaultChatQueueSource() chatQueueSource {
+	return queuepool.GetQueuePool()
+}
+
+// enqueueImageDelivery offers one output carriage carrying every saved path,
+// then the mention-type success note. The success note is written only after
+// the output carriage was accepted by its queue.
+func enqueueImageDelivery(source chatQueueSource, chatID int64, imagePaths []string, prompt string) error {
+	chatQueue, err := chatQueueFor(source, chatID)
+	if err != nil {
 		return err
 	}
 
-	// Retrieve chat-specific queue
-	chatQueue := qp.GetChatQueue(chatID)
-	if chatQueue == nil {
-		err := fmt.Errorf("failed to get chat queue for chat %d", chatID)
-		log.WithInt64("chatID", chatID).
-			WithString("imagePath", imagePath).
-			WithError(err).
-			Error("failed to enqueue image: chat queue is nil")
-		return err
-	}
-
-	// Create message with prompt context
 	message := &models.Message{
-		Username: "image_generator",
+		Username: imageGeneratorIdentity,
 		Role:     "assistant",
-		Text:     fmt.Sprintf("Image generation successful. Prompt: %s", prompt),
+		Text:     successNoteText(len(imagePaths), prompt),
 	}
 
-	// Create carriage for history (Inputs queue)
-	carriageToBot := &models.Carriage{
+	output := &models.Carriage{
+		ChatID:  chatID,
+		MsgType: models.MsgTypeOutputImages,
+		Images:  imagePaths,
+		Msg:     message,
+	}
+	if err := chatQueue.Outputs.Offer(output); err != nil {
+		return fmt.Errorf("failed to enqueue generated images for delivery: %w", err)
+	}
+
+	note := &models.Carriage{
 		ChatID:  chatID,
 		MsgType: models.MsgTypeMention,
 		Msg:     message,
 	}
-
-	// Create carriage for user delivery (Outputs queue)
-	carriageToUser := &models.Carriage{
-		ChatID:  chatID,
-		MsgType: models.MsgTypeOutputImages,
-		Images:  []string{imagePath},
-		Msg:     message,
-	}
-
-	// Enqueue to chat's input queue (for history)
-	if err := chatQueue.Inputs.Offer(carriageToBot); err != nil {
-		log.WithInt64("chatID", chatID).
-			WithString("imagePath", imagePath).
+	if err := chatQueue.Inputs.Offer(note); err != nil {
+		log.WithInt64("chat_id", chatID).
+			WithInt("delivered_count", len(imagePaths)).
 			WithError(err).
-			Warn("failed to enqueue image to input queue for history")
-		// Continue to output queue even if history enqueue fails
+			Warn("Failed to enqueue image generation success note")
 	}
-
-	// Enqueue to chat's output queue
-	if err := chatQueue.Outputs.Offer(carriageToUser); err != nil {
-		// Check if error indicates queue is at capacity
-		if err.Error() == "queue is at capacity" {
-			log.WithInt64("chatID", chatID).
-				WithString("imagePath", imagePath).
-				WithError(err).
-				Error("queue at capacity - image saved but not delivered")
-
-			// Note: Image file exists at imagePath for manual recovery
-			// Operator can manually enqueue or delete orphaned files
-			return fmt.Errorf("queue at capacity: %w", err)
-		}
-
-		// Generic queue error
-		log.WithInt64("chatID", chatID).
-			WithString("imagePath", imagePath).
-			WithError(err).
-			Error("failed to enqueue image to output queue")
-		return fmt.Errorf("failed to enqueue image: %w", err)
-	}
-
-	// Log successful enqueue
-	log.WithInt64("chatID", chatID).
-		WithString("imagePath", imagePath).
-		Info("successfully enqueued image generation")
 
 	return nil
+}
+
+// enqueueToolNotice offers an assistant-role failure notice to the input queue
+// using the dedicated tool-notice type, which stores history without dispatch.
+func enqueueToolNotice(source chatQueueSource, chatID int64, text string) error {
+	chatQueue, err := chatQueueFor(source, chatID)
+	if err != nil {
+		return err
+	}
+
+	notice := &models.Carriage{
+		ChatID:  chatID,
+		MsgType: models.MsgTypeToolNotice,
+		Msg: &models.Message{
+			Username: imageGeneratorIdentity,
+			Role:     "assistant",
+			Text:     text,
+		},
+	}
+	if err := chatQueue.Inputs.Offer(notice); err != nil {
+		return fmt.Errorf("failed to enqueue image generation notice: %w", err)
+	}
+	return nil
+}
+
+// chatQueueFor resolves the chat's queues or returns an actionable error.
+func chatQueueFor(source chatQueueSource, chatID int64) (*queuepool.ChatQueue, error) {
+	if source == nil {
+		return nil, fmt.Errorf("image generation delivery is unavailable: no chat queue source is configured")
+	}
+	chatQueue := source.GetChatQueue(chatID)
+	if chatQueue == nil {
+		return nil, fmt.Errorf("image generation delivery is unavailable: no queue exists for chat %d", chatID)
+	}
+	return chatQueue, nil
+}
+
+// successNoteText states the delivered count and retains the prompt context of
+// the previous success message.
+func successNoteText(count int, prompt string) string {
+	noun := "images"
+	if count == 1 {
+		noun = "image"
+	}
+	return fmt.Sprintf("Image generation successful: %d %s delivered. Prompt: %s", count, noun, prompt)
 }

@@ -1,231 +1,288 @@
 package imagegeneration
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/base64"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
+	"strings"
 
-	"github.com/hornwind/tg-harness/pkg/logging"
+	"github.com/hornwind/tg-harness/pkg/config"
+	"github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
+	"github.com/openai/openai-go/v4/packages/param"
 )
 
-// ImageGenClient is the HTTP client for interacting with the image generation API.
-// It encapsulates the API endpoint, HTTP client configuration, and logger.
-type ImageGenClient struct {
-	apiEndpoint string
-	httpClient  *http.Client
-	log         *logging.Logger
+// GenerationRequest describes one provider image-generation request.
+type GenerationRequest struct {
+	Prompt         string
+	NegativePrompt string
+	AspectRatio    string // "" or "auto" omits the provider size field
+
+	// Count is the requested image count. Zero selects DefaultImageCount;
+	// negative values pass through to the provider request unchanged.
+	Count int
 }
 
-// NewClient creates a new ImageGenClient instance with the specified API endpoint.
-// The HTTP client is configured with a 10-minute timeout for image generation operations.
-// The logger is initialized using the logging singleton.
-//
-// Parameters:
-//   - apiEndpoint: The base URL of the image generation API service
-//
-// Returns:
-//   - *ImageGenClient: A configured client instance ready for API operations
-//
-// Example:
-//
-//	client := imagegeneration.NewClient("http://localhost:5000")
-//	defer client.Close()
-func NewClient(apiEndpoint string) *ImageGenClient {
+// GenerationResult carries the decoded image payloads and provider metadata.
+type GenerationResult struct {
+	Images            [][]byte
+	ProviderRequestID string
+
+	// ProviderImageCount is the number of elements the provider returned,
+	// including defective ones. It is not the number of usable images.
+	ProviderImageCount int
+}
+
+// ImageGenClientInterface is the narrow boundary the tool depends on. The
+// SDK stays inside the adapter; the tool never sees SDK types.
+type ImageGenClientInterface interface {
+	Generate(ctx context.Context, req GenerationRequest) (GenerationResult, error)
+	Close()
+}
+
+// ImageGenClient is the production adapter around the official OpenAI SDK.
+type ImageGenClient struct {
+	service      openai.ImageService
+	httpClient   *http.Client
+	model        string
+	apiKey       string
+	promptExtend bool
+}
+
+// NewClient builds the adapter from the nested provider configuration. It
+// constructs the image service with explicit options and makes no network
+// call, so no ambient OPENAI_* variable can influence the client.
+func NewClient(cfg config.ImageGenerationConfig) *ImageGenClient {
+	// The adapter owns the transport: it must not impose a response-header
+	// timeout, because image generation can wait a long time for headers.
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.ResponseHeaderTimeout = 0
+	return newClient(cfg, &http.Client{Transport: transport})
+}
+
+// newClient is the test seam for supplying an adapter-owned HTTP client,
+// for example one that trusts a test TLS certificate.
+func newClient(cfg config.ImageGenerationConfig, httpClient *http.Client) *ImageGenClient {
+	service := openai.NewImageService(
+		option.WithBaseURL(cfg.Endpoint),
+		option.WithAPIKey(cfg.APIKey),
+		option.WithHTTPClient(httpClient),
+		option.WithMaxRetries(0),
+		option.WithRequestTimeout(DefaultGenerateTimeout),
+	)
 	return &ImageGenClient{
-		apiEndpoint: apiEndpoint,
-		httpClient: &http.Client{
-			Timeout: DefaultGenerateTimeout,
-		},
-		log: logging.GetLogger(),
+		service:      service,
+		httpClient:   httpClient,
+		model:        cfg.Model,
+		apiKey:       cfg.APIKey,
+		promptExtend: cfg.PromptExtend,
 	}
 }
 
-// Close performs any necessary cleanup for the client.
-// Currently a no-op but provided for interface compatibility and future extensibility.
+// Close closes idle connections held by the adapter-owned HTTP client.
 func (c *ImageGenClient) Close() {
-	// Close idle connections if needed in the future
 	c.httpClient.CloseIdleConnections()
 }
 
-// GetEndpoint returns the API endpoint URL configured for this client.
-func (c *ImageGenClient) GetEndpoint() string {
-	return c.apiEndpoint
+// Generate performs exactly one provider request and decodes the base64 image
+// payloads. It never retries; every failure is translated into an actionable
+// ProviderError classified by outcome.
+func (c *ImageGenClient) Generate(ctx context.Context, req GenerationRequest) (GenerationResult, error) {
+	var rawResp *http.Response
+	res, err := c.service.Generate(ctx, c.buildRequest(req), option.WithResponseInto(&rawResp))
+	if err != nil {
+		return GenerationResult{}, c.providerError(err, rawResp)
+	}
+
+	result := GenerationResult{ProviderImageCount: len(res.Data)}
+	if rawResp != nil {
+		result.ProviderRequestID = rawResp.Header.Get("x-request-id")
+	}
+
+	images := decodeImages(res.Data)
+	if len(images) == 0 {
+		return GenerationResult{}, c.undeliveredError(result, rawResp)
+	}
+	result.Images = images
+	return result, nil
 }
 
-// GetHTTPClient returns the underlying HTTP client.
-func (c *ImageGenClient) GetHTTPClient() *http.Client {
-	return c.httpClient
+// buildRequest maps the request descriptor onto the provider wire request.
+// The size is present only for explicit ratios; prompt_extend is always sent;
+// negative_prompt is sent only when non-empty and supported by the model.
+func (c *ImageGenClient) buildRequest(req GenerationRequest) openai.ImageGenerateParams {
+	count := int64(req.Count)
+	if count == 0 {
+		count = DefaultImageCount
+	}
+	body := openai.ImageGenerateParams{
+		Prompt:         req.Prompt,
+		Model:          c.model,
+		N:              param.NewOpt(count),
+		ResponseFormat: openai.ImageGenerateParamsResponseFormatB64JSON,
+	}
+	if size, ok := sizeForAspectRatio(req.AspectRatio); ok {
+		body.Size = openai.ImageGenerateParamsSize(size)
+	}
+	extras := map[string]any{"prompt_extend": c.promptExtend}
+	if req.NegativePrompt != "" && supportsNegativePrompt(c.model) {
+		extras["negative_prompt"] = req.NegativePrompt
+	}
+	body.SetExtraFields(extras)
+	return body
 }
 
-// GetLogger returns the logger instance used by this client.
-func (c *ImageGenClient) GetLogger() *logging.Logger {
-	return c.log
+// decodeImages decodes every returned payload independently. A defective
+// element is skipped so valid images survive; the caller decides whether the
+// invocation delivered anything.
+func decodeImages(items []openai.Image) (images [][]byte) {
+	for _, item := range items {
+		if item.B64JSON == "" {
+			continue
+		}
+		// DecodedLen is an upper bound of the decoded size; reject before
+		// allocating, then enforce the exact cap on the decoded bytes.
+		if base64.StdEncoding.DecodedLen(len(item.B64JSON)) > MaxDecodedImageBytes+2 {
+			continue
+		}
+		decoded, err := base64.StdEncoding.DecodeString(item.B64JSON)
+		if err != nil || len(decoded) > MaxDecodedImageBytes {
+			continue
+		}
+		images = append(images, decoded)
+	}
+	return images
 }
 
-// CheckHealth performs a health check on the image generation API service.
-// It sends a GET request to the /health endpoint and validates the response.
-//
-// The method enforces a 5-second timeout to prevent blocking on unresponsive services.
-// Network failures return ErrNetworkFailure, non-200 status codes return ErrAPIUnhealthy.
-//
-// Parameters:
-//   - ctx: Context for cancellation and timeout control
-//
-// Returns:
-//   - bool: true if the service is healthy (status "ok"), false otherwise
-//   - error: ErrNetworkFailure on connection errors, ErrAPIUnhealthy on non-200 responses,
-//     or JSON decoding errors
-//
-// Example:
-//
-//	ctx := context.Background()
-//	healthy, err := client.CheckHealth(ctx)
-//	if err != nil {
-//	    log.Printf("Health check failed: %v", err)
-//	    return
-//	}
-func (c *ImageGenClient) CheckHealth(ctx context.Context) (bool, error) {
-	// Create a context with timeout for the health check
-	timeoutCtx, cancel := context.WithTimeout(ctx, DefaultHealthTimeout)
-	defer cancel()
-
-	// Create the health check request
-	healthURL := c.apiEndpoint + "/health"
-	req, err := http.NewRequestWithContext(timeoutCtx, http.MethodGet, healthURL, nil)
-	if err != nil {
-		c.log.WithError(err).Error("Failed to create health check request")
-		return false, fmt.Errorf("failed to create health check request: %w", ErrNetworkFailure)
+// undeliveredError reports a provider response that yielded no usable image.
+// The provider may already have billed the request, so the outcome warns
+// against blind regeneration.
+func (c *ImageGenClient) undeliveredError(result GenerationResult, rawResp *http.Response) *ProviderError {
+	message := fmt.Sprintf(
+		"image generation provider returned %d image(s) but none were usable: the request may already be billed; check before regenerating",
+		result.ProviderImageCount,
+	)
+	if result.ProviderImageCount == 0 {
+		message = "image generation provider returned no images: the request may already be billed; check before regenerating"
 	}
-
-	// Execute the request
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		c.log.WithError(err).Error("Health check network request failed")
-		return false, fmt.Errorf("health check request failed: %w", ErrNetworkFailure)
+	status := 0
+	if rawResp != nil {
+		status = rawResp.StatusCode
 	}
-	defer func() { _ = resp.Body.Close() }()
-
-	// Validate HTTP status code
-	if resp.StatusCode != http.StatusOK {
-		c.log.WithInt("status_code", resp.StatusCode).Error("Health check returned non-200 status")
-		return false, ErrAPIUnhealthy
+	return &ProviderError{
+		Outcome:    OutcomeBilledUndelivered,
+		StatusCode: status,
+		RequestID:  result.ProviderRequestID,
+		Message:    message,
 	}
-
-	// Decode JSON response
-	var healthResp struct {
-		Status string `json:"status"`
-		Model  string `json:"model"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&healthResp); err != nil {
-		c.log.WithError(err).Error("Failed to decode health check response")
-		return false, fmt.Errorf("failed to decode health response: %w", err)
-	}
-
-	// Check if status is "ok"
-	if healthResp.Status != "ok" {
-		c.log.WithString("status", healthResp.Status).Warn("Health check status not ok")
-		return false, ErrAPIUnhealthy
-	}
-
-	// Log successful health check
-	c.log.WithString("status", healthResp.Status).WithString("model", healthResp.Model).Info("Health check passed")
-	return true, nil
 }
 
-// Generate generates an image based on the provided prompt and aspect ratio.
-// It sends a POST request to the /generate endpoint and returns the binary image data.
-//
-// The method enforces a 10-minute timeout to accommodate long-running image generation operations.
-// Network failures return ErrNetworkFailure, non-200 status codes return descriptive errors,
-// and invalid content-type returns an error with expected vs actual content-type.
-//
-// Parameters:
-//   - ctx: Context for cancellation and timeout control
-//   - prompt: The text prompt describing the image to generate
-//   - aspectRatio: The aspect ratio for the generated image (e.g., "1:1", "16:9")
-//
-// Returns:
-//   - []byte: Binary PNG image data on success
-//   - error: ErrNetworkFailure on connection errors, descriptive error on validation failures,
-//     or context cancellation/timeout errors
-//
-// Example:
-//
-//	ctx := context.Background()
-//	imageData, err := client.Generate(ctx, "a sunset over mountains", "16:9")
-//	if err != nil {
-//	    log.Printf("Image generation failed: %v", err)
-//	    return
-//	}
-//	// Save imageData to file or use in response
-func (c *ImageGenClient) Generate(ctx context.Context, prompt, aspectRatio, negativePrompt string) ([]byte, error) {
-	// Log the generation request
-	c.log.WithString("prompt", prompt).WithString("aspect_ratio", aspectRatio).Info("Initiating image generation request")
-
-	// Create a context with timeout for the generation
-	timeoutCtx, cancel := context.WithTimeout(ctx, DefaultGenerateTimeout)
-	defer cancel()
-
-	// Create request body with prompt and aspect_ratio
-	reqBody := map[string]string{
-		"prompt":       prompt,
-		"aspect_ratio": aspectRatio,
+// providerError classifies a failed provider call. Every 4xx except 429 is
+// rejected, 429 is rate limited, and timeouts, network failures, transport
+// rejections, and 5xx are unknown because the request may have been processed.
+func (c *ImageGenClient) providerError(err error, rawResp *http.Response) *ProviderError {
+	status := 0
+	requestID := ""
+	if apiErr, ok := errors.AsType[*openai.Error](err); ok {
+		status = apiErr.StatusCode
+		if apiErr.Response != nil {
+			requestID = apiErr.Response.Header.Get("x-request-id")
+		}
 	}
-	if negativePrompt != "" {
-		reqBody["negative_prompt"] = negativePrompt
+	if rawResp != nil {
+		if status == 0 {
+			status = rawResp.StatusCode
+		}
+		if requestID == "" {
+			requestID = rawResp.Header.Get("x-request-id")
+		}
 	}
 
-	// Marshal request body to JSON
-	jsonBody, err := json.Marshal(reqBody)
-	if err != nil {
-		c.log.WithError(err).Error("Failed to marshal request body")
-		return nil, fmt.Errorf("failed to marshal request body: %w", err)
+	outcome := OutcomeUnknown
+	switch {
+	case status == http.StatusTooManyRequests:
+		outcome = OutcomeRateLimited
+	case status >= 400 && status < 500:
+		outcome = OutcomeRejected
+	case status >= 200 && status < 300:
+		// The provider answered but the response body could not be read or
+		// decoded; the request may already have been billed.
+		outcome = OutcomeBilledUndelivered
 	}
 
-	// Create the generate request
-	generateURL := c.apiEndpoint + "/generate"
-	req, err := http.NewRequestWithContext(timeoutCtx, http.MethodPost, generateURL, bytes.NewReader(jsonBody))
-	if err != nil {
-		c.log.WithError(err).Error("Failed to create generate request")
-		return nil, fmt.Errorf("failed to create generate request: %w", ErrNetworkFailure)
+	return &ProviderError{
+		Outcome:    outcome,
+		StatusCode: status,
+		RequestID:  requestID,
+		Message:    c.failureMessage(outcome, status, err),
 	}
+}
 
-	// Set Content-Type header
-	req.Header.Set("Content-Type", "application/json")
-
-	// Execute the request
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		c.log.WithError(err).Error("Generate network request failed")
-		return nil, fmt.Errorf("generate request failed: %w", ErrNetworkFailure)
+// failureMessage builds a short, secret-free, actionable message with retry
+// guidance that distinguishes a known rejection from an unknown outcome.
+func (c *ImageGenClient) failureMessage(outcome ProviderOutcome, status int, err error) string {
+	detail := c.summarizeProviderError(err)
+	switch outcome {
+	case OutcomeRejected:
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			return fmt.Sprintf("image generation request was rejected by the provider (HTTP %d): the configured API key was refused; check the provider credentials%s", status, detail)
+		}
+		return fmt.Sprintf("image generation request was rejected by the provider (HTTP %d): the request was refused before generation; adjust the prompt, model, or settings and retry%s", status, detail)
+	case OutcomeRateLimited:
+		return fmt.Sprintf("image generation request was rate limited by the provider (HTTP 429): wait before retrying%s", detail)
+	case OutcomeBilledUndelivered:
+		return fmt.Sprintf("image generation provider answered (HTTP %d) but the response was unusable: the request may already be billed; check before regenerating", status)
 	}
-	defer func() { _ = resp.Body.Close() }()
-
-	// Validate HTTP status code
-	if resp.StatusCode != http.StatusOK {
-		c.log.WithInt("status_code", resp.StatusCode).Error("Generate returned non-200 status")
-		return nil, fmt.Errorf("image generation failed with status code %d", resp.StatusCode)
+	if status >= 500 {
+		return fmt.Sprintf("image generation provider failed (HTTP %d): the outcome is unknown and the request may still be processed or billed; check before retrying%s", status, detail)
 	}
-
-	// Verify Content-Type header
-	contentType := resp.Header.Get("Content-Type")
-	if contentType != "image/png" {
-		c.log.WithString("content_type", contentType).Error("Generate returned invalid content-type")
-		return nil, fmt.Errorf("expected content-type 'image/png', got '%s'", contentType)
+	if isTimeout(err) {
+		return fmt.Sprintf("image generation request timed out: the outcome is unknown and the request may still be processing or billed; check before retrying%s", detail)
 	}
-
-	// Read and return binary image data
-	imageData, err := io.ReadAll(resp.Body)
-	if err != nil {
-		c.log.WithError(err).Error("Failed to read image data")
-		return nil, fmt.Errorf("failed to read image data: %w", err)
+	// The SDK refuses to send credentials over plain HTTP unless the
+	// loopback development option is enabled, which this adapter never sets.
+	if strings.Contains(err.Error(), "authenticated requests require HTTPS") {
+		return "image generation request was not sent: the provider SDK requires an HTTPS endpoint when an API key is configured. Use an https endpoint or leave api_key empty for a local provider"
 	}
+	if status != 0 {
+		return fmt.Sprintf("image generation request failed after the provider answered (HTTP %d): the outcome is unknown and the request may still be processed or billed; check before retrying%s", status, detail)
+	}
+	return fmt.Sprintf("image generation request failed before a response was received: the outcome is unknown and the request may still be processed or billed; check before retrying%s", detail)
+}
 
-	// Log successful generation
-	c.log.WithInt("image_size_bytes", len(imageData)).Info("Image generation completed successfully")
+// summarizeProviderError returns a capped, single-line provider message with
+// the configured API key scrubbed. It never includes raw response bodies.
+func (c *ImageGenClient) summarizeProviderError(err error) string {
+	text := err.Error()
+	if apiErr, ok := errors.AsType[*openai.Error](err); ok && apiErr.Message != "" {
+		text = apiErr.Message
+	}
+	text = strings.Join(strings.Fields(text), " ")
+	if c.apiKey != "" {
+		text = strings.ReplaceAll(text, c.apiKey, "[redacted]")
+	}
+	if runes := []rune(text); len(runes) > 200 {
+		text = fmt.Sprintf("%s...", string(runes[:200]))
+	}
+	if text == "" {
+		return ""
+	}
+	return fmt.Sprintf("; provider message: %s", text)
+}
 
-	return imageData, nil
+// timeoutError is implemented by transport errors that report a timeout.
+type timeoutError interface {
+	error
+	Timeout() bool
+}
+
+// isTimeout reports whether the failure is a deadline or transport timeout.
+func isTimeout(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	timeoutErr, ok := errors.AsType[timeoutError](err)
+	return ok && timeoutErr.Timeout()
 }

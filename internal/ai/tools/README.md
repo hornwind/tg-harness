@@ -266,22 +266,34 @@ registry.RegisterTool(tool)
 - `branchFromThought` (int, optional): Branching point thought number
 - `branchId` (string, optional): Branch identifier
 
-### 2. Image Generation Tool (`imagegeneration`)
+### 2. Image Generation Tool (`image_generation`)
 
-Asynchronous image generation with queue-based processing.
+Asynchronous text-to-image generation through the configured OpenAI-compatible provider.
 
-**Key Features:**
-- Queue-based async processing
-- Chat-scoped image generation
-- Telegram Bot API integration
+**Registration and configuration:**
 
-**Usage:**
+- Registered only when the nested `image_generation.enabled` setting is true; when disabled, the tool and its provider adapter are absent from every surface.
+- The nested section supplies `endpoint`, `api_key`, `model`, and `prompt_extend`. The flat `images_dir` setting remains the output directory, with the existing `./images` behavior and the `/tmp/generated_images` executor fallback.
+- Startup configuration validation owns enabled-and-incomplete failures. The executor does not duplicate or weaken it.
+- The provider transport uses `github.com/openai/openai-go/v4` inside the `imagegeneration` package only; the executor depends on the tool interface, and the package README records the policy exception.
+
+**Schema:** `prompt` (required), `negative_prompt` (only for models that support it), `aspect_ratio` (default `auto`), and `n` (1 through 4, default 1). The schema is built once for the configured model; changing the model requires a restart.
+
+**Behavior:** The tool returns acceptance immediately, generates on a detached background context, and allows one active generation per chat. Successful images are format-detected, saved under a chat-unique name, and delivered in one output carriage before the success history note. Background failures are logged and stored only as assistant-role tool-notice history entries, never as user-facing error messages. There is no health check and no automatic retry.
+
+**Exposure:** Available only to the main conversation and delegate-task fork mode. Orchestrator sessions, isolated delegate-task leaves, cron, wiki compiler/query tools and deferred scope, Aletheia, and reply/compaction summarization helpers exclude it. Fork mode keeps the full schema array for prompt-prefix parity and may execute the tool directly under the per-chat gate.
+
+**Usage (production construction is conditional):**
+
 ```go
-tool := imagegeneration.NewImageGenerationTool(
-    "https://api.example.com",
-    "/tmp/generated_images",
-)
-registry.RegisterTool(tool)
+cfg := config.GetConfig()
+if cfg.GetImageGenerationConfig().Enabled {
+    tool := imagegeneration.NewImageGenerationTool(
+        *cfg.GetImageGenerationConfig(),
+        cfg.ImagesDir,
+    )
+    registry.RegisterTool(tool)
+}
 ```
 
 ### 3. Memory Graph Tools (`memorygraph`)
