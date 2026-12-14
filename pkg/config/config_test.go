@@ -2950,6 +2950,7 @@ func TestStickerSetConfigDecoding(t *testing.T) {
 func TestDefaultImageGenerationConfig(t *testing.T) {
 	d := DefaultImageGenerationConfig()
 	assert.False(t, d.Enabled)
+	assert.Equal(t, ImageGenerationTypeOpenAI, d.Type)
 	assert.False(t, d.PromptExtend)
 	assert.Empty(t, d.Endpoint)
 	assert.Empty(t, d.APIKey)
@@ -2972,6 +2973,16 @@ func TestImageGenerationConfigValidate(t *testing.T) {
 		{
 			name: "enabled valid http with empty key",
 			cfg:  ImageGenerationConfig{Enabled: true, Endpoint: "http://localhost:8080/v1", Model: "local-model"},
+		},
+		{
+			name: "enabled valid dashscope https",
+			cfg: ImageGenerationConfig{
+				Enabled:  true,
+				Type:     ImageGenerationTypeDashScope,
+				Endpoint: "https://api.example.com/v1",
+				APIKey:   "secret",
+				Model:    "qwen-image-3.0",
+			},
 		},
 		{
 			name:    "enabled missing endpoint",
@@ -3002,6 +3013,37 @@ func TestImageGenerationConfigValidate(t *testing.T) {
 			name:    "enabled missing model",
 			cfg:     ImageGenerationConfig{Enabled: true, Endpoint: "https://api.example.com/v1"},
 			wantErr: "image_generation.model",
+		},
+		{
+			name: "dashscope http endpoint",
+			cfg: ImageGenerationConfig{
+				Enabled:  true,
+				Type:     ImageGenerationTypeDashScope,
+				Endpoint: "http://localhost:8080/v1",
+				APIKey:   "secret",
+				Model:    "qwen-image-3.0",
+			},
+			wantErr: "image_generation.endpoint",
+		},
+		{
+			name: "dashscope empty api key",
+			cfg: ImageGenerationConfig{
+				Enabled:  true,
+				Type:     ImageGenerationTypeDashScope,
+				Endpoint: "https://api.example.com/v1",
+				Model:    "qwen-image-3.0",
+			},
+			wantErr: "image_generation.api_key",
+		},
+		{
+			name: "unknown type",
+			cfg: ImageGenerationConfig{
+				Enabled:  true,
+				Type:     "qwen",
+				Endpoint: "https://api.example.com/v1",
+				Model:    "qwen-image-3.0",
+			},
+			wantErr: "image_generation.type",
 		},
 	}
 	for _, tt := range tests {
@@ -3048,6 +3090,19 @@ func TestConfigValidate_ImageGeneration(t *testing.T) {
 		}
 		require.NoError(t, cfg.validate())
 	})
+
+	t.Run("dashscope missing key fails validation", func(t *testing.T) {
+		cfg := base()
+		cfg.ImageGeneration = ImageGenerationConfig{
+			Enabled:  true,
+			Type:     ImageGenerationTypeDashScope,
+			Endpoint: "https://api.example.com/v1",
+			Model:    "qwen-image-3.0",
+		}
+		err := cfg.validate()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "image_generation.api_key")
+	})
 }
 
 func TestImageGenerationSectionDefaults(t *testing.T) {
@@ -3070,10 +3125,30 @@ func TestImageGenerationSection_EnvOverrideBehavior(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, ImageGenerationConfig{
 			Enabled:      true,
+			Type:         ImageGenerationTypeOpenAI,
 			Endpoint:     "https://api.example.com/v1",
 			APIKey:       "secret-from-env",
 			Model:        "qwen-image-3.0",
 			PromptExtend: true,
+		}, cfg.ImageGeneration)
+		require.NoError(t, cfg.validate())
+	})
+
+	t.Run("dotted AutomaticEnv spelling selects dashscope", func(t *testing.T) {
+		t.Setenv("TG_BOT_IMAGE_GENERATION.ENABLED", "true")
+		t.Setenv("TG_BOT_IMAGE_GENERATION.TYPE", ImageGenerationTypeDashScope)
+		t.Setenv("TG_BOT_IMAGE_GENERATION.ENDPOINT", "https://api.example.com/v1")
+		t.Setenv("TG_BOT_IMAGE_GENERATION.API_KEY", "secret-from-env")
+		t.Setenv("TG_BOT_IMAGE_GENERATION.MODEL", "qwen-image-3.0")
+
+		cfg, err := loadWorkerYAMLErr(t, "tg_token: token\n")
+		require.NoError(t, err)
+		assert.Equal(t, ImageGenerationConfig{
+			Enabled:  true,
+			Type:     ImageGenerationTypeDashScope,
+			Endpoint: "https://api.example.com/v1",
+			APIKey:   "secret-from-env",
+			Model:    "qwen-image-3.0",
 		}, cfg.ImageGeneration)
 		require.NoError(t, cfg.validate())
 	})

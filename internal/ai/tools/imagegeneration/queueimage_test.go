@@ -90,7 +90,6 @@ func TestEnqueueImageDelivery_Success(t *testing.T) {
 	assert.Equal(t, "assistant", output.Msg.Role)
 	assert.Equal(t, imageGeneratorIdentity, output.Msg.Username)
 	assert.Contains(t, output.Msg.Text, "3 images delivered")
-	assert.Contains(t, output.Msg.Text, "a lighthouse at dusk")
 	assert.Empty(t, output.Files)
 
 	inputs := drainQueue(t, chatQueue.Inputs)

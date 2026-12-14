@@ -126,8 +126,9 @@ Source: [tool initialization](../internal/ai/tools/langchain_integration.go), [r
 | Key | Default | Meaning and constraints |
 | --- | --- | --- |
 | `image_generation.enabled` | `false` | Explicit opt-in; when false the tool is not registered and the provider fields are not required. |
-| `image_generation.endpoint` | `""` | Full OpenAI-compatible API base URL; the SDK appends `images/generations`. Required when enabled and must be an absolute HTTP(S) URL with a host. |
-| `image_generation.api_key` | `""` | Bearer credential; never logged or rendered. Empty is allowed. The SDK rejects a non-empty key over an `http` base URL, so authenticated deployments must use `https`. |
+| `image_generation.type` | `"openai"` | Backend selector: `openai` or `dashscope`. Empty is treated as `openai`. Unknown values fail startup validation when enabled. |
+| `image_generation.endpoint` | `""` | For `openai`, the API base URL; the SDK appends `/images/generations`. For `dashscope`, the full generation URL used verbatim, for example `https://ap-southeast-1.maas.qwencloudapi.com/api/v1/services/aigc/multimodal-generation/generation`. Required when enabled and must be an absolute HTTP(S) URL with a host; `dashscope` requires `https`. |
+| `image_generation.api_key` | `""` | Bearer credential; never logged or rendered. Optional for `openai` local providers; required non-empty for `dashscope`. The OpenAI SDK rejects a non-empty key over `http`; DashScope validation requires `https`. |
 | `image_generation.model` | `""` | Provider image model. Required when enabled. |
 | `image_generation.prompt_extend` | `false` | Prompt-extension flag, always sent from this value. |
 | `images_dir` | `/tmp/generated_images` in tool initialization | Generated-image directory. Template uses `./images`; the lower-level image constructor has its own `./images` fallback, but application tool initialization supplies `/tmp/generated_images` when unset. |
@@ -137,7 +138,9 @@ Source: [tool initialization](../internal/ai/tools/langchain_integration.go), [r
 | `agents_dir` | `./agents` | Directory of Markdown agent definitions with YAML frontmatter. |
 | `always_loaded_skills` | `[]` | Skill names whose bodies enter every built context. Unknown names warn and are skipped; read when the manager is constructed, so restart after changes. |
 
-When `image_generation.enabled` is true, startup configuration validation fails and names `image_generation.endpoint` or `image_generation.model` when the endpoint is missing or is not an absolute HTTP(S) URL with a host, or when the model is empty. A disabled section requires no provider fields.
+When `image_generation.enabled` is true, startup configuration validation rejects an unknown `image_generation.type`; `openai` and an empty value keep the existing endpoint/model rules. `dashscope` requires an `https` endpoint with a host, a non-empty `api_key`, and a non-empty `model`; failures name the offending key. A disabled section requires no provider fields and skips these checks.
+
+DashScope requests `response_format=b64_json`. The provider documents that response for `qwen-image-3.0`, `qwen-image-3.0-pro`, `qwen-image-2.1-pro`, and `qwen-image-2.1-turbo`. If a configured model returns only image URLs instead, the tool reports a `billed-undelivered` failure with guidance and does not download the URLs.
 
 ## MCP
 

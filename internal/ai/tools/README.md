@@ -268,14 +268,15 @@ registry.RegisterTool(tool)
 
 ### 2. Image Generation Tool (`image_generation`)
 
-Asynchronous text-to-image generation through the configured OpenAI-compatible provider.
+Asynchronous text-to-image generation through the configured provider backend, selected by `image_generation.type`: `openai` (default) or `dashscope`.
 
 **Registration and configuration:**
 
 - Registered only when the nested `image_generation.enabled` setting is true; when disabled, the tool and its provider adapter are absent from every surface.
-- The nested section supplies `endpoint`, `api_key`, `model`, and `prompt_extend`. The flat `images_dir` setting remains the output directory, with the existing `./images` behavior and the `/tmp/generated_images` executor fallback.
+- The nested section supplies `type`, `endpoint`, `api_key`, `model`, and `prompt_extend`. The flat `images_dir` setting remains the output directory, with the existing `./images` behavior and the `/tmp/generated_images` executor fallback.
+- For `openai`, the endpoint is the API base URL and the SDK appends `/images/generations`. For `dashscope`, the endpoint is the full generation URL used verbatim, for example `https://ap-southeast-1.maas.qwencloudapi.com/api/v1/services/aigc/multimodal-generation/generation`. DashScope requires an HTTPS endpoint and a non-empty API key.
 - Startup configuration validation owns enabled-and-incomplete failures. The executor does not duplicate or weaken it.
-- The provider transport uses `github.com/openai/openai-go/v4` inside the `imagegeneration` package only; the executor depends on the tool interface, and the package README records the policy exception.
+- Both transports live inside `internal/ai/tools/imagegeneration` behind the tool interface: the OpenAI SDK and the hand-written DashScope `net/http` adapter do not spread outside the package. The executor depends on the tool interface, and the package README records the policy exception.
 
 **Schema:** `prompt` (required), `negative_prompt` (only for models that support it), `aspect_ratio` (default `auto`), and `n` (1 through 4, default 1). The schema is built once for the configured model; changing the model requires a restart.
 

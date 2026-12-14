@@ -98,12 +98,12 @@ func chatQueueFor(source chatQueueSource, chatID int64) (*queuepool.ChatQueue, e
 	return chatQueue, nil
 }
 
-// successNoteText states the delivered count and retains the prompt context of
-// the previous success message.
-func successNoteText(count int, prompt string) string {
+// successNoteText states the delivered count. The prompt argument is kept for
+// call-site compatibility and is intentionally not rendered.
+func successNoteText(count int, _ string) string {
 	noun := "images"
 	if count == 1 {
 		noun = "image"
 	}
-	return fmt.Sprintf("Image generation successful: %d %s delivered. Prompt: %s", count, noun, prompt)
+	return fmt.Sprintf("Image generation successful: %d %s delivered.", count, noun)
 }

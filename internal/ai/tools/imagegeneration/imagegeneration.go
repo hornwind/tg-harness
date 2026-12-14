@@ -111,7 +111,7 @@ func NewImageGenerationTool(cfg config.ImageGenerationConfig, imagesDir string) 
 	}
 
 	return &ImageGenerationTool{
-		client:    NewClient(cfg),
+		client:    newProviderClient(cfg),
 		imagesDir: imagesDir,
 		model:     cfg.Model,
 		schema:    buildSchema(cfg.Model),

@@ -727,6 +727,7 @@ func setDefaults(v *viper.Viper) {
 	// environment-only configuration resolves through the dotted
 	// AutomaticEnv spelling during the whole-struct decode.
 	v.SetDefault("image_generation.enabled", defaultConfig.ImageGeneration.Enabled)
+	v.SetDefault("image_generation.type", defaultConfig.ImageGeneration.Type)
 	v.SetDefault("image_generation.endpoint", defaultConfig.ImageGeneration.Endpoint)
 	v.SetDefault("image_generation.api_key", defaultConfig.ImageGeneration.APIKey)
 	v.SetDefault("image_generation.model", defaultConfig.ImageGeneration.Model)

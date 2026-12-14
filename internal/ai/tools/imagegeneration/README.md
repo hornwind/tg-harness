@@ -1,17 +1,19 @@
 # Image Generation Tool
 
-`image_generation` creates images from text prompts through an OpenAI-compatible
-image provider and delivers them as files through the existing queue and router
-pipeline. The tool accepts a request immediately and generates in the background.
+`image_generation` creates images from text prompts through a configured image
+provider (OpenAI-compatible or DashScope) and delivers them as files through the
+existing queue and router pipeline. The tool accepts a request immediately and
+generates in the background.
 
-## Policy exception: official OpenAI Go SDK
+## Policy exception: provider transports
 
 Project policy requires model API clients to use the in-tree LangChain copy under
 `pkg/langchaingo`. The user approved a narrow exception for this package: it uses
-`github.com/openai/openai-go/v4` for the provider transport. The exception is
-limited to `internal/ai/tools/imagegeneration`; the SDK must not spread to other
-features. The tool itself depends only on the local `ImageGenClientInterface`, so
-provider types never reach the AI pipeline.
+`github.com/openai/openai-go/v4` for the OpenAI-compatible transport and a
+hand-written `net/http` adapter for DashScope. The exception is limited to
+`internal/ai/tools/imagegeneration`; neither provider implementation may spread to
+other features. The tool itself depends only on the local `ImageGenClientInterface`,
+so provider types never reach the AI pipeline.
 
 ## Configuration
 
@@ -20,26 +22,29 @@ Provider settings live in the nested `image_generation` section:
 | Key | Default | Meaning |
 |---|---|---|
 | `enabled` | `false` | Registers the tool when true. |
-| `endpoint` | empty | Full API base URL, for example `https://provider.example.com/v1`. The SDK appends `/images/generations`. |
-| `api_key` | empty | Bearer credential. Never logged or rendered. |
+| `type` | `openai` | Backend: `openai` (default) or `dashscope`. Empty is treated as `openai`. |
+| `endpoint` | empty | For OpenAI, the API base URL, for example `https://provider.example.com/v1`; the SDK appends `/images/generations`. For DashScope, the full generation URL used verbatim, for example `https://ap-southeast-1.maas.qwencloudapi.com/api/v1/services/aigc/multimodal-generation/generation`. |
+| `api_key` | empty | Bearer credential. Never logged or rendered. Optional for OpenAI local providers; required for DashScope. |
 | `model` | empty | Provider image model identifier. |
-| `prompt_extend` | `false` | Value sent in the provider's `prompt_extend` extension field. |
+| `prompt_extend` | `false` | Value sent in the provider's `prompt_extend` field. |
 
 The images directory remains the separate flat `images_dir` setting, defaulting to
 `./images`. Environment-only configuration uses the dotted leaf spelling, for
-example `TG_BOT_IMAGE_GENERATION.ENABLED`, `.ENDPOINT`, `.API_KEY`, `.MODEL`, and
-`.PROMPT_EXTEND`.
+example `TG_BOT_IMAGE_GENERATION.ENABLED`, `.TYPE`, `.ENDPOINT`, `.API_KEY`,
+`.MODEL`, and `.PROMPT_EXTEND`.
 
-When the section is enabled, startup configuration validation requires an absolute
-HTTP or HTTPS `endpoint` with a host and a non-empty `model`. A missing or malformed
-value fails startup with an error naming `image_generation.endpoint` or
-`image_generation.model`, before any subsystem starts. A disabled section requires
-no provider fields.
+When the section is enabled, startup configuration validation rejects an unknown
+`type`; `openai` and an empty type require an absolute HTTP or HTTPS `endpoint` with
+a host and a non-empty `model`. `dashscope` additionally requires an `https`
+endpoint and a non-empty `api_key`. A missing or malformed value fails startup with
+an error naming `image_generation.type`, `image_generation.endpoint`,
+`image_generation.api_key`, or `image_generation.model`, before any subsystem
+starts. A disabled section requires no provider fields.
 
-The API key may be empty for a local provider. The SDK refuses to send credentials
-to a plain HTTP endpoint: an authenticated request requires HTTPS. A plain HTTP base
-URL therefore works only with an empty API key. Do not enable the SDK's unsafe
-plain-HTTP option.
+The API key may be empty for a local OpenAI-compatible provider. The SDK refuses to
+send credentials to a plain HTTP endpoint: an authenticated OpenAI request requires
+HTTPS. DashScope validation requires both an HTTPS endpoint and a non-empty key. Do
+not enable the SDK's unsafe plain-HTTP option.
 
 ## Registration and exposure
 
@@ -60,7 +65,8 @@ execution guard; a hallucinated direct call can still start one billed generatio
 ## Schema
 
 The schema is built once at construction from the configured model; changing the
-model requires a restart.
+model requires a restart. The schema, allowed ratios, and `n` bounds are the same for
+both backends.
 
 | Parameter | Type | Rules |
 |---|---|---|
@@ -103,9 +109,11 @@ waits for the provider.
 
 ## Delivery
 
-The adapter performs exactly one provider request per invocation with zero retries
+Each adapter performs exactly one provider request per invocation with zero retries
 and a 30-minute deadline. The adapter-owned HTTP client has no response-header
-timeout, avoiding the SDK default's shorter header wait.
+timeout, avoiding the SDK default's shorter header wait. The OpenAI adapter decodes
+`b64_json` response payloads. The DashScope adapter sends `response_format=b64_json`
+and decodes the returned Data URLs; it never polls or downloads provider URLs.
 
 Images are validated again after decoding: each payload must be non-empty, at most
 32 MiB decoded, and carry a PNG, JPEG, or WebP signature. The extension is chosen
@@ -137,6 +145,11 @@ Background failures never create a user-facing carriage. Each failure produces:
   The consumer stores it in the main history bucket without dispatching a turn,
   setting a turn, touching accumulation state, or offering an output carriage. It is
   visible to subsequent main-context turns, including plain private messages.
+
+The DashScope adapter parses the provider's `{request_id, code, message}` error
+envelope. Its provider detail is `code: message`, redacted and capped like the
+OpenAI detail; the `request_id` joins the audit log. An all-URL response or an
+unusable 2xx body is `billed-undelivered`.
 
 The notice repeats the generator identity `image_generator` in its text, names the
 outcome class, and gives retry guidance. Provider error text is summarized and never
@@ -171,8 +184,11 @@ retry and no alternative delivery path.
 
 ## Limits, memory, and shutdown
 
-- The per-image decoded cap is 32 MiB. The SDK may buffer the raw response body
-  before decoding, so the cap is not a complete memory bound.
+- The per-image decoded cap is 32 MiB. The OpenAI SDK may buffer the raw response
+  body before decoding, and the DashScope adapter holds each Data URL string in
+  memory before decoding, so the cap is not a complete memory bound.
+- The DashScope success body is read through a 192 MiB limit; an oversized body is
+  reported as `billed-undelivered`.
 - The count bound (1 through 4) bounds decoded payloads in one invocation.
 - Per-chat gating does not bound concurrent requests across chats.
 - The background context is detached. During process shutdown, cancellation and
@@ -181,22 +197,38 @@ retry and no alternative delivery path.
 
 ## Provider compatibility and manual acceptance check
 
-The adapter always sends the configured `prompt_extend` extra field (default
-`false`) because the provider's own default is the opposite. A strict non-Qwen
-endpoint may reject this unknown field; the resulting provider error is classified
-as `rejected` and surfaced actionably. When `prompt_extend` is true, the provider
-may also enable its own thinking behavior; the tool does not send a thinking field.
+Both adapters always send the configured `prompt_extend` value (default `false`)
+because the provider's own default is the opposite. For the OpenAI-compatible
+backend, a strict non-Qwen endpoint may reject this unknown field; the resulting
+provider error is classified as `rejected` and surfaced actionably. The DashScope
+native API accepts `prompt_extend` inside `parameters`. When `prompt_extend` is true,
+the provider may enable its own thinking behavior; the tool does not send a thinking
+field.
 
 `negative_prompt` is sent only when non-empty and the configured model supports it.
+The DashScope API documents `negative_prompt` for the 3.0 series and not the 2.1
+series, matching the schema gate. DashScope limits `negative_prompt` to 500
+characters; a longer value is rejected by the provider and surfaces as the
+`rejected` outcome. The tool does not enforce this limit locally.
 
-The test suite freezes SDK serialization against a local fake provider, but it
-cannot prove that the real provider accepts the extra fields. Before enabling the
-feature in production, send one real request to the configured endpoint and model
-and verify that:
+DashScope `response_format=b64_json` is documented for `qwen-image-3.0`,
+`qwen-image-3.0-pro`, `qwen-image-2.1-pro`, and `qwen-image-2.1-turbo`. If the
+configured model returns only image URLs instead (for example a 2.0-series model),
+the tool reports `billed-undelivered` and names the supported models; it does not
+download the URLs.
 
-1. the provider accepts the `prompt_extend` and `negative_prompt` extra fields;
-2. the provider returns `b64_json` image payloads and an `x-request-id` header when
-   available.
+The automated suite uses local fake providers and never contacts a real model or
+provider. The tests freeze request serialization and decode paths, but they cannot
+prove that the real provider accepts the request. To verify a deployment, optionally
+send one real request to the configured endpoint and model and check that:
+
+1. the provider accepts the `prompt_extend` and `negative_prompt` fields where
+   applicable;
+2. the OpenAI-compatible backend returns `b64_json` payloads and an `x-request-id`
+   header when available, and the DashScope backend returns Data URLs and a
+   `request_id`.
+
+This manual check is documentation only; do not add it to tests or CI.
 
 ## Operations and recovery
 

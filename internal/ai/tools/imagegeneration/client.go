@@ -223,7 +223,26 @@ func (c *ImageGenClient) providerError(err error, rawResp *http.Response) *Provi
 // failureMessage builds a short, secret-free, actionable message with retry
 // guidance that distinguishes a known rejection from an unknown outcome.
 func (c *ImageGenClient) failureMessage(outcome ProviderOutcome, status int, err error) string {
-	detail := c.summarizeProviderError(err)
+	detail := sanitizeProviderDetail(c.apiKey, providerErrorText(err))
+	// The SDK refuses to send credentials over plain HTTP unless its loopback
+	// development option is enabled, which this adapter never sets.
+	return providerFailureMessage(outcome, status, detail, transportHints{
+		timedOut:     isTimeout(err),
+		httpsRefusal: strings.Contains(err.Error(), "authenticated requests require HTTPS"),
+	})
+}
+
+// transportHints carries transport-level signals that are not part of the
+// provider outcome. The OpenAI SDK can refuse credentials over plain HTTP;
+// the native adapter never produces that signal.
+type transportHints struct {
+	timedOut     bool
+	httpsRefusal bool
+}
+
+// providerFailureMessage builds a provider failure message from an already
+// classified outcome and sanitized detail.
+func providerFailureMessage(outcome ProviderOutcome, status int, detail string, hints transportHints) string {
 	switch outcome {
 	case OutcomeRejected:
 		if status == http.StatusUnauthorized || status == http.StatusForbidden {
@@ -238,12 +257,10 @@ func (c *ImageGenClient) failureMessage(outcome ProviderOutcome, status int, err
 	if status >= 500 {
 		return fmt.Sprintf("image generation provider failed (HTTP %d): the outcome is unknown and the request may still be processed or billed; check before retrying%s", status, detail)
 	}
-	if isTimeout(err) {
+	if hints.timedOut {
 		return fmt.Sprintf("image generation request timed out: the outcome is unknown and the request may still be processing or billed; check before retrying%s", detail)
 	}
-	// The SDK refuses to send credentials over plain HTTP unless the
-	// loopback development option is enabled, which this adapter never sets.
-	if strings.Contains(err.Error(), "authenticated requests require HTTPS") {
+	if hints.httpsRefusal {
 		return "image generation request was not sent: the provider SDK requires an HTTPS endpoint when an API key is configured. Use an https endpoint or leave api_key empty for a local provider"
 	}
 	if status != 0 {
@@ -252,16 +269,13 @@ func (c *ImageGenClient) failureMessage(outcome ProviderOutcome, status int, err
 	return fmt.Sprintf("image generation request failed before a response was received: the outcome is unknown and the request may still be processed or billed; check before retrying%s", detail)
 }
 
-// summarizeProviderError returns a capped, single-line provider message with
-// the configured API key scrubbed. It never includes raw response bodies.
-func (c *ImageGenClient) summarizeProviderError(err error) string {
-	text := err.Error()
-	if apiErr, ok := errors.AsType[*openai.Error](err); ok && apiErr.Message != "" {
-		text = apiErr.Message
-	}
+// sanitizeProviderDetail returns a capped, single-line provider message with
+// the configured API key scrubbed, prefixed for use after a status clause.
+// It never includes raw response bodies.
+func sanitizeProviderDetail(apiKey, text string) string {
 	text = strings.Join(strings.Fields(text), " ")
-	if c.apiKey != "" {
-		text = strings.ReplaceAll(text, c.apiKey, "[redacted]")
+	if apiKey != "" {
+		text = strings.ReplaceAll(text, apiKey, "[redacted]")
 	}
 	if runes := []rune(text); len(runes) > 200 {
 		text = fmt.Sprintf("%s...", string(runes[:200]))
@@ -270,6 +284,14 @@ func (c *ImageGenClient) summarizeProviderError(err error) string {
 		return ""
 	}
 	return fmt.Sprintf("; provider message: %s", text)
+}
+
+// providerErrorText extracts the provider's message when the SDK exposes one.
+func providerErrorText(err error) string {
+	if apiErr, ok := errors.AsType[*openai.Error](err); ok && apiErr.Message != "" {
+		return apiErr.Message
+	}
+	return err.Error()
 }
 
 // timeoutError is implemented by transport errors that report a timeout.
