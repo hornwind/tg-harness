@@ -86,12 +86,19 @@ func TestClassifyDownSignal(t *testing.T) {
 		{"bare transport.ErrTransportClosed (v0.57.0 dead-child sentinel)", transport.ErrTransportClosed, true},
 		{"wrapped transport.ErrTransportClosed (real client wrapper shape)", transport.NewError(transport.ErrTransportClosed), true},
 
-		// --- Positive: substring heuristic ---
-		{"substring 'broken pipe'", errors.New("write |1: broken pipe"), true},
-		{"substring 'file already closed'", errors.New("close: file already closed"), true},
-		{"substring 'use of closed file'", errors.New("use of closed file"), true},
-		{"substring 'use of closed connection'", errors.New("use of closed connection"), true},
-		{"substring matches when wrapped", fmt.Errorf("outer: %w", errors.New("inner: broken pipe")), true},
+		// --- Positive: substring heuristic within a transport error ---
+		{"substring 'broken pipe'", transport.NewError(errors.New("write |1: broken pipe")), true},
+		{"substring 'file already closed'", transport.NewError(errors.New("close: file already closed")), true},
+		{"substring 'use of closed file'", transport.NewError(errors.New("use of closed file")), true},
+		{"substring 'use of closed connection'", transport.NewError(errors.New("use of closed connection")), true},
+		{"substring matches when wrapped", fmt.Errorf("outer: %w", transport.NewError(errors.New("inner: broken pipe"))), true},
+
+		// --- Negative: application errors without transport provenance ---
+		{"application broken pipe", errors.New("write |1: broken pipe"), false},
+		{"application file already closed", errors.New("close: file already closed"), false},
+		{"application use of closed file", errors.New("use of closed file"), false},
+		{"application use of closed connection", errors.New("use of closed connection"), false},
+		{"wrapped application broken pipe", fmt.Errorf("RPC error: %w", errors.New("inner: broken pipe")), false},
 
 		// --- Negative: NOT down-signals ---
 		{"nil error", nil, false},

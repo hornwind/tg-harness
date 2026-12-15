@@ -91,7 +91,7 @@ func (r *MCPClientRegistry) Register(name string, config *MCPServerConfig) error
 		// self-deadlock.
 		existingClient.mu.Lock()
 		existingClient.shutdown.Store(true)
-		err := existingClient.Disconnect()
+		err := existingClient.disconnectLocked()
 		existingClient.mu.Unlock()
 		if err != nil {
 			logging.GetLogger().WithError(err).WithString("server", name).Warn("failed to shutdown existing MCP client")
@@ -208,7 +208,7 @@ func (r *MCPClientRegistry) Shutdown() error {
 		// client.mu. Disconnect itself does NOT acquire mu, so no deadlock.
 		client.mu.Lock()
 		client.shutdown.Store(true)
-		err := client.Disconnect()
+		err := client.disconnectLocked()
 		client.mu.Unlock()
 		if err != nil {
 			if firstErr == nil {
@@ -248,7 +248,7 @@ func (r *MCPClientRegistry) Remove(name string) error {
 		// NOT acquire mu, so wrapping cannot self-deadlock.
 		client.mu.Lock()
 		client.shutdown.Store(true)
-		err := client.Disconnect()
+		err := client.disconnectLocked()
 		client.mu.Unlock()
 		if err != nil {
 			logging.GetLogger().WithError(err).WithString("server", name).Warn("failed to disconnect MCP client during removal")
@@ -317,7 +317,7 @@ func (r *MCPClientRegistry) InitializeServer(name string, config *MCPServerConfi
 		// Disconnect does NOT acquire mu, so wrapping cannot self-deadlock.
 		existingClient.mu.Lock()
 		existingClient.shutdown.Store(true)
-		err := existingClient.Disconnect()
+		err := existingClient.disconnectLocked()
 		existingClient.mu.Unlock()
 		if err != nil {
 			logging.GetLogger().WithError(err).WithString("server", name).Warn("failed to disconnect existing MCP client")
@@ -394,7 +394,7 @@ func (r *MCPClientRegistry) CloseAll() error {
 		// NOT acquire mu, so wrapping cannot self-deadlock.
 		client.mu.Lock()
 		client.shutdown.Store(true)
-		err := client.Disconnect()
+		err := client.disconnectLocked()
 		client.mu.Unlock()
 		if err != nil {
 			if firstErr == nil {
@@ -449,6 +449,8 @@ func InitializeFromConfig(cfg config.MCPConfig) ([]string, error) {
 		// They are combined via BuildCommandArgs() when executing the command.
 		mcpConfig := &MCPServerConfig{
 			Command: serverConfig.Command,
+			URL:     serverConfig.URL,
+			Token:   serverConfig.Token,
 			Args:    serverConfig.Args,
 			Env:     serverConfig.Env,
 			Timeout: serverConfig.Timeout,

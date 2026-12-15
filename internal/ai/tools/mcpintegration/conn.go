@@ -130,6 +130,7 @@ func NewStdioConnFactory() ConnFactory {
 		defer cancel()
 
 		if _, err := c.Initialize(timeoutCtx, initRequest); err != nil {
+			_ = c.Close()
 			return nil, fmt.Errorf("failed to initialize MCP connection: %w", err)
 		}
 
@@ -215,6 +216,12 @@ func classifyDownSignal(err error) (*ErrConnectionFailed, bool) {
 			Cause: fmt.Sprintf("stdio pipe I/O failed (%s)", pathErr.Op),
 			Err:   err,
 		}, true
+	}
+
+	// Only transport errors may use string signatures. Tool errors can contain
+	// the same words while the connection remains healthy.
+	if _, ok := errors.AsType[*transport.Error](err); !ok {
+		return nil, false
 	}
 
 	// Substring heuristic for messages we cannot match structurally

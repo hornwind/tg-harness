@@ -140,7 +140,7 @@ Ask `Use Aletheia to verify this proposed answer and explain remaining uncertain
 
 ## MCP and memory capabilities
 
-MCP connects tools from owner-configured external servers. It defaults to disabled. Set `mcp.enabled: true`, configure `mcp.servers`, and provide each server's executable/transport, credentials, permissions, and required host paths as appropriate. Startup initializes servers and enumerates their tools; only successfully discovered tools can be exposed. Names and capabilities depend on those servers. The bot does not ship a guaranteed shell, browser, or general filesystem tool just because MCP support exists.
+MCP connects tools from owner-configured external servers and defaults to disabled. Set `mcp.enabled: true` and configure `mcp.servers`. Each entry uses either `command` for a local stdio process or `url` for a remote endpoint. Startup initializes servers and enumerates their tools; only successfully discovered tools can be exposed. Names and capabilities depend on those servers. The bot does not ship a guaranteed shell, browser, or general filesystem tool just because MCP support exists.
 
 ### Filesystem server example
 
@@ -168,7 +168,27 @@ mcp:
 
 Install the server separately and set `command` to its actual executable path. Replace the `/opt/test` paths with your deployment directories, accessible to the server process, and allow only files chat users may access through its tools. This server configuration does not set the bot's own `agents_dir`, `chat_wiki.wiki_dir`, `images_dir`, or attachment permissions; configure those separately where needed.
 
-`mcp.enabled` controls initialization of all configured servers. Timeouts are configured per server: this example uses `120s`, and an unset or zero server timeout falls back to `30s`. There is no global `mcp.timeout` setting or per-server `enabled` switch. See the [MCP configuration reference](configuration.md#mcp).
+`mcp.enabled` controls initialization of all configured servers. The `timeout` is per server; this example uses `120s`, and an unset or zero value falls back to `30s`. A shorter caller deadline takes effect first. There is no global `mcp.timeout` setting or per-server `enabled` switch. See the [MCP configuration reference](configuration.md#mcp).
+
+### Remote Streamable HTTP server
+
+Use `url` instead of `command` for a remote server. It selects the 2026-07-28 Streamable HTTP transport over `http` or `https`. The endpoint is used as supplied. Each request is an HTTP POST, and the response may be JSON or an SSE stream, as described in the [official specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http). The client does not perform OAuth flows or use the legacy HTTP+SSE transport.
+
+```yaml
+mcp:
+  enabled: true
+  servers:
+    remote-service:
+      url: "https://mcp.example.com/mcp"
+      # Optional static token, sent as Authorization: Bearer <token>.
+      # A token requires an https URL. All endpoint redirects are rejected.
+      # token: "<access-token>"
+      timeout: "30s"
+```
+
+Replace the example endpoint and keep any real token private. `args` and `env` apply only to local `command` servers.
+
+A timed-out request stops waiting; it does not restart a stdio process or replay the request. After a stdio transport is confirmed down, the next operation reconnects. The original tool outcome may be unknown.
 
 For example, asking `Read /srv/bot/reference/runbook.md and summarize the recovery steps` requires an enabled file-reading server that can actually access that path. Server permissions apply in addition to the model's visible tool set. If tool search is enabled, the model may first discover the server tool with `search_tools` and then use `call_tool`.
 

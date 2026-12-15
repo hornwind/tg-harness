@@ -295,12 +295,14 @@ mcp:
   enabled: false
 
   # servers: Map of server names to configurations. Names are dynamic keys.
+  # Use either command for a local stdio server or url for a remote server.
+  # args and env apply only to command servers.
   servers:
     # rust-mcp-filesystem: Rust-based filesystem operations server
     # Provides tools for file reading, writing, directory operations, and more
     # Repository: https://github.com/jinaai/rust-mcp-filesystem
     rust-mcp-filesystem:
-      # command: Executable path or command available on PATH (required)
+      # command: Executable path or command available on PATH (exclusive with url)
       command: "/home/hornwind/bin/rust-mcp-filesystem"
 
       # args: Command-line arguments to pass to the server (default: [])
@@ -314,9 +316,16 @@ mcp:
       env:
         RUST_LOG: "info"  # Rust logging level: error, warn, info, debug, trace
 
-      # timeout: Per-server duration string (default: 30s).
-      # Applies to an attempt/setup operation, not the full retry deadline.
+      # timeout: Per-server operation duration string (default: 30s).
+      # A shorter caller deadline takes effect first.
       timeout: "30s"
+
+    # remote-service: Remote Streamable HTTP server using protocol version 2026-07-28
+    # remote-service:
+    #   url: "https://mcp.example.com/mcp"
+    #   # Optional bearer token; requires an https URL. Keep real secrets private.
+    #   token: "<access-token>"
+    #   timeout: "30s"
 
     # npx-filesystem: Node.js filesystem server (alternative implementation)
     # npx-filesystem:

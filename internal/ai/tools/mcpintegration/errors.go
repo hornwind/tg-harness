@@ -94,7 +94,7 @@ func (e *ErrToolCallFailed) Unwrap() error {
 //
 // Recognized, already-translated errors are surfaced verbatim (their own
 // Error() is plain-language by construction):
-//   - *ErrConnectionFailed (classifier / retry-loop paths).
+//   - *ErrConnectionFailed from the transport classifier.
 //
 // Everything else falls back to the generic phrase "the tool call did not
 // succeed" rather than risk leaking opaque error text. The raw error stays
@@ -112,27 +112,12 @@ func sanitizeNonDownReason(err error) string {
 	return "the tool call did not succeed"
 }
 
-// translateTimeoutError builds the actionable timeout message for a
-// CallTool / ListTools invocation whose overall deadline fired. After the
-// retry loop's timeout branch landed, this is reached ONLY when the
-// CALLER's own deadline fired mid-call (a per-attempt timeout with a live
-// caller is hard-restarted and retried in-band instead, and surfaces via
-// budgetExhaustedError when the budget is spent). The message says the
-// caller's deadline expired — earlier in-band restarts may have occurred
-// before this point, but no further retries are possible because the caller
-// is already gone. includeTool is false for ListTools (which has no single
-// tool name).
+// translateTimeoutError describes an expired request without suggesting replay.
 func translateTimeoutError(server, tool string, includeTool bool) string {
 	if includeTool {
-		return fmt.Sprintf(
-			"call to MCP tool '%s' on server '%s' timed out: the caller's overall request deadline expired before the tool responded. Earlier timeout-triggered restarts may have occurred, but no further retries are possible. Retry the request; if it keeps timing out, use a faster tool or split the task into smaller steps.",
-			tool, server,
-		)
+		return fmt.Sprintf("call to MCP tool '%s' on server '%s' timed out; execution outcome is unknown. Check the operation's status before repeating it", tool, server)
 	}
-	return fmt.Sprintf(
-		"call to list tools on MCP server '%s' timed out: the caller's overall request deadline expired before the server responded. Earlier timeout-triggered restarts may have occurred, but no further retries are possible. Retry the request; if it keeps timing out, check the server configuration.",
-		server,
-	)
+	return fmt.Sprintf("listing tools on MCP server '%s' timed out", server)
 }
 
 // translateNonDownCallError builds the actionable message for a CallTool /

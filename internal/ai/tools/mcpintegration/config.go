@@ -31,12 +31,19 @@
 //   - ErrConnectionFailed: Failed to connect to MCP server
 package mcpintegration
 
-import "time"
+import (
+	"net/url"
+	"strings"
+	"time"
+)
 
 // MCPServerConfig defines the configuration for a single MCP server.
 // This struct follows the MCP server configuration specification and
 // can be unmarshaled from YAML configuration files.
 type MCPServerConfig struct {
+	URL   string `yaml:"url" mapstructure:"url" json:"url"`
+	Token string `yaml:"token" mapstructure:"token" json:"-"`
+
 	// Command is the executable to run for the MCP server
 	// This can be an absolute path or a command in PATH
 	// Example: "npx", "python", "/path/to/server"
@@ -103,8 +110,32 @@ func DefaultMCPConfig() MCPConfig {
 // Validate checks if the MCP server configuration is valid.
 // This performs basic validation before attempting to connect to the server.
 func (c *MCPServerConfig) Validate() error {
-	if c.Command == "" {
-		return newInvalidConfigError("server command cannot be empty")
+	if c.URL == "" {
+		if c.Command == "" {
+			return newInvalidConfigError("server command cannot be empty")
+		}
+		if c.Token != "" {
+			return newInvalidConfigError("token requires a remote URL")
+		}
+	} else {
+		if c.Command != "" || len(c.Args) != 0 || len(c.Env) != 0 {
+			return newInvalidConfigError("remote URL cannot be combined with command, args or env")
+		}
+		u, err := url.Parse(c.URL)
+		if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.Fragment != "" || u.Query().Has("access_token") {
+			return newInvalidConfigError("remote URL must be an absolute HTTP(S) endpoint without credentials, access_token query or fragment")
+		}
+		if c.Token != "" && u.Scheme != "https" {
+			return newInvalidConfigError("bearer token requires HTTPS")
+		}
+		if strings.ContainsAny(c.Token, "\r\n\t ") || (c.Token != "" && strings.TrimRight(c.Token, "=") == "") {
+			return newInvalidConfigError("invalid bearer token")
+		}
+		for _, ch := range strings.TrimRight(c.Token, "=") {
+			if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || strings.ContainsRune("-._~+/", ch)) {
+				return newInvalidConfigError("invalid bearer token")
+			}
+		}
 	}
 	if c.MaxFailures < 0 {
 		return newInvalidConfigError(
