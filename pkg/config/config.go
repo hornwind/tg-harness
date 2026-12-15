@@ -198,6 +198,9 @@ func DefaultHealthCheckConfig() HealthCheckConfig {
 // This struct follows the MCP server configuration specification and
 // can be unmarshaled from YAML configuration files.
 type MCPServerConfig struct {
+	URL   string `yaml:"url" mapstructure:"url" json:"url"`
+	Token string `yaml:"token" mapstructure:"token" json:"-"`
+
 	// Command is the executable to run for the MCP server
 	// This can be an absolute path or a command in PATH
 	// Example: "npx", "python", "/path/to/server"

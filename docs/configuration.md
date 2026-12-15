@@ -150,10 +150,14 @@ Source: [MCP configuration](../pkg/config/config.go). See [tools and agents](too
 | --- | --- | --- |
 | `mcp.enabled` | `false` | When false, no MCP server initialization or connection. |
 | `mcp.servers` | `{}` | Map from unique server name to the following settings. |
-| `mcp.servers.<name>.command` | `""` | Executable in PATH or absolute path; it runs on the bot host. |
-| `mcp.servers.<name>.args` | `[]` | Argument list; each item is one argument. |
-| `mcp.servers.<name>.env` | `{}` | Environment map passed to the server process. |
-| `mcp.servers.<name>.timeout` | `30s` getter fallback | Server response timeout; zero/unset selects 30 seconds. Use a duration string. |
+| `mcp.servers.<name>.command` | `""` | Local executable in PATH or an absolute path, run on the bot host. Mutually exclusive with `url`. |
+| `mcp.servers.<name>.args` | `[]` | Arguments for a local `command`; each item is one argument. |
+| `mcp.servers.<name>.env` | `{}` | Environment passed to a local `command` process. |
+| `mcp.servers.<name>.url` | `""` | Remote MCP endpoint as supplied. Selects 2026-07-28 Streamable HTTP over `http` or `https`; mutually exclusive with `command`. |
+| `mcp.servers.<name>.token` | `""` | Optional bearer token sent in the `Authorization` header. Requires an `https` URL. All endpoint redirects are rejected, including tokenless HTTP requests. |
+| `mcp.servers.<name>.timeout` | `30s` getter fallback | Maximum wait for one server operation; zero or unset selects 30 seconds. A shorter caller deadline takes effect first. Use a duration string. |
+
+The 2026-07-28 Streamable HTTP transport sends each request with HTTP POST and accepts a JSON or SSE response, as described in the [official specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http). The client does not perform OAuth flows or use the legacy HTTP+SSE transport.
 
 ## Aletheia
 

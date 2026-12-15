@@ -18,37 +18,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// =============================================================================
-// Integration subprocess tests.
-//
-// These tests spawn a REAL MCP stdio server (a small Go helper compiled into
-// the test binary and re-invoked via os.Args[0]) to exercise the full
-// spawn -> Initialize -> CallTool -> death -> reconnect -> success path that
-// the unit tests cover only via the fake ClientConn.
-//
-// Three scenarios:
-//  1. Kill mid-session: a successful CallTool, then the subprocess dies, then
-//     the next CallTool reconnects (within MaxFailures) and succeeds.
-//  2. Missing command: a server whose Command does not exist fails GRACEFULLY
-//     with a plain-language LLM-facing error (no panic, no raw exec: leak).
-//  3. Timeout hard-restart: a tool call whose handler never responds times
-//     out per-attempt; each timeout synchronously kills + respawns the wedged
-//     subprocess, and the follow-up call recovers on the fresh process.
-//
-// Helper-binary pattern: the test process is re-executed with
-// MCP_HELPER_PROCESS=1, which makes TestMCPHelperProcess take over and run
-// the stdio MCP server (calling os.Exit(0) when done). The controlling test
-// spawns `go test -run TestMCPHelperProcess` as the MCP subprocess command.
-// =============================================================================
-
 // mcpHelperToolEchoName is the tool name the helper exposes for normal
 // successful calls. It echoes the "text" argument verbatim.
 const mcpHelperToolEchoName = "echo"
 
-// mcpHelperToolHangName is the tool name the helper exposes ONLY when the
-// controlling test sets MCP_HELPER_HANG_TOOL=1 (the timeout-restart
-// scenario). Its handler never responds, simulating a wedged server
-// process that must be hard-restarted by the client.
 const mcpHelperToolHangName = "hang"
 
 // TestMCPHelperProcess is the helper-binary entry point. It is NEVER run as
@@ -89,11 +62,6 @@ func TestMCPHelperProcess(t *testing.T) {
 		}, nil
 	})
 
-	// The "hang" tool is registered only when the controlling test opts in
-	// via MCP_HELPER_HANG_TOOL=1, leaving the KillMidSession surface
-	// unchanged. The handler blocks forever on a channel nobody closes:
-	// the client's per-attempt deadline fires, and the hard restart kills
-	// this process mid-block.
 	if os.Getenv("MCP_HELPER_HANG_TOOL") == "1" {
 		srv.AddTool(mcp.NewTool(mcpHelperToolHangName,
 			mcp.WithDescription("blocks forever; simulates a wedged server"),
@@ -147,20 +115,6 @@ func helperCommand(t *testing.T) (string, []string) {
 // Integration scenario 1: kill mid-session -> reconnect + succeed.
 // =============================================================================
 
-// TestIntegration_KillMidSession_ReconnectAndSucceed spawns a real MCP server,
-// makes a successful CallTool, triggers a subprocess death, then makes another
-// CallTool which MUST reconnect (within MaxFailures) and succeed. The result
-// is returned to the caller with no error.
-//
-// This proves the end-to-end resilience path:
-//   - real spawn + Initialize + CallTool (happy path unchanged)
-//   - subprocess death observed as a down-signal (the down-signal
-//     classifier on a REAL pipe-close signal, not just the fake)
-//   - Reconnect spawns a FRESH subprocess and the retry loop heals
-//     (caller-cancel-safe)
-//   - the LLM-facing result is the healed call's output (no error surfaced)
-//
-// Skipped on short runs because it compiles + spawns a subprocess.
 func TestIntegration_KillMidSession_ReconnectAndSucceed(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration subprocess test; skipped in -short mode")
@@ -168,10 +122,6 @@ func TestIntegration_KillMidSession_ReconnectAndSucceed(t *testing.T) {
 
 	cmd, args := helperCommand(t)
 
-	// MaxFailures=3: the reconnect attempt budget. The helper respawns
-	// cleanly, so the first reconnect heals (1 attempt). Timeout is
-	// generous because the race detector slows subprocess spawn +
-	// Initialize significantly.
 	cfg := &MCPServerConfig{
 		Command:     cmd,
 		Args:        args,
@@ -226,32 +176,19 @@ func TestIntegration_KillMidSession_ReconnectAndSucceed(t *testing.T) {
 	// before the next client write.
 	time.Sleep(100 * time.Millisecond)
 
-	// At this point the next transport call will hit a dead pipe. The retry
-	// loop MUST observe the down-signal, Reconnect (spawn a fresh helper),
-	// and the retried CallTool MUST succeed. The LLM sees the healed
-	// call's result with no error.
-	var healedRes *mcp.CallToolResult
-	var healedErr error
-	runWithWatchdog(t, 25*time.Second, func() {
-		healedRes, healedErr = client.CallTool(watchdogCtx, mcpHelperToolEchoName,
-			map[string]any{"text": "healed"})
-	})
+	// The failed invocation is never replayed. A later invocation reconnects.
+	_, lostErr := client.CallTool(watchdogCtx, mcpHelperToolEchoName, map[string]any{"text": "lost"})
+	require.Error(t, lostErr)
+	assert.Contains(t, lostErr.Error(), "outcome is unknown")
+	assert.False(t, client.Connected.Load())
+	healedRes, healedErr := client.CallTool(watchdogCtx, mcpHelperToolEchoName, map[string]any{"text": "healed"})
+	require.NoError(t, healedErr)
+	require.Len(t, healedRes.Content, 1)
+	assert.Equal(t, "healed", healedRes.Content[0].(mcp.TextContent).Text)
+	assert.NotEqual(t, helperPID, readHelperPID(t, pidFile))
+	assert.True(t, client.Connected.Load())
+	require.NoError(t, client.Disconnect())
 
-	// End-to-end healing: the call healed within the budget. The LLM-facing
-	// result is the healed call's output, NOT an error.
-	require.NoError(t, healedErr,
-		"CallTool after subprocess death MUST heal within MaxFailures and succeed; got: %v", healedErr)
-	require.NotNil(t, healedRes, "healed result must be non-nil")
-	require.Len(t, healedRes.Content, 1, "healed CallTool must return one content block")
-	require.Equal(t, "healed", healedRes.Content[0].(mcp.TextContent).Text,
-		"healed CallTool must echo the input from the FRESH subprocess")
-
-	// Connected is true after the heal (the fresh subprocess is live).
-	assert.True(t, client.Connected.Load(),
-		"Connected must be true after a successful reconnect")
-	// The generation advanced by at least 1 (one successful Reconnect).
-	assert.Greater(t, client.generation.Load(), int64(0),
-		"generation must have advanced past 0 after the heal")
 }
 
 // readHelperPID reads the helper's OS PID from the file it wrote at startup.
@@ -274,130 +211,40 @@ func readHelperPID(t *testing.T, pidFile string) int {
 	return 0
 }
 
-// =============================================================================
-// Integration scenario 3: wedged tool call -> timeout hard-restart + recovery.
-// =============================================================================
-
-// TestIntegration_TimeoutHardRestart_KillAndRespawnThenRecover spawns the
-// real helper with the "hang" tool enabled, calls it (the handler never
-// responds), and proves the client treats a per-attempt timeout with a live
-// caller as a hard-restart trigger: each timed-out attempt synchronously
-// kills and respawns the wedged subprocess, the budget error is the
-// plain-language timeout message (naming the restarts, keeping
-// DeadlineExceeded reachable via Unwrap), and the follow-up call succeeds
-// on the FRESH process with no further restarts.
-//
-// Skipped on short runs because it spawns subprocesses.
-func TestIntegration_TimeoutHardRestart_KillAndRespawnThenRecover(t *testing.T) {
+func TestIntegration_TimeoutPreservesProcess(t *testing.T) {
 	if testing.Short() {
-		t.Skip("integration subprocess test; skipped in -short mode")
+		t.Skip("integration subprocess test")
 	}
-
 	cmd, args := helperCommand(t)
-
-	// Timeout 5s bounds both each attempt and the respawn (Reconnect bounds
-	// the connect by GetTimeout internally); generous because -race slows
-	// subprocess spawn + Initialize. MaxFailures=2: two hang attempts, each
-	// followed by a synchronous hard restart.
-	cfg := &MCPServerConfig{
-		Command:     cmd,
-		Args:        args,
-		Timeout:     5 * time.Second,
-		MaxFailures: 2,
-	}
 	pidFile := filepath.Join(t.TempDir(), "helper.pid")
-	cfg.Env = map[string]string{
-		"MCP_HELPER_PROCESS":   "1",
-		"MCP_HELPER_PID_FILE":  pidFile,
-		"MCP_HELPER_HANG_TOOL": "1",
-	}
-
-	client, err := NewMCPClient("timeout-restart", cfg)
+	cfg := &MCPServerConfig{Command: cmd, Args: args, Timeout: 5 * time.Second, Env: map[string]string{
+		"MCP_HELPER_PROCESS": "1", "MCP_HELPER_PID_FILE": pidFile, "MCP_HELPER_HANG_TOOL": "1",
+	}}
+	client, err := NewMCPClient("timeout-preserved", cfg)
 	require.NoError(t, err)
-
-	// 60s caller deadline: far beyond the 2x5s attempts, so the caller
-	// stays live (ctx.Err() == nil) and each attempt timeout fires the
-	// hard-restart branch instead of the caller-deadline early return.
-	callerCtx, callerCancel := context.WithTimeout(t.Context(), 60*time.Second)
-	defer callerCancel()
-
-	require.NoError(t, client.Connect(callerCtx),
-		"initial Connect must succeed against the real helper subprocess")
-
-	// Happy path first: the helper answers echo.
-	echoRes, echoErr := client.CallTool(callerCtx, mcpHelperToolEchoName,
-		map[string]any{"text": "before"})
-	require.NoError(t, echoErr, "pre-hang echo must succeed")
-	require.Equal(t, "before", echoRes.Content[0].(mcp.TextContent).Text,
-		"pre-hang echo must return the input")
-
-	// The wedged helper's PID, for the post-restart comparison.
-	pidBefore := readHelperPID(t, pidFile)
-
-	// The hang call: both attempts time out, each triggering a synchronous
-	// kill + respawn, then the budget surfaces the plain-language timeout
-	// error.
-	var hangErr error
-	runWithWatchdog(t, 30*time.Second, func() {
-		_, hangErr = client.CallTool(callerCtx, mcpHelperToolHangName, nil)
-	})
-
-	require.Error(t, hangErr, "the hang call must surface the timeout budget error")
-	assert.True(t, errors.Is(hangErr, context.DeadlineExceeded),
-		"the budget error must keep DeadlineExceeded reachable via Unwrap; got: %v", hangErr)
-	hangStr := hangErr.Error()
-	assert.Contains(t, hangStr, "timed out",
-		"error must state what happened; got: %s", hangStr)
-	assert.Contains(t, hangStr, "hard-restarted",
-		"error must state that restarts were attempted; got: %s", hangStr)
-	for _, forbidden := range []string{"context.DeadlineExceeded", "context.deadline"} {
-		assert.NotContains(t, hangStr, forbidden,
-			"raw %q MUST NOT leak into the LLM-facing message; got: %s", forbidden, hangStr)
-	}
-
-	// Both hard restarts succeeded (the respawn spawn worked), so the
-	// client is connected on the FRESH subprocess and generation advanced
-	// by exactly 2.
-	assert.True(t, client.Connected.Load(),
-		"Connected must be true after the restarts (the fresh subprocess is live)")
-	assert.Equal(t, int64(2), client.generation.Load(),
-		"generation must advance by exactly 2 (one per successful hard restart)")
-
-	// The last respawn overwrote the PID file with a NEW process: the
-	// wedged subprocess was really killed and replaced.
-	pidAfter := readHelperPID(t, pidFile)
-	assert.NotEqual(t, pidBefore, pidAfter,
-		"the helper subprocess must have been respawned (PID changed)")
-
-	// Recovery: the follow-up call succeeds on the fresh process with no
-	// further restarts (generation still 2).
-	var afterRes *mcp.CallToolResult
-	var afterErr error
-	runWithWatchdog(t, 15*time.Second, func() {
-		afterRes, afterErr = client.CallTool(callerCtx, mcpHelperToolEchoName,
-			map[string]any{"text": "after"})
-	})
-	require.NoError(t, afterErr,
-		"post-restart echo must succeed on the fresh subprocess; got: %v", afterErr)
-	require.Len(t, afterRes.Content, 1, "post-restart echo must return one content block")
-	require.Equal(t, "after", afterRes.Content[0].(mcp.TextContent).Text,
-		"post-restart echo must return the input from the fresh subprocess")
-	assert.Equal(t, int64(2), client.generation.Load(),
-		"no further restarts on the recovered connection")
+	require.NoError(t, client.Connect(t.Context()))
+	t.Cleanup(func() { _ = client.Disconnect() })
+	pid := readHelperPID(t, pidFile)
+	gen := client.generation.Load()
+	// Keep initialization generous for race builds, then cap the individual request.
+	client.Config.Timeout = 100 * time.Millisecond
+	_, err = client.CallTool(t.Context(), mcpHelperToolHangName, nil)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Contains(t, err.Error(), "outcome is unknown")
+	assert.True(t, client.Connected.Load())
+	assert.Equal(t, gen, client.generation.Load())
+	assert.Equal(t, pid, readHelperPID(t, pidFile))
+	result, err := client.CallTool(t.Context(), mcpHelperToolEchoName, map[string]any{"text": "after"})
+	require.NoError(t, err)
+	require.Len(t, result.Content, 1)
+	assert.Equal(t, "after", result.Content[0].(mcp.TextContent).Text)
+	assert.Equal(t, pid, readHelperPID(t, pidFile))
 }
 
 // =============================================================================
 // Integration scenario 2: missing command -> graceful failure to LLM.
 // =============================================================================
 
-// TestIntegration_MissingCommand_GracefulLLMError_FR8 configures a server
-// whose Command does not exist and calls CallTool. The MCPClient MUST fail
-// gracefully: no panic, the LLM-facing error is plain-language and actionable
-// (no raw "exec:" text leak), and Connected ends false.
-//
-// The retry loop runs to budget (every Reconnect spawn fails), then
-// budgetExhaustedError surfaces the plain-language message. The raw spawn
-// error stays in the Unwrap chain only.
 func TestIntegration_MissingCommand_GracefulLLMError_FR8(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration subprocess test; skipped in -short mode")
@@ -424,10 +271,6 @@ func TestIntegration_MissingCommand_GracefulLLMError_FR8(t *testing.T) {
 	watchdogCtx, watchdogCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer watchdogCancel()
 
-	// CallTool against the missing command. ensureConnected calls the
-	// factory, which fails to spawn -> ensureConnected returns an error
-	// directly (no retry loop, because the lazy-connect failure does not
-	// go through the down-signal classifier).
 	var callErr error
 	var res *mcp.CallToolResult
 	runWithWatchdog(t, 15*time.Second, func() {
