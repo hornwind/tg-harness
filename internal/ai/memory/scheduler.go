@@ -13,6 +13,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/graphmemory"
 	grapherr "github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
 	"github.com/hornwind/tg-harness/internal/graphmemory/models"
+	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/hornwind/tg-harness/pkg/logging"
 )
@@ -632,6 +633,10 @@ func (s *scheduler) runJob(chatID int64, job jobRef) {
 	}
 	done := claim.TrackCallback()
 	jobCtx, cancel := context.WithTimeout(s.shutdownCtx, s.cfg.JobTimeout)
+	attemptStarted := time.Now()
+	if !row.CreatedAt.IsZero() && !row.CreatedAt.After(attemptStarted) {
+		metrics.GraphMemoryJobDurationSeconds.WithLabelValues("attempt_start_age", "started").Observe(attemptStarted.Sub(row.CreatedAt).Seconds())
+	}
 	result, engineErr := s.engine.AddEpisode(jobCtx, req)
 	cancel()
 	done()

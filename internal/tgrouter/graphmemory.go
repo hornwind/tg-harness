@@ -271,9 +271,10 @@ func graphMemoryProductionDeps(cfg *config.Config, registry *core.BackendRegistr
 					JobTimeout:        timing.jobTimeout,
 				},
 				memory.ServiceOptions{
-					Repo:         repo,
-					EngineCloser: gm,
-					DrainGrace:   timing.drainGrace,
+					Repo:           repo,
+					EngineCloser:   gm,
+					DrainGrace:     timing.drainGrace,
+					JournalMetrics: cfg.Metrics.Enabled,
 					// The journal namespace is durably bound to the
 					// destination graphwire actually constructed; the
 					// identity is copied field by field so this package

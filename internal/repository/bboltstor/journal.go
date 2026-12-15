@@ -3,6 +3,9 @@ package bboltstor
 import (
 	"fmt"
 	"strconv"
+	"time"
+
+	"github.com/hornwind/tg-harness/internal/metrics"
 
 	"go.etcd.io/bbolt"
 )
@@ -122,7 +125,8 @@ func (r *Repository) PutJournalRow(chatID int64, row JournalRow) error {
 // they could not read. Consumed by the state-machine transitions
 // (in-flight claim, mutation-marker commit, completion, retry fields).
 func (r *Repository) UpdateJournalRow(chatID int64, uuid string, mutate func(*JournalRow) error) error {
-	return r.DB.Update(func(tx *bbolt.Tx) error {
+	var before, after JournalRow
+	err := r.DB.Update(func(tx *bbolt.Tx) error {
 		journal, err := journalBucket(tx, chatID, false)
 		if err != nil {
 			return err
@@ -135,9 +139,11 @@ func (r *Repository) UpdateJournalRow(chatID int64, uuid string, mutate func(*Jo
 		if err != nil {
 			return err
 		}
+		before = row
 		if err := mutate(&row); err != nil {
 			return err
 		}
+		after = row
 		encoded, err := EncodeJournalRow(row)
 		if err != nil {
 			return err
@@ -147,6 +153,34 @@ func (r *Repository) UpdateJournalRow(chatID int64, uuid string, mutate func(*Jo
 		}
 		return nil
 	})
+	if err != nil {
+		metrics.GraphMemoryJournalErrorsTotal.WithLabelValues("update").Inc()
+		return err
+	}
+	// Transaction success is the durability boundary; mutate callbacks may roll back.
+	if before.State != after.State {
+		event := ""
+		switch after.State {
+		case JournalStateCompletedCleanup:
+			event = "completed_cleanup"
+		case JournalStateFailed:
+			event = "failed"
+		case JournalStateNeedsReconciliation:
+			event = "needs_reconciliation"
+		case JournalStatePending:
+			if before.State == JournalStateInFlight && !after.NextAttemptAt.IsZero() && !after.NextAttemptAt.Equal(before.NextAttemptAt) {
+				event = "retry_scheduled"
+			}
+		}
+		if event != "" {
+			metrics.GraphMemoryJournalEventsTotal.WithLabelValues(event).Inc()
+			now := time.Now()
+			if event != "retry_scheduled" && !after.CreatedAt.IsZero() && !after.CreatedAt.After(now) {
+				metrics.GraphMemoryJobDurationSeconds.WithLabelValues("finalization", event).Observe(now.Sub(after.CreatedAt).Seconds())
+			}
+		}
+	}
+	return nil
 }
 
 // DeleteJournalRow removes one row by episode UUID. Deleting an absent key
@@ -154,7 +188,8 @@ func (r *Repository) UpdateJournalRow(chatID int64, uuid string, mutate func(*Jo
 // gmjournal bucket itself; removing the bucket is a destructive manual
 // operation reserved for operators.
 func (r *Repository) DeleteJournalRow(chatID int64, uuid string) error {
-	return r.DB.Update(func(tx *bbolt.Tx) error {
+	var createdAt time.Time
+	err := r.DB.Update(func(tx *bbolt.Tx) error {
 		root := tx.Bucket(fmt.Appendf(nil, "%d", chatID))
 		if root == nil {
 			return nil
@@ -163,14 +198,27 @@ func (r *Repository) DeleteJournalRow(chatID int64, uuid string) error {
 		if journal == nil {
 			return nil
 		}
-		if journal.Get([]byte(uuid)) == nil {
+		raw := journal.Get([]byte(uuid))
+		if raw == nil {
 			return nil
+		}
+		if row, decodeErr := DecodeJournalRow(uuid, raw); decodeErr == nil {
+			createdAt = row.CreatedAt
 		}
 		if err := journal.Delete([]byte(uuid)); err != nil {
 			return fmt.Errorf("deleting journal row %q for chat %d failed: %s", uuid, chatID, err)
 		}
 		return nil
 	})
+	if err != nil {
+		metrics.GraphMemoryJournalErrorsTotal.WithLabelValues("delete").Inc()
+		return err
+	}
+	now := time.Now()
+	if !createdAt.IsZero() && !createdAt.After(now) {
+		metrics.GraphMemoryJournalResidenceSeconds.Observe(now.Sub(createdAt).Seconds())
+	}
+	return nil
 }
 
 // ForEachJournalRow streams every journal row in the database to visit,

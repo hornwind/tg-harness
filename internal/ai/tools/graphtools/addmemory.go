@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/hornwind/tg-harness/internal/ai/memory"
@@ -49,6 +50,7 @@ func (t *AddMemoryTool) HasRequestScopedState() bool { return false }
 // then the admission Submit. Rejections return self-contained errors;
 // acceptance returns a JSON document.
 func (t *AddMemoryTool) Call(ctx context.Context, input string) (string, error) {
+	started := time.Now()
 	callResult := metrics.ToolResultError
 	defer func() {
 		chatID, exists := requeststate.GetChatIDFromContext(ctx)
@@ -56,6 +58,7 @@ func (t *AddMemoryTool) Call(ctx context.Context, input string) (string, error) 
 			chatID = 0
 		}
 		metrics.RecordToolCall(chatID, t.Name(), callResult)
+		metrics.GraphMemoryOperationDuration.WithLabelValues(t.Name(), string(callResult)).Observe(time.Since(started).Seconds())
 	}()
 
 	log := logging.GetLogger().

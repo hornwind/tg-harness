@@ -13,7 +13,6 @@ import (
 	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
-	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.etcd.io/bbolt"
@@ -116,11 +115,7 @@ func waitForListen(t *testing.T, addr string) {
 
 func TestRunMetricsServer_ServesAndShutsDownOnCancel(t *testing.T) {
 	addr := freeAddr(t)
-	ms := metrics.NewMetricsServer(config.MetricsConfig{
-		Enabled: true,
-		Addr:    addr,
-		Path:    "/metrics",
-	})
+	ms := metrics.NewMetricsServer(addr, "/metrics")
 
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
@@ -151,11 +146,7 @@ func TestRunMetricsServer_BindInUseReturnsNil(t *testing.T) {
 	defer func() { _ = ln.Close() }()
 	addr := ln.Addr().String()
 
-	ms := metrics.NewMetricsServer(config.MetricsConfig{
-		Enabled: true,
-		Addr:    addr,
-		Path:    "/metrics",
-	})
+	ms := metrics.NewMetricsServer(addr, "/metrics")
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -167,11 +158,7 @@ func TestRunMetricsServer_BindInUseReturnsNil(t *testing.T) {
 
 func TestRunMetricsServer_CancelTriggersShutdown(t *testing.T) {
 	addr := freeAddr(t)
-	ms := metrics.NewMetricsServer(config.MetricsConfig{
-		Enabled: true,
-		Addr:    addr,
-		Path:    "/metrics",
-	})
+	ms := metrics.NewMetricsServer(addr, "/metrics")
 
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
@@ -201,11 +188,7 @@ func TestRunMetricsServer_NoGoroutineLeak(t *testing.T) {
 	baseline := runtime.NumGoroutine()
 
 	addr := freeAddr(t)
-	ms := metrics.NewMetricsServer(config.MetricsConfig{
-		Enabled: true,
-		Addr:    addr,
-		Path:    "/metrics",
-	})
+	ms := metrics.NewMetricsServer(addr, "/metrics")
 
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)

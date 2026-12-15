@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/hornwind/tg-harness/pkg/logging"
 )
@@ -29,8 +30,9 @@ type Service struct {
 	life      *serviceLifecycle
 	// boundTarget is the binding record verified at construction; Start
 	// re-reads the durable record and compares it against this value.
-	boundTarget bboltstor.JournalTargetRecord
-	started     atomic.Bool
+	boundTarget    bboltstor.JournalTargetRecord
+	started        atomic.Bool
+	journalMetrics bool
 }
 
 // ServiceOptions carries what the safety wrappers add at construction:
@@ -40,10 +42,11 @@ type Service struct {
 // the bbolt repository), the parsed shutdown drain grace, and the
 // storage target identity this journal namespace is durably bound to.
 type ServiceOptions struct {
-	Repo         *bboltstor.Repository
-	EngineCloser io.Closer
-	DrainGrace   time.Duration
-	Target       TargetIdentity
+	Repo           *bboltstor.Repository
+	EngineCloser   io.Closer
+	DrainGrace     time.Duration
+	Target         TargetIdentity
+	JournalMetrics bool
 }
 
 // The scheduler is the admission notifier: every confirmed admission
@@ -101,13 +104,17 @@ func NewService(engine EnginePort, store JournalStore, limits bboltstor.JournalA
 		drainGrace = defaultDrainGrace
 	}
 	life := newServiceLifecycle(drainGrace, gate, sched, sched.shutdownCancel, opts.EngineCloser, release)
+	if opts.JournalMetrics {
+		metrics.PublishJournalSnapshot(nil)
+	}
 	return &Service{
-		store:       store,
-		submitter:   submitter,
-		sched:       sched,
-		gate:        gate,
-		life:        life,
-		boundTarget: boundTarget,
+		store:          store,
+		submitter:      submitter,
+		sched:          sched,
+		gate:           gate,
+		life:           life,
+		boundTarget:    boundTarget,
+		journalMetrics: opts.JournalMetrics,
 	}, nil
 }
 
@@ -206,6 +213,7 @@ func (svc *Service) Start(ctx context.Context) error {
 			err)
 	}
 	svc.applyStartupEffects(result)
+	svc.startJournalSnapshots()
 	svc.sched.start()
 	return nil
 }

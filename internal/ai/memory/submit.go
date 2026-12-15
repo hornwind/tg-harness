@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/hornwind/tg-harness/pkg/logging"
 )
@@ -180,6 +181,7 @@ func (s *Submitter) Submit(ctx context.Context, req SubmitRequest) SubmitResult 
 	}
 
 	if unknown, ok := errors.AsType[*bboltstor.JournalCommitOutcomeUnknownError](err); ok {
+		metrics.GraphMemoryJournalErrorsTotal.WithLabelValues("admit").Inc()
 		causeText := "commit failure without a reported cause"
 		if unknown.Cause != nil {
 			causeText = unknown.Cause.Error()
@@ -202,7 +204,14 @@ func (s *Submitter) Submit(ctx context.Context, req SubmitRequest) SubmitResult 
 	}
 
 	if _, full := errors.AsType[*bboltstor.JournalQuotaFullError](err); full {
+		metrics.GraphMemoryJournalEventsTotal.WithLabelValues("admission_throttled").Inc()
 		return SubmitResult{Outcome: SubmitNotAccepted, Err: err}
+	}
+	_, blocked := errors.AsType[*bboltstor.JournalChatBlockedError](err)
+	_, oversized := errors.AsType[*bboltstor.JournalEntryTooLargeError](err)
+	_, duplicate := errors.AsType[*bboltstor.JournalDuplicateUUIDError](err)
+	if !blocked && !oversized && !duplicate {
+		metrics.GraphMemoryJournalErrorsTotal.WithLabelValues("admit").Inc()
 	}
 	return s.refuse(req, err)
 }

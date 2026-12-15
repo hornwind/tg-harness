@@ -11,6 +11,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/embedders"
 	"github.com/hornwind/tg-harness/internal/graphmemory/embedder"
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
+	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms/openai"
 	"github.com/hornwind/tg-harness/pkg/logging"
 )
@@ -116,13 +117,20 @@ func (a *EmbedderAdapter) EmbedBatch(ctx context.Context, texts []string) ([][]f
 		if ctxErr := invCtx.Err(); ctxErr != nil {
 			return nil, grapherr.NewCancelledError(opEmbedBatch, ctxErr)
 		}
+		started := time.Now()
 		vectors, err := a.reg.Client.CreateEmbedding(invCtx, texts)
 		if err == nil {
-			if verr := validateVectors(vectors, len(texts), a.reg.Entry.Dimensions, a.reg.Entry.Name); verr != nil {
-				a.logValidation(verr)
-				return nil, verr
+			if validationErr := validateVectors(vectors, len(texts), a.reg.Entry.Dimensions, a.reg.Entry.Name); validationErr != nil {
+				err = validationErr
 			}
+		}
+		metrics.RecordGraphMemoryDependency("embedding", len(texts), started, err)
+		if err == nil {
 			return vectors, nil
+		}
+		if verr, ok := errors.AsType[*grapherr.Error](err); ok && verr.Kind == grapherr.KindValidation {
+			a.logValidation(verr)
+			return nil, verr
 		}
 		// The invocation deadline can expire while the request is in
 		// flight and surface as a sanitized transport-timeout error:

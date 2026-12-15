@@ -10,6 +10,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/graphmemory"
 	"github.com/hornwind/tg-harness/internal/graphmemory/models"
 	"github.com/hornwind/tg-harness/internal/graphmemory/usercontext"
+	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/pkg/config"
 )
 
@@ -58,13 +59,27 @@ func NewUserContextReader(engine userContextEngine, cfg config.GraphMemoryUserCo
 // those two bytes in the budget, together with the number of facts selected
 // from each pool. A semantic failure may return base XML and an error
 // together; callers should retain that XML unless canceled.
-func (r *UserContextReader) ReadUserContext(ctx context.Context, chatID int64, username, message string) (UserContextResult, error) {
+func (r *UserContextReader) ReadUserContext(ctx context.Context, chatID int64, username, message string) (result UserContextResult, err error) {
 	if !r.cfg.Enabled || chatID == 0 {
 		return UserContextResult{}, nil
 	}
 	if _, usable := usercontext.NamePattern(username); !usable {
 		return UserContextResult{}, nil
 	}
+	started := time.Now()
+	defer func() {
+		outcome := "success"
+		if result.XML == "" {
+			outcome = "no_results"
+		}
+		if err != nil {
+			outcome = "error"
+			if result.XML != "" {
+				outcome = "partial"
+			}
+		}
+		metrics.GraphMemoryOperationDuration.WithLabelValues("participant_recall", outcome).Observe(time.Since(started).Seconds())
+	}()
 	parentCtx := ctx
 	ctx, cancel := context.WithTimeout(ctx, r.timeout)
 	defer cancel()

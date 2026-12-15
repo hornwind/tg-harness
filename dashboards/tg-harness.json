@@ -824,7 +824,7 @@
           "color": "rgba(255,0,255,0.7)"
         },
         "filterValues": {
-          "le": 1e-09
+          "le": 1E-9
         },
         "legend": {
           "show": true
@@ -2096,6 +2096,1300 @@
       "title": "Outputs depth by chat",
       "description": "Outputs-queue depth per chat. The notifier offers a typing carriage every 3 s while a chat's typing loop runs, so depth 0-1 is baseline typing noise, not delivery backlog. Absent series means idle.",
       "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 119
+      },
+      "id": 40,
+      "panels": [],
+      "title": "Graph Memory",
+      "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "barAlignment": 0,
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "gradientMode": "none",
+            "spanNulls": false,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "tooltip": false,
+              "viz": false,
+              "legend": false
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": []
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 120
+      },
+      "id": 41,
+      "options": {
+        "legend": {
+          "calcs": [
+            "last"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (job, instance, state) (graph_memory_journal_rows{job=~\"$job\"})",
+          "legendFormat": "{{state}} @ {{job}}/{{instance}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Journal rows by state",
+      "description": "Current retained journal rows by state and instance. No series means no snapshot data is available for the selected scrape job.",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 1,
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "barAlignment": 0,
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "gradientMode": "none",
+            "spanNulls": false,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "tooltip": false,
+              "viz": false,
+              "legend": false
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": []
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 120
+      },
+      "id": 42,
+      "options": {
+        "legend": {
+          "calcs": [
+            "last"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "100 * (sum by (job, instance) (graph_memory_journal_rows{job=~\"$job\"}) / on (job, instance) graph_memory_journal_capacity{job=~\"$job\"})",
+          "legendFormat": "{{job}}/{{instance}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Journal quota used",
+      "description": "Retained rows divided by configured journal capacity, by instance. Includes terminal and unreadable rows counted against admission capacity.",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 1,
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "barAlignment": 0,
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "gradientMode": "none",
+            "spanNulls": false,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "tooltip": false,
+              "viz": false,
+              "legend": false
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": []
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 128
+      },
+      "id": 43,
+      "options": {
+        "legend": {
+          "calcs": [
+            "last"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "time() - graph_memory_journal_snapshot_timestamp_seconds{job=~\"$job\"}",
+          "legendFormat": "snapshot age @ {{job}}/{{instance}}",
+          "refId": "A"
+        },
+        {
+          "expr": "graph_memory_journal_row_age_seconds{job=~\"$job\",state=\"pending\",stat=\"max\"}",
+          "legendFormat": "oldest pending @ {{job}}/{{instance}}",
+          "refId": "B"
+        }
+      ],
+      "title": "Snapshot freshness and oldest pending age",
+      "description": "Snapshot age is time() minus the last successful journal snapshot. Oldest pending age uses the pending state maximum. Missing snapshot series means no successful snapshot is available; a missing pending-age series means no pending rows, or no pending row had a reliable creation timestamp.",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 1,
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "barAlignment": 0,
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "gradientMode": "none",
+            "spanNulls": false,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "tooltip": false,
+              "viz": false,
+              "legend": false
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": []
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 128
+      },
+      "id": 44,
+      "options": {
+        "legend": {
+          "calcs": [
+            "last"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "graph_memory_journal_row_age_seconds{job=~\"$job\",stat=~\"min|mean|max\"}",
+          "legendFormat": "{{state}} {{stat}} @ {{job}}/{{instance}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Retained row age by state",
+      "description": "Current minimum, mean, and maximum retained-row age by journal state and job/instance. No series means the snapshot has no rows for that state with reliable creation times.",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 136
+      },
+      "id": 45,
+      "panels": [],
+      "title": "Journal activity",
+      "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 2,
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "barAlignment": 0,
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "gradientMode": "none",
+            "spanNulls": false,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "tooltip": false,
+              "viz": false,
+              "legend": false
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": []
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 137
+      },
+      "id": 46,
+      "options": {
+        "legend": {
+          "calcs": [
+            "last"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (job, instance, event) (increase(graph_memory_journal_events_total{job=~\"$job\"}[5m]))",
+          "legendFormat": "event {{event}} @ {{job}}/{{instance}}",
+          "refId": "A",
+          "interval": "5m"
+        },
+        {
+          "expr": "sum by (job, instance, operation) (increase(graph_memory_journal_errors_total{job=~\"$job\"}[5m]))",
+          "legendFormat": "error {{operation}} @ {{job}}/{{instance}}",
+          "refId": "B",
+          "interval": "5m"
+        }
+      ],
+      "title": "Journal events and errors per 5 min",
+      "description": "Committed journal outcomes, scheduled retries, and throttled admissions are shown alongside journal operation errors. Series are split by event or operation and instance; no series means none were recorded in the displayed interval.",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 2,
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": []
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 137
+      },
+      "id": 47,
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ]
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (job, instance, operation, result) (increase(graph_memory_operation_duration_seconds_count{job=~\"$job\",result=~\"empty|no_results|partial|accepted|results|error|success\"}[$__range]))",
+          "format": "table",
+          "instant": true,
+          "legendFormat": "",
+          "refId": "A"
+        }
+      ],
+      "title": "Memory operation outcomes (selected range)",
+      "description": "Counts empty extraction, no-result and partial recall, successful operations, accepted/results tool outcomes, and errors over the selected dashboard range. Rows preserve operation, result, job, and instance; no rows means no matching outcomes were recorded.",
+      "type": "table"
+    },
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 153
+      },
+      "id": 48,
+      "panels": [],
+      "title": "Graph Memory operations",
+      "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 3,
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "barAlignment": 0,
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "gradientMode": "none",
+            "spanNulls": false,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "tooltip": false,
+              "viz": false,
+              "legend": false
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": []
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 154
+      },
+      "id": 49,
+      "options": {
+        "legend": {
+          "calcs": [
+            "last"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.50, sum by (job, instance, operation, result, le) (rate(graph_memory_operation_duration_seconds_bucket{job=~\"$job\",operation=~\"add_memory|add_episode\"}[$__rate_interval])))",
+          "legendFormat": "p50 {{operation}} {{result}} @ {{job}}/{{instance}}",
+          "refId": "A"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by (job, instance, operation, result, le) (rate(graph_memory_operation_duration_seconds_bucket{job=~\"$job\",operation=~\"add_memory|add_episode\"}[$__rate_interval])))",
+          "legendFormat": "p95 {{operation}} {{result}} @ {{job}}/{{instance}}",
+          "refId": "B"
+        }
+      ],
+      "title": "Write operation duration p50 / p95",
+      "description": "Admission and episode-write latency by operation, result, and instance. Histogram labels are retained in the quantile grouping; no series means no observations in the rate window.",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 3,
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "barAlignment": 0,
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "gradientMode": "none",
+            "spanNulls": false,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "tooltip": false,
+              "viz": false,
+              "legend": false
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": []
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 154
+      },
+      "id": 50,
+      "options": {
+        "legend": {
+          "calcs": [
+            "last"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.50, sum by (job, instance, operation, result, le) (rate(graph_memory_operation_duration_seconds_bucket{job=~\"$job\",operation=~\"search_nodes|search_memory_facts|participant_recall|search\"}[$__rate_interval])))",
+          "legendFormat": "p50 {{operation}} {{result}} @ {{job}}/{{instance}}",
+          "refId": "A"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by (job, instance, operation, result, le) (rate(graph_memory_operation_duration_seconds_bucket{job=~\"$job\",operation=~\"search_nodes|search_memory_facts|participant_recall|search\"}[$__rate_interval])))",
+          "legendFormat": "p95 {{operation}} {{result}} @ {{job}}/{{instance}}",
+          "refId": "B"
+        }
+      ],
+      "title": "Recall operation duration p50 / p95",
+      "description": "Search and participant-recall latency by operation, result, and instance. Partial and no-result outcomes remain separate; no series means no observations in the rate window.",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 3,
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "barAlignment": 0,
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "gradientMode": "none",
+            "spanNulls": false,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "tooltip": false,
+              "viz": false,
+              "legend": false
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": []
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 162
+      },
+      "id": 51,
+      "options": {
+        "legend": {
+          "calcs": [
+            "last"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.50, sum by (job, instance, phase, result, le) (rate(graph_memory_job_duration_seconds_bucket{job=~\"$job\"}[$__rate_interval])))",
+          "legendFormat": "p50 {{phase}} {{result}} @ {{job}}/{{instance}}",
+          "refId": "A"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by (job, instance, phase, result, le) (rate(graph_memory_job_duration_seconds_bucket{job=~\"$job\"}[$__rate_interval])))",
+          "legendFormat": "p95 {{phase}} {{result}} @ {{job}}/{{instance}}",
+          "refId": "B"
+        }
+      ],
+      "title": "Journal job duration p50 / p95",
+      "description": "Attempt-start age and durable-finalization duration by phase, result, and instance. Histogram labels are retained in the quantile grouping.",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 2,
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": []
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 162
+      },
+      "id": 52,
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ]
+        }
+      },
+      "targets": [
+        {
+          "expr": "(sum by (job, instance) (increase(graph_memory_journal_residence_seconds_sum{job=~\"$job\"}[$__range])) / sum by (job, instance) (increase(graph_memory_journal_residence_seconds_count{job=~\"$job\"}[$__range]))) and on (job, instance) (sum by (job, instance) (increase(graph_memory_journal_residence_seconds_count{job=~\"$job\"}[$__range])) > 0)",
+          "format": "table",
+          "instant": true,
+          "legendFormat": "mean @ {{job}}/{{instance}}",
+          "refId": "A"
+        },
+        {
+          "expr": "histogram_quantile(0, sum by (job, instance, le) (increase(graph_memory_journal_residence_seconds_bucket{job=~\"$job\"}[$__range]))) and on (job, instance) (sum by (job, instance) (increase(graph_memory_journal_residence_seconds_count{job=~\"$job\"}[$__range])) > 0)",
+          "format": "table",
+          "instant": true,
+          "legendFormat": "estimated p0 @ {{job}}/{{instance}}",
+          "refId": "B"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by (job, instance, le) (increase(graph_memory_journal_residence_seconds_bucket{job=~\"$job\"}[$__range]))) and on (job, instance) (sum by (job, instance) (increase(graph_memory_journal_residence_seconds_count{job=~\"$job\"}[$__range])) > 0)",
+          "format": "table",
+          "instant": true,
+          "legendFormat": "p95 @ {{job}}/{{instance}}",
+          "refId": "C"
+        },
+        {
+          "expr": "histogram_quantile(1, sum by (job, instance, le) (increase(graph_memory_journal_residence_seconds_bucket{job=~\"$job\"}[$__range]))) and on (job, instance) (sum by (job, instance) (increase(graph_memory_journal_residence_seconds_count{job=~\"$job\"}[$__range])) > 0)",
+          "format": "table",
+          "instant": true,
+          "legendFormat": "estimated p100 @ {{job}}/{{instance}}",
+          "refId": "D"
+        }
+      ],
+      "title": "Journal residence time (selected range)",
+      "description": "Creation-to-physical-deletion duration by instance over the selected dashboard range: mean plus estimated p0, p95, and p100 from histogram buckets. Count guards suppress all values when that instance had no observations, so no rows means no deletions were observed in range.",
+      "type": "table"
+    },
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 170
+      },
+      "id": 53,
+      "panels": [],
+      "title": "Graph Memory LLM and dependencies",
+      "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 1,
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "barAlignment": 0,
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "gradientMode": "none",
+            "spanNulls": false,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "tooltip": false,
+              "viz": false,
+              "legend": false
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": []
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 171
+      },
+      "id": 54,
+      "options": {
+        "legend": {
+          "calcs": [
+            "last"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (job, instance, backend, tier) (rate(graph_memory_llm_tokens_total{job=~\"$job\",backend=~\"$backend\",kind=\"total\"}[$__rate_interval]))",
+          "legendFormat": "{{backend}} {{tier}} @ {{job}}/{{instance}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Graph-memory total tokens / sec",
+      "description": "Only kind=total is shown for totals. Filtered by the selected backend; token recording depends on graphwire response usage metadata being present.",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 1,
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "barAlignment": 0,
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "gradientMode": "none",
+            "spanNulls": false,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "tooltip": false,
+              "viz": false,
+              "legend": false
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": []
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 171
+      },
+      "id": 55,
+      "options": {
+        "legend": {
+          "calcs": [
+            "last"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (job, instance, backend, tier, kind) (rate(graph_memory_llm_tokens_total{job=~\"$job\",backend=~\"$backend\",kind!=\"total\"}[$__rate_interval]))",
+          "legendFormat": "{{backend}} {{tier}} {{kind}} @ {{job}}/{{instance}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Graph-memory token rate by kind",
+      "description": "Token kinds are shown separately with kind=total omitted. Kinds overlap (cached is part of prompt; reasoning kinds are part of completion), so do not sum these series. Filtered by the selected backend.",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 2,
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "barAlignment": 0,
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "gradientMode": "none",
+            "spanNulls": false,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "tooltip": false,
+              "viz": false,
+              "legend": false
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": []
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 179
+      },
+      "id": 56,
+      "options": {
+        "legend": {
+          "calcs": [
+            "last"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (job, instance, backend, tier, result) (increase(graph_memory_llm_attempt_duration_seconds_count{job=~\"$job\",backend=~\"$backend\"}[5m]))",
+          "legendFormat": "{{backend}} {{tier}} {{result}} @ {{job}}/{{instance}}",
+          "refId": "A",
+          "interval": "5m"
+        }
+      ],
+      "title": "Graph-memory LLM attempts per 5 min by result",
+      "description": "Graphwire attempt counts by backend, tier, result, job, and instance. No series means no attempts were recorded in the displayed interval. Filtered by the selected backend.",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 2,
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "barAlignment": 0,
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "gradientMode": "none",
+            "spanNulls": false,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "tooltip": false,
+              "viz": false,
+              "legend": false
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": []
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 179
+      },
+      "id": 57,
+      "options": {
+        "legend": {
+          "calcs": [
+            "last"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (job, instance, backend, tier) (increase(graph_memory_llm_retries_total{job=~\"$job\",backend=~\"$backend\"}[5m]))",
+          "legendFormat": "retries {{backend}} {{tier}} @ {{job}}/{{instance}}",
+          "refId": "A",
+          "interval": "5m"
+        },
+        {
+          "expr": "sum by (job, instance, backend, tier) (increase(graph_memory_llm_usage_missing_total{job=~\"$job\",backend=~\"$backend\"}[5m]))",
+          "legendFormat": "missing usage {{backend}} {{tier}} @ {{job}}/{{instance}}",
+          "refId": "B",
+          "interval": "5m"
+        }
+      ],
+      "title": "Graph-memory retries and missing usage per 5 min",
+      "description": "Separate retry and missing-token-usage counters by backend, tier, and instance. Filtered by the selected backend.",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 3,
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "barAlignment": 0,
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "gradientMode": "none",
+            "spanNulls": false,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "tooltip": false,
+              "viz": false,
+              "legend": false
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": []
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 179
+      },
+      "id": 58,
+      "options": {
+        "legend": {
+          "calcs": [
+            "last"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.50, sum by (job, instance, backend, tier, result, le) (rate(graph_memory_llm_attempt_duration_seconds_bucket{job=~\"$job\",backend=~\"$backend\"}[$__rate_interval])))",
+          "legendFormat": "p50 {{backend}} {{tier}} {{result}} @ {{job}}/{{instance}}",
+          "refId": "A"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by (job, instance, backend, tier, result, le) (rate(graph_memory_llm_attempt_duration_seconds_bucket{job=~\"$job\",backend=~\"$backend\"}[$__rate_interval])))",
+          "legendFormat": "p95 {{backend}} {{tier}} {{result}} @ {{job}}/{{instance}}",
+          "refId": "B"
+        }
+      ],
+      "title": "Graph-memory LLM attempt duration p50 / p95",
+      "description": "Attempt elapsed time by backend, tier, result, and instance. Histogram labels are retained in the quantile grouping. Filtered by the selected backend.",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 3,
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "barAlignment": 0,
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "gradientMode": "none",
+            "spanNulls": false,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "tooltip": false,
+              "viz": false,
+              "legend": false
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": []
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 187
+      },
+      "id": 59,
+      "options": {
+        "legend": {
+          "calcs": [
+            "last"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.50, sum by (job, instance, dependency, result, le) (rate(graph_memory_dependency_duration_seconds_bucket{job=~\"$job\"}[$__rate_interval])))",
+          "legendFormat": "p50 {{dependency}} {{result}} @ {{job}}/{{instance}}",
+          "refId": "A"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by (job, instance, dependency, result, le) (rate(graph_memory_dependency_duration_seconds_bucket{job=~\"$job\"}[$__rate_interval])))",
+          "legendFormat": "p95 {{dependency}} {{result}} @ {{job}}/{{instance}}",
+          "refId": "B"
+        }
+      ],
+      "title": "Graph-memory dependency duration p50 / p95",
+      "description": "Embedding and reranking elapsed time by dependency, result, and instance. Histogram labels are retained in the quantile grouping.",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 2,
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "barAlignment": 0,
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "gradientMode": "none",
+            "spanNulls": false,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "tooltip": false,
+              "viz": false,
+              "legend": false
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": []
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 187
+      },
+      "id": 60,
+      "options": {
+        "legend": {
+          "calcs": [
+            "last"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.50, sum by (job, instance, dependency, le) (rate(graph_memory_dependency_batch_items_bucket{job=~\"$job\"}[$__rate_interval])))",
+          "legendFormat": "p50 {{dependency}} @ {{job}}/{{instance}}",
+          "refId": "A"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by (job, instance, dependency, le) (rate(graph_memory_dependency_batch_items_bucket{job=~\"$job\"}[$__rate_interval])))",
+          "legendFormat": "p95 {{dependency}} @ {{job}}/{{instance}}",
+          "refId": "B"
+        }
+      ],
+      "title": "Graph-memory dependency batch size p50 / p95",
+      "description": "Embedding item batch sizes by dependency and instance, estimated from histogram buckets. No series means no batch observations in the rate window.",
+      "type": "timeseries"
     }
   ],
   "refresh": "30s",
@@ -2181,14 +3475,14 @@
           "type": "prometheus",
           "uid": "${DS_PROMETHEUS}"
         },
-        "definition": "label_values({__name__=~\"llm_tokens_total|llm_response_duration_seconds_count|subagent_duration_seconds_count\",job=~\"$job\"}, backend)",
+        "definition": "label_values({__name__=~\"llm_tokens_total|llm_response_duration_seconds_count|subagent_duration_seconds_count|graph_memory_llm_attempt_duration_seconds_bucket|graph_memory_llm_tokens_total\",job=~\"$job\"}, backend)",
         "hide": 0,
         "includeAll": true,
         "label": "Backend",
         "multi": true,
         "name": "backend",
         "options": [],
-        "query": "label_values({__name__=~\"llm_tokens_total|llm_response_duration_seconds_count|subagent_duration_seconds_count\",job=~\"$job\"}, backend)",
+        "query": "label_values({__name__=~\"llm_tokens_total|llm_response_duration_seconds_count|subagent_duration_seconds_count|graph_memory_llm_attempt_duration_seconds_bucket|graph_memory_llm_tokens_total\",job=~\"$job\"}, backend)",
         "refresh": 1,
         "regex": "",
         "skipUrlSync": false,

@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -62,11 +61,11 @@ func TestContainsTraversal(t *testing.T) {
 
 func TestNewMetricsServer_Path(t *testing.T) {
 	t.Run("valid custom path exposed via Path()", func(t *testing.T) {
-		ms := NewMetricsServer(config.MetricsConfig{Path: "/m"})
+		ms := NewMetricsServer("", "/m")
 		assert.Equal(t, "/m", ms.Path())
 	})
 	t.Run("invalid path falls back to /metrics in Path()", func(t *testing.T) {
-		ms := NewMetricsServer(config.MetricsConfig{Path: "../evil"})
+		ms := NewMetricsServer("", "../evil")
 		assert.Equal(t, "/metrics", ms.Path())
 	})
 }
@@ -82,11 +81,7 @@ func TestServe_HTTPScrape(t *testing.T) {
 	addr := l.Addr().String()
 	require.NoError(t, l.Close())
 
-	ms := NewMetricsServer(config.MetricsConfig{
-		Enabled: true,
-		Addr:    addr,
-		Path:    "/metrics",
-	})
+	ms := NewMetricsServer(addr, "/metrics")
 
 	// A CounterVec with no instantiated children emits nothing at scrape time,
 	// so seed one sample to guarantee the custom metric appears in the output.
@@ -130,11 +125,7 @@ func TestServe_HTTPScrape(t *testing.T) {
 // handler at the configured path (not a hardcoded one) and that no other path
 // is registered. Uses httptest to drive the mux directly.
 func TestNewMetricsServer_CustomPathServedViaMux(t *testing.T) {
-	ms := NewMetricsServer(config.MetricsConfig{
-		Enabled: true,
-		Addr:    "127.0.0.1:0",
-		Path:    "/custom",
-	})
+	ms := NewMetricsServer("127.0.0.1:0", "/custom")
 	ts := httptest.NewServer(ms.server.Handler)
 	t.Cleanup(ts.Close)
 
