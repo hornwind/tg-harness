@@ -20,6 +20,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/graphmemory/models"
 	"github.com/hornwind/tg-harness/internal/graphmemory/prompts"
 	"github.com/hornwind/tg-harness/internal/graphmemory/utils"
+	"github.com/hornwind/tg-harness/internal/metrics"
 )
 
 const opAddEpisode = "add-episode"
@@ -94,7 +95,17 @@ type AddEpisodeResult struct {
 //
 // Failure between the persistence points leaves partial state (no
 // transactions); the error surfaces rather than hiding it.
-func (g *GraphMemory) AddEpisode(ctx context.Context, req AddEpisodeRequest) (*AddEpisodeResult, error) {
+func (g *GraphMemory) AddEpisode(ctx context.Context, req AddEpisodeRequest) (result *AddEpisodeResult, err error) {
+	started := time.Now()
+	defer func() {
+		outcome := "success"
+		if err != nil {
+			outcome = "error"
+		} else if result != nil && len(result.Nodes) == 0 && len(result.Edges) == 0 {
+			outcome = "empty"
+		}
+		metrics.GraphMemoryOperationDuration.WithLabelValues("add_episode", outcome).Observe(time.Since(started).Seconds())
+	}()
 	ctx, release, err := g.beginOp(ctx, opAddEpisode)
 	if err != nil {
 		return nil, err

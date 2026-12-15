@@ -2,9 +2,13 @@ package memory
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/hornwind/tg-harness/internal/metrics"
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -15,10 +19,11 @@ import (
 
 type stubUserContextEngine struct {
 	facts graphmemory.UserContextFactsResult
+	err   error
 }
 
 func (s stubUserContextEngine) ReadUserContextFacts(context.Context, graphmemory.UserContextFactsInput) (graphmemory.UserContextFactsResult, error) {
-	return s.facts, nil
+	return s.facts, s.err
 }
 
 func TestUserContextReaderFactDatePrefix(t *testing.T) {
@@ -124,4 +129,19 @@ func TestUserContextReaderXMLTextEscaping(t *testing.T) {
 			assert.Equal(t, 1, result.NicknameFacts)
 		})
 	}
+}
+
+func TestUserContextReaderRecordsPartialRecall(t *testing.T) {
+	cfg := config.GraphMemoryUserContextConfig{Enabled: true, TopN: 5, MessageTopN: 3, CandidateLimit: 30, MaxContextBytes: 2048, Timeout: "5s"}
+	failure := errors.New("semantic recall failed")
+	reader, err := NewUserContextReader(stubUserContextEngine{facts: graphmemory.UserContextFactsResult{NicknameFacts: []models.EntityEdge{{UUID: "fact", Fact: "Useful participant fact"}}}, err: failure}, cfg, nil)
+	require.NoError(t, err)
+	histogram := metrics.GraphMemoryOperationDuration.WithLabelValues("participant_recall", "partial").(prometheus.Metric)
+	var before, after dto.Metric
+	require.NoError(t, histogram.Write(&before))
+	result, err := reader.ReadUserContext(t.Context(), 123, "alex", "hello")
+	require.ErrorIs(t, err, failure)
+	require.NotEmpty(t, result.XML)
+	require.NoError(t, histogram.Write(&after))
+	require.Equal(t, before.GetHistogram().GetSampleCount()+1, after.GetHistogram().GetSampleCount())
 }

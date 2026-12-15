@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
@@ -22,15 +21,15 @@ type MetricsServer struct {
 // front: it must be non-empty, begin with "/", and contain no ".." segment.
 // An invalid path falls back to "/metrics" with a warn log, so the endpoint
 // always has a usable route rather than failing startup.
-func NewMetricsServer(cfg config.MetricsConfig) *MetricsServer {
-	path := validateMetricsPath(cfg.Path)
+func NewMetricsServer(addr, path string) *MetricsServer {
+	path = validateMetricsPath(path)
 
 	mux := http.NewServeMux()
 	mux.Handle(path, promhttp.Handler())
 
 	return &MetricsServer{
 		server: &http.Server{
-			Addr:    cfg.Addr,
+			Addr:    addr,
 			Handler: mux,
 		},
 		path: path,

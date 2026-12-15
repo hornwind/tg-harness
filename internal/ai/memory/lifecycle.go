@@ -54,6 +54,7 @@ type serviceLifecycle struct {
 	mu               sync.Mutex
 	closed           bool
 	admissionStopped chan struct{}
+	snapshotWorkers  sync.WaitGroup  // background journal snapshot scanner
 	active           sync.WaitGroup  // admitted tool callers (reads and deletes)
 	opCtx            context.Context // canceled when the drain grace expires
 	cancelOp         context.CancelFunc
@@ -202,6 +203,7 @@ func (l *serviceLifecycle) closeOrdered() error {
 		// transition counts as active until that write commits).
 		l.active.Wait()
 		l.sched.WaitIdle()
+		l.snapshotWorkers.Wait()
 		close(drainDone)
 	}()
 

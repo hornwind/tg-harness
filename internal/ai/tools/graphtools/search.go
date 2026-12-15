@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/hornwind/tg-harness/internal/ai/memory"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
@@ -78,6 +79,7 @@ func (t *SearchNodesTool) HasRequestScopedState() bool { return false }
 // caller carries no deadline. Everything behind the seam (recipe clone,
 // envelope, budget) is the shaping layer's.
 func (t *SearchNodesTool) Call(ctx context.Context, input string) (string, error) {
+	started := time.Now()
 	callResult := metrics.ToolResultError
 	defer func() {
 		chatID, exists := requeststate.GetChatIDFromContext(ctx)
@@ -85,6 +87,7 @@ func (t *SearchNodesTool) Call(ctx context.Context, input string) (string, error
 			chatID = 0
 		}
 		metrics.RecordToolCall(chatID, t.Name(), callResult)
+		metrics.GraphMemoryOperationDuration.WithLabelValues(t.Name(), string(callResult)).Observe(time.Since(started).Seconds())
 	}()
 
 	scope, err := requireMainScope(ctx, t.Name())
@@ -149,6 +152,7 @@ func (t *SearchMemoryFactsTool) HasRequestScopedState() bool { return false }
 // Call mirrors SearchNodesTool.Call against the fact seam, including the
 // derived seam context.
 func (t *SearchMemoryFactsTool) Call(ctx context.Context, input string) (string, error) {
+	started := time.Now()
 	callResult := metrics.ToolResultError
 	defer func() {
 		chatID, exists := requeststate.GetChatIDFromContext(ctx)
@@ -156,6 +160,7 @@ func (t *SearchMemoryFactsTool) Call(ctx context.Context, input string) (string,
 			chatID = 0
 		}
 		metrics.RecordToolCall(chatID, t.Name(), callResult)
+		metrics.GraphMemoryOperationDuration.WithLabelValues(t.Name(), string(callResult)).Observe(time.Since(started).Seconds())
 	}()
 
 	scope, err := requireMainScope(ctx, t.Name())

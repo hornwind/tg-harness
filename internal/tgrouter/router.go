@@ -387,7 +387,7 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 	// non-fatal goroutine -- a bind failure is logged but never cancels the
 	// errgroup, so telemetry outages never affect chat availability.
 	if cfg.Metrics.Enabled {
-		ms := metrics.NewMetricsServer(cfg.Metrics)
+		ms := metrics.NewMetricsServer(cfg.Metrics.Addr, cfg.Metrics.Path)
 		eg.Go(func() error {
 			return runMetricsServer(egCtx, ms)
 		})

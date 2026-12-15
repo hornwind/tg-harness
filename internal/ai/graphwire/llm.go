@@ -16,6 +16,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
 	"github.com/hornwind/tg-harness/internal/graphmemory/llm"
+	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/pkg/agentpool"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms/openai"
@@ -247,7 +248,7 @@ func (a *LLMAdapter) Generate(ctx context.Context, tier llm.Tier, messages []llm
 		framing = fmt.Sprintf(schemaAppendFormat, serialized) + schemaAntiEchoPreamble
 	}
 	prepared := prepMessages(messages, framing, a.languageInstr)
-	raw, err := a.retryRun(ctx, backend, prepared, payload, echoGuard(schema))
+	raw, err := a.retryRun(ctx, tier, backend, prepared, payload, echoGuard(schema))
 	if err != nil {
 		// Cancellation wins over the wrapped failure so callers see the
 		// ctx error, not a retryable transport error.
@@ -480,6 +481,7 @@ type attemptResult struct {
 // another attempt.
 func (a *LLMAdapter) retryRun(
 	ctx context.Context,
+	tier llm.Tier,
 	backend *core.Backend,
 	prepared []llms.MessageContent,
 	payload json.RawMessage,
@@ -501,7 +503,11 @@ func (a *LLMAdapter) retryRun(
 			})
 			pendingCorrection = ""
 		}
-		raw, err := a.attemptOnce(ctx, backend, attemptMsgs, payload)
+		if i > 0 {
+			metrics.GraphMemoryLLMRetries.WithLabelValues(backend.GetName(), tierLabel(tier)).Inc()
+		}
+		started := time.Now()
+		raw, err, accepted := a.attemptOnce(ctx, tier, backend, attemptMsgs, payload)
 		if err == nil && validate != nil {
 			// A decoded body that fails the schema is a content failure,
 			// not a configuration failure: wrap it so the retry gate
@@ -519,6 +525,19 @@ func (a *LLMAdapter) retryRun(
 				err = shapeViolation(verr)
 			}
 		}
+		outcome := "success"
+		if !accepted {
+			outcome = "pool_rejected"
+		} else if err != nil {
+			outcome = "error"
+			if errors.Is(err, errEmptyResponse) || errors.Is(err, errJSONDecode) || errors.Is(err, errShapeViolation) {
+				outcome = "invalid_response"
+			}
+			if ctx.Err() != nil {
+				outcome = "canceled"
+			}
+		}
+		metrics.GraphMemoryLLMAttemptDuration.WithLabelValues(backend.GetName(), tierLabel(tier), outcome).Observe(time.Since(started).Seconds())
 		if err == nil {
 			return raw, nil
 		}
@@ -544,7 +563,7 @@ func (a *LLMAdapter) retryRun(
 // completion, draining accepted work even after caller cancellation.
 // GraphMemory orchestration must remain outside this same bounded pool
 // because waiting for a child task from a worker can deadlock.
-func (a *LLMAdapter) attemptOnce(ctx context.Context, backend *core.Backend, prepared []llms.MessageContent, payload json.RawMessage) (string, error) {
+func (a *LLMAdapter) attemptOnce(ctx context.Context, tier llm.Tier, backend *core.Backend, prepared []llms.MessageContent, payload json.RawMessage) (string, error, bool) {
 	ch := make(chan attemptResult, 1)
 	history := slices.Clone(prepared)
 	task := &agentpool.AgentTask{
@@ -570,9 +589,9 @@ func (a *LLMAdapter) attemptOnce(ctx context.Context, backend *core.Backend, pre
 	if err := a.pool.Submit(ctx, task); err != nil {
 		// A dead caller context wins over the pool sentinel (FR-5).
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return "", grapherr.NewCancelledError(opGenerate, ctxErr)
+			return "", grapherr.NewCancelledError(opGenerate, ctxErr), false
 		}
-		return "", grapherr.QueryError(opGenerate, fmt.Errorf("the agent pool did not accept the generation task: %w; the attempt never ran and is not retried; check pool capacity or lifecycle and call again", err))
+		return "", grapherr.QueryError(opGenerate, fmt.Errorf("the agent pool did not accept the generation task: %w; the attempt never ran and is not retried; check pool capacity or lifecycle and call again", err)), false
 	}
 	var res attemptResult
 	select {
@@ -582,10 +601,14 @@ func (a *LLMAdapter) attemptOnce(ctx context.Context, backend *core.Backend, pre
 		// callback always fires, so drain it before returning (FR-5).
 		res = <-ch
 	}
-	if res.err != nil {
-		return "", mapProviderError(res.err)
+	if res.resp != nil {
+		metrics.RecordGraphMemoryLLMUsage(backend.GetName(), tierLabel(tier), res.resp)
 	}
-	return decodeContent(res.resp)
+	if res.err != nil {
+		return "", mapProviderError(res.err), true
+	}
+	raw, err := decodeContent(res.resp)
+	return raw, err, true
 }
 
 // mapProviderError classifies a GenerateContent failure structurally,
@@ -618,7 +641,7 @@ func mapProviderError(err error) error {
 // code fence and decodes the JSON. Empty and undecodable content are the
 // retryable content classes (FR-9).
 func decodeContent(resp *llms.ContentResponse) (string, error) {
-	if resp == nil || len(resp.Choices) == 0 || resp.Choices[0].Content == "" {
+	if resp == nil || len(resp.Choices) == 0 || resp.Choices[0] == nil || resp.Choices[0].Content == "" {
 		return "", grapherr.NewTransportError(opGenerate, errEmptyResponse)
 	}
 	stripped := stripCodeFences(resp.Choices[0].Content)
@@ -712,4 +735,11 @@ func (a *LLMAdapter) logExhaustion(backendName string, err error) {
 			WithError(err).
 			Error("graphmemory generation failed: retry budget exhausted")
 	}
+}
+
+func tierLabel(tier llm.Tier) string {
+	if tier == llm.TierSmall {
+		return "small"
+	}
+	return "default"
 }

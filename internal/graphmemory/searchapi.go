@@ -6,8 +6,10 @@ package graphmemory
 
 import (
 	"context"
+	"time"
 
 	"github.com/hornwind/tg-harness/internal/graphmemory/search"
+	"github.com/hornwind/tg-harness/internal/metrics"
 )
 
 // Search runs one recipes-based search (the port of the upstream search_
@@ -23,7 +25,17 @@ import (
 // the empty key.
 const opSearch = "public-search"
 
-func (g *GraphMemory) Search(ctx context.Context, in search.SearchInput) (search.Results, error) {
+func (g *GraphMemory) Search(ctx context.Context, in search.SearchInput) (result search.Results, err error) {
+	started := time.Now()
+	defer func() {
+		outcome := "results"
+		if err != nil {
+			outcome = "error"
+		} else if len(result.Nodes) == 0 && len(result.Edges) == 0 && len(result.Episodes) == 0 && len(result.Communities) == 0 {
+			outcome = "no_results"
+		}
+		metrics.GraphMemoryOperationDuration.WithLabelValues("search", outcome).Observe(time.Since(started).Seconds())
+	}()
 	ctx, release, err := g.beginOp(ctx, opSearch)
 	if err != nil {
 		return search.Results{}, err

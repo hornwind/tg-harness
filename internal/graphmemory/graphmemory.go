@@ -284,6 +284,9 @@ func New(backend Storage, gen llm.LLMClient, emb embedder.Embedder, ce crossenco
 		uuids = DefaultUUIDSource
 	}
 	shutdownCtx, shutdownCancel := context.WithCancel(context.Background())
+	if ce != nil {
+		ce = measuredReranker{client: ce}
+	}
 	g := &GraphMemory{
 		storage:                backend,
 		gen:                    gen,
