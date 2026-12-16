@@ -41,11 +41,11 @@ func NewProductionEmbeddings(exec Executor, view View) (*ProductionEmbeddings, e
 
 // loadVectors dispatches one uuid-projection statement and maps the rows
 // into uuid-to-vector, skipping rows whose vector is absent.
-func (p *ProductionEmbeddings) loadVectors(ctx context.Context, op, query string, uuids []string, vectorColumn string) (map[string][]float64, error) {
-	if len(uuids) == 0 {
+func (p *ProductionEmbeddings) loadVectors(ctx context.Context, op, query string, params map[string]any, vectorColumn string) (map[string][]float64, error) {
+	if uuids, _ := params["uuids"].([]string); len(uuids) == 0 {
 		return nil, nil //nolint:nilnil // no uuids is the valid empty vector map
 	}
-	rows, err := p.execQuery(ctx, op, query, map[string]any{"uuids": uuids})
+	rows, err := p.execQuery(ctx, op, query, params)
 	if err != nil {
 		return nil, err
 	}
@@ -110,34 +110,67 @@ func (p *ProductionEmbeddings) execQuery(ctx context.Context, op, query string, 
 
 // NodeEmbeddingsByUUIDs loads Entity name vectors.
 func (p *ProductionEmbeddings) NodeEmbeddingsByUUIDs(ctx context.Context, uuids []string) (map[string][]float64, error) {
-	return p.loadVectors(ctx, opEmbeddingLoad, `
+	params := map[string]any{"uuids": uuids}
+	query := `
 MATCH (n:Entity)
 WHERE n.uuid IN $uuids
 RETURN DISTINCT
 n.uuid AS uuid,
-n.name_embedding AS name_embedding`, uuids, "name_embedding")
+n.name_embedding AS name_embedding`
+	if group, shared := sharedViewPartition(p.view); shared {
+		params["group_id"] = group
+		query = `
+MATCH (n:Entity)
+WHERE n.uuid IN $uuids AND n.group_id = $group_id
+RETURN DISTINCT
+n.uuid AS uuid,
+n.name_embedding AS name_embedding`
+	}
+	return p.loadVectors(ctx, opEmbeddingLoad, query, params, "name_embedding")
 }
 
 // CommunityEmbeddingsByUUIDs loads Community name vectors.
 func (p *ProductionEmbeddings) CommunityEmbeddingsByUUIDs(ctx context.Context, uuids []string) (map[string][]float64, error) {
-	return p.loadVectors(ctx, opEmbeddingLoad, `
+	params := map[string]any{"uuids": uuids}
+	query := `
 MATCH (c:Community)
 WHERE c.uuid IN $uuids
 RETURN DISTINCT
 c.uuid AS uuid,
-c.name_embedding AS name_embedding`, uuids, "name_embedding")
+c.name_embedding AS name_embedding`
+	if group, shared := sharedViewPartition(p.view); shared {
+		params["group_id"] = group
+		query = `
+MATCH (c:Community)
+WHERE c.uuid IN $uuids AND c.group_id = $group_id
+RETURN DISTINCT
+c.uuid AS uuid,
+c.name_embedding AS name_embedding`
+	}
+	return p.loadVectors(ctx, opEmbeddingLoad, query, params, "name_embedding")
 }
 
 // EdgeEmbeddingsByUUIDs loads RELATES_TO fact vectors. The undirected
 // Entity bracket is the upstream projection; the relationship is located
 // by its own uuid.
 func (p *ProductionEmbeddings) EdgeEmbeddingsByUUIDs(ctx context.Context, uuids []string) (map[string][]float64, error) {
-	return p.loadVectors(ctx, opEmbeddingLoad, `
+	params := map[string]any{"uuids": uuids}
+	query := `
 MATCH (n:Entity)-[e:RELATES_TO]-(m:Entity)
 WHERE e.uuid IN $uuids
 RETURN DISTINCT
 e.uuid AS uuid,
-e.fact_embedding AS fact_embedding`, uuids, "fact_embedding")
+e.fact_embedding AS fact_embedding`
+	if group, shared := sharedViewPartition(p.view); shared {
+		params["group_id"] = group
+		query = `
+MATCH (n:Entity)-[e:RELATES_TO]-(m:Entity)
+WHERE e.uuid IN $uuids AND e.group_id = $group_id
+RETURN DISTINCT
+e.uuid AS uuid,
+e.fact_embedding AS fact_embedding`
+	}
+	return p.loadVectors(ctx, opEmbeddingLoad, query, params, "fact_embedding")
 }
 
 // ProductionDistances orders node UUIDs by graph distance from a center
@@ -179,13 +212,23 @@ func (p *ProductionDistances) RankByDistance(ctx context.Context, nodeUUIDs []st
 	distances := make(map[string]float64, len(filtered)+1)
 	distances[centerNodeUUID] = 0
 	if len(filtered) > 0 {
-		rows, err := p.execQuery(ctx, `
-UNWIND $node_uuids AS node_uuid
-MATCH (center:Entity {uuid: $center_uuid})-[:RELATES_TO]-(n:Entity {uuid: node_uuid})
-RETURN 1 AS score, node_uuid AS uuid`, map[string]any{
+		params := map[string]any{
 			"node_uuids":  filtered,
 			"center_uuid": centerNodeUUID,
-		})
+		}
+		query := `
+UNWIND $node_uuids AS node_uuid
+MATCH (center:Entity {uuid: $center_uuid})-[:RELATES_TO]-(n:Entity {uuid: node_uuid})
+RETURN 1 AS score, node_uuid AS uuid`
+		if group, shared := sharedViewPartition(p.view); shared {
+			params["group_id"] = group
+			query = `
+UNWIND $node_uuids AS node_uuid
+MATCH (center:Entity {uuid: $center_uuid, group_id: $group_id})-[r:RELATES_TO]-(n:Entity {uuid: node_uuid, group_id: $group_id})
+WHERE r.group_id = $group_id
+RETURN 1 AS score, node_uuid AS uuid`
+		}
+		rows, err := p.execQuery(ctx, query, params)
 		if err != nil {
 			return nil, err
 		}
@@ -261,10 +304,20 @@ func (p *ProductionMentions) MentionCounts(ctx context.Context, nodeUUIDs []stri
 	if len(nodeUUIDs) == 0 {
 		return nil, nil //nolint:nilnil // no nodes is the valid empty count map
 	}
-	rows, err := p.execQuery(ctx, `
+	params := map[string]any{"node_uuids": nodeUUIDs}
+	query := `
 UNWIND $node_uuids AS node_uuid
 MATCH (episode:Episodic)-[r:MENTIONS]->(n:Entity {uuid: node_uuid})
-RETURN count(*) AS score, n.uuid AS uuid`, map[string]any{"node_uuids": nodeUUIDs})
+RETURN count(*) AS score, n.uuid AS uuid`
+	if group, shared := sharedViewPartition(p.view); shared {
+		params["group_id"] = group
+		query = `
+UNWIND $node_uuids AS node_uuid
+MATCH (episode:Episodic {group_id: $group_id})-[r:MENTIONS]->(n:Entity {uuid: node_uuid, group_id: $group_id})
+WHERE r.group_id = $group_id
+RETURN count(*) AS score, n.uuid AS uuid`
+	}
+	rows, err := p.execQuery(ctx, query, params)
 	if err != nil {
 		return nil, err
 	}

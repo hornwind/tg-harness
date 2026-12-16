@@ -89,6 +89,14 @@ RETURN e.uuid AS uuid
 ORDER BY e.valid_at DESC, e.created_at DESC
 LIMIT 1`
 
+const qSagaPreviousEpisodeShared = `
+MATCH (s:Saga {uuid: $saga_uuid, group_id: $group_id})-[r:HAS_EPISODE]->(e:Episodic)
+WHERE e.uuid <> $current_episode_uuid
+AND e.group_id = $group_id AND r.group_id = $group_id
+RETURN e.uuid AS uuid
+ORDER BY e.valid_at DESC, e.created_at DESC
+LIMIT 1`
+
 // PriorEpisodes returns the prior-episode window of one source at or
 // before the reference time, newest first, then reversed in place into the
 // chronological order the pipeline consumes.
@@ -176,10 +184,16 @@ func (o lookupOps) SagaByName(ctx context.Context, name string) (models.SagaNode
 // carries none.
 func (o lookupOps) SagaPreviousEpisode(ctx context.Context, sagaUUID, currentEpisodeUUID string) (string, bool, error) {
 	const op = "saga-previous-episode"
-	rows, err := o.execViewQuery(ctx, op, qSagaPreviousEpisode, map[string]any{
+	query := qSagaPreviousEpisode
+	params := map[string]any{
 		"saga_uuid":            sagaUUID,
 		"current_episode_uuid": currentEpisodeUUID,
-	})
+	}
+	if o.view.sharedKey() {
+		query = qSagaPreviousEpisodeShared
+		params["group_id"] = o.view.GroupID()
+	}
+	rows, err := o.execViewQuery(ctx, op, query, params)
 	if err != nil {
 		return "", false, err
 	}

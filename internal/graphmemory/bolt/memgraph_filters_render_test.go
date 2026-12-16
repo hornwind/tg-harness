@@ -17,8 +17,8 @@ import (
 const memgraphFactSliceMarker = "[0..$limit]"
 
 // TestMemgraphEntityFilterRendersLabelAlternation pins the node filter inside
-// the entity statement: the alternation rides the yield's predicate, before
-// the limit.
+// the entity statement: the alternation rides the scoped predicate, before
+// the final slice.
 func TestMemgraphEntityFilterRendersLabelAlternation(t *testing.T) {
 	t.Parallel()
 	filter := &search.NodeSearchFilter{NodeLabels: []string{"Entity", "PilotTag"}}
@@ -26,11 +26,11 @@ func TestMemgraphEntityFilterRendersLabelAlternation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MemgraphEntityFulltextStatement: %v", err)
 	}
-	want := "WHERE n.group_id = $group_id AND (n:Entity OR n:PilotTag)"
+	want := "CASE WHEN n IS NOT NULL AND n.group_id = $group_id AND (n:Entity OR n:PilotTag)"
 	if !strings.Contains(statement, want) {
 		t.Fatalf("the statement lacks %q:\n%s", want, statement)
 	}
-	if strings.Index(statement, want) > strings.Index(statement, "LIMIT $limit") {
+	if strings.Index(statement, want) > strings.Index(statement, memgraphFactSliceMarker) {
 		t.Fatal("the label filter is placed after the limit")
 	}
 	if params["group_id"] != "g1" {

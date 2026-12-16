@@ -204,15 +204,16 @@ type relRow struct {
 // after the single write dispatch is indeterminate, with no rollback claim. An
 // empty batch is a no-op.
 func (s *Store) SaveEntityEdgeBatch(ctx context.Context, edges []models.EntityEdge) error {
+	preflight := grapherr.MarkKnownNoMutation
 	if err := ctx.Err(); err != nil {
-		return grapherr.NewCancelledError(opSaveEntityEdges, err)
+		return preflight(grapherr.NewCancelledError(opSaveEntityEdges, err))
 	}
 	if len(edges) == 0 {
 		return nil
 	}
 	incoming, err := prevalidateEntityEdges(edges, s.root.VectorDimension())
 	if err != nil {
-		return err
+		return preflight(err)
 	}
 	rows := make([]relRow, len(edges))
 	for i, edge := range edges {
@@ -225,21 +226,21 @@ func (s *Store) SaveEntityEdgeBatch(ctx context.Context, edges []models.EntityEd
 		}
 	}
 	if err := stagePairs(relRelatesTo, rows); err != nil {
-		return err
+		return preflight(err)
 	}
 	keys := edgeGuardKeys(relRelatesTo, rows)
 	s.guard.Lock(keys...)
 	defer s.guard.Unlock(keys...)
 
 	if err := s.validateEdgeEndpoints(ctx, opSaveEntityEdges, relRelatesTo, recordEntityEdge, rows); err != nil {
-		return err
+		return preflight(err)
 	}
 	if s.facts.active() {
 		// The projection half of the unit is inspected under the same guards as
 		// the edge half: a stored projection that is duplicated, ambiguously
 		// labeled or connected to anything refuses the batch before the write.
 		if err := s.validateProjections(ctx, opSaveEntityEdges, factEdgeIdentities(rows)); err != nil {
-			return err
+			return preflight(err)
 		}
 	}
 
@@ -251,13 +252,13 @@ func (s *Store) SaveEntityEdgeBatch(ctx context.Context, edges []models.EntityEd
 		if !seen {
 			existing, err := s.findEntityEdge(ctx, key)
 			if err != nil {
-				return err
+				return preflight(err)
 			}
 			prior = existing.Attributes
 		}
 		row, merged, err := prepareEntityEdge(edge, incoming[i], prior)
 		if err != nil {
-			return err
+			return preflight(err)
 		}
 		staged[key] = merged
 		prepared = append(prepared, row)

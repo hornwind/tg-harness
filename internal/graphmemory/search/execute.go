@@ -192,6 +192,32 @@ func uuidsAndScores(scored []utils.ScoredID) ([]string, []float64) {
 	return uuids, scores
 }
 
+// gatherPaired keeps hydrated entities paired with their scores in
+// first-seen candidate order; a candidate whose hydration missed drops
+// out together with its own score.
+func gatherPaired[T any](uuids []string, scores []float64, byUUID map[string]T) ([]T, []float64) {
+	out := make([]T, 0, len(uuids))
+	pairedScores := make([]float64, 0, len(uuids))
+	for i, uuid := range uuids {
+		if item, ok := byUUID[uuid]; ok {
+			out = append(out, item)
+			pairedScores = append(pairedScores, scores[i])
+		}
+	}
+	return out, pairedScores
+}
+
+// limitPaired applies the final result limit after hydration skips.
+func limitPaired[T any](items []T, scores []float64, limit int) ([]T, []float64) {
+	if len(items) > limit {
+		items = items[:limit]
+	}
+	if len(scores) > limit {
+		scores = scores[:limit]
+	}
+	return items, scores
+}
+
 // mmrLambda resolves the recipe's lambda: zero means the shared default.
 func mmrLambda(r Recipe) float64 {
 	return cmp.Or(r.MMRLambda, utils.DefaultMMRLambda)
@@ -459,7 +485,6 @@ func runEdges(ctx context.Context, d Deps, s Searcher, r Recipe, q Query, filter
 	if err != nil {
 		return nil, nil, false, err
 	}
-	rankLists := rankListsFrom(results)
 
 	var uuids []string
 	var scores []float64
@@ -519,7 +544,7 @@ func runEdges(ctx context.Context, d Deps, s Searcher, r Recipe, q Query, filter
 		if d.Distances == nil {
 			return nil, nil, false, missingSeam("a node-distance ranker", r.Name)
 		}
-		seeded := fusedScored(rankLists, r.RerankerMinScore)
+		seeded := fusedScored(rankListsFrom(results), r.RerankerMinScore)
 		// Group the fused edges under their source endpoints, preserving
 		// first-seen order inside each group and for the groups
 		// themselves; the ranked node order then lays out the edges.
@@ -564,14 +589,7 @@ func runEdges(ctx context.Context, d Deps, s Searcher, r Recipe, q Query, filter
 		}
 		return out, scores[:min(len(scores), r.Limit)], rerankTruncated, nil
 	}
-	out := make([]models.EntityEdge, 0, len(uuids))
-	survivingScores := make([]float64, 0, len(uuids))
-	for i, uuid := range uuids {
-		if edge, ok := edges[uuid]; ok {
-			out = append(out, edge)
-			survivingScores = append(survivingScores, scores[i])
-		}
-	}
+	out, survivingScores := gatherPaired(uuids, scores, edges)
 	// The episode-mentions reranker sorts the WHOLE fused entity list by
 	// episode attribution count, descending, stably over the fused order,
 	// and the final limit is taken after the sort; edges without any
@@ -583,10 +601,8 @@ func runEdges(ctx context.Context, d Deps, s Searcher, r Recipe, q Query, filter
 			return cmp.Compare(len(b.Episodes), len(a.Episodes))
 		})
 	}
-	if len(out) > r.Limit {
-		out = out[:r.Limit]
-	}
-	return out, survivingScores[:min(len(survivingScores), r.Limit)], rerankTruncated, nil
+	out, survivingScores = limitPaired(out, survivingScores, r.Limit)
+	return out, survivingScores, rerankTruncated, nil
 }
 
 // runNodes executes one node-scope recipe (search.py:473-673): the same
@@ -624,7 +640,6 @@ func runNodes(ctx context.Context, d Deps, s NodeSearcher, r Recipe, q Query, fi
 	if err != nil {
 		return nil, nil, false, err
 	}
-	rankLists := rankListsFrom(results)
 
 	var uuids []string
 	var scores []float64
@@ -684,7 +699,7 @@ func runNodes(ctx context.Context, d Deps, s NodeSearcher, r Recipe, q Query, fi
 		if d.Mentions == nil {
 			return nil, nil, false, missingSeam("a mention counter", r.Name)
 		}
-		seeded := fusedScored(rankLists, 0)
+		seeded := fusedScored(rankListsFrom(results), 0)
 		var seededUUIDs []string
 		for _, scored := range seeded {
 			seededUUIDs = append(seededUUIDs, scored.ID)
@@ -715,7 +730,7 @@ func runNodes(ctx context.Context, d Deps, s NodeSearcher, r Recipe, q Query, fi
 		if d.Distances == nil {
 			return nil, nil, false, missingSeam("a node-distance ranker", r.Name)
 		}
-		seeded := fusedScored(rankLists, r.RerankerMinScore)
+		seeded := fusedScored(rankListsFrom(results), r.RerankerMinScore)
 		seededUUIDs, _ := uuidsAndScores(seeded)
 		ranked, err := d.Distances.RankByDistance(ctx, seededUUIDs, *centerNodeUUID, r.RerankerMinScore)
 		if err != nil {
@@ -725,18 +740,9 @@ func runNodes(ctx context.Context, d Deps, s NodeSearcher, r Recipe, q Query, fi
 	}
 	// A candidate whose hydration misses drops out together with its own
 	// score, so survivor nodes keep positionally aligned scores.
-	out := make([]models.EntityNode, 0, len(uuids))
-	survivingScores := make([]float64, 0, len(uuids))
-	for i, uuid := range uuids {
-		if node, ok := nodes[uuid]; ok {
-			out = append(out, node)
-			survivingScores = append(survivingScores, scores[i])
-		}
-	}
-	if len(out) > r.Limit {
-		out = out[:r.Limit]
-	}
-	return out, survivingScores[:min(len(survivingScores), r.Limit)], rerankTruncated, nil
+	out, survivingScores := gatherPaired(uuids, scores, nodes)
+	out, survivingScores = limitPaired(out, survivingScores, r.Limit)
+	return out, survivingScores, rerankTruncated, nil
 }
 
 // runEpisodes executes one episode-scope recipe (search.py:676-775):
@@ -759,18 +765,19 @@ func runEpisodes(ctx context.Context, d Deps, s EpisodeSearcher, r Recipe, q Que
 	if err != nil {
 		return nil, nil, err
 	}
-	rankLists := rankListsFrom(results)
 
 	var uuids []string
 	var scores []float64
 	switch r.Reranker {
 	case RerankerRRF:
-		uuids, scores = uuidsAndScores(fusedScored(rankLists, r.RerankerMinScore))
+		uuids, scores = uuidsAndScores(fusedScored(rankListsFrom(results), r.RerankerMinScore))
 	case RerankerCrossEncoder:
 		if d.Reranker == nil {
 			return nil, nil, missingSeam("a cross-encoder reranker", r.Name)
 		}
-		seeded := fusedScored(rankLists, r.RerankerMinScore)
+		// Seed RRF at zero: RerankerMinScore applies to cross-encoder
+		// model scores, never the 0..2 reciprocal-rank scale.
+		seeded := fusedScored(rankListsFrom(results), 0)
 		var top []models.EpisodicNode
 		for _, scored := range seeded {
 			if len(top) == r.Limit {
@@ -792,18 +799,9 @@ func runEpisodes(ctx context.Context, d Deps, s EpisodeSearcher, r Recipe, q Que
 	}
 	// A candidate whose hydration misses drops out together with its own
 	// score, so survivor episodes keep positionally aligned scores.
-	out := make([]models.EpisodicNode, 0, len(uuids))
-	survivingScores := make([]float64, 0, len(uuids))
-	for i, uuid := range uuids {
-		if episode, ok := episodes[uuid]; ok {
-			out = append(out, episode)
-			survivingScores = append(survivingScores, scores[i])
-		}
-	}
-	if len(out) > r.Limit {
-		out = out[:r.Limit]
-	}
-	return out, survivingScores[:min(len(survivingScores), r.Limit)], nil
+	out, survivingScores := gatherPaired(uuids, scores, episodes)
+	out, survivingScores = limitPaired(out, survivingScores, r.Limit)
+	return out, survivingScores, nil
 }
 
 // runCommunities executes one community-scope recipe (search.py:778-891).
@@ -827,13 +825,12 @@ func runCommunities(ctx context.Context, d Deps, s CommunitySearcher, r Recipe, 
 	if err != nil {
 		return nil, nil, err
 	}
-	rankLists := rankListsFrom(results)
 
 	var uuids []string
 	var scores []float64
 	switch r.Reranker {
 	case RerankerRRF:
-		uuids, scores = uuidsAndScores(fusedScored(rankLists, r.RerankerMinScore))
+		uuids, scores = uuidsAndScores(fusedScored(rankListsFrom(results), r.RerankerMinScore))
 	case RerankerMMR:
 		if d.Embeddings == nil {
 			return nil, nil, missingSeam("an embedding reader for the stored name vectors", r.Name)
@@ -868,18 +865,9 @@ func runCommunities(ctx context.Context, d Deps, s CommunitySearcher, r Recipe, 
 	}
 	// A candidate whose hydration misses drops out together with its own
 	// score, so survivor communities keep positionally aligned scores.
-	out := make([]models.CommunityNode, 0, len(uuids))
-	survivingScores := make([]float64, 0, len(uuids))
-	for i, uuid := range uuids {
-		if community, ok := communities[uuid]; ok {
-			out = append(out, community)
-			survivingScores = append(survivingScores, scores[i])
-		}
-	}
-	if len(out) > r.Limit {
-		out = out[:r.Limit]
-	}
-	return out, survivingScores[:min(len(survivingScores), r.Limit)], nil
+	out, survivingScores := gatherPaired(uuids, scores, communities)
+	out, survivingScores = limitPaired(out, survivingScores, r.Limit)
+	return out, survivingScores, nil
 }
 
 // flattenedUUIDs concatenates per-method candidate UUIDs with duplicates

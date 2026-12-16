@@ -127,7 +127,11 @@ func rowDistance(row map[string]any, i int) (float64, error) {
 // filter surface. Returns the decoded entity nodes of the surviving rows.
 func (r *Root) IngestionNodeSimilarity(ctx context.Context, view *GraphView, vector []float32, groupID string, limit int, minScore float64) ([]models.EntityNode, error) {
 	const op = opNodeSimilarity
-	query, params, exact := nodeSimilarityDispatch(search.Eligible(nil), vector, groupID, limit, minScore)
+	shared := view != nil && view.sharedKey()
+	if shared {
+		groupID = view.GroupID()
+	}
+	query, params, exact := nodeSimilarityDispatch(!shared && search.Eligible(nil), vector, groupID, limit, minScore)
 	if err := ctx.Err(); err != nil {
 		return nil, grapherr.NewCancelledError(op, err)
 	}

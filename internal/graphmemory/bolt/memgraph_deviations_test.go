@@ -28,7 +28,7 @@ var memgraphDeviationFixtures = map[string]func(t *testing.T){
 		if err != nil {
 			t.Fatalf("MemgraphEntityFulltextStatement: %v", err)
 		}
-		if !strings.Contains(statement, "max(score)") {
+		if !strings.Contains(statement, "max(row.score) AS score") {
 			t.Fatalf("the statement does not collapse duplicate documents:\n%s", statement)
 		}
 	},

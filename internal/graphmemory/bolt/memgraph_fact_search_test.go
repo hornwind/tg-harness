@@ -293,6 +293,8 @@ func TestMemgraphFactEnvelopeDecodeRejectsMalformedMetadata(t *testing.T) {
 		"non-integer raw count":      {rows: []map[string]any{{"raw_count": 1.5, "candidates": []any{}}}, window: 5000, limit: 10},
 		"negative raw count":         {rows: []map[string]any{{"raw_count": int64(-1), "candidates": []any{}}}, window: 5000, limit: 10},
 		"raw count above window":     {rows: []map[string]any{{"raw_count": int64(5001), "candidates": []any{}}}, window: 5000, limit: 10},
+		"missing candidates":         {rows: []map[string]any{{"raw_count": int64(1)}}, window: 5000, limit: 10},
+		"null candidates":            {rows: []map[string]any{{"raw_count": int64(1), "candidates": nil}}, window: 5000, limit: 10},
 		"candidates not a list":      {rows: []map[string]any{{"raw_count": int64(1), "candidates": "fact-a"}}, window: 5000, limit: 10},
 		"candidate not a row":        {rows: []map[string]any{{"raw_count": int64(1), "candidates": []any{"fact-a"}}}, window: 5000, limit: 10},
 		"candidate without a uuid":   {rows: []map[string]any{{"raw_count": int64(1), "candidates": []any{map[string]any{"score": 1.0}}}}, window: 5000, limit: 10},
@@ -302,7 +304,7 @@ func TestMemgraphFactEnvelopeDecodeRejectsMalformedMetadata(t *testing.T) {
 	for name, test := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			envelope, err := decodeFactEnvelope(test.rows, test.window, test.limit)
+			envelope, err := decodeLexicalEnvelope("fact", test.rows, test.window, test.limit)
 			if err == nil {
 				t.Fatalf("%s decoded without an error: %+v", name, envelope)
 			}
@@ -311,7 +313,7 @@ func TestMemgraphFactEnvelopeDecodeRejectsMalformedMetadata(t *testing.T) {
 			}
 		})
 	}
-	envelope, err := decodeFactEnvelope([]map[string]any{factEnvelopeRow(2, []factDocument{{uuid: "fact-a", score: 3, passes: true}})}, 5000, 10)
+	envelope, err := decodeLexicalEnvelope("fact", []map[string]any{factEnvelopeRow(2, []factDocument{{uuid: "fact-a", score: 3, passes: true}})}, 5000, 10)
 	if err != nil {
 		t.Fatalf("a valid envelope was rejected: %v", err)
 	}

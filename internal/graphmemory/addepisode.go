@@ -202,7 +202,7 @@ func (g *GraphMemory) AddEpisode(ctx context.Context, req AddEpisodeRequest) (re
 			return nil, err
 		}
 	}
-	entityEdges := append(slices.Clone(resolvedEdges), invalidatedEdges...)
+	entityEdges, edgeWrites := reconcileEpisodeEdges(resolvedEdges, invalidatedEdges)
 
 	// Step 10: node attributes (custom types only), summaries and name
 	// embeddings.
@@ -228,7 +228,7 @@ func (g *GraphMemory) AddEpisode(ctx context.Context, req AddEpisodeRequest) (re
 
 	// Step 11: MENTIONS, raw-content blanking and the four persistence
 	// points in upstream order.
-	episodicEdges, episode, err := g.processEpisodeData(ctx, bound, episode, hydrated, entityEdges, now, nodeEpisodeIdx)
+	episodicEdges, episode, err := g.processEpisodeData(ctx, bound, episode, hydrated, entityEdges, edgeWrites, now, nodeEpisodeIdx)
 	if err != nil {
 		return nil, err
 	}
@@ -553,7 +553,12 @@ func (g *GraphMemory) summarizeNodes(ctx context.Context, nodes []models.EntityN
 	flights := make([][]int, 0, len(needingLLM))
 	for start := 0; start < len(needingLLM); start += summaryFlightSize {
 		end := min(start+summaryFlightSize, len(needingLLM))
-		flights = append(flights, needingLLM[start:end])
+		chunk := needingLLM[start:end]
+		if !summaryFlightHasCollision(chunk, nodes) {
+			flights = append(flights, chunk)
+			continue
+		}
+		flights = append(flights, splitSummaryFlights(chunk, nodes)...)
 	}
 	_, err := fanout.RunBounded(ctx, g.maxCoroutines, len(flights), func(ctx context.Context, f int) ([]models.EntityNode, error) {
 		flight := flights[f]
@@ -577,26 +582,165 @@ func (g *GraphMemory) summarizeNodes(ctx context.Context, nodes []models.EntityN
 		if err != nil {
 			return nil, err
 		}
-		byName := make(map[string][]int, len(flight))
+		byName := make(map[string]int, len(flight))
 		for j, i := range flight {
-			key := strings.ToLower(nodes[i].Name)
-			byName[key] = append(byName[key], j)
+			byName[strings.ToLower(nodes[i].Name)] = j
 		}
 		for _, summarized := range parsed.Summaries {
-			matches, ok := byName[strings.ToLower(summarized.Name)]
+			j, ok := byName[strings.ToLower(summarized.Name)]
 			if !ok {
 				g.logger.WithString("op", "summarize-nodes").
 					WithString("name", truncateRunes(summarized.Name, 30)).
 					Warn("summary response named an entity outside the flight; the summary is skipped")
 				continue
 			}
-			for _, j := range matches {
-				nodes[flight[j]].Summary = truncateAtSentence(summarized.Summary, maxSummaryChars)
-			}
+			nodes[flight[j]].Summary = truncateAtSentence(summarized.Summary, maxSummaryChars)
 		}
 		return nil, nil
 	})
 	return err
+}
+
+// summaryFlightHasCollision reports whether one chunk of at most
+// summaryFlightSize entries repeats a case-insensitive name, avoiding extra
+// per-flight maps for the ordinary collision-free case.
+func summaryFlightHasCollision(flight []int, nodes []models.EntityNode) bool {
+	var lowered [summaryFlightSize]string
+	for i, index := range flight {
+		lowered[i] = strings.ToLower(nodes[index].Name)
+		for j := range i {
+			if lowered[j] == lowered[i] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// splitSummaryFlights removes case-insensitive name collisions from one
+// summary flight while keeping input order, using first-fit placement.
+func splitSummaryFlights(flight []int, nodes []models.EntityNode) [][]int {
+	var out [][]int
+	var names []map[string]struct{}
+	for _, index := range flight {
+		key := strings.ToLower(nodes[index].Name)
+		placed := false
+		for f := range out {
+			if _, collision := names[f][key]; collision {
+				continue
+			}
+			out[f] = append(out[f], index)
+			names[f][key] = struct{}{}
+			placed = true
+			break
+		}
+		if placed {
+			continue
+		}
+		out = append(out, []int{index})
+		names = append(names, map[string]struct{}{key: {}})
+	}
+	return out
+}
+
+// reconcileEpisodeEdges returns one canonical edge per relationship identity
+// in first-seen order and the write rows persistence receives. Resolved rows
+// stay authoritative for custom attributes and remain in their original order
+// as deltas for the repository's additive merge; invalidated copies of those
+// identities are dropped. Invalidated-only rows also stay in original order
+// for persistence, while the canonical edge carries the last row's payload.
+// Temporal/provenance metadata reconciled across all copies (episodes union,
+// earliest invalid_at, preserved expired_at) is applied to every kept write
+// row and to the canonical edge.
+func reconcileEpisodeEdges(resolved, invalidated []models.EntityEdge) (canonical, writes []models.EntityEdge) {
+	type identity struct {
+		groupID string
+		uuid    string
+	}
+	type accumulated struct {
+		edge      models.EntityEdge
+		resolved  bool
+		episodes  []string
+		invalidAt *time.Time
+		expiredAt *time.Time
+	}
+	entries := make([]accumulated, 0, len(resolved)+len(invalidated))
+	positions := make(map[identity]int, len(resolved)+len(invalidated))
+
+	add := func(edge models.EntityEdge, isResolved bool) {
+		key := identity{groupID: edge.GroupID, uuid: edge.UUID}
+		pos, ok := positions[key]
+		if !ok {
+			pos = len(entries)
+			positions[key] = pos
+			entries = append(entries, accumulated{
+				edge:     edge,
+				resolved: isResolved,
+				episodes: slices.Clone(edge.Episodes),
+			})
+		} else {
+			cur := &entries[pos]
+			for _, uuid := range edge.Episodes {
+				if !slices.Contains(cur.episodes, uuid) {
+					cur.episodes = append(cur.episodes, uuid)
+				}
+			}
+			if isResolved || !cur.resolved {
+				// Later rows replace base fields just as later rows replace
+				// them in storage; a resolved row is never replaced by a stale
+				// invalidation copy.
+				cur.edge = edge
+			}
+			cur.resolved = cur.resolved || isResolved
+		}
+		cur := &entries[pos]
+		if edge.InvalidAt != nil && (cur.invalidAt == nil || edge.InvalidAt.Before(*cur.invalidAt)) {
+			invalidAt := *edge.InvalidAt
+			cur.invalidAt = &invalidAt
+		}
+		if edge.ExpiredAt != nil && (cur.expiredAt == nil || edge.ExpiredAt.Before(*cur.expiredAt)) {
+			expiredAt := *edge.ExpiredAt
+			cur.expiredAt = &expiredAt
+		}
+	}
+
+	for _, edge := range resolved {
+		add(edge, true)
+	}
+	for _, edge := range invalidated {
+		add(edge, false)
+	}
+
+	canonical = make([]models.EntityEdge, len(entries))
+	for i := range entries {
+		edge := entries[i].edge
+		edge.Episodes = entries[i].episodes
+		edge.InvalidAt = entries[i].invalidAt
+		edge.ExpiredAt = entries[i].expiredAt
+		entries[i].edge = edge
+		canonical[i] = edge
+	}
+	withMetadata := func(edge models.EntityEdge) models.EntityEdge {
+		key := identity{groupID: edge.GroupID, uuid: edge.UUID}
+		meta := entries[positions[key]].edge
+		edge.Episodes = meta.Episodes
+		edge.InvalidAt = meta.InvalidAt
+		edge.ExpiredAt = meta.ExpiredAt
+		return edge
+	}
+
+	writes = make([]models.EntityEdge, 0, len(resolved)+len(invalidated))
+	for _, edge := range resolved {
+		writes = append(writes, withMetadata(edge))
+	}
+	for _, edge := range invalidated {
+		key := identity{groupID: edge.GroupID, uuid: edge.UUID}
+		if entries[positions[key]].resolved {
+			continue
+		}
+		writes = append(writes, withMetadata(edge))
+	}
+	return canonical, writes
 }
 
 // truncateAtSentence truncates at the last sentence boundary before the
@@ -623,7 +767,7 @@ func truncateAtSentence(text string, maxChars int) string {
 // the stored content when raw storage is disabled, replace the episode's
 // entity-edge list and persist episodes, entity nodes, MENTIONS and
 // RELATES_TO in that order.
-func (g *GraphMemory) processEpisodeData(ctx context.Context, bound boundStorage, episode models.EpisodicNode, nodes []models.EntityNode, entityEdges []models.EntityEdge, now time.Time, nodeEpisodeIndex map[string][]int) ([]models.MentionsEdge, models.EpisodicNode, error) {
+func (g *GraphMemory) processEpisodeData(ctx context.Context, bound boundStorage, episode models.EpisodicNode, nodes []models.EntityNode, entityEdges, edgeWrites []models.EntityEdge, now time.Time, nodeEpisodeIndex map[string][]int) ([]models.MentionsEdge, models.EpisodicNode, error) {
 	const op = "process-episode-data"
 	episodicEdges := buildMentionsEdges(nodes, []string{episode.UUID}, now, nodeEpisodeIndex)
 	for i := range episodicEdges {
@@ -674,6 +818,7 @@ func (g *GraphMemory) processEpisodeData(ctx context.Context, bound boundStorage
 		}()
 		remapMentionTargets(episodicEdges, identityRemap)
 		remapEdgeEndpoints(entityEdges, identityRemap)
+		remapEdgeEndpoints(edgeWrites, identityRemap)
 		if saveErr != nil {
 			return nil, models.EpisodicNode{}, saveErr
 		}
@@ -685,11 +830,11 @@ func (g *GraphMemory) processEpisodeData(ctx context.Context, bound boundStorage
 			return nil, models.EpisodicNode{}, err
 		}
 	}
-	if len(entityEdges) > 0 {
-		if err := g.ensureEdgeEmbeddings(ctx, op, entityEdges); err != nil {
+	if len(edgeWrites) > 0 {
+		if err := g.ensureEdgeEmbeddings(ctx, op, edgeWrites); err != nil {
 			return nil, models.EpisodicNode{}, err
 		}
-		if err := bound.ops.edges.SaveEntityEdgeBatch(ctx, entityEdges); err != nil {
+		if err := bound.ops.edges.SaveEntityEdgeBatch(ctx, edgeWrites); err != nil {
 			return nil, models.EpisodicNode{}, err
 		}
 	}

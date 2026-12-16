@@ -947,6 +947,14 @@ func TestAC05_LexicalScopesAndDeviations(t *testing.T) {
 			}
 		})
 
+		t.Run("entity-lexical-saturation", func(t *testing.T) {
+			if env.target.provider != providerMemgraph {
+				t.Logf("the native document-window saturation fixture belongs to %s, not %s", providerMemgraph, env.target.provider)
+				return
+			}
+			ac05CheckMemgraphEntitySaturation(t, env)
+		})
+
 		checks := ac05LiveChecks()
 		for _, row := range ac05LiveRows(t, env.target.provider) {
 			check, ok := checks[row.LiveCheckID]
@@ -1303,6 +1311,102 @@ func ac05CheckMemgraphInternalCap(t *testing.T, env *matrixEnv) {
 		t.Fatalf("%s returned %v for a filtered query over %d matching documents, want the low-ranked eligible target: the initial window must enlarge until it observes the complete match set",
 			env.target.provider, facts, ac05BeyondWindowCount+1)
 	}
+}
+
+// ac05CheckMemgraphEntitySaturation proves the entity scope expands the
+// native document window before applying the partition predicate. The foreign
+// partition holds more high-scoring matches than the initial window, so the
+// initial window contains no queried-partition result; the production search
+// must still return the eligible entity.
+func ac05CheckMemgraphEntitySaturation(t *testing.T, env *matrixEnv) {
+	t.Helper()
+	if env.target.provider != providerMemgraph {
+		t.Fatalf("the entity lexical saturation fixture belongs to %s, not %s", providerMemgraph, env.target.provider)
+	}
+	queryGroup := testGroup(t, "entsatq")
+	foreignGroup := testGroup(t, "entsatf")
+	env.observer.purgeGroupOnCleanup(t, queryGroup, foreignGroup)
+	// Readiness installs the lexical schema, so the fixture rows are written
+	// into an already indexed store.
+	firstRead(t, env.gm, queryGroup)
+	firstRead(t, env.gm, foreignGroup)
+
+	const (
+		query         = "quasarsat"
+		initialWindow = 5000
+		fillerName    = "quasarsat quasarsat ledger"
+		targetName    = "quasarsat ledger entry recorded by the harbor office beneath the night watch with far more words than any filler carries"
+	)
+	foreignCount := ac05BeyondWindowCount
+	targetUUID := ac05UUID(0x0cc1, 3)
+	entityRow := func(uuid, group, name string) map[string]any {
+		return map[string]any{"uuid": uuid, "group_id": group, "name": name, "summary": ""}
+	}
+
+	foreignRows := make([]map[string]any, 0, foreignCount)
+	for i := range foreignCount {
+		foreignRows = append(foreignRows, entityRow(ac05UUID(0x0cc1, 100+i), foreignGroup, fillerName))
+	}
+	seedRows(t, env, foreignGroup, seedEntitiesStatement(), foreignRows)
+	seedRows(t, env, queryGroup, seedEntitiesStatement(), []map[string]any{
+		entityRow(targetUUID, queryGroup, targetName),
+	})
+
+	queryBody := fmt.Sprintf("all:(%s)", query)
+	rawCall := `
+CALL text_search.search($index, $query, {limit: $limit})
+YIELD node AS n, score
+RETURN count(n)`
+	rawCount := func(limit int) int64 {
+		return env.observer.countScalar(t, queryGroup, rawCall, map[string]any{
+			"index": "ent_ft",
+			"query": queryBody,
+			"limit": limit,
+		})
+	}
+	wantRaw := int64(foreignCount + 1)
+	if wantRaw <= initialWindow {
+		t.Fatalf("the entity saturation fixture holds %d raw matching documents, which does not exceed the %d-document initial window",
+			wantRaw, initialWindow)
+	}
+	deadline := time.Now().Add(ac05IndexDeadline)
+	for {
+		if got := rawCount(foreignCount + 2); got == wantRaw {
+			break
+		} else if time.Now().After(deadline) {
+			t.Fatalf("%s did not index the entity saturation fixture of %d raw matching documents within %s: the last probe observed %d",
+				env.target.provider, wantRaw, ac05IndexDeadline, got)
+		}
+		time.Sleep(ac05IndexPoll)
+	}
+
+	if got := rawCount(initialWindow); got != initialWindow {
+		t.Fatalf("%s native text search at the initial %d-document window returned %d documents over a %d-document match set, want a saturated window of %d",
+			env.target.provider, initialWindow, got, wantRaw, initialWindow)
+	}
+	const initialGroupCall = `
+CALL text_search.search($index, $query, {limit: $limit})
+YIELD node AS n, score
+WITH n WHERE n.group_id = $group
+RETURN count(n)`
+	if got := env.observer.countScalar(t, queryGroup, initialGroupCall, map[string]any{
+		"index": "ent_ft",
+		"query": queryBody,
+		"limit": initialWindow,
+		"group": queryGroup,
+	}); got != 0 {
+		t.Fatalf("%s initial %d-document native window returned %d documents from queried partition %q; the fixture must place the eligible entity beyond the initial window",
+			env.target.provider, initialWindow, got, queryGroup)
+	}
+
+	results := ac05Search(t, env, query, queryGroup, ac05LexicalProbe(search.NodeHybridRRF), nil, nil)
+	if len(results.Nodes) != 1 || results.Nodes[0].UUID != targetUUID ||
+		results.Nodes[0].Name != targetName || results.Nodes[0].GroupID != queryGroup {
+		t.Fatalf("%s entity search over %d raw matching documents returned %d nodes %v, want the eligible entity %s in partition %q: the initial window must enlarge until it observes the complete match set",
+			env.target.provider, wantRaw, len(results.Nodes), nodeNames(results.Nodes), targetUUID, queryGroup)
+	}
+	t.Logf("the %s entity fixture has %d raw matching documents; the initial %d-document window returned %d documents and none from the queried partition, while the production search returned the eligible target",
+		env.target.provider, wantRaw, initialWindow, initialWindow)
 }
 
 // TestAC05_TraversalStatements proves the traversal methods are accepted and

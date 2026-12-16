@@ -260,9 +260,9 @@ func TestDeleteGroupResetsReadiness(t *testing.T) {
 	}
 }
 
-// The default key is administratively deletable like any other: the unset
-// and underscore groups route to default_db and the explicit empty group
-// routes to the empty key, with identical reset semantics.
+// Dedicated keys and the explicit empty key stay administratively deletable
+// with identical reset semantics; the shared default key is rejected by
+// TestSharedKeyDeleteGroupRejectedBeforeDispatch.
 func TestDeleteGroupOnDefaultKeyResets(t *testing.T) {
 	t.Parallel()
 	h := newTestHarness(t)
@@ -270,7 +270,6 @@ func TestDeleteGroupOnDefaultKeyResets(t *testing.T) {
 		groupID string
 		wantKey string
 	}{
-		{"_", "default_db"},
 		{"", ""},
 		{"chat-key", "chat-key"},
 	}

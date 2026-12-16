@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
 	"github.com/hornwind/tg-harness/internal/graphmemory/search"
 	"github.com/hornwind/tg-harness/internal/graphmemory/utils"
 )
@@ -195,6 +196,14 @@ func TestNodeFilterSurfaceAppliesAllFields(t *testing.T) {
 		}
 		if filter.NodeLabels == nil {
 			filter = nil
+		}
+		if tc.ID == "node_node_labels_empty" {
+			if _, _, err := nodeFilterClauses(filter); err == nil {
+				t.Fatalf("%s: an explicitly empty label list must be rejected", tc.ID)
+			} else if graphErr, ok := err.(*grapherr.Error); !ok || graphErr.Kind != grapherr.KindValidation {
+				t.Fatalf("%s: rejection must be Validation-kind, got %v", tc.ID, err)
+			}
+			continue
 		}
 		clauses, params, err := nodeFilterClauses(filter)
 		if err != nil {

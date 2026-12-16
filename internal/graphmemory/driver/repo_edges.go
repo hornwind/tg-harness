@@ -48,6 +48,16 @@ SET r.fact_embedding = vecf32(edge.fact_embedding)
 WITH r, edge
 RETURN edge.uuid AS uuid`
 
+const qEntityEdgeSaveShared = `
+UNWIND $entity_edges AS edge
+MATCH (source:Entity {uuid: edge.source_node_uuid, group_id: edge.group_id})
+MATCH (target:Entity {uuid: edge.target_node_uuid, group_id: edge.group_id})
+MERGE (source)-[r:RELATES_TO {uuid: edge.uuid, group_id: edge.group_id}]->(target)
+SET r = edge
+SET r.fact_embedding = vecf32(edge.fact_embedding)
+WITH r, edge
+RETURN edge.uuid AS uuid`
+
 // qEntityEdgeReturn is the entity edge read projection. Direction comes
 // from the relationship itself (startNode/endNode), so the stored direction
 // is returned regardless of how the MATCH was written.
@@ -74,6 +84,12 @@ WHERE e.uuid IN $uuids`
 WHERE e.group_id IN $group_ids`
 )
 
+const (
+	qEntityEdgeByUUIDShared  = `MATCH (n:Entity)-[e:RELATES_TO {uuid: $uuid, group_id: $group_id}]->(m:Entity)`
+	qEntityEdgeByUUIDsShared = `MATCH (n:Entity)-[e:RELATES_TO]->(m:Entity)
+WHERE e.uuid IN $uuids AND e.group_id = $group_id`
+)
+
 // qMentionsSave persists the episode-to-entity MENTIONS batch through one
 // UNWIND with episode attribution (the source node is the episode).
 const qMentionsSave = `
@@ -81,6 +97,16 @@ UNWIND $episodic_edges AS edge
 MATCH (episode:Episodic {uuid: edge.source_node_uuid})
 MATCH (node:Entity {uuid: edge.target_node_uuid})
 MERGE (episode)-[e:MENTIONS {uuid: edge.uuid}]->(node)
+SET
+    e.group_id = edge.group_id,
+    e.created_at = edge.created_at
+RETURN e.uuid AS uuid`
+
+const qMentionsSaveShared = `
+UNWIND $episodic_edges AS edge
+MATCH (episode:Episodic {uuid: edge.source_node_uuid, group_id: edge.group_id})
+MATCH (node:Entity {uuid: edge.target_node_uuid, group_id: edge.group_id})
+MERGE (episode)-[e:MENTIONS {uuid: edge.uuid, group_id: edge.group_id}]->(node)
 SET
     e.group_id = edge.group_id,
     e.created_at = edge.created_at
@@ -101,10 +127,23 @@ WHERE e.uuid IN $uuids`
 WHERE e.group_id IN $group_ids`
 )
 
+const (
+	qMentionsByUUIDShared  = `MATCH (n:Episodic)-[e:MENTIONS {uuid: $uuid, group_id: $group_id}]->(m:Entity)`
+	qMentionsByUUIDsShared = `MATCH (n:Episodic)-[e:MENTIONS]->(m:Entity)
+WHERE e.uuid IN $uuids AND e.group_id = $group_id`
+)
+
 const qMembershipSave = `
 MATCH (community:Community {uuid: $community_uuid})
 MATCH (node {uuid: $entity_uuid})
 MERGE (community)-[e:HAS_MEMBER {uuid: $uuid}]->(node)
+SET e = {uuid: $uuid, group_id: $group_id, created_at: $created_at}
+RETURN e.uuid AS uuid`
+
+const qMembershipSaveShared = `
+MATCH (community:Community {uuid: $community_uuid, group_id: $group_id})
+MATCH (node {uuid: $entity_uuid, group_id: $group_id})
+MERGE (community)-[e:HAS_MEMBER {uuid: $uuid, group_id: $group_id}]->(node)
 SET e = {uuid: $uuid, group_id: $group_id, created_at: $created_at}
 RETURN e.uuid AS uuid`
 
@@ -117,10 +156,28 @@ SET
     e.created_at = $created_at
 RETURN e.uuid AS uuid`
 
+const qHasEpisodeSaveShared = `
+MATCH (saga:Saga {uuid: $saga_uuid, group_id: $group_id})
+MATCH (episode:Episodic {uuid: $episode_uuid, group_id: $group_id})
+MERGE (saga)-[e:HAS_EPISODE {uuid: $uuid, group_id: $group_id}]->(episode)
+SET
+    e.group_id = $group_id,
+    e.created_at = $created_at
+RETURN e.uuid AS uuid`
+
 const qNextEpisodeSave = `
 MATCH (source_episode:Episodic {uuid: $source_episode_uuid})
 MATCH (target_episode:Episodic {uuid: $target_episode_uuid})
 MERGE (source_episode)-[e:NEXT_EPISODE {uuid: $uuid}]->(target_episode)
+SET
+    e.group_id = $group_id,
+    e.created_at = $created_at
+RETURN e.uuid AS uuid`
+
+const qNextEpisodeSaveShared = `
+MATCH (source_episode:Episodic {uuid: $source_episode_uuid, group_id: $group_id})
+MATCH (target_episode:Episodic {uuid: $target_episode_uuid, group_id: $group_id})
+MERGE (source_episode)-[e:NEXT_EPISODE {uuid: $uuid, group_id: $group_id}]->(target_episode)
 SET
     e.group_id = $group_id,
     e.created_at = $created_at
@@ -156,40 +213,56 @@ type EdgeRepo struct {
 // a database failure after the single statement dispatch cannot be rolled
 // back. An empty batch is a no-op.
 func (r *EdgeRepo) SaveEntityEdgeBatch(ctx context.Context, edges []models.EntityEdge) error {
+	preflight := grapherr.MarkKnownNoMutation
 	if err := prevalidateEntityEdges(edges, r.view.root.cfg.VectorDimension); err != nil {
-		return err
+		return preflight(err)
+	}
+	for _, edge := range edges {
+		if err := r.view.validateRowGroupID(opEntityEdgeSave, kindEntityEdge, edge.GroupID); err != nil {
+			return preflight(err)
+		}
 	}
 	if len(edges) == 0 {
 		return nil
 	}
-	// staged holds each UUID's merged attributes as the batch has prepared
-	// it so far, so a repeated UUID merges against the earlier row's result
-	// instead of re-reading the same pre-batch state.
-	staged := make(map[string]models.Attributes, len(edges))
+	// staged holds each edge identity's merged attributes as the batch has
+	// prepared it so far, so a repeated identity merges against the earlier
+	// row's result instead of re-reading the same pre-batch state. The group
+	// partition is part of the identity.
+	type edgeIdentity struct {
+		groupID string
+		uuid    string
+	}
+	staged := make(map[edgeIdentity]models.Attributes, len(edges))
 	rows := make([]any, 0, len(edges))
 	for _, edge := range edges {
-		prior, seen := staged[edge.UUID]
+		key := edgeIdentity{groupID: edge.GroupID, uuid: edge.UUID}
+		prior, seen := staged[key]
 		if !seen {
 			// A missing stored edge yields the zero value: the merge then
 			// starts from an empty attribute set.
 			existing, _, err := r.findEntityEdgeByUUID(ctx, edge.UUID)
 			if err != nil {
-				return err
+				return preflight(err)
 			}
 			prior = existing.Attributes
 		}
 		row, merged, err := r.entityEdgeRow(edge, prior)
 		if err != nil {
-			return err
+			return preflight(err)
 		}
-		staged[edge.UUID] = merged
+		staged[key] = merged
 		rows = append(rows, row)
 	}
 	params, err := clientParams(map[string]any{"entity_edges": rows})
 	if err != nil {
-		return err
+		return preflight(err)
 	}
-	_, err = execStatement(ctx, r.view, r.exec, opEntityEdgeSave, qEntityEdgeSave, params)
+	query := qEntityEdgeSave
+	if r.view.sharedKey() {
+		query = qEntityEdgeSaveShared
+	}
+	_, err = execStatement(ctx, r.view, r.exec, opEntityEdgeSave, query, params)
 	return err
 }
 
@@ -244,6 +317,11 @@ func (r *EdgeRepo) SaveMentionsBatch(ctx context.Context, edges []models.Mention
 	}); err != nil {
 		return err
 	}
+	for _, edge := range edges {
+		if err := r.view.validateRowGroupID(opMentionsSave, kindMentionsEdge, edge.GroupID); err != nil {
+			return err
+		}
+	}
 	if len(edges) == 0 {
 		return nil
 	}
@@ -261,7 +339,11 @@ func (r *EdgeRepo) SaveMentionsBatch(ctx context.Context, edges []models.Mention
 	if err != nil {
 		return err
 	}
-	_, err = execStatement(ctx, r.view, r.exec, opMentionsSave, qMentionsSave, params)
+	query := qMentionsSave
+	if r.view.sharedKey() {
+		query = qMentionsSaveShared
+	}
+	_, err = execStatement(ctx, r.view, r.exec, opMentionsSave, query, params)
 	return err
 }
 
@@ -279,6 +361,11 @@ func (r *EdgeRepo) SaveMembershipBatch(ctx context.Context, edges []models.Commu
 		return err
 	}
 	for _, edge := range edges {
+		if err := r.view.validateRowGroupID(opMembershipSave, kindMembershipEdge, edge.GroupID); err != nil {
+			return err
+		}
+	}
+	for _, edge := range edges {
 		params, err := clientParams(map[string]any{
 			"community_uuid": stripNUL(edge.SourceNodeUUID),
 			"entity_uuid":    stripNUL(edge.TargetNodeUUID),
@@ -289,7 +376,11 @@ func (r *EdgeRepo) SaveMembershipBatch(ctx context.Context, edges []models.Commu
 		if err != nil {
 			return err
 		}
-		if _, err := execStatement(ctx, r.view, r.exec, opMembershipSave, qMembershipSave, params); err != nil {
+		query := qMembershipSave
+		if r.view.sharedKey() {
+			query = qMembershipSaveShared
+		}
+		if _, err := execStatement(ctx, r.view, r.exec, opMembershipSave, query, params); err != nil {
 			return err
 		}
 	}
@@ -310,6 +401,11 @@ func (r *EdgeRepo) SaveHasEpisodeBatch(ctx context.Context, edges []models.HasEp
 		return err
 	}
 	for _, edge := range edges {
+		if err := r.view.validateRowGroupID(opHasEpisodeSave, kindHasEpisodeEdge, edge.GroupID); err != nil {
+			return err
+		}
+	}
+	for _, edge := range edges {
 		params, err := clientParams(map[string]any{
 			"saga_uuid":    stripNUL(edge.SourceNodeUUID),
 			"episode_uuid": stripNUL(edge.TargetNodeUUID),
@@ -320,7 +416,11 @@ func (r *EdgeRepo) SaveHasEpisodeBatch(ctx context.Context, edges []models.HasEp
 		if err != nil {
 			return err
 		}
-		if _, err := execStatement(ctx, r.view, r.exec, opHasEpisodeSave, qHasEpisodeSave, params); err != nil {
+		query := qHasEpisodeSave
+		if r.view.sharedKey() {
+			query = qHasEpisodeSaveShared
+		}
+		if _, err := execStatement(ctx, r.view, r.exec, opHasEpisodeSave, query, params); err != nil {
 			return err
 		}
 	}
@@ -341,6 +441,11 @@ func (r *EdgeRepo) SaveNextEpisodeBatch(ctx context.Context, edges []models.Next
 		return err
 	}
 	for _, edge := range edges {
+		if err := r.view.validateRowGroupID(opNextEpisodeSave, kindNextEpisodeEdge, edge.GroupID); err != nil {
+			return err
+		}
+	}
+	for _, edge := range edges {
 		params, err := clientParams(map[string]any{
 			"source_episode_uuid": stripNUL(edge.SourceNodeUUID),
 			"target_episode_uuid": stripNUL(edge.TargetNodeUUID),
@@ -351,7 +456,11 @@ func (r *EdgeRepo) SaveNextEpisodeBatch(ctx context.Context, edges []models.Next
 		if err != nil {
 			return err
 		}
-		if _, err := execStatement(ctx, r.view, r.exec, opNextEpisodeSave, qNextEpisodeSave, params); err != nil {
+		query := qNextEpisodeSave
+		if r.view.sharedKey() {
+			query = qNextEpisodeSaveShared
+		}
+		if _, err := execStatement(ctx, r.view, r.exec, opNextEpisodeSave, query, params); err != nil {
 			return err
 		}
 	}
@@ -380,6 +489,9 @@ func (r *EdgeRepo) SaveEpisodeGetOrUpdate(ctx context.Context, episode models.Ep
 				i,
 			))
 		}
+	}
+	if err := r.view.validateRowGroupID(opEpisodeGetOrUpdate, kindEpisodeNode, episode.GroupID); err != nil {
+		return models.EpisodicNode{}, err
 	}
 	episodes := &EpisodicNodeRepo{view: r.view, exec: r.exec}
 	stored, found, err := episodes.findByUUID(ctx, episode.UUID)
@@ -424,9 +536,9 @@ func (r *EdgeRepo) GetEntityEdgeByUUIDs(ctx context.Context, uuids []string) ([]
 	if len(uuids) == 0 {
 		return nil, nil
 	}
-	rows, err := execStatement(ctx, r.view, r.exec, opEntityEdgeGet,
-		fmt.Sprintf("%s\nRETURN%s", qEntityEdgeByUUIDs, qEntityEdgeReturn),
-		map[string]any{"uuids": uuids})
+	params := map[string]any{"uuids": uuids}
+	query := nodeReadStatement(r.view, params, qEntityEdgeByUUIDs, qEntityEdgeByUUIDsShared, fmt.Sprintf("\nRETURN%s", qEntityEdgeReturn))
+	rows, err := execStatement(ctx, r.view, r.exec, opEntityEdgeGet, query, params)
 	if err != nil {
 		return nil, err
 	}
@@ -473,9 +585,9 @@ func (r *EdgeRepo) GetMentionsByUUIDs(ctx context.Context, uuids []string) ([]mo
 	if len(uuids) == 0 {
 		return nil, groupsEmptyError(opMentionsGet, uuids)
 	}
-	rows, err := execStatement(ctx, r.view, r.exec, opMentionsGet,
-		fmt.Sprintf("%s\nRETURN%s", qMentionsByUUIDs, qMentionsReturn),
-		map[string]any{"uuids": uuids})
+	params := map[string]any{"uuids": uuids}
+	query := nodeReadStatement(r.view, params, qMentionsByUUIDs, qMentionsByUUIDsShared, fmt.Sprintf("\nRETURN%s", qMentionsReturn))
+	rows, err := execStatement(ctx, r.view, r.exec, opMentionsGet, query, params)
 	if err != nil {
 		return nil, err
 	}
@@ -519,9 +631,9 @@ func (r *EdgeRepo) GetMentionsByGroupIDs(ctx context.Context, groupIDs []string,
 
 // findEntityEdgeByUUID is the tolerant lookup backing the additive merge.
 func (r *EdgeRepo) findEntityEdgeByUUID(ctx context.Context, uuid string) (models.EntityEdge, bool, error) {
-	rows, err := execStatement(ctx, r.view, r.exec, opEntityEdgeGet,
-		fmt.Sprintf("%s\nRETURN%s", qEntityEdgeByUUID, qEntityEdgeReturn),
-		map[string]any{"uuid": uuid})
+	params := map[string]any{"uuid": uuid}
+	query := nodeReadStatement(r.view, params, qEntityEdgeByUUID, qEntityEdgeByUUIDShared, fmt.Sprintf("\nRETURN%s", qEntityEdgeReturn))
+	rows, err := execStatement(ctx, r.view, r.exec, opEntityEdgeGet, query, params)
 	if err != nil {
 		return models.EntityEdge{}, false, err
 	}

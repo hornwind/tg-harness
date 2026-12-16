@@ -744,15 +744,26 @@ func rowNullableCount(row map[string]any, key, kind string) (value int, present 
 	return count, true, nil
 }
 
-// factEnvelope is one decoded control envelope of the fact lexical statement:
-// the raw pre-join document count the native search yielded, and the
-// candidates the canonical join produced.
-type factEnvelope struct {
+// lexicalEnvelope is one decoded control envelope of a native lexical
+// statement: the raw pre-filter document count the native search yielded and
+// the candidates the statement produced.
+type lexicalEnvelope struct {
 	rawCount   int
 	candidates []search.Candidate
 }
 
-// factLexicalCompletion runs the fact-scope lexical search through the checked
+// lexicalLimitError rejects a negative candidate limit before any dispatch,
+// because the final slice would read it as an offset from the end and silently
+// drop the last candidate.
+func lexicalLimitError(scope string, limit int) error {
+	if limit >= 0 {
+		return nil
+	}
+	return grapherr.NewValidationError(opMemgraphSearch, fmt.Sprintf(
+		"the %s lexical search was asked for %d candidates: a negative limit cannot be honored, because the statement's final slice would read it as an offset from the end and silently drop candidates. Pass zero for no candidates or a positive bound, then retry; nothing was dispatched", scope, limit))
+}
+
+// lexicalCompletion runs one native lexical search through the checked
 // completion loop.
 //
 // Each attempt asks the native index for exactly `window` documents. The
@@ -761,23 +772,8 @@ type factEnvelope struct {
 // window says only that the attempt may have been truncated: the attempt is
 // discarded whole, the window doubles, and the query runs again from scratch.
 // Candidates, ranks and scores are never carried across attempts, and the one
-// unsaturated attempt alone supplies the result. A zero limit keeps the control
-// envelope but returns no candidates; a negative limit is rejected before any
-// dispatch, because the final slice would read it as an offset from the end and
-// silently drop the last candidate.
-func (s *MemgraphSearcher) factLexicalCompletion(ctx context.Context, q search.Query, limit int, filter *search.EdgeSearchFilter) ([]search.Candidate, error) {
-	if limit < 0 {
-		return nil, grapherr.NewValidationError(opMemgraphSearch, fmt.Sprintf(
-			"the fact lexical search was asked for %d candidates: a negative limit cannot be honored, because the statement's final slice would read it as an offset from the end and silently drop candidates. Pass zero for no candidates or a positive bound, then retry; nothing was dispatched", limit))
-	}
-	if s.queryIsEmpty(q) {
-		return nil, nil
-	}
-	statement, baseParams, err := MemgraphFactFulltextStatement(RenderTantivyBody(SurvivingTokens(q.Text)), limit, filter, s.partition)
-	if err != nil {
-		return nil, err
-	}
-	window := memgraphFactSearchWindow
+// unsaturated attempt alone supplies the result.
+func (s *MemgraphSearcher) lexicalCompletion(ctx context.Context, scope, statement string, baseParams map[string]any, window, limit int) ([]search.Candidate, error) {
 	for {
 		// The statement text is identical across attempts: only the window
 		// travels differently, so each attempt binds its own copy.
@@ -787,7 +783,7 @@ func (s *MemgraphSearcher) factLexicalCompletion(ctx context.Context, q search.Q
 		if err != nil {
 			return nil, err
 		}
-		envelope, err := decodeFactEnvelope(rows, window, limit)
+		envelope, err := decodeLexicalEnvelope(scope, rows, window, limit)
 		if err != nil {
 			return nil, err
 		}
@@ -797,16 +793,36 @@ func (s *MemgraphSearcher) factLexicalCompletion(ctx context.Context, q search.Q
 		next, ok := nextFactWindow(window)
 		if !ok {
 			return nil, grapherr.QueryError(opMemgraphSearch, fmt.Errorf(
-				"the fact lexical window reached %d matching documents and cannot double again without overflowing: the native match set is larger than this adapter can enumerate in one bounded statement. Narrow the query with a filter, then retry; no candidates are returned",
-				window))
+				"the %s lexical window reached %d matching documents and cannot double again without overflowing: the native match set is larger than this adapter can enumerate in one bounded statement. Narrow the query with a filter, then retry; no candidates are returned",
+				scope, window))
 		}
 		window = next
 	}
 }
 
+// factLexicalCompletion runs the fact-scope lexical search through the checked
+// completion loop.
+//
+// A zero limit keeps the control envelope but returns no candidates; a negative
+// limit is rejected before any dispatch.
+func (s *MemgraphSearcher) factLexicalCompletion(ctx context.Context, q search.Query, limit int, filter *search.EdgeSearchFilter) ([]search.Candidate, error) {
+	if err := lexicalLimitError("fact", limit); err != nil {
+		return nil, err
+	}
+	if s.queryIsEmpty(q) {
+		return nil, nil
+	}
+	statement, baseParams, err := MemgraphFactFulltextStatement(RenderTantivyBody(SurvivingTokens(q.Text)), limit, filter, s.partition)
+	if err != nil {
+		return nil, err
+	}
+	return s.lexicalCompletion(ctx, "fact", statement, baseParams, memgraphFactSearchWindow, limit)
+}
+
 // nextFactWindow doubles one saturated window, reporting false when the
 // doubled window is no longer representable. It is the overflow boundary of
-// the completion loop, kept out of the loop so it can be checked directly.
+// the shared completion loop, kept out of the loop so it can be checked
+// directly.
 func nextFactWindow(window int) (int, bool) {
 	if window > math.MaxInt/2 {
 		return 0, false
@@ -814,50 +830,50 @@ func nextFactWindow(window int) (int, bool) {
 	return window * 2, true
 }
 
-// decodeFactEnvelope validates one control envelope before any nested row is
+// decodeLexicalEnvelope validates one control envelope before any nested row is
 // decoded. Exactly one row is expected; the count must be an integer inside the
-// requested window; the candidate list must be a list of rows no larger than
-// the requested limit; and a saturated attempt must carry no candidates at all,
-// because its observation is discarded.
-func decodeFactEnvelope(rows []map[string]any, window, limit int) (factEnvelope, error) {
+// requested window; the candidate list must be an explicit list of rows no
+// larger than the requested limit; and a saturated attempt must carry no
+// candidates at all, because its observation is discarded.
+func decodeLexicalEnvelope(scope string, rows []map[string]any, window, limit int) (lexicalEnvelope, error) {
 	if len(rows) != 1 {
-		return factEnvelope{}, grapherr.NewValidationError(opMemgraphSearch, fmt.Sprintf(
-			"the fact lexical statement answered %d envelope rows where exactly one is required: the completion loop cannot tell a saturated window from a complete one, so no candidates are returned. Report the statement that produced it instead of retrying",
-			len(rows)))
+		return lexicalEnvelope{}, grapherr.NewValidationError(opMemgraphSearch, fmt.Sprintf(
+			"the %s lexical statement answered %d envelope rows where exactly one is required: the completion loop cannot tell a saturated window from a complete one, so no candidates are returned. Report the statement that produced it instead of retrying",
+			scope, len(rows)))
 	}
-	rawCount, err := envelopeRawCount(rows[0], window)
+	rawCount, err := envelopeRawCount(scope, rows[0], window)
 	if err != nil {
-		return factEnvelope{}, err
+		return lexicalEnvelope{}, err
 	}
-	nested, err := envelopeCandidateRows(rows[0])
+	nested, err := envelopeCandidateRows(scope, rows[0])
 	if err != nil {
-		return factEnvelope{}, err
+		return lexicalEnvelope{}, err
 	}
 	if rawCount == window && len(nested) > 0 {
-		return factEnvelope{}, grapherr.NewValidationError(opMemgraphSearch, fmt.Sprintf(
-			"the fact lexical attempt asked for %d documents and reported a saturated window together with %d candidates: a saturated attempt is discarded whole, so an envelope carrying candidates contradicts the completion contract. No candidates are returned; report the statement that produced it",
-			window, len(nested)))
+		return lexicalEnvelope{}, grapherr.NewValidationError(opMemgraphSearch, fmt.Sprintf(
+			"the %s lexical attempt asked for %d documents and reported a saturated window together with %d candidates: a saturated attempt is discarded whole, so an envelope carrying candidates contradicts the completion contract. No candidates are returned; report the statement that produced it",
+			scope, window, len(nested)))
 	}
 	if len(nested) > limit {
-		return factEnvelope{}, grapherr.NewValidationError(opMemgraphSearch, fmt.Sprintf(
-			"the fact lexical attempt answered %d candidates for a requested limit of %d: the statement's final slice and this reader disagree, so the ranking cannot be trusted. No candidates are returned; report the statement that produced it",
-			len(nested), limit))
+		return lexicalEnvelope{}, grapherr.NewValidationError(opMemgraphSearch, fmt.Sprintf(
+			"the %s lexical attempt answered %d candidates for a requested limit of %d: the statement's final slice and this reader disagree, so the ranking cannot be trusted. No candidates are returned; report the statement that produced it",
+			scope, len(nested), limit))
 	}
 	candidates, err := candidatesFromRows(nested, opMemgraphSearch)
 	if err != nil {
-		return factEnvelope{}, err
+		return lexicalEnvelope{}, err
 	}
-	return factEnvelope{rawCount: rawCount, candidates: candidates}, nil
+	return lexicalEnvelope{rawCount: rawCount, candidates: candidates}, nil
 }
 
 // envelopeRawCount decodes the envelope's raw document count and rejects a
 // count outside the requested window, which would mean the server answered a
 // different question than the one asked.
-func envelopeRawCount(row map[string]any, window int) (int, error) {
+func envelopeRawCount(scope string, row map[string]any, window int) (int, error) {
 	value, present := row["raw_count"]
 	if !present {
 		return 0, grapherr.NewValidationError(opMemgraphSearch, fmt.Sprintf(
-			"the fact lexical envelope carries no %q column, so saturation cannot be detected and an incomplete window would read as a complete one. No candidates are returned; report the statement that produced it", "raw_count"))
+			"the %s lexical envelope carries no %q column, so saturation cannot be detected and an incomplete window would read as a complete one. No candidates are returned; report the statement that produced it", scope, "raw_count"))
 	}
 	var count int64
 	switch typed := value.(type) {
@@ -867,21 +883,28 @@ func envelopeRawCount(row map[string]any, window int) (int, error) {
 		count = int64(typed)
 	default:
 		return 0, grapherr.NewValidationError(opMemgraphSearch, fmt.Sprintf(
-			"the fact lexical envelope column %q is %T instead of an integer count: the statement and this reader disagree, so saturation cannot be detected. No candidates are returned; report the statement that produced it", "raw_count", value))
+			"the %s lexical envelope column %q is %T instead of an integer count: the statement and this reader disagree, so saturation cannot be detected. No candidates are returned; report the statement that produced it", scope, "raw_count", value))
 	}
 	if count < 0 || count > int64(window) {
 		return 0, grapherr.NewValidationError(opMemgraphSearch, fmt.Sprintf(
-			"the fact lexical envelope reports %d raw documents for a requested window of %d: a count outside the window contradicts the procedure contract, so neither a complete nor a saturated observation can be claimed. No candidates are returned; report the statement that produced it",
-			count, window))
+			"the %s lexical envelope reports %d raw documents for a requested window of %d: a count outside the window contradicts the procedure contract, so neither a complete nor a saturated observation can be claimed. No candidates are returned; report the statement that produced it",
+			scope, count, window))
 	}
 	return int(count), nil
 }
 
-// envelopeCandidateRows decodes the envelope's nested candidate list.
-func envelopeCandidateRows(row map[string]any) ([]map[string]any, error) {
+// envelopeCandidateRows decodes the envelope's nested candidate list. The
+// column must be present and non-null: an absent or null list is not the shape
+// a valid statement produces and must not read as an empty result.
+func envelopeCandidateRows(scope string, row map[string]any) ([]map[string]any, error) {
 	value, present := row["candidates"]
-	if !present || value == nil {
-		return nil, nil
+	if !present {
+		return nil, grapherr.NewValidationError(opMemgraphSearch, fmt.Sprintf(
+			"the %s lexical envelope carries no %q column, so a missing candidate list would read as an empty result. No candidates are returned; report the statement that produced it", scope, "candidates"))
+	}
+	if value == nil {
+		return nil, grapherr.NewValidationError(opMemgraphSearch, fmt.Sprintf(
+			"the %s lexical envelope column %q is null instead of a candidate list: the statement and this reader disagree, so a missing list would read as an empty result. No candidates are returned; report the statement that produced it", scope, "candidates"))
 	}
 	switch typed := value.(type) {
 	case []map[string]any:
@@ -892,14 +915,14 @@ func envelopeCandidateRows(row map[string]any) ([]map[string]any, error) {
 			entry, ok := item.(map[string]any)
 			if !ok {
 				return nil, grapherr.NewValidationError(opMemgraphSearch, fmt.Sprintf(
-					"the fact lexical envelope candidate %d is %T instead of a row: the statement and this reader disagree. No candidates are returned; report the statement that produced it",
-					i, item))
+					"the %s lexical envelope candidate %d is %T instead of a row: the statement and this reader disagree. No candidates are returned; report the statement that produced it",
+					scope, i, item))
 			}
 			nested = append(nested, entry)
 		}
 		return nested, nil
 	default:
 		return nil, grapherr.NewValidationError(opMemgraphSearch, fmt.Sprintf(
-			"the fact lexical envelope column %q is %T instead of a candidate list: the statement and this reader disagree. No candidates are returned; report the statement that produced it", "candidates", value))
+			"the %s lexical envelope column %q is %T instead of a candidate list: the statement and this reader disagree. No candidates are returned; report the statement that produced it", scope, "candidates", value))
 	}
 }

@@ -124,10 +124,30 @@ func normalizeSearchGroups(groupIDs []string) []string {
 	return groupIDs
 }
 
+// scopedGroups returns the group IDs every statement of this searcher
+// filters on: on the shared default key the view's logical partition is
+// mandatory, while dedicated graph keys keep the caller's routing input.
+func (s *FalkorSearcher) scopedGroups() []string {
+	if group, shared := sharedViewPartition(s.view); shared {
+		return []string{group}
+	}
+	return s.groupIDs
+}
+
+func (s *FalkorSearcher) sharedKey() bool {
+	_, shared := sharedViewPartition(s.view)
+	return shared
+}
+
 // EdgeCandidates implements search.Searcher.
 func (s *FalkorSearcher) EdgeCandidates(ctx context.Context, method search.Method, q search.Query, limit int, minScore float64, filter *search.EdgeSearchFilter) ([]search.Candidate, error) {
 	if err := filter.Validate(); err != nil {
 		return nil, err
+	}
+	if filter != nil && filter.NodeLabels != nil {
+		if err := validateLabels(filter.NodeLabels); err != nil {
+			return nil, err
+		}
 	}
 	switch method {
 	case search.MethodBM25:
@@ -147,11 +167,12 @@ func (s *FalkorSearcher) EdgeCandidates(ctx context.Context, method search.Metho
 // edgeBM25 runs the fulltext path: assemble the sanitized query, return
 // early when it renders empty, then dispatch the scored statement.
 func (s *FalkorSearcher) edgeBM25(ctx context.Context, q search.Query, limit int, filter *search.EdgeSearchFilter) ([]search.Candidate, error) {
-	fulltext := buildFulltextQuery(q.Text, s.groupIDs)
+	groups := s.scopedGroups()
+	fulltext := buildFulltextQuery(q.Text, groups)
 	if fulltext == "" {
 		return nil, nil
 	}
-	query, params, err := edgeFulltextStatement(limit, filter, s.groupIDs)
+	query, params, err := edgeFulltextStatement(limit, filter, groups)
 	if err != nil {
 		return nil, err
 	}
@@ -166,9 +187,11 @@ func (s *FalkorSearcher) edgeBM25(ctx context.Context, q search.Query, limit int
 // edgeSimilarity routes between the approximate index and the exact scan.
 // The group membership condition is omitted on the approximate path: it
 // is graph-key-redundant under routing, which keeps group-scoped
-// ingestion dedup searches HNSW-eligible.
+// ingestion dedup searches HNSW-eligible. On the shared default key the
+// unfiltered index cannot apply the logical partition before top-k, so the
+// exact scan carries the partition predicate instead.
 func (s *FalkorSearcher) edgeSimilarity(ctx context.Context, q search.Query, limit int, minScore float64, filter *search.EdgeSearchFilter) ([]search.Candidate, error) {
-	if similarityRoute(filter, s.relVectors()) == RouteHNSW {
+	if !s.sharedKey() && similarityRoute(filter, s.relVectors()) == RouteHNSW {
 		return s.edgeANN(ctx, q, limit, minScore)
 	}
 	return s.edgeExactSimilarity(ctx, q, limit, minScore, filter)
@@ -353,7 +376,7 @@ func (s *FalkorSearcher) edgeBFS(ctx context.Context, q search.Query, limit int,
 	if len(q.BFSOriginNodeUUIDs) == 0 {
 		return nil, nil
 	}
-	query, params, err := edgeBFSStatement(limit, filter, s.groupIDs)
+	query, params, err := edgeBFSStatement(limit, filter, s.scopedGroups())
 	if err != nil {
 		return nil, err
 	}
@@ -421,7 +444,7 @@ func edgeExactSimilarityStatement(limit int, minScore float64, filter *search.Ed
 // endpoint UUID arguments flow through the center-node quirk above; this
 // layer has no endpoint restriction of its own, so both stay empty.
 func (s *FalkorSearcher) edgeExactSimilarity(ctx context.Context, q search.Query, limit int, minScore float64, filter *search.EdgeSearchFilter) ([]search.Candidate, error) {
-	query, params, err := edgeExactSimilarityStatement(limit, minScore, filter, s.groupIDs, "", "")
+	query, params, err := edgeExactSimilarityStatement(limit, minScore, filter, s.scopedGroups(), "", "")
 	if err != nil {
 		return nil, err
 	}

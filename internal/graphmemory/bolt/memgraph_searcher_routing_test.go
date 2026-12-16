@@ -28,6 +28,7 @@ func TestMemgraphScopeSearchersBindsTheReservedPartition(t *testing.T) {
 	if set.Edge == nil || set.Node == nil || set.Community == nil || set.Episode == nil {
 		t.Fatalf("the no-filter binding left a scope unbound: %+v", set)
 	}
+	recorder.scriptRows(scopedEnvelopeRow(0))
 	if _, err := set.Node.NodeCandidates(t.Context(), search.MethodBM25, search.Query{Text: "alpha"}, 10, 0, nil); err != nil {
 		t.Fatalf("NodeCandidates: %v", err)
 	}
@@ -82,6 +83,7 @@ func TestMemgraphScopeSearchersNormalizesTheEmptySingleton(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Searchers([\"\"]): %v", err)
 	}
+	recorder.scriptRows(scopedEnvelopeRow(0))
 	if _, err := set.Episode.EpisodeCandidates(t.Context(), search.Query{Text: "alpha"}, 10); err != nil {
 		t.Fatalf("EpisodeCandidates: %v", err)
 	}
@@ -196,11 +198,11 @@ func TestMemgraphUnknownMethodIsReported(t *testing.T) {
 func TestMemgraphTieOrderIsPreserved(t *testing.T) {
 	t.Parallel()
 	searcher, recorder := newMemgraphSearcher(t, memgraphFixturePartition, []string{"g1"})
-	recorder.scriptRows(
+	recorder.scriptRows(scopedEnvelopeRow(3,
 		map[string]any{"uuid": "ent-a-3", "score": 2.5},
 		map[string]any{"uuid": "ent-a-1", "score": 2.5},
 		map[string]any{"uuid": "ent-a-2", "score": 2.5},
-	)
+	))
 	candidates, err := searcher.NodeCandidates(t.Context(), search.MethodBM25, search.Query{Text: "alpha"}, 10, 0, nil)
 	if err != nil {
 		t.Fatalf("NodeCandidates: %v", err)
@@ -221,11 +223,11 @@ func TestMemgraphTieOrderIsPreserved(t *testing.T) {
 func TestMemgraphUnambiguousOrderIsPreserved(t *testing.T) {
 	t.Parallel()
 	searcher, recorder := newMemgraphSearcher(t, memgraphFixturePartition, []string{"g1"})
-	recorder.scriptRows(
+	recorder.scriptRows(scopedEnvelopeRow(3,
 		map[string]any{"uuid": "ent-a-1", "score": 7.25},
 		map[string]any{"uuid": "ent-a-3", "score": 3.5},
 		map[string]any{"uuid": "ent-a-2", "score": 1.0},
-	)
+	))
 	candidates, err := searcher.NodeCandidates(t.Context(), search.MethodBM25, search.Query{Text: "alpha"}, 10, 0, nil)
 	if err != nil {
 		t.Fatalf("NodeCandidates: %v", err)

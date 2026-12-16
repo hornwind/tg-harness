@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"cmp"
 	"encoding/json"
 	"math"
 	"os"
@@ -8,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"gonum.org/v1/gonum/floats"
 )
 
 // numericTolerance covers low-order-bit divergence between runtimes and from
@@ -182,6 +185,132 @@ func TestMMROneShotAllPairsPenalty(t *testing.T) {
 	for i, id := range wantOrder {
 		if got[i].ID != id {
 			t.Errorf("order at %d: got %s, want %s", i, got[i].ID, id)
+		}
+	}
+}
+
+// referenceMMR scores with the former all-pairs matrix and Gonum's Max so
+// the running-maximum implementation can be checked against it directly,
+// including non-finite similarities and the zero diagonal.
+func referenceMMR(query []float64, candidates [][]float64, lambda float64) []ScoredID {
+	normed := make([][]float64, len(candidates))
+	for i, c := range candidates {
+		normed[i] = L2Normalize(c)
+	}
+	sim := make([][]float64, len(candidates))
+	for i := range sim {
+		sim[i] = make([]float64, len(candidates))
+	}
+	for i := 1; i < len(sim); i++ {
+		for j := range i {
+			s := floats.Dot(normed[i], normed[j])
+			sim[i][j] = s
+			sim[j][i] = s
+		}
+	}
+	out := make([]ScoredID, len(candidates))
+	for i := range candidates {
+		out[i] = ScoredID{
+			ID:    strconv.Itoa(i),
+			Score: lambda*floats.Dot(query, normed[i]) + (lambda-1)*floats.Max(sim[i]),
+		}
+	}
+	slices.SortStableFunc(out, func(a, b ScoredID) int {
+		return cmp.Compare(b.Score, a.Score)
+	})
+	return out
+}
+
+// TestMMRMatchesQuadraticReference covers zero vectors, negative
+// similarities, and NaN/Inf values whose pairwise similarities Gonum's
+// Max ignores.
+func TestMMRMatchesQuadraticReference(t *testing.T) {
+	t.Parallel()
+	nan, inf := math.NaN(), math.Inf(1)
+	cases := []struct {
+		name       string
+		query      []float64
+		candidates [][]float64
+		lambda     float64
+	}{
+		{
+			name:       "zero vectors",
+			query:      []float64{1, 0},
+			candidates: [][]float64{{0, 0}, {1, 0}, {0, 1}},
+			lambda:     0.5,
+		},
+		{
+			name:       "negative similarities",
+			query:      []float64{1, 0},
+			candidates: [][]float64{{1, 0}, {-1, 0}, {0, 1}},
+			lambda:     0.5,
+		},
+		{
+			name:       "nan candidate ignored by row max",
+			query:      []float64{1, 0},
+			candidates: [][]float64{{1, 0}, {nan, 0}, {0, 1}},
+			lambda:     0.5,
+		},
+		{
+			name:       "infinite candidate normalization",
+			query:      []float64{1, 0},
+			candidates: [][]float64{{inf, 0}, {1, 0}, {-1, 0}},
+			lambda:     0.5,
+		},
+		{
+			name:       "non-finite query",
+			query:      []float64{inf, 0},
+			candidates: [][]float64{{1, 0}, {0, 1}},
+			lambda:     0.5,
+		},
+	}
+	sameScore := func(a, b float64) bool {
+		return a == b || math.IsNaN(a) && math.IsNaN(b)
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := MMRScore(tc.query, tc.candidates, tc.lambda)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := referenceMMR(tc.query, tc.candidates, tc.lambda)
+			if len(got) != len(want) {
+				t.Fatalf("got %d results, want %d", len(got), len(want))
+			}
+			for i := range want {
+				if got[i].ID != want[i].ID {
+					t.Errorf("order at %d: got %s, want %s", i, got[i].ID, want[i].ID)
+				}
+				if !sameScore(got[i].Score, want[i].Score) {
+					t.Errorf("score for %s: got %v, want %v", got[i].ID, got[i].Score, want[i].Score)
+				}
+			}
+		})
+	}
+}
+
+// TestMMRZeroDiagonalAndQueryScaling pins the non-negative penalty base
+// (opposite vectors never produce a negative maximum), that the query is
+// not normalized, and the exact stable order on tied scores.
+func TestMMRZeroDiagonalAndQueryScaling(t *testing.T) {
+	t.Parallel()
+	got, err := MMRScore(
+		[]float64{2, 0},
+		[][]float64{{1, 0}, {0, 0}, {-1, 0}},
+		0.5,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantIDs := []string{"0", "1", "2"}
+	wantScores := []float64{1, 0, -1}
+	for i := range wantIDs {
+		if got[i].ID != wantIDs[i] {
+			t.Errorf("order at %d: got %s, want %s", i, got[i].ID, wantIDs[i])
+		}
+		if got[i].Score != wantScores[i] {
+			t.Errorf("score for %s: got %v, want %v", got[i].ID, got[i].Score, wantScores[i])
 		}
 	}
 }

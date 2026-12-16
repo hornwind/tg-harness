@@ -52,6 +52,9 @@ type ScopedEpisodeRemovalResult struct {
 //   - every failure from the first support update or destructive
 //     statement onward returns the typed unknown-outcome error with no
 //     counts; failures before that boundary are plain classified errors
+//   - an error carrying a true KnownNoMutation proof on the first
+//     operation before any write is acknowledged is returned as that same
+//     classified error, never as an unknown outcome
 //   - summary generation/embedding/save failures after acknowledged
 //     cleanup surface as a non-complete summary refresh on a successful
 //     result, never as an error and never silently; a survivor that
@@ -74,12 +77,15 @@ func (g *GraphMemory) RemoveEpisodeScoped(ctx context.Context, groupID *string, 
 		return ScopedEpisodeRemovalResult{}, err
 	}
 	var boundary dispatchBoundary
+	mutationAcknowledged := false
 	zero := ScopedEpisodeRemovalResult{SummaryRefresh: SummaryRefreshComplete}
 
-	// Every error return below routes through boundary.wrapFailure: below
-	// the boundary it passes the original classified error through
-	// unchanged, above it the unknown-outcome marker carries no counts. One
-	// path, correct on both sides of the boundary.
+	// Planning and pre-dispatch failures route through boundary.wrapFailure:
+	// before the boundary it passes the original classified error through
+	// unchanged. Each dispatch leg reports its result through
+	// dispatchCompletion, which honors a proven no-write first-call refusal
+	// but treats any other failure, and any later refusal after an
+	// acknowledged write, as an unknown outcome.
 
 	// Resolve: Episodic-only through the typed episode repository; the
 	// group view makes cross-chat UUIDs simply not resolve, and only a
@@ -91,6 +97,19 @@ func (g *GraphMemory) RemoveEpisodeScoped(ctx context.Context, groupID *string, 
 	}
 	if err != nil {
 		return ScopedEpisodeRemovalResult{}, boundary.wrapFailure(op, episodeUUID, err)
+	}
+	dispatchCompletion := func(err error) error {
+		if err != nil {
+			var marked knownNoMutation
+			if !mutationAcknowledged && errors.As(err, &marked) && marked.KnownNoMutation() {
+				return err
+			}
+			boundary.Cross()
+			return boundary.wrapFailure(op, episode.UUID, err)
+		}
+		mutationAcknowledged = true
+		boundary.Cross()
+		return nil
 	}
 
 	// Plan (reads only; nothing dispatched yet). Support cleanup: edges
@@ -157,9 +176,9 @@ func (g *GraphMemory) RemoveEpisodeScoped(ctx context.Context, groupID *string, 
 	}
 
 	// Execute, pinned order: shared-edge saves, fact deletes, orphan node
-	// deletes, the episode's detach delete, then survivor rebuilds. The
-	// boundary crosses immediately before each dispatch (set-then-dispatch:
-	// a failed dispatch still counts as possibly-begun).
+	// deletes, the episode's detach delete, then survivor rebuilds. Each
+	// leg reports its result through dispatchCompletion so a failure is
+	// classified after the outcome is known.
 	if len(updateEdges) > 0 {
 		// The updates regain their fact embeddings first: store reads carry
 		// no vectors and the save rejects a missing one. An embedding
@@ -168,26 +187,22 @@ func (g *GraphMemory) RemoveEpisodeScoped(ctx context.Context, groupID *string, 
 		if err := g.embedEdgeFacts(ctx, op, updateEdges); err != nil {
 			return ScopedEpisodeRemovalResult{}, boundary.wrapFailure(op, episode.UUID, err)
 		}
-		boundary.Cross()
-		if err := bound.ops.edges.SaveEntityEdgeBatch(ctx, updateEdges); err != nil {
-			return ScopedEpisodeRemovalResult{}, boundary.wrapFailure(op, episode.UUID, err)
+		if err := dispatchCompletion(bound.ops.edges.SaveEntityEdgeBatch(ctx, updateEdges)); err != nil {
+			return ScopedEpisodeRemovalResult{}, err
 		}
 	}
 	if len(deleteEdges) > 0 {
-		boundary.Cross()
-		if err := bound.ops.deletion.DeleteRelatesToEdges(ctx, edgeUUIDs(deleteEdges)); err != nil {
-			return ScopedEpisodeRemovalResult{}, boundary.wrapFailure(op, episode.UUID, err)
+		if err := dispatchCompletion(bound.ops.deletion.DeleteRelatesToEdges(ctx, edgeUUIDs(deleteEdges))); err != nil {
+			return ScopedEpisodeRemovalResult{}, err
 		}
 	}
 	if len(deleteNodes) > 0 {
-		boundary.Cross()
-		if err := bound.ops.helpers.DeleteEntityNodes(ctx, nodeUUIDs(deleteNodes)); err != nil {
-			return ScopedEpisodeRemovalResult{}, boundary.wrapFailure(op, episode.UUID, err)
+		if err := dispatchCompletion(bound.ops.helpers.DeleteEntityNodes(ctx, nodeUUIDs(deleteNodes))); err != nil {
+			return ScopedEpisodeRemovalResult{}, err
 		}
 	}
-	boundary.Cross()
-	if err := bound.ops.deletion.DeleteEpisodicNode(ctx, episode.UUID); err != nil {
-		return ScopedEpisodeRemovalResult{}, boundary.wrapFailure(op, episode.UUID, err)
+	if err := dispatchCompletion(bound.ops.deletion.DeleteEpisodicNode(ctx, episode.UUID)); err != nil {
+		return ScopedEpisodeRemovalResult{}, err
 	}
 
 	// Summaries: every survivor is rebuilt through rebuildSummary directly

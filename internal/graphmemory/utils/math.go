@@ -115,25 +115,26 @@ func MMRScore(query []float64, candidates [][]float64, lambda float64) ([]Scored
 	for i, c := range candidates {
 		normed[i] = L2Normalize(c)
 	}
-	// sim[i][j] holds the similarity of normalized candidates i and j; the
-	// diagonal stays 0 (self-similarity is never assigned), so every row's
-	// max is at least 0.
-	sim := make([][]float64, len(candidates))
-	for i := range sim {
-		sim[i] = make([]float64, len(candidates))
-	}
-	for i := 1; i < len(sim); i++ {
+	// maxSim starts at 0 for the never-assigned zero diagonal; similarities
+	// are updated in both directions for each unordered pair. Comparisons
+	// ignore NaN exactly as Gonum's floats.Max does.
+	maxSim := make([]float64, len(candidates))
+	for i := 1; i < len(candidates); i++ {
 		for j := range i {
 			s := floats.Dot(normed[i], normed[j])
-			sim[i][j] = s
-			sim[j][i] = s
+			if s > maxSim[i] {
+				maxSim[i] = s
+			}
+			if s > maxSim[j] {
+				maxSim[j] = s
+			}
 		}
 	}
 	out := make([]ScoredID, len(candidates))
 	for i := range candidates {
 		out[i] = ScoredID{
 			ID:    strconv.Itoa(i),
-			Score: lambda*floats.Dot(query, normed[i]) + (lambda-1)*floats.Max(sim[i]),
+			Score: lambda*floats.Dot(query, normed[i]) + (lambda-1)*maxSim[i],
 		}
 	}
 	slices.SortStableFunc(out, func(a, b ScoredID) int {
