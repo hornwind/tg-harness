@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"context"
 	"errors"
 	"os"
 	"strings"
@@ -44,7 +45,7 @@ func TestIntegration_IndexBuildTwiceAndRebuild(t *testing.T) {
 	groups := []string{"idx012", "idx012-wrong", ""}
 	t.Cleanup(func() {
 		for _, group := range groups {
-			if err := root.DeleteGroup(t.Context(), group); err != nil {
+			if err := root.DeleteGroup(context.WithoutCancel(t.Context()), group); err != nil {
 				t.Errorf("cleanup DeleteGroup(%q): %v", group, err)
 			}
 		}

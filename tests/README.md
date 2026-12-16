@@ -25,11 +25,6 @@ tests/
 │   └── errors/                    # Error simulation
 │       ├── error_factory.go       # Error factory (T011)
 │       └── error_scenarios_test.go # Error scenarios (US3)
-├── integration/                   # End-to-end integration tests
-│   ├── message_flow_test.go       # Complete message flow (US2)
-│   └── database_test.go           # Database integration (T023)
-├── concurrent/                    # Concurrent processing tests
-│   └── handler_test.go           # Concurrent processing (US4)
 ├── test_helpers.go               # Shared utilities (T012)
 ├── test_config.go               # Test configurations
 └── README.md                    # This documentation (T042)
@@ -43,17 +38,8 @@ tests/
 # Run all unit tests
 make test-unit
 
-# Run integration tests
-make test-integration
-
-# Run concurrent tests with race detection
-make test-concurrent
-
-# Run full test suite
-make test-all
-
-# Run tests with race detection
-make test-race
+# Run unit tests with race detection
+make test-unit-race
 ```
 
 ### Individual Test Categories
@@ -61,12 +47,6 @@ make test-race
 ```bash
 # Unit tests only
 go test ./tests/unit/... -v
-
-# Integration tests only
-go test ./tests/integration/... -v -tags=integration
-
-# Concurrent tests only
-go test ./tests/concurrent/... -v -race
 
 # Performance benchmarks
 make test-benchmark
@@ -81,9 +61,6 @@ make coverage
 # Unit test coverage only
 make coverage-unit
 
-# Integration test coverage only
-make coverage-integration
-
 # View coverage summary
 make coverage-summary
 ```
@@ -93,8 +70,6 @@ make coverage-summary
 The test suite uses different configurations for different test types:
 
 - **Unit Tests**: Use mocks, in-memory database, fast execution
-- **Integration Tests**: Real database with temporary files, mock external APIs
-- **Concurrent Tests**: Thread-safe mocks, race detection enabled
 - **Performance Tests**: Minimal logging, optimized for benchmarking
 
 See `test_config.go` for configuration details.
@@ -151,20 +126,6 @@ The test suite uses factory patterns to create realistic test data:
 - `tests/unit/handlers_test.go` - Main handler tests
 - `internal/tgrouter/handler_*_test.go` - Specific handler tests
 
-### US2: Integration Test Coverage (T020-T026)
-**Goal**: End-to-end testing of complete message flows
-
-**What's tested**:
-- Complete message processing pipeline
-- Database integration with bbolt
-- Queue system integration
-- Configuration loading and validation
-- AI backend integration with mocks
-
-**Files**:
-- `tests/integration/message_flow_test.go` - End-to-end flow tests
-- `tests/integration/database_test.go` - Database integration tests
-
 ### US3: Error Scenario Validation (T027-T033)
 **Goal**: Comprehensive testing of error handling and graceful degradation
 
@@ -178,20 +139,6 @@ The test suite uses factory patterns to create realistic test data:
 
 **Files**:
 - `tests/unit/errors/error_scenarios_test.go` - Error scenario tests
-
-### US4: Performance Under Load (T034-T040)
-**Goal**: Concurrent processing tests and performance validation
-
-**What's tested**:
-- Simultaneous message processing
-- Race condition detection with `go test -race`
-- Worker pool behavior under load
-- Performance benchmarks for handler response times
-- Queue capacity and throughput tests
-- Concurrent processing stability
-
-**Files**:
-- `tests/concurrent/handler_test.go` - Concurrent processing tests
 
 ## Performance Targets
 
@@ -269,16 +216,7 @@ jobs:
     - uses: actions/setup-go@v3
       with:
         go-version: 1.26
-    - run: make ci-test
-```
-
-### CI Test Commands
-```bash
-# Fast CI tests (skip benchmarks)
-make ci-test-fast
-
-# Full CI test suite
-make ci-test
+    - run: make test-unit
 ```
 
 ## Troubleshooting
@@ -307,7 +245,7 @@ make ci-test
 
 Enable debug logging for troubleshooting:
 ```bash
-LOG_LEVEL=debug go test ./tests/unit/... -v
+TG_BOT_LOG_LEVEL=debug go test ./tests/unit/... -v
 ```
 
 ### Single Test Debugging

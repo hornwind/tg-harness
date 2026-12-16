@@ -65,18 +65,16 @@ containers and spends real model cost, so nothing runs it implicitly.
 
 For operators who want the command without the Makefile:
 
-    docker compose -f features/graphmemory-db-backends/servers/compose.yaml --profile memgraph down -v
-    docker compose -f features/graphmemory-db-backends/servers/compose.yaml --profile memgraph up -d
+    docker compose -f deployments/graphmemory/compose.yaml --profile memgraph down -v
+    docker compose -f deployments/graphmemory/compose.yaml --profile memgraph up -d
     GRAPHMEMORY_MEMGRAPH_DIGEST=<digest from the Makefile> go run ./tests/graphtools-e2e/
-    docker compose -f features/graphmemory-db-backends/servers/compose.yaml --profile memgraph down -v
+    docker compose -f deployments/graphmemory/compose.yaml --profile memgraph down -v
 
 Use `go run`. Never build the command to a binary at the repository root.
 
 `GRAPHMEMORY_MEMGRAPH_DIGEST` is optional. When it is unset, `provenance.json`
 records `not captured: invoke via make graphtools-e2e` for the container image
-digest. Copy the pinned value from the `GRAPHMEMORY_MEMGRAPH_DIGEST` variable in
-the `Makefile`, which is sourced from
-`features/graphmemory-db-backends/evidence/pins.md`.
+digest. Copy the pinned value from the `GRAPHMEMORY_MEMGRAPH_DIGEST` variable in the `Makefile`, which matches the image pin in `deployments/graphmemory/compose.yaml`.
 
 For discoverability: `go run ./tests/graphtools-e2e/ --help` prints the option
 list and exits zero.
@@ -235,8 +233,7 @@ contract checks also failed.
 
 Any later change of a relevant pin, a relevant profile, or a relevant semantic
 decision reruns the affected evidence. Recorded evidence is only as current as
-the inputs it names. This rule is carried forward from the canonical evidence
-policy in `features/graphmemory-db-backends/evidence/README.md`.
+the inputs it names.
 
 ## Expected wall time
 
@@ -295,8 +292,8 @@ That refusal is intentional. It is not a tool regression.
 Recovery is exactly what the Makefile target does on every invocation: destroy
 the throwaway container and its anonymous volume, then start fresh.
 
-    docker compose -f features/graphmemory-db-backends/servers/compose.yaml --profile memgraph down -v
-    docker compose -f features/graphmemory-db-backends/servers/compose.yaml --profile memgraph up -d
+    docker compose -f deployments/graphmemory/compose.yaml --profile memgraph down -v
+    docker compose -f deployments/graphmemory/compose.yaml --profile memgraph up -d
 
 Never wipe a deployed base to satisfy the predicate. Zero nodes with surviving
 text indexes is the signature of an emptied deployed base, whose schema survives
@@ -576,7 +573,7 @@ must report exactly one line. Never print either file's content.
 
     install -D -m 600 bin/config-agent.yaml /tmp/graphtools-gate/config-temporal.yaml
     # flip only graph_memory.enabled to true inside the graph_memory block, then:
-    make graphtools-e2e GRAPHTOOLS_E2E_ARGS="--corpus temporal --config-path /tmp/graphtools-gate/config-temporal.yaml --evidence-dir features/graphmemory-temporal-filters/live-gate-evidence/temporal-mgconsole"
+    make graphtools-e2e GRAPHTOOLS_E2E_ARGS="--corpus temporal --config-path /tmp/graphtools-gate/config-temporal.yaml --evidence-dir /tmp/graphtools-runs/temporal-mgconsole"
 
 The Makefile target owns the lifecycle exactly as described under Commands above
 (wiping pre-clean, start, readiness probe, `go run`, teardown wipe). The

@@ -181,9 +181,6 @@ assuming every target is a unit-test-only check:
 | `make build` | Builds `./cmd/main.go` into `bin/openai-tgbot` |
 | `make test` / `make test-unit` | `go test ./tests/unit/... -v -timeout=60s` |
 | `make test-unit-race` | Unit suite with `-race -timeout=120s` |
-| `make test-integration` | Integration suite with `-tags=integration -timeout=300s` |
-| `make test-concurrent` | Concurrent suite with `-race -timeout=600s` |
-| `make test-all` | Unit, integration, and concurrent targets |
 | `make lint` | `golangci-lint run` |
 | `make vet` | `go vet ./...` |
 | `make fmt` | `go fmt ./...`, which writes files |
@@ -193,5 +190,4 @@ Package-local tests can live outside `tests/unit`; run the affected package test
 Use current [.golangci.yml](.golangci.yml) for enabled analyzers and exclusions, including
 `pkg/langchaingo`, rather than applying a blanket restyle to vendored or generated code.
 Inspect formatting changes so a broad write command does not sweep unrelated work into a diff.
-Integration, live-provider, fuzz, and acceptance targets have their own prerequisites; check
-the relevant target and feature instructions before running them.
+Live-provider targets (`graphtools-e2e`, `graphmemory-*`) and fuzz targets have their own prerequisites; check the relevant Makefile target comments before running them.

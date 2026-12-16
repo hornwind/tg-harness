@@ -1,15 +1,18 @@
 # OpenAI Telegram Bot Makefile
 # Includes comprehensive test targets for core business logic
 
-.PHONY: help build test test-unit test-integration test-concurrent test-all test-race test-benchmark fuzz coverage clean lint run graphmemory-acceptance graphmemory-acceptance-falkordb graphmemory-acceptance-falkordb-shared graphmemory-acceptance-memgraph graphmemory-acceptance-memgraph-shared graphmemory-acceptance-neo4j graphmemory-acceptance-neo4j-shared graphtools-e2e
+.PHONY: help build test test-unit test-unit-race test-unit-coverage test-benchmark fuzz graphtools-e2e coverage coverage-unit coverage-summary run run-debug lint fmt vet check clean graphmemory-wait-falkordb graphmemory-wait-memgraph graphmemory-wait-neo4j graphmemory-acceptance graphmemory-acceptance-falkordb graphmemory-acceptance-falkordb-shared graphmemory-acceptance-memgraph graphmemory-acceptance-memgraph-shared graphmemory-acceptance-neo4j graphmemory-acceptance-neo4j-shared graphmemory-temporal-lane graphmemory-temporal-lane-falkordb graphmemory-temporal-lane-memgraph graphmemory-temporal-lane-neo4j graphmemory-falkordb-integration graphmemory-falkordb-ann-gate
 
-# Pinned server image digests, copied verbatim from
-# features/graphmemory-db-backends/evidence/pins.md. A server cannot report
-# its image digest over the protocol, so the environment pair is the identity
-# check; override only after that manifest changes.
+# Pinned server image digests, matching the image pins in
+# deployments/graphmemory/compose.yaml. A server cannot report its image
+# digest over the protocol, so the endpoint/digest pair is the identity
+# check; override only after the compose image pin changes.
 GRAPHMEMORY_FALKORDB_DIGEST ?= sha256:725b74d400124862c9e0f318c56bfb3c55b97cd7f301d9dfe8685980fb3c8195
 GRAPHMEMORY_MEMGRAPH_DIGEST ?= sha256:a732421217951066e42f5749111bc3d0c7b51b12c756be04850d4dafa84cc05e
 GRAPHMEMORY_NEO4J_DIGEST ?= sha256:7dbd307cc8f35d6a061cf71659d3d8f783c3db9e8c2f5bb9d54f77921931952a
+
+# Root directory for live conformance and temporal-lane evidence reports.
+GRAPHMEMORY_EVIDENCE_ROOT ?= $(CURDIR)/bin/graphmemory-evidence
 
 # Default target
 help: ## Show this help message
@@ -21,10 +24,6 @@ help: ## Show this help message
 build: ## Build the application
 	@echo "Building OpenAI Telegram Bot..."
 	go build -o bin/openai-tgbot ./cmd/main.go
-
-build-debug: ## Build the application with debug symbols
-	@echo "Building OpenAI Telegram Bot (debug)..."
-	go build -gcflags="all=-N -l" -o bin/openai-tgbot-debug ./cmd/main.go
 
 # Test targets
 test: test-unit ## Run unit tests (default)
@@ -43,53 +42,9 @@ test-unit-coverage: ## Run unit tests with coverage
 	go tool cover -html=coverage-unit.out -o coverage-unit.html
 	@echo "Coverage report generated: coverage-unit.html"
 
-test-integration: ## Run integration tests
-	@echo "Running integration tests..."
-	go test ./tests/integration/... -v -tags=integration -timeout=300s
-
-test-integration-race: ## Run integration tests with race detection
-	@echo "Running integration tests with race detection..."
-	go test ./tests/integration/... -v -race -tags=integration -timeout=400s
-
-test-concurrent: ## Run concurrent tests
-	@echo "Running concurrent tests..."
-	go test ./tests/concurrent/... -v -race -timeout=600s
-
-test-concurrent-stress: ## Run concurrent stress tests
-	@echo "Running concurrent stress tests..."
-	go test ./tests/concurrent/... -v -race -count=5 -timeout=900s
-
-test-all: ## Run all tests
-	@echo "Running all test suites..."
-	@echo "=== Unit Tests ==="
-	$(MAKE) test-unit
-	@echo "=== Integration Tests ==="
-	$(MAKE) test-integration
-	@echo "=== Concurrent Tests ==="
-	$(MAKE) test-concurrent
-
-test-race: ## Run all tests with race detection
-	@echo "Running all tests with race detection..."
-	@echo "=== Unit Tests (Race) ==="
-	$(MAKE) test-unit-race
-	@echo "=== Integration Tests (Race) ==="
-	$(MAKE) test-integration-race
-	@echo "=== Concurrent Tests (Race) ==="
-	$(MAKE) test-concurrent
-
 test-benchmark: ## Run performance benchmarks
 	@echo "Running performance benchmarks..."
 	go test ./... -bench=. -benchmem -run=^$$ -timeout=300s
-
-test-benchmark-cpu: ## Run benchmarks with CPU profiling
-	@echo "Running benchmarks with CPU profiling..."
-	go test ./... -bench=. -benchmem -cpuprofile=cpu.prof -run=^$$ -timeout=300s
-	@echo "CPU profile generated: cpu.prof"
-
-test-benchmark-memory: ## Run benchmarks with memory profiling
-	@echo "Running benchmarks with memory profiling..."
-	go test ./... -bench=. -benchmem -memprofile=mem.prof -run=^$$ -timeout=300s
-	@echo "Memory profile generated: mem.prof"
 
 # Fuzz targets
 # The trailing 2>&1 also forces make to route the line through the shell:
@@ -106,103 +61,272 @@ fuzz: ## Run the graphmemory boundary fuzz targets briefly (driver/models seed c
 	# environment exported into the make process (GRAPHMEMORY_ACCEPTANCE=1
 	# plus every provider endpoint/digest pair). Without that environment
 	# these three lines skip and execute nothing; this target does not set it
-	# for you. The acceptance targets start and stop their own servers, so
-	# bring up one pinned server yourself and export the same variables before
-	# exploring the value domain here.
+	# for you. Bring up one pinned server yourself (for example the memgraph
+	# profile of deployments/graphmemory/compose.yaml) and export the same
+	# variables before exploring the value domain here.
 	go test -run '^FuzzValueRoundTrip$$' -fuzz='^FuzzValueRoundTrip$$' -fuzztime=5s ./internal/ai/graphwire/conformance/ 2>&1
 	go test -run '^FuzzIntegerBoundaryRoundTrip$$' -fuzz='^FuzzIntegerBoundaryRoundTrip$$' -fuzztime=5s ./internal/ai/graphwire/conformance/ 2>&1
 	go test -run '^FuzzArrayRoundTrip$$' -fuzz='^FuzzArrayRoundTrip$$' -fuzztime=5s ./internal/ai/graphwire/conformance/ 2>&1
 
-# Live provider acceptance stages
+# Live graph database test targets (opt-in, one compose server at a time).
 #
-# Every target here runs in the acceptance posture: each provider it selects
-# must be configured and reachable or the run fails. One database server runs
-# at a time: a per-provider target runs one stage against one provider, and
-# the all-provider target brings each provider up, runs both of its stages,
-# tears it down, and only then moves to the next provider.
-graphmemory-acceptance: ## Run both live stages for all three providers, one server at a time
-	@echo "Running the live acceptance stages sequentially; one database server at a time."
+# Hidden readiness helpers: the servers accept TCP before they answer queries
+# (Neo4j especially), so each start waits for a trivial query before tests run.
+graphmemory-wait-falkordb:
+	@cid=$$(docker compose -f deployments/graphmemory/compose.yaml --profile falkordb ps -q falkordb); \
+	if [ -z "$$cid" ]; then \
+		echo "graphmemory-wait-falkordb: no FalkorDB container id; start the compose falkordb profile and rerun." >&2; \
+		exit 1; \
+	fi; \
+	ready=0; \
+	attempt=0; \
+	while [ $$attempt -lt 60 ]; do \
+		attempt=$$((attempt + 1)); \
+		if [ $$attempt -gt 1 ]; then sleep 1; fi; \
+		if timeout 5 docker exec "$$cid" redis-cli PING 2>/dev/null | grep -q PONG; then \
+			ready=1; \
+			break; \
+		fi; \
+	done; \
+	if [ $$ready -eq 0 ]; then \
+		echo "graphmemory-wait-falkordb: FalkorDB container $$cid did not answer PING within 60 attempts." >&2; \
+		exit 1; \
+	fi
+
+graphmemory-wait-memgraph:
+	@cid=$$(docker compose -f deployments/graphmemory/compose.yaml --profile memgraph ps -q memgraph); \
+	if [ -z "$$cid" ]; then \
+		echo "graphmemory-wait-memgraph: no Memgraph container id; start the compose memgraph profile and rerun." >&2; \
+		exit 1; \
+	fi; \
+	ready=0; \
+	attempt=0; \
+	while [ $$attempt -lt 60 ]; do \
+		attempt=$$((attempt + 1)); \
+		if [ $$attempt -gt 1 ]; then sleep 1; fi; \
+		if timeout 5 docker exec "$$cid" sh -c 'echo "RETURN 1;" | mgconsole' >/dev/null 2>&1; then \
+			ready=1; \
+			break; \
+		fi; \
+	done; \
+	if [ $$ready -eq 0 ]; then \
+		echo "graphmemory-wait-memgraph: Memgraph container $$cid did not answer 'RETURN 1' within 60 attempts." >&2; \
+		exit 1; \
+	fi
+
+graphmemory-wait-neo4j:
+	@cid=$$(docker compose -f deployments/graphmemory/compose.yaml --profile neo4j ps -q neo4j); \
+	if [ -z "$$cid" ]; then \
+		echo "graphmemory-wait-neo4j: no Neo4j container id; start the compose neo4j profile and rerun." >&2; \
+		exit 1; \
+	fi; \
+	ready=0; \
+	attempt=0; \
+	while [ $$attempt -lt 60 ]; do \
+		attempt=$$((attempt + 1)); \
+		if [ $$attempt -gt 1 ]; then sleep 1; fi; \
+		if timeout 10 docker exec "$$cid" cypher-shell -u neo4j -p neo4j 'RETURN 1' >/dev/null 2>&1; then \
+			ready=1; \
+			break; \
+		fi; \
+	done; \
+	if [ $$ready -eq 0 ]; then \
+		echo "graphmemory-wait-neo4j: Neo4j container $$cid did not answer 'RETURN 1' within 60 attempts." >&2; \
+		exit 1; \
+	fi
+
+# Live provider conformance matrix (see internal/ai/graphwire/conformance).
+#
+# Every acceptance target runs in the acceptance posture: each selected
+# provider must be configured and reachable or the run fails. One database
+# server runs at a time; the all-provider target starts and stops each one.
+graphmemory-acceptance: ## Run both live conformance stages for all three providers, one server at a time
+	@rm -rf $(GRAPHMEMORY_EVIDENCE_ROOT)/live-matrix
+	@echo "Running the live conformance stages sequentially; one database server at a time."
 	docker compose -f deployments/graphmemory/compose.yaml --profile falkordb down -v
 	docker compose -f deployments/graphmemory/compose.yaml --profile falkordb up -d
+	$(MAKE) graphmemory-wait-falkordb
 	-$(MAKE) graphmemory-acceptance-falkordb
-	@if rg -q '"exit_code": 0' features/graphmemory-db-backends/evidence/live-matrix/stage1/falkordb/summary.json && ! rg -q '"outcome": "failed"' features/graphmemory-db-backends/evidence/live-matrix/stage1/falkordb/summary.json; then $(MAKE) graphmemory-acceptance-falkordb-shared; else echo "falkordb core failed: shared stage skipped, support withheld"; fi
+	-@if rg -q '"exit_code": 0' $(GRAPHMEMORY_EVIDENCE_ROOT)/live-matrix/stage1/falkordb/summary.json && ! rg -q '"outcome": "failed"' $(GRAPHMEMORY_EVIDENCE_ROOT)/live-matrix/stage1/falkordb/summary.json; then $(MAKE) graphmemory-acceptance-falkordb-shared; else echo "falkordb core failed: shared stage skipped, support withheld"; fi
 	docker compose -f deployments/graphmemory/compose.yaml --profile falkordb down -v
 	docker compose -f deployments/graphmemory/compose.yaml --profile memgraph up -d
+	$(MAKE) graphmemory-wait-memgraph
 	-$(MAKE) graphmemory-acceptance-memgraph
-	@if rg -q '"exit_code": 0' features/graphmemory-db-backends/evidence/live-matrix/stage1/memgraph/summary.json && ! rg -q '"outcome": "failed"' features/graphmemory-db-backends/evidence/live-matrix/stage1/memgraph/summary.json; then $(MAKE) graphmemory-acceptance-memgraph-shared; else echo "memgraph core failed: shared stage skipped, support withheld"; fi
+	-@if rg -q '"exit_code": 0' $(GRAPHMEMORY_EVIDENCE_ROOT)/live-matrix/stage1/memgraph/summary.json && ! rg -q '"outcome": "failed"' $(GRAPHMEMORY_EVIDENCE_ROOT)/live-matrix/stage1/memgraph/summary.json; then $(MAKE) graphmemory-acceptance-memgraph-shared; else echo "memgraph core failed: shared stage skipped, support withheld"; fi
 	docker compose -f deployments/graphmemory/compose.yaml --profile memgraph down -v
 	docker compose -f deployments/graphmemory/compose.yaml --profile neo4j up -d
+	$(MAKE) graphmemory-wait-neo4j
 	-$(MAKE) graphmemory-acceptance-neo4j
-	@if rg -q '"exit_code": 0' features/graphmemory-db-backends/evidence/live-matrix/stage1/neo4j/summary.json && ! rg -q '"outcome": "failed"' features/graphmemory-db-backends/evidence/live-matrix/stage1/neo4j/summary.json; then $(MAKE) graphmemory-acceptance-neo4j-shared; else echo "neo4j core failed: shared stage skipped, support withheld"; fi
+	-@if rg -q '"exit_code": 0' $(GRAPHMEMORY_EVIDENCE_ROOT)/live-matrix/stage1/neo4j/summary.json && ! rg -q '"outcome": "failed"' $(GRAPHMEMORY_EVIDENCE_ROOT)/live-matrix/stage1/neo4j/summary.json; then $(MAKE) graphmemory-acceptance-neo4j-shared; else echo "neo4j core failed: shared stage skipped, support withheld"; fi
 	docker compose -f deployments/graphmemory/compose.yaml --profile neo4j down -v
-	@! rg -q '"outcome": "failed"' features/graphmemory-db-backends/evidence/live-matrix/stage1 features/graphmemory-db-backends/evidence/live-matrix/stage2
+	@for stage in stage1 stage2; do \
+		for provider in falkordb memgraph neo4j; do \
+			summary=$(GRAPHMEMORY_EVIDENCE_ROOT)/live-matrix/$$stage/$$provider/summary.json; \
+			if [ ! -f "$$summary" ]; then \
+				echo "conformance matrix failed: missing $$summary" >&2; \
+				exit 1; \
+			fi; \
+		done; \
+	done
+	@for summary in $$(find $(GRAPHMEMORY_EVIDENCE_ROOT)/live-matrix -type f -name summary.json 2>/dev/null); do \
+		if ! rg -q '"exit_code": 0' "$$summary" || rg -q '"outcome": "failed"' "$$summary"; then \
+			echo "conformance matrix failed: $$summary records a failure; inspect the summaries under $(GRAPHMEMORY_EVIDENCE_ROOT)/live-matrix" >&2; \
+			exit 1; \
+		fi; \
+	done
 
-graphmemory-acceptance-falkordb: ## Run the core stage against FalkorDB only
+graphmemory-acceptance-falkordb: ## Run the core conformance stage against FalkorDB only
 	@echo "Running the live FalkorDB core stage..."
 	GRAPHMEMORY_ACCEPTANCE=1 \
 	GRAPHMEMORY_STAGE=core \
 	GRAPHMEMORY_PROVIDERS=falkordb \
 	GRAPHMEMORY_TEST_ADDR=127.0.0.1:6390 \
 	GRAPHMEMORY_TEST_DIGEST=$(GRAPHMEMORY_FALKORDB_DIGEST) \
-	GRAPHMEMORY_EVIDENCE_DIR=$(CURDIR)/features/graphmemory-db-backends/evidence/live-matrix/stage1 \
+	GRAPHMEMORY_EVIDENCE_DIR=$(GRAPHMEMORY_EVIDENCE_ROOT)/live-matrix/stage1 \
 	go test -v -count=1 -timeout 60m ./internal/ai/graphwire/conformance/
 
-graphmemory-acceptance-falkordb-shared: ## Run the shared stage against FalkorDB only
+graphmemory-acceptance-falkordb-shared: ## Run the shared conformance stage against FalkorDB only
 	@echo "Running the live FalkorDB shared stage..."
 	GRAPHMEMORY_ACCEPTANCE=1 \
 	GRAPHMEMORY_STAGE=shared \
 	GRAPHMEMORY_PROVIDERS=falkordb \
 	GRAPHMEMORY_TEST_ADDR=127.0.0.1:6390 \
 	GRAPHMEMORY_TEST_DIGEST=$(GRAPHMEMORY_FALKORDB_DIGEST) \
-	GRAPHMEMORY_EVIDENCE_DIR=$(CURDIR)/features/graphmemory-db-backends/evidence/live-matrix/stage2 \
+	GRAPHMEMORY_EVIDENCE_DIR=$(GRAPHMEMORY_EVIDENCE_ROOT)/live-matrix/stage2 \
 	go test -v -count=1 -timeout 60m ./internal/ai/graphwire/conformance/
 
-graphmemory-acceptance-memgraph: ## Run the core stage against Memgraph only
+graphmemory-acceptance-memgraph: ## Run the core conformance stage against Memgraph only
 	@echo "Running the live Memgraph core stage..."
 	GRAPHMEMORY_ACCEPTANCE=1 \
 	GRAPHMEMORY_STAGE=core \
 	GRAPHMEMORY_PROVIDERS=memgraph \
 	GRAPHMEMORY_MEMGRAPH_URI=bolt://127.0.0.1:7687 \
 	GRAPHMEMORY_MEMGRAPH_DIGEST=$(GRAPHMEMORY_MEMGRAPH_DIGEST) \
-	GRAPHMEMORY_EVIDENCE_DIR=$(CURDIR)/features/graphmemory-db-backends/evidence/live-matrix/stage1 \
+	GRAPHMEMORY_EVIDENCE_DIR=$(GRAPHMEMORY_EVIDENCE_ROOT)/live-matrix/stage1 \
 	go test -v -count=1 -timeout 60m ./internal/ai/graphwire/conformance/
 
-graphmemory-acceptance-memgraph-shared: ## Run the shared stage against Memgraph only
+graphmemory-acceptance-memgraph-shared: ## Run the shared conformance stage against Memgraph only
 	@echo "Running the live Memgraph shared stage..."
 	GRAPHMEMORY_ACCEPTANCE=1 \
 	GRAPHMEMORY_STAGE=shared \
 	GRAPHMEMORY_PROVIDERS=memgraph \
 	GRAPHMEMORY_MEMGRAPH_URI=bolt://127.0.0.1:7687 \
 	GRAPHMEMORY_MEMGRAPH_DIGEST=$(GRAPHMEMORY_MEMGRAPH_DIGEST) \
-	GRAPHMEMORY_EVIDENCE_DIR=$(CURDIR)/features/graphmemory-db-backends/evidence/live-matrix/stage2 \
+	GRAPHMEMORY_EVIDENCE_DIR=$(GRAPHMEMORY_EVIDENCE_ROOT)/live-matrix/stage2 \
 	go test -v -count=1 -timeout 60m ./internal/ai/graphwire/conformance/
 
-graphmemory-acceptance-neo4j: ## Run the core stage against Neo4j only
+graphmemory-acceptance-neo4j: ## Run the core conformance stage against Neo4j only
 	@echo "Running the live Neo4j core stage..."
 	GRAPHMEMORY_ACCEPTANCE=1 \
 	GRAPHMEMORY_STAGE=core \
 	GRAPHMEMORY_PROVIDERS=neo4j \
 	GRAPHMEMORY_NEO4J_URI=bolt://127.0.0.1:7688 \
 	GRAPHMEMORY_NEO4J_DIGEST=$(GRAPHMEMORY_NEO4J_DIGEST) \
-	GRAPHMEMORY_EVIDENCE_DIR=$(CURDIR)/features/graphmemory-db-backends/evidence/live-matrix/stage1 \
+	GRAPHMEMORY_EVIDENCE_DIR=$(GRAPHMEMORY_EVIDENCE_ROOT)/live-matrix/stage1 \
 	go test -v -count=1 -timeout 60m ./internal/ai/graphwire/conformance/
 
-graphmemory-acceptance-neo4j-shared: ## Run the shared stage against Neo4j only
+graphmemory-acceptance-neo4j-shared: ## Run the shared conformance stage against Neo4j only
 	@echo "Running the live Neo4j shared stage..."
 	GRAPHMEMORY_ACCEPTANCE=1 \
 	GRAPHMEMORY_STAGE=shared \
 	GRAPHMEMORY_PROVIDERS=neo4j \
 	GRAPHMEMORY_NEO4J_URI=bolt://127.0.0.1:7688 \
 	GRAPHMEMORY_NEO4J_DIGEST=$(GRAPHMEMORY_NEO4J_DIGEST) \
-	GRAPHMEMORY_EVIDENCE_DIR=$(CURDIR)/features/graphmemory-db-backends/evidence/live-matrix/stage2 \
+	GRAPHMEMORY_EVIDENCE_DIR=$(GRAPHMEMORY_EVIDENCE_ROOT)/live-matrix/stage2 \
 	go test -v -count=1 -timeout 60m ./internal/ai/graphwire/conformance/
 
-# graphtools end-to-end verification. Two deliberate differences from the
-# graphmemory-acceptance orchestrator above: this target pre-cleans the
-# memgraph profile (down -v BEFORE up -d) so a leftover container from a
-# crashed run is never reused, and it propagates the command's true exit
-# status (capture, tear down, exit) instead of ignoring recipe failures and
-# deriving status from an evidence grep.
+# Temporal fact filter lane (see tests/graphmemory-temporal-lane).
+graphmemory-temporal-lane-falkordb: ## Run the temporal fact filter lane against FalkorDB only
+	@echo "Running the temporal fact filter lane against FalkorDB..."
+	GRAPHMEMORY_TEMPORAL_LANE=1 \
+	GRAPHMEMORY_PROVIDERS=falkordb \
+	GRAPHMEMORY_TEST_ADDR=127.0.0.1:6390 \
+	GRAPHMEMORY_LANE_REPORT_DIR=$(GRAPHMEMORY_EVIDENCE_ROOT)/temporal-lane/falkordb \
+	go test -v -count=1 -timeout 30m -run '^TestTemporalLane$$' ./tests/graphmemory-temporal-lane/
+
+graphmemory-temporal-lane-memgraph: ## Run the temporal fact filter lane against Memgraph only
+	@echo "Running the temporal fact filter lane against Memgraph..."
+	GRAPHMEMORY_TEMPORAL_LANE=1 \
+	GRAPHMEMORY_PROVIDERS=memgraph \
+	GRAPHMEMORY_MEMGRAPH_URI=bolt://127.0.0.1:7687 \
+	GRAPHMEMORY_LANE_REPORT_DIR=$(GRAPHMEMORY_EVIDENCE_ROOT)/temporal-lane/memgraph \
+	go test -v -count=1 -timeout 30m -run '^TestTemporalLane$$' ./tests/graphmemory-temporal-lane/
+
+graphmemory-temporal-lane-neo4j: ## Run the temporal fact filter lane against Neo4j only
+	@echo "Running the temporal fact filter lane against Neo4j..."
+	GRAPHMEMORY_TEMPORAL_LANE=1 \
+	GRAPHMEMORY_PROVIDERS=neo4j \
+	GRAPHMEMORY_NEO4J_URI=bolt://127.0.0.1:7688 \
+	GRAPHMEMORY_LANE_REPORT_DIR=$(GRAPHMEMORY_EVIDENCE_ROOT)/temporal-lane/neo4j \
+	go test -v -count=1 -timeout 30m -run '^TestTemporalLane$$' ./tests/graphmemory-temporal-lane/
+
+graphmemory-temporal-lane: ## Run the temporal fact filter lane against all three providers, one server at a time
+	@status=0; \
+	for provider in falkordb memgraph neo4j; do \
+		echo "Running the temporal fact filter lane against $$provider..."; \
+		docker compose -f deployments/graphmemory/compose.yaml --profile $$provider down -v || { echo "graphmemory-temporal-lane: pre-clean failed for $$provider" >&2; status=1; continue; }; \
+		if docker compose -f deployments/graphmemory/compose.yaml --profile $$provider up -d && $(MAKE) graphmemory-wait-$$provider; then \
+			$(MAKE) graphmemory-temporal-lane-$$provider || status=1; \
+		else \
+			echo "graphmemory-temporal-lane: $$provider did not start or become ready" >&2; \
+			status=1; \
+		fi; \
+		docker compose -f deployments/graphmemory/compose.yaml --profile $$provider down -v || status=1; \
+	done; \
+	exit $$status
+
+# Pinned-image FalkorDB integration tests in the graphmemory engine and the
+# composite memory service. The tests skip themselves when the server env is
+# unset; this target starts a fresh pinned FalkorDB, sets the env, runs them,
+# and tears the container down. Packages run sequentially (-p 1) because each
+# package's cleanup drops every graph key on the shared container.
+graphmemory-falkordb-integration: ## Run pinned-image FalkorDB integration tests on a fresh FalkorDB
+	@status=0; \
+	docker compose -f deployments/graphmemory/compose.yaml --profile falkordb down -v || { echo "graphmemory-falkordb-integration: pre-clean failed; check 'docker info' and rerun." >&2; status=1; }; \
+	if [ $$status -eq 0 ]; then \
+		docker compose -f deployments/graphmemory/compose.yaml --profile falkordb up -d || { echo "graphmemory-falkordb-integration: FalkorDB did not start; check 'docker compose --profile falkordb logs falkordb' and rerun." >&2; status=1; }; \
+	fi; \
+	if [ $$status -eq 0 ]; then \
+		$(MAKE) graphmemory-wait-falkordb || status=1; \
+	fi; \
+	if [ $$status -eq 0 ]; then \
+		GRAPHMEMORY_TEST_ADDR=127.0.0.1:6390 \
+		GRAPHMEMORY_TEST_DIGEST=$(GRAPHMEMORY_FALKORDB_DIGEST) \
+		go test -v -count=1 -p 1 -timeout 60m -run '^TestIntegration' ./internal/graphmemory/... ./internal/ai/memory/... || status=$$?; \
+	fi; \
+	docker compose -f deployments/graphmemory/compose.yaml --profile falkordb down -v || status=1; \
+	exit $$status
+
+graphmemory-falkordb-ann-gate: ## Run the ANN release gate on a fresh pinned FalkorDB
+	@status=0; \
+	docker compose -f deployments/graphmemory/compose.yaml --profile falkordb down -v || { echo "graphmemory-falkordb-ann-gate: pre-clean failed; check 'docker info' and rerun." >&2; status=1; }; \
+	if [ $$status -eq 0 ]; then \
+		docker compose -f deployments/graphmemory/compose.yaml --profile falkordb up -d || { echo "graphmemory-falkordb-ann-gate: FalkorDB did not start; check 'docker compose --profile falkordb logs falkordb' and rerun." >&2; status=1; }; \
+	fi; \
+	if [ $$status -eq 0 ]; then \
+		$(MAKE) graphmemory-wait-falkordb || status=1; \
+	fi; \
+	if [ $$status -eq 0 ]; then \
+		cid=$$(docker compose -f deployments/graphmemory/compose.yaml --profile falkordb ps -q falkordb); \
+		if [ -z "$$cid" ]; then \
+			echo "graphmemory-falkordb-ann-gate: no FalkorDB container id after 'up -d'." >&2; \
+			status=1; \
+		else \
+			GRAPHMEMORY_ANN_GATE=1 \
+			GRAPHMEMORY_TEST_ADDR=127.0.0.1:6390 \
+			GRAPHMEMORY_TEST_DIGEST=$(GRAPHMEMORY_FALKORDB_DIGEST) \
+			GRAPHMEMORY_ANN_GATE_CONTAINER="$$cid" \
+			go test -v -count=1 -timeout 60m -run '^TestANN' ./internal/graphmemory/search/anngate/ || status=$$?; \
+		fi; \
+	fi; \
+	docker compose -f deployments/graphmemory/compose.yaml --profile falkordb down -v || status=1; \
+	exit $$status
+
+# graphtools end-to-end verification. This target pre-cleans the memgraph
+# profile (down -v BEFORE up -d) so a leftover container from a crashed run
+# is never reused, and it propagates the command's true exit status (capture,
+# tear down, exit) instead of ignoring recipe failures and deriving status
+# from an evidence grep.
 GRAPHTOOLS_E2E_ARGS ?=
 
 # Memgraph binds TCP port 7687 within milliseconds of start but resets Bolt
@@ -259,12 +383,6 @@ coverage: ## Generate comprehensive coverage report
 
 coverage-unit: test-unit-coverage ## Generate unit test coverage (alias)
 
-coverage-integration: ## Generate integration test coverage
-	@echo "Generating integration test coverage..."
-	go test ./tests/integration/... -v -tags=integration -coverprofile=coverage-integration.out -timeout=300s
-	go tool cover -html=coverage-integration.out -o coverage-integration.html
-	@echo "Integration coverage report generated: coverage-integration.html"
-
 coverage-summary: ## Show coverage summary
 	@echo "Coverage Summary:"
 	@echo "================"
@@ -276,24 +394,6 @@ coverage-summary: ## Show coverage summary
 		echo "Unit Test Coverage:"; \
 		go tool cover -func=coverage-unit.out | grep total; \
 	fi
-	@if [ -f coverage-integration.out ]; then \
-		echo "Integration Test Coverage:"; \
-		go tool cover -func=coverage-integration.out | grep total; \
-	fi
-
-# CI targets
-ci-test: ## Run CI test suite
-	@echo "Running CI test suite..."
-	$(MAKE) test-all
-	$(MAKE) test-race
-	$(MAKE) test-benchmark
-	$(MAKE) coverage
-
-ci-test-fast: ## Run fast CI tests (skip benchmarks and stress tests)
-	@echo "Running fast CI tests..."
-	$(MAKE) test-unit-race
-	$(MAKE) test-integration
-	$(MAKE) test-concurrent
 
 # Development targets
 run: ## Run the application
@@ -302,13 +402,7 @@ run: ## Run the application
 
 run-debug: ## Run the application with debug logging
 	@echo "Running OpenAI Telegram Bot (debug mode)..."
-	LOG_LEVEL=debug go run ./cmd/main.go
-
-dev-setup: ## Setup development environment
-	@echo "Setting up development environment..."
-	go mod download
-	go mod tidy
-	go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest
+	go run ./cmd/main.go --log-level debug
 
 # Quality targets
 lint: ## Run linter
@@ -334,67 +428,6 @@ clean: ## Clean build artifacts
 	rm -f coverage*.html
 	rm -f /tmp/test-*
 	go clean -testcache
-
-clean-test: clean ## Clean test artifacts (alias)
-clean-all: clean ## Clean all artifacts (alias)
-
-# Development helper targets
-test-watch: ## Watch files and run tests (requires entr)
-	@echo "Watching for changes and running tests..."
-	find . -name "*.go" | entr -r make test-unit
-
-test-handler: ## Run handler-specific tests
-	@echo "Running handler tests..."
-	go test ./tests/unit -v -run "TestHandler" -timeout=60s
-
-test-queue: ## Run queue-specific tests
-	@echo "Running queue tests..."
-	go test ./tests/unit -v -run "TestQueue" -timeout=60s
-
-test-error: ## Run error scenario tests
-	@echo "Running error scenario tests..."
-	go test ./tests/unit -v -run "TestError" -timeout=60s
-
-# Database test helpers
-test-db-setup: ## Setup test database
-	@echo "Setting up test database..."
-	mkdir -p /tmp/openai-tgbot-test
-	@echo "Test database directory created: /tmp/openai-tgbot-test"
-
-test-db-cleanup: ## Cleanup test database
-	@echo "Cleaning up test database..."
-	rm -rf /tmp/openai-tgbot-test
-
-# Performance targets
-profile-cpu: ## Generate CPU profile for main application
-	@echo "Generating CPU profile..."
-	go build -o bin/openai-tgbot ./cmd/main.go
-	./bin/openai-tgbot -cpuprofile=cpu.prof &
-	@echo "CPU profiling started. Stop the application and run 'go tool pprof cpu.prof'"
-
-profile-memory: ## Generate memory profile for main application
-	@echo "Generating memory profile..."
-	go build -o bin/openai-tgbot ./cmd/main.go
-	./bin/openai-tgbot -memprofile=mem.prof &
-	@echo "Memory profiling started. Stop the application and run 'go tool pprof mem.prof'"
-
-# Documentation targets
-doc-test: ## Generate test documentation
-	@echo "Generating test documentation..."
-	@if [ ! -f tests/README.md ]; then \
-		echo "Creating test documentation..."; \
-		touch tests/README.md; \
-	fi
-	@echo "Test documentation template created in tests/README.md"
-
-# Quick development targets
-quick-test: ## Quick test run for development
-	@echo "Quick test run..."
-	go test ./tests/unit/... -v -short -timeout=30s
-
-quick-test-race: ## Quick test with race detection
-	@echo "Quick test run with race detection..."
-	go test ./tests/unit/... -v -short -race -timeout=60s
 
 # Default help target for when no arguments are provided
 .DEFAULT_GOAL := help
