@@ -2,6 +2,7 @@ package conformance
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"reflect"
@@ -11,6 +12,8 @@ import (
 	"time"
 
 	"github.com/hornwind/tg-harness/internal/graphmemory"
+	"github.com/hornwind/tg-harness/internal/graphmemory/driver"
+	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
 	"github.com/hornwind/tg-harness/internal/graphmemory/models"
 	"github.com/hornwind/tg-harness/internal/graphmemory/search"
 )
@@ -722,6 +725,12 @@ func TestAC04_ScopedDeletionIdempotent(t *testing.T) {
 	})
 }
 
+const (
+	falkorAliasReservedEpisodeUUID = "e55c0000-0000-4000-8000-000000000005"
+	falkorAliasEmptyEpisodeUUID    = "e66c0000-0000-4000-8000-000000000006"
+	falkorAliasLiteralEpisodeUUID  = "e77c0000-0000-4000-8000-000000000007"
+)
+
 // TestAC04_FalkorLegacyAliasFixtures proves the legacy graph-key aliases:
 // the unset and reserved groups share the default key, an explicit empty
 // group is its own key, and a group literally named like the default key
@@ -764,15 +773,15 @@ func assertFalkorAliases(t *testing.T, env *matrixEnv) {
 		t.Fatalf("the unset-group episode on FalkorDB failed: %v", err)
 	}
 	reserved := corpusReservedPartition
-	if _, err := env.gm.AddEpisode(t.Context(), episodeFor(&reserved, "e55c0000-0000-4000-8000-000000000005")); err != nil {
+	if _, err := env.gm.AddEpisode(t.Context(), episodeFor(&reserved, falkorAliasReservedEpisodeUUID)); err != nil {
 		t.Fatalf("the reserved-group episode on FalkorDB failed: %v", err)
 	}
 	empty := ""
-	if _, err := env.gm.AddEpisode(t.Context(), episodeFor(&empty, "e66c0000-0000-4000-8000-000000000006")); err != nil {
+	if _, err := env.gm.AddEpisode(t.Context(), episodeFor(&empty, falkorAliasEmptyEpisodeUUID)); err != nil {
 		t.Fatalf("the explicit-empty-group episode on FalkorDB failed: %v", err)
 	}
 	literal := "default_db"
-	if _, err := env.gm.AddEpisode(t.Context(), episodeFor(&literal, "e77c0000-0000-4000-8000-000000000007")); err != nil {
+	if _, err := env.gm.AddEpisode(t.Context(), episodeFor(&literal, falkorAliasLiteralEpisodeUUID)); err != nil {
 		t.Fatalf("the literal-default-key episode on FalkorDB failed: %v", err)
 	}
 
@@ -784,9 +793,170 @@ func assertFalkorAliases(t *testing.T, env *matrixEnv) {
 	if literalNodes == 0 {
 		t.Fatalf("an explicit group named %q is indistinguishable from the unset group on the default graph key", literal)
 	}
+	if got := env.observer.countFalkorEntities(t, falkorDefaultGraphKey, corpusReservedPartition); got != 3 {
+		t.Fatalf("the reserved partition on the shared default key holds %d entities, want the 3 deduplicated from its two identical episodes", got)
+	}
+	if got := env.observer.countFalkorEntities(t, falkorDefaultGraphKey, literal); got != 3 {
+		t.Fatalf("the literal group %q on the shared default key holds %d entities, want 3 isolated from the reserved partition", literal, got)
+	}
 	emptyNodes := env.observer.countFalkorGroupID(t, "", "")
 	if emptyNodes == 0 {
 		t.Fatalf("the explicit empty group did not create its own graph key")
+	}
+	assertFalkorAliasSearchIsolation(t, env, literal)
+	assertFalkorSharedKeyDeleteRefused(t, env)
+}
+
+// assertFalkorAliasSearchIsolation proves public search on the shared key
+// constrains every scope, including the no-filter default call, to the
+// requested logical partition even when both partitions share the exact same
+// content and entity names.
+func assertFalkorAliasSearchIsolation(t *testing.T, env *matrixEnv, literal string) {
+	t.Helper()
+	reservedEpisodes := map[string]struct{}{
+		corpusEpisodeAlphaUUID:         {},
+		falkorAliasReservedEpisodeUUID: {},
+	}
+	literalEpisodes := map[string]struct{}{falkorAliasLiteralEpisodeUUID: {}}
+	episodeRecipe := search.Recipe{
+		Name:             "alias-fixture-episode",
+		Scope:            search.ScopeEpisode,
+		Methods:          []search.Method{search.MethodBM25},
+		Reranker:         search.RerankerRRF,
+		Limit:            10,
+		RerankerMinScore: 0,
+	}
+	nodeLexicalRecipe := search.Recipe{
+		Name:             "alias-fixture-node-lexical",
+		Scope:            search.ScopeNode,
+		Methods:          []search.Method{search.MethodBM25},
+		Reranker:         search.RerankerRRF,
+		Limit:            10,
+		RerankerMinScore: 0,
+	}
+	nodeRecipes := []struct {
+		label  string
+		recipe *search.Recipe
+	}{
+		{label: "hybrid", recipe: &search.NodeHybridRRF},
+		{label: "bm25-only", recipe: &nodeLexicalRecipe},
+	}
+	cases := []struct {
+		label        string
+		groupIDs     []string
+		wantGroup    string
+		wantEpisodes map[string]struct{}
+	}{
+		{label: "no-filter", groupIDs: nil, wantGroup: corpusReservedPartition, wantEpisodes: reservedEpisodes},
+		{label: "explicit reserved", groupIDs: []string{corpusReservedPartition}, wantGroup: corpusReservedPartition, wantEpisodes: reservedEpisodes},
+		{label: "literal default key", groupIDs: []string{literal}, wantGroup: literal, wantEpisodes: literalEpisodes},
+	}
+	for _, tc := range cases {
+		for _, nodeRecipe := range nodeRecipes {
+			nodes, err := env.gm.Search(t.Context(), search.SearchInput{
+				Query:    "copper launch",
+				GroupIDs: tc.groupIDs,
+				Recipe:   nodeRecipe.recipe,
+			})
+			if err != nil {
+				t.Fatalf("%s %s node search on FalkorDB failed: %v", tc.label, nodeRecipe.label, err)
+			}
+			if len(nodes.Nodes) == 0 {
+				t.Fatalf("%s %s node search on FalkorDB returned no entity", tc.label, nodeRecipe.label)
+			}
+			for _, node := range nodes.Nodes {
+				if node.GroupID != tc.wantGroup {
+					t.Fatalf("%s %s node search on FalkorDB returned entity %q from partition %q, want %q", tc.label, nodeRecipe.label, node.Name, node.GroupID, tc.wantGroup)
+				}
+			}
+			if !slices.ContainsFunc(nodes.Nodes, func(node models.EntityNode) bool { return node.Name == "Copper Launch" }) {
+				t.Fatalf("%s %s node search on FalkorDB did not return %q from partition %q", tc.label, nodeRecipe.label, "Copper Launch", tc.wantGroup)
+			}
+		}
+
+		edges, err := env.gm.Search(t.Context(), search.SearchInput{
+			Query:    "copper launch beacon rock",
+			GroupIDs: tc.groupIDs,
+			Recipe:   &search.EdgeHybridRRF,
+		})
+		if err != nil {
+			t.Fatalf("%s edge search on FalkorDB failed: %v", tc.label, err)
+		}
+		if len(edges.Edges) == 0 {
+			t.Fatalf("%s edge search on FalkorDB returned no fact", tc.label)
+		}
+		for _, edge := range edges.Edges {
+			if edge.GroupID != tc.wantGroup {
+				t.Fatalf("%s edge search on FalkorDB returned fact %q from partition %q, want %q", tc.label, edge.Fact, edge.GroupID, tc.wantGroup)
+			}
+		}
+
+		episodes, err := env.gm.Search(t.Context(), search.SearchInput{
+			Query:    "copper launch beacon rock",
+			GroupIDs: tc.groupIDs,
+			Recipe:   &episodeRecipe,
+		})
+		if err != nil {
+			t.Fatalf("%s episode search on FalkorDB failed: %v", tc.label, err)
+		}
+		if len(episodes.Episodes) == 0 {
+			t.Fatalf("%s episode search on FalkorDB returned no episode", tc.label)
+		}
+		for _, episode := range episodes.Episodes {
+			if episode.GroupID != tc.wantGroup {
+				t.Fatalf("%s episode search on FalkorDB returned episode %q from partition %q, want %q", tc.label, episode.UUID, episode.GroupID, tc.wantGroup)
+			}
+			if _, ok := tc.wantEpisodes[episode.UUID]; !ok {
+				t.Fatalf("%s episode search on FalkorDB returned foreign episode %q for partition %q", tc.label, episode.UUID, tc.wantGroup)
+			}
+		}
+	}
+}
+
+// assertFalkorSharedKeyDeleteRefused proves deleting either logical alias
+// resolving to the shared graph key is rejected before any connection or drop
+// dispatch and leaves both partitions intact.
+func assertFalkorSharedKeyDeleteRefused(t *testing.T, env *matrixEnv) {
+	t.Helper()
+	root, err := driver.New(driver.Config{
+		Addr:            env.target.endpoint,
+		VectorDimension: corpusDimension,
+		Metric:          "cosine",
+		ConnectTimeout:  time.Second,
+		ReadTimeout:     time.Second,
+		WriteTimeout:    time.Second,
+		QueryTimeout:    time.Second,
+	})
+	if err != nil {
+		t.Fatalf("building the FalkorDB alias-delete root failed: %v", err)
+	}
+	backend, err := graphmemory.NewFalkorStorage(root)
+	if err != nil {
+		_ = root.Close()
+		t.Fatalf("wrapping the FalkorDB alias-delete root failed: %v", err)
+	}
+	t.Cleanup(func() { _ = backend.Close() })
+
+	reservedBefore := env.observer.countFalkorGroupID(t, falkorDefaultGraphKey, corpusReservedPartition)
+	literalBefore := env.observer.countFalkorGroupID(t, falkorDefaultGraphKey, "default_db")
+	if reservedBefore == 0 || literalBefore == 0 {
+		t.Fatalf("the shared default key holds %d reserved and %d literal nodes before deletion, want both partitions non-empty", reservedBefore, literalBefore)
+	}
+	for _, alias := range []string{corpusReservedPartition, "default_db"} {
+		err := backend.DeleteGroup(t.Context(), alias)
+		if err == nil {
+			t.Fatalf("DeleteGroup(%q) on FalkorDB succeeded; deleting the shared key would destroy both partitions", alias)
+		}
+		graphErr, ok := errors.AsType[*grapherr.Error](err)
+		if !ok || graphErr.Kind != grapherr.KindValidation {
+			t.Fatalf("DeleteGroup(%q) on FalkorDB returned %T %v, want a Validation-kind refusal", alias, err, err)
+		}
+		if got := env.observer.countFalkorGroupID(t, falkorDefaultGraphKey, corpusReservedPartition); got != reservedBefore {
+			t.Fatalf("DeleteGroup(%q) on FalkorDB changed the reserved partition from %d to %d nodes", alias, reservedBefore, got)
+		}
+		if got := env.observer.countFalkorGroupID(t, falkorDefaultGraphKey, "default_db"); got != literalBefore {
+			t.Fatalf("DeleteGroup(%q) on FalkorDB changed the literal partition from %d to %d nodes", alias, literalBefore, got)
+		}
 	}
 }
 
@@ -833,8 +1003,20 @@ func falkorGroupKeyForExplicit(group string) string {
 // group property.
 func (o *observationClient) countFalkorGroupID(t *testing.T, key, groupID string) int64 {
 	t.Helper()
+	return o.countFalkorQuery(t, key, "MATCH (n) WHERE n.group_id = $group RETURN count(n)", groupID)
+}
+
+// countFalkorEntities counts entity nodes in one graph key carrying one
+// stored group property.
+func (o *observationClient) countFalkorEntities(t *testing.T, key, groupID string) int64 {
+	t.Helper()
+	return o.countFalkorQuery(t, key, "MATCH (n:Entity) WHERE n.group_id = $group RETURN count(n)", groupID)
+}
+
+func (o *observationClient) countFalkorQuery(t *testing.T, key, query, groupID string) int64 {
+	t.Helper()
 	result, err := o.graphs.SelectGraph(key).Query(
-		"MATCH (n) WHERE n.group_id = $group RETURN count(n)",
+		query,
 		map[string]any{"group": groupID}, nil)
 	if err != nil {
 		t.Fatalf("counting graph key %q on FalkorDB failed: %v", key, err)

@@ -123,10 +123,10 @@ func TestMemgraphOperatorWordsNeverReachTheRenderer(t *testing.T) {
 	}
 }
 
-// TestMemgraphEntityFulltextStatement pins the entity-scope statement
-// against the recorded Memgraph form: catch-all body, explicit candidate
-// limit above the internal cap, partition predicate, aggregate by identity,
-// score descending, limit last.
+// TestMemgraphEntityFulltextStatement pins the entity-scope statement against
+// the recorded Memgraph form: catch-all body, explicit window above the
+// internal cap, raw pre-filter document count, partition predicate, aggregate
+// by identity keeping the maximum score, score descending, final limit.
 func TestMemgraphEntityFulltextStatement(t *testing.T) {
 	t.Parallel()
 	statement, params, err := MemgraphEntityFulltextStatement("all:(alpha OR delta)", 10, nil, memgraphFixturePartition)
@@ -136,12 +136,23 @@ func TestMemgraphEntityFulltextStatement(t *testing.T) {
 	want := `
 CALL text_search.search($index, $query, {limit: $search_limit})
 YIELD node AS n, score
-WITH n, score
-WHERE n.group_id = $group_id
-WITH n.uuid AS uuid, max(score) AS score
-RETURN uuid, score
+WITH collect({node: n, score: score}) AS hits
+WITH hits, size(hits) AS raw_count
+UNWIND CASE
+  WHEN raw_count >= $search_limit THEN [{node: null, score: null}]
+  ELSE hits + [{node: null, score: null}]
+END AS hit
+WITH raw_count, hit.node AS n, hit.score AS score
+WITH raw_count,
+     CASE WHEN n IS NOT NULL AND n.group_id = $group_id
+          THEN {uuid: n.uuid, score: score}
+          ELSE {uuid: null, score: null}
+     END AS row
+WITH raw_count, row.uuid AS uuid, max(row.score) AS score
 ORDER BY score DESC
-LIMIT $limit`
+WITH raw_count, collect({uuid: uuid, score: score}) AS matched
+RETURN raw_count,
+       [c IN matched WHERE c.uuid IS NOT NULL][0..$limit] AS candidates`
 	if statement != want {
 		t.Fatalf("statement =\n%s\nwant\n%s", statement, want)
 	}
@@ -259,12 +270,23 @@ func TestMemgraphEpisodeFulltextStatement(t *testing.T) {
 	want := `
 CALL text_search.search($index, $query, {limit: $search_limit})
 YIELD node AS n, score
-WITH n AS e, score
-WHERE e.group_id = $group_id
-WITH e.uuid AS uuid, max(score) AS score
-RETURN uuid, score
+WITH collect({node: n, score: score}) AS hits
+WITH hits, size(hits) AS raw_count
+UNWIND CASE
+  WHEN raw_count >= $search_limit THEN [{node: null, score: null}]
+  ELSE hits + [{node: null, score: null}]
+END AS hit
+WITH raw_count, hit.node AS n, hit.score AS score
+WITH raw_count,
+     CASE WHEN n IS NOT NULL AND n.group_id = $group_id
+          THEN {uuid: n.uuid, score: score}
+          ELSE {uuid: null, score: null}
+     END AS row
+WITH raw_count, row.uuid AS uuid, max(row.score) AS score
 ORDER BY score DESC
-LIMIT $limit`
+WITH raw_count, collect({uuid: uuid, score: score}) AS matched
+RETURN raw_count,
+       [c IN matched WHERE c.uuid IS NOT NULL][0..$limit] AS candidates`
 	if statement != want {
 		t.Fatalf("statement =\n%s\nwant\n%s", statement, want)
 	}
@@ -283,12 +305,23 @@ func TestMemgraphCommunityFulltextStatement(t *testing.T) {
 	want := `
 CALL text_search.search($index, $query, {limit: $search_limit})
 YIELD node AS n, score
-WITH n AS c, score
-WHERE c.group_id = $group_id
-WITH c.uuid AS uuid, max(score) AS score
-RETURN uuid, score
+WITH collect({node: n, score: score}) AS hits
+WITH hits, size(hits) AS raw_count
+UNWIND CASE
+  WHEN raw_count >= $search_limit THEN [{node: null, score: null}]
+  ELSE hits + [{node: null, score: null}]
+END AS hit
+WITH raw_count, hit.node AS n, hit.score AS score
+WITH raw_count,
+     CASE WHEN n IS NOT NULL AND n.group_id = $group_id
+          THEN {uuid: n.uuid, score: score}
+          ELSE {uuid: null, score: null}
+     END AS row
+WITH raw_count, row.uuid AS uuid, max(row.score) AS score
 ORDER BY score DESC
-LIMIT $limit`
+WITH raw_count, collect({uuid: uuid, score: score}) AS matched
+RETURN raw_count,
+       [c IN matched WHERE c.uuid IS NOT NULL][0..$limit] AS candidates`
 	if statement != want {
 		t.Fatalf("statement =\n%s\nwant\n%s", statement, want)
 	}
@@ -299,12 +332,14 @@ LIMIT $limit`
 
 // TestMemgraphFilterBeforeLimit proves the truncation order with more
 // distractors than the confirmed internal cap: the eligibility predicate sits
-// before the limit, the candidate window is larger than the distractor set,
-// and the filtered row therefore survives a small limit.
+// before the final slice, the candidate window is larger than the distractor
+// set, and the filtered row therefore survives a small limit.
 func TestMemgraphFilterBeforeLimit(t *testing.T) {
 	t.Parallel()
 	searcher, recorder := newMemgraphSearcher(t, memgraphFixturePartition, []string{"g1"})
-	recorder.scriptLexical(lexicalDistractorFixture(memgraphDistractorCount, "ent-target"), "n:PilotTag", 10)
+	recorder.scriptRows(scopedEnvelopeRow(memgraphDistractorCount+1,
+		map[string]any{"uuid": "ent-target", "score": 1.0},
+	))
 	candidates, err := searcher.NodeCandidates(t.Context(), search.MethodBM25, search.Query{Text: "sharedtok"},
 		10, 0, &search.NodeSearchFilter{NodeLabels: []string{"PilotTag"}})
 	if err != nil {
@@ -315,7 +350,7 @@ func TestMemgraphFilterBeforeLimit(t *testing.T) {
 	}
 	dispatched := recorder.last(t)
 	filterAt := strings.Index(dispatched.cypher, "n:PilotTag")
-	limitAt := strings.Index(dispatched.cypher, "LIMIT $limit")
+	limitAt := strings.Index(dispatched.cypher, "[0..$limit]")
 	if filterAt < 0 || limitAt < 0 || filterAt > limitAt {
 		t.Fatalf("the eligibility predicate is not placed before the limit:\n%s", dispatched.cypher)
 	}
@@ -326,7 +361,7 @@ func TestMemgraphFilterBeforeLimit(t *testing.T) {
 
 // TestMemgraphNoClientSideTruncation proves the adapter drops no row before
 // the limit: everything the statement returns is mapped, so truncation is the
-// server's limit and never a second one here.
+// server's slice and never a second one here.
 func TestMemgraphNoClientSideTruncation(t *testing.T) {
 	t.Parallel()
 	searcher, recorder := newMemgraphSearcher(t, memgraphFixturePartition, []string{"g1"})
@@ -334,8 +369,8 @@ func TestMemgraphNoClientSideTruncation(t *testing.T) {
 	for i := range rows {
 		rows[i] = map[string]any{"uuid": fmt.Sprintf("uuid-%d", i), "score": float64(i)}
 	}
-	recorder.scriptRows(rows...)
-	candidates, err := searcher.NodeCandidates(t.Context(), search.MethodBM25, search.Query{Text: "alpha"}, 10, 0, nil)
+	recorder.scriptRows(scopedEnvelopeRow(len(rows), rows...))
+	candidates, err := searcher.NodeCandidates(t.Context(), search.MethodBM25, search.Query{Text: "alpha"}, len(rows), 0, nil)
 	if err != nil {
 		t.Fatalf("NodeCandidates: %v", err)
 	}
@@ -353,7 +388,7 @@ func TestMemgraphDedupeKeepsMaximumScore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MemgraphEntityFulltextStatement: %v", err)
 	}
-	if !strings.Contains(statement, "WITH n.uuid AS uuid, max(score) AS score") {
+	if !strings.Contains(statement, "WITH raw_count, row.uuid AS uuid, max(row.score) AS score") {
 		t.Fatalf("the statement does not aggregate by candidate identity:\n%s", statement)
 	}
 }

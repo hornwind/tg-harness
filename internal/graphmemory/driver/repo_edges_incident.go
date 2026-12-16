@@ -16,6 +16,10 @@ const opEntityEdgeIncidentGet = "entity-edge-incident-get"
 const qEntityEdgeIncidentByNodes = `MATCH (n:Entity)-[e:RELATES_TO]->(m:Entity)
 WHERE n.uuid IN $uuids OR m.uuid IN $uuids`
 
+const qEntityEdgeIncidentByNodesShared = `MATCH (n:Entity)-[e:RELATES_TO]->(m:Entity)
+WHERE (n.uuid IN $uuids OR m.uuid IN $uuids)
+AND n.group_id = $group_id AND m.group_id = $group_id AND e.group_id = $group_id`
+
 // GetIncidentByNodeUUIDs returns the RELATES_TO edges touching any of the
 // given entity node UUIDs in either orientation, view-scoped like every
 // other EdgeRepo read. Absent UUIDs simply match nothing and an empty list
@@ -29,9 +33,9 @@ func (r *EdgeRepo) GetIncidentByNodeUUIDs(ctx context.Context, nodeUUIDs []strin
 	if len(nodeUUIDs) == 0 {
 		return nil, nil
 	}
-	rows, err := execStatement(ctx, r.view, r.exec, opEntityEdgeIncidentGet,
-		fmt.Sprintf("%s\nRETURN%s", qEntityEdgeIncidentByNodes, qEntityEdgeReturn),
-		map[string]any{"uuids": nodeUUIDs})
+	params := map[string]any{"uuids": nodeUUIDs}
+	query := nodeReadStatement(r.view, params, qEntityEdgeIncidentByNodes, qEntityEdgeIncidentByNodesShared, fmt.Sprintf("\nRETURN%s", qEntityEdgeReturn))
+	rows, err := execStatement(ctx, r.view, r.exec, opEntityEdgeIncidentGet, query, params)
 	if err != nil {
 		return nil, err
 	}

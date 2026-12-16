@@ -167,6 +167,11 @@ func groupWhereClause(params map[string]any, groupIDs []string) string {
 
 // NodeCandidates implements the node scope's retrieval methods.
 func (s *FalkorSearcher) NodeCandidates(ctx context.Context, method search.Method, q search.Query, limit int, minScore float64, filter *search.NodeSearchFilter) ([]search.Candidate, error) {
+	if filter != nil && filter.NodeLabels != nil {
+		if err := validateLabels(filter.NodeLabels); err != nil {
+			return nil, err
+		}
+	}
 	switch method {
 	case search.MethodBM25:
 		return s.nodeBM25(ctx, q, limit, filter)
@@ -183,11 +188,12 @@ func (s *FalkorSearcher) NodeCandidates(ctx context.Context, method search.Metho
 }
 
 func (s *FalkorSearcher) nodeBM25(ctx context.Context, q search.Query, limit int, filter *search.NodeSearchFilter) ([]search.Candidate, error) {
-	fulltext := buildFulltextQuery(q.Text, s.groupIDs)
+	groups := s.scopedGroups()
+	fulltext := buildFulltextQuery(q.Text, groups)
 	if fulltext == "" {
 		return nil, nil
 	}
-	query, params, err := nodeFulltextStatement(limit, filter, s.groupIDs)
+	query, params, err := nodeFulltextStatement(limit, filter, groups)
 	if err != nil {
 		return nil, err
 	}
@@ -202,12 +208,15 @@ func (s *FalkorSearcher) nodeBM25(ctx context.Context, q search.Query, limit int
 // nodeSimilarity routes between the approximate node index and the exact
 // scan. The Entity name vector index is a readiness requirement, not a
 // server capability, so the filter question alone decides: any set filter
-// field keeps the exact scan, whose WHERE applies it server-side.
+// field keeps the exact scan, whose WHERE applies it server-side. On the
+// shared default key the approximate index cannot apply the logical
+// partition before its top-k, so that key always takes the exact scan.
 func (s *FalkorSearcher) nodeSimilarity(ctx context.Context, q search.Query, limit int, minScore float64, filter *search.NodeSearchFilter) ([]search.Candidate, error) {
-	if search.Eligible(filter) {
+	groups := s.scopedGroups()
+	if !s.sharedKey() && search.Eligible(filter) {
 		return s.vectorANN(ctx, qNodeVectorANN, q, limit, minScore)
 	}
-	query, params, err := nodeSimilarityStatement(filter, s.groupIDs)
+	query, params, err := nodeSimilarityStatement(filter, groups)
 	if err != nil {
 		return nil, err
 	}
@@ -225,7 +234,7 @@ func (s *FalkorSearcher) nodeBFS(ctx context.Context, q search.Query, limit int,
 	if len(q.BFSOriginNodeUUIDs) == 0 {
 		return nil, nil
 	}
-	query, params, err := nodeBFSStatement(filter, s.groupIDs)
+	query, params, err := nodeBFSStatement(filter, s.scopedGroups())
 	if err != nil {
 		return nil, err
 	}
@@ -242,15 +251,16 @@ func (s *FalkorSearcher) nodeBFS(ctx context.Context, q search.Query, limit int,
 // retrieval; the scope carries no other method upstream
 // (search.py:707-714).
 func (s *FalkorSearcher) EpisodeCandidates(ctx context.Context, q search.Query, limit int) ([]search.Candidate, error) {
-	fulltext := buildFulltextQuery(q.Text, s.groupIDs)
+	groups := s.scopedGroups()
+	fulltext := buildFulltextQuery(q.Text, groups)
 	if fulltext == "" {
 		return nil, nil
 	}
 	params := map[string]any{"limit": limit}
 	var b strings.Builder
 	b.WriteString(qEpisodeFulltext)
-	if len(s.groupIDs) > 0 {
-		params["group_ids"] = s.groupIDs
+	if len(groups) > 0 {
+		params["group_ids"] = groups
 		b.WriteString("\nAND e.group_id IN $group_ids")
 	}
 	b.WriteString(`
@@ -283,14 +293,15 @@ func (s *FalkorSearcher) CommunityCandidates(ctx context.Context, method search.
 }
 
 func (s *FalkorSearcher) communityBM25(ctx context.Context, q search.Query, limit int) ([]search.Candidate, error) {
-	fulltext := buildFulltextQuery(q.Text, s.groupIDs)
+	groups := s.scopedGroups()
+	fulltext := buildFulltextQuery(q.Text, groups)
 	if fulltext == "" {
 		return nil, nil
 	}
 	params := map[string]any{"limit": limit}
 	var b strings.Builder
 	b.WriteString(qCommunityFulltext)
-	b.WriteString(groupWhereClause(params, s.groupIDs))
+	b.WriteString(groupWhereClause(params, groups))
 	b.WriteString(`
 RETURN c.uuid AS uuid, score AS score
 ORDER BY score DESC
@@ -303,20 +314,46 @@ LIMIT $limit`)
 	return candidatesFromRows(rows)
 }
 
-// communitySimilarity always takes the approximate Community vector
-// index: communities take no filter input, so nothing can force the exact
-// scan, and the group membership condition is graph-key-redundant under
-// routing. A call whose active recipes consume no vector leaves the query
-// embedding at the zero vector, the search entry's no-embedding signal.
-// Cosine distance against a zero vector is undefined: the server answers
-// a non-finite distance the pinned client cannot parse, which would fail
-// the whole community search. No candidate can survive a non-finite
-// similarity anyway, so the arm returns empty without dispatching.
+// qCommunitySimilarity is the exact community cosine scan used on the
+// shared default key, where the unfiltered Community vector index cannot
+// apply the logical partition before its top-k.
+const qCommunitySimilarity = `
+MATCH (c:Community)
+WHERE c.group_id IN $group_ids
+WITH c, (2 - vec.cosineDistance(c.name_embedding, vecf32($search_vector)))/2 AS score
+WHERE score > $min_score
+RETURN c.uuid AS uuid, score AS score
+ORDER BY score DESC
+LIMIT $limit`
+
+// communitySimilarity takes the approximate Community vector index on a
+// dedicated key: communities take no filter input, so nothing can force
+// the exact scan, and the group membership condition is graph-key-redundant
+// under routing. On the shared default key it uses the exact scan with the
+// view's partition predicate instead. A call whose active recipes consume no
+// vector leaves the query embedding at the zero vector, the search entry's
+// no-embedding signal. Cosine distance against a zero vector is undefined:
+// the server answers a non-finite distance the pinned client cannot parse,
+// which would fail the whole community search. No candidate can survive a
+// non-finite similarity anyway, so the arm returns empty without dispatching.
 func (s *FalkorSearcher) communitySimilarity(ctx context.Context, q search.Query, limit int, minScore float64) ([]search.Candidate, error) {
 	if zeroEmbedding(q.Embedding) {
 		return nil, nil
 	}
-	return s.vectorANN(ctx, qCommunityVectorANN, q, limit, minScore)
+	if !s.sharedKey() {
+		return s.vectorANN(ctx, qCommunityVectorANN, q, limit, minScore)
+	}
+	params := map[string]any{
+		"group_ids":     s.scopedGroups(),
+		"search_vector": q.Embedding,
+		"min_score":     minScore,
+		"limit":         limit,
+	}
+	rows, err := s.execQuery(ctx, qCommunitySimilarity, params)
+	if err != nil {
+		return nil, err
+	}
+	return candidatesFromRows(rows)
 }
 
 // zeroEmbedding reports whether a query vector carries no direction: every

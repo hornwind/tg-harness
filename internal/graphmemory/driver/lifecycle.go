@@ -209,13 +209,18 @@ func (r *Root) DeleteGroup(ctx context.Context, groupID string) error {
 	if err := models.ValidateGroupID(groupID); err != nil {
 		return err
 	}
+	key := newView(r, &groupID).graphKey
+	if key == defaultGraphKey {
+		return grapherr.NewValidationError(opDeleteGroup, fmt.Sprintf(
+			"group %q resolves to the shared graph key %q, which holds both the reserved %q partition and the literal %q group: dropping the physical key would delete both logical groups, and selective deletion is not implemented. No graph was dropped; delete the group's records selectively once that operation is available",
+			groupID, key, unsetGroupID, defaultGraphKey))
+	}
 	release, err := r.beginAdmission(opDeleteGroup)
 	if err != nil {
 		return err
 	}
 	defer release()
 
-	key := newView(r, &groupID).graphKey
 	if err := r.checkDispatchBoundary(ctx, opDeleteGroup); err != nil {
 		return err
 	}

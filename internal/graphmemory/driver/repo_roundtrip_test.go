@@ -247,8 +247,11 @@ func TestValidGroupVariantsKeepDispatchMapping(t *testing.T) {
 			root, _ := mustRepoRoot(t)
 			exec := newRecordingExecutor()
 			exec.respond = respondEntityReads(nil)
-			repo := &EntityNodeRepo{view: root.View(tc.group), exec: exec}
-			if err := repo.Save(t.Context(), validNode("map-ok")); err != nil {
+			view := root.View(tc.group)
+			repo := &EntityNodeRepo{view: view, exec: exec}
+			node := validNode("map-ok")
+			node.GroupID = view.GroupID()
+			if err := repo.Save(t.Context(), node); err != nil {
 				t.Fatalf("save through the %s group must dispatch, got %v", tc.name, err)
 			}
 			writes := exec.writes()

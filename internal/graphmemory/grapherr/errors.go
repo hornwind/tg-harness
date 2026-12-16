@@ -115,3 +115,28 @@ func NewTransportError(op string, cause error) *Error {
 func QueryError(op string, cause error) *Error {
 	return &Error{Kind: KindQuery, Op: op, Cause: cause}
 }
+
+// knownNoMutationError wraps an error that proves the operation performed no
+// write before dispatch. It is private so callers match the structural
+// KnownNoMutation method rather than a concrete type, while the wrapped error
+// keeps its original kind and cause.
+type knownNoMutationError struct {
+	err error
+}
+
+func (e *knownNoMutationError) Error() string         { return e.err.Error() }
+func (e *knownNoMutationError) Unwrap() error         { return e.err }
+func (e *knownNoMutationError) KnownNoMutation() bool { return true }
+
+// MarkKnownNoMutation marks err as a proven no-write rejection. Nil stays nil
+// and an already marked error is returned unchanged.
+func MarkKnownNoMutation(err error) error {
+	if err == nil {
+		return nil
+	}
+	var marked interface{ KnownNoMutation() bool }
+	if errors.As(err, &marked) && marked.KnownNoMutation() {
+		return err
+	}
+	return &knownNoMutationError{err: err}
+}

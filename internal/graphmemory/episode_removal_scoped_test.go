@@ -160,6 +160,24 @@ func (s lostAckEdges) SaveEntityEdgeBatch(ctx context.Context, edges []models.En
 	return s.err
 }
 
+type refusingEdgeSave struct {
+	*recordingStores
+	err error
+}
+
+func (s refusingEdgeSave) SaveEntityEdgeBatch(context.Context, []models.EntityEdge) error {
+	return s.err
+}
+
+type refusingRemovalDeletion struct {
+	pipelineDeletion
+	err error
+}
+
+func (d refusingRemovalDeletion) DeleteRelatesToEdges(context.Context, []string) error {
+	return d.err
+}
+
 // failingEntities scripts the survivor summary-save leg: rejectErr fails the
 // save before it records; lostAckErr records the save first and then fails,
 // so the write landed while the caller still sees an error.
@@ -1023,6 +1041,83 @@ func TestScopedRemovalBoundaryUnknownOutcomes(t *testing.T) {
 		assertUnknown(t, res, err, grapherr.KindCancelled)
 		if !slices.Contains(env.store.writeOrder(), "relates") {
 			t.Fatalf("the statement went out before the cancellation surfaced, got %v", env.store.writeOrder())
+		}
+	})
+}
+
+func TestScopedRemovalKnownNoMutationMarker(t *testing.T) {
+	t.Parallel()
+
+	t.Run("first update refusal remains unchanged", func(t *testing.T) {
+		t.Parallel()
+		env, _ := newScopedRemovalScenario(t)
+		refusal := &markedRefusal{err: grapherr.NewValidationError(opRemoveEpisodeScoped, "storage rejected the batch before dispatch")}
+		installRemovalRepos(env, nil, refusingEdgeSave{recordingStores: env.store, err: refusal}, nil)
+
+		res, err := env.g.RemoveEpisodeScoped(t.Context(), nil, "ep-removed")
+		if res.EpisodeDeleted != 0 || res.FactsDeleted != 0 || res.FactsUpdated != 0 || res.EntitiesDeleted != 0 {
+			t.Fatalf("a predispatch refusal must carry no counts, got %+v", res)
+		}
+		if err != refusal {
+			t.Fatalf("the marked storage refusal must be returned unchanged, got %T: %v", err, err)
+		}
+		if _, partial := errors.AsType[*PartialOrUnknownError](err); partial {
+			t.Fatalf("a marked first-call refusal is not an unknown outcome: %v", err)
+		}
+		if got := ClassifyScopedRemoval(res, err); got != OutcomePredispatchFailed {
+			t.Fatalf("a marked first-call refusal classifies as predispatch-failed, got %q", got)
+		}
+		if order := env.store.writeOrder(); len(order) != 0 {
+			t.Fatalf("the refused first batch must dispatch no semantic writes, got %v", order)
+		}
+	})
+
+	t.Run("ordinary first update error remains unknown", func(t *testing.T) {
+		t.Parallel()
+		env, _ := newScopedRemovalScenario(t)
+		failure := grapherr.NewValidationError(opRemoveEpisodeScoped, "storage rejected the batch")
+		installRemovalRepos(env, nil, refusingEdgeSave{recordingStores: env.store, err: failure}, nil)
+
+		res, err := env.g.RemoveEpisodeScoped(t.Context(), nil, "ep-removed")
+		marker, ok := errors.AsType[*PartialOrUnknownError](err)
+		if !ok || marker.Op != opRemoveEpisodeScoped || marker.TargetUUID != "ep-removed" {
+			t.Fatalf("an unmarked first-call failure remains unknown, got %T: %v", err, err)
+		}
+		if !errors.Is(err, failure) {
+			t.Fatalf("the unknown-outcome marker must preserve the storage error, got %v", err)
+		}
+		requireScopedZeroCounts(t, res)
+		if got := ClassifyScopedRemoval(res, err); got != OutcomePartialOrUnknown {
+			t.Fatalf("an unmarked first-call failure classifies as partial-or-unknown, got %q", got)
+		}
+		if order := env.store.writeOrder(); len(order) != 0 {
+			t.Fatalf("the scripted storage failure dispatched no semantic writes, got %v", order)
+		}
+	})
+
+	t.Run("later refusal stays unknown after successful update", func(t *testing.T) {
+		t.Parallel()
+		env, _ := newScopedRemovalScenario(t)
+		refusal := &markedRefusal{err: grapherr.NewValidationError(opRemoveEpisodeScoped, "storage rejected the delete before dispatch")}
+		env.wrapOps(func(bundle scopedStorage) scopedStorage {
+			bundle.deletion = refusingRemovalDeletion{pipelineDeletion: bundle.deletion, err: refusal}
+			return bundle
+		})
+
+		res, err := env.g.RemoveEpisodeScoped(t.Context(), nil, "ep-removed")
+		marker, ok := errors.AsType[*PartialOrUnknownError](err)
+		if !ok || marker.Op != opRemoveEpisodeScoped || marker.TargetUUID != "ep-removed" {
+			t.Fatalf("a later marked refusal remains unknown after an earlier write, got %T: %v", err, err)
+		}
+		if !errors.Is(err, refusal) {
+			t.Fatalf("the unknown-outcome marker must preserve the later refusal, got %v", err)
+		}
+		requireScopedZeroCounts(t, res)
+		if !slices.Contains(env.store.writeOrder(), "relates") {
+			t.Fatalf("the shared-edge update must be acknowledged before the refusal, got %v", env.store.writeOrder())
+		}
+		if got := ClassifyScopedRemoval(res, err); got != OutcomePartialOrUnknown {
+			t.Fatalf("a later refusal classifies as partial-or-unknown, got %q", got)
 		}
 	})
 }

@@ -36,6 +36,19 @@ n.summary AS summary,
 labels(n) AS labels,
 properties(n) AS attributes`
 
+const qMentionedNodesShared = `
+MATCH (episode:Episodic)-[r:MENTIONS]->(n:Entity)
+WHERE episode.uuid IN $uuids
+AND episode.group_id = $group_id AND n.group_id = $group_id AND r.group_id = $group_id
+RETURN DISTINCT
+n.uuid AS uuid,
+n.name AS name,
+n.group_id AS group_id,
+n.created_at AS created_at,
+n.summary AS summary,
+labels(n) AS labels,
+properties(n) AS attributes`
+
 // qNodeEpisodeCount counts the MENTIONS edges pointing at one entity:
 // the count decides whether the node dies with the removed episode
 // (graphiti.py:2206-2212).
@@ -43,10 +56,29 @@ const qNodeEpisodeCount = `
 MATCH (e:Episodic)-[:MENTIONS]->(n:Entity {uuid: $uuid})
 RETURN count(*) AS episode_count`
 
+const qNodeEpisodeCountShared = `
+MATCH (e:Episodic)-[r:MENTIONS]->(n:Entity {uuid: $uuid})
+WHERE e.group_id = $group_id AND n.group_id = $group_id AND r.group_id = $group_id
+RETURN count(*) AS episode_count`
+
 // qEpisodesByNode lists the distinct episodes mentioning one entity, the
 // input of that node's summary rebuild (episode_node_ops.py:225-238).
 const qEpisodesByNode = `
 MATCH (e:Episodic)-[r:MENTIONS]->(n:Entity {uuid: $entity_node_uuid})
+RETURN DISTINCT
+e.uuid AS uuid,
+e.name AS name,
+e.group_id AS group_id,
+e.created_at AS created_at,
+e.source AS source,
+e.source_description AS source_description,
+e.content AS content,
+e.valid_at AS valid_at,
+e.entity_edges AS entity_edges`
+
+const qEpisodesByNodeShared = `
+MATCH (e:Episodic)-[r:MENTIONS]->(n:Entity {uuid: $entity_node_uuid})
+WHERE e.group_id = $group_id AND n.group_id = $group_id AND r.group_id = $group_id
 RETURN DISTINCT
 e.uuid AS uuid,
 e.name AS name,
@@ -65,11 +97,21 @@ MATCH (n)-[e:MENTIONS|RELATES_TO|HAS_MEMBER]->(m)
 WHERE e.uuid IN $uuids
 DELETE e`
 
+const qDeleteEntityEdgesShared = `
+MATCH (n)-[e:MENTIONS|RELATES_TO|HAS_MEMBER]->(m)
+WHERE e.uuid IN $uuids AND e.group_id = $group_id
+DELETE e`
+
 // qDeleteEntityNodes hard-deletes entity nodes with their incident edges
 // (entity_node_ops.py:131-145).
 const qDeleteEntityNodes = `
 MATCH (n:Entity)
 WHERE n.uuid IN $uuids
+DETACH DELETE n`
+
+const qDeleteEntityNodesShared = `
+MATCH (n:Entity)
+WHERE n.uuid IN $uuids AND n.group_id = $group_id
 DETACH DELETE n`
 
 // qDeleteEpisode is the episode's detach delete: the node and every
@@ -79,6 +121,15 @@ const qDeleteEpisode = `
 MATCH (n {uuid: $uuid})
 WHERE n:Entity OR n:Episodic OR n:Community
 OPTIONAL MATCH (n)-[r]-()
+WITH collect(r.uuid) AS edge_uuids, n
+DETACH DELETE n
+RETURN edge_uuids`
+
+const qDeleteEpisodeShared = `
+MATCH (n {uuid: $uuid, group_id: $group_id})
+WHERE n:Entity OR n:Episodic OR n:Community
+OPTIONAL MATCH (n)-[r]-()
+WHERE r.group_id = $group_id
 WITH collect(r.uuid) AS edge_uuids, n
 DETACH DELETE n
 RETURN edge_uuids`
@@ -123,15 +174,36 @@ e.entity_edges AS entity_edges
 ORDER BY e.valid_at DESC, e.created_at DESC
 LIMIT $num_episodes`
 
+const qRetrieveEpisodesSagaShared = `
+MATCH (s:Saga {name: $saga_name, group_id: $group_id})-[r:HAS_EPISODE]->(e:Episodic)
+WHERE e.valid_at <= $reference_time
+AND e.group_id = $group_id AND r.group_id = $group_id%s
+RETURN
+e.uuid AS uuid,
+e.name AS name,
+e.group_id AS group_id,
+e.created_at AS created_at,
+e.source AS source,
+e.source_description AS source_description,
+e.content AS content,
+e.valid_at AS valid_at,
+e.entity_edges AS entity_edges
+ORDER BY e.valid_at DESC, e.created_at DESC
+LIMIT $num_episodes`
+
 // MentionedNodes returns the entities the given episodes mention; an
 // empty UUID list dispatches nothing and returns no nodes.
 func (h episodeHelperOps) MentionedNodes(ctx context.Context, episodeUUIDs []string) ([]models.EntityNode, error) {
 	if len(episodeUUIDs) == 0 {
 		return nil, nil
 	}
-	rows, err := h.execViewQuery(ctx, "mentioned-nodes", qMentionedNodes, map[string]any{
-		"uuids": episodeUUIDs,
-	})
+	query := qMentionedNodes
+	params := map[string]any{"uuids": episodeUUIDs}
+	if h.view.sharedKey() {
+		query = qMentionedNodesShared
+		params["group_id"] = h.view.GroupID()
+	}
+	rows, err := h.execViewQuery(ctx, "mentioned-nodes", query, params)
 	if err != nil {
 		return nil, err
 	}
@@ -147,9 +219,13 @@ func (h episodeHelperOps) MentionedNodes(ctx context.Context, episodeUUIDs []str
 // with recovery guidance.
 func (h episodeHelperOps) NodeEpisodeCount(ctx context.Context, nodeUUID string) (int, error) {
 	const op = "node-episode-count"
-	rows, err := h.execViewQuery(ctx, op, qNodeEpisodeCount, map[string]any{
-		"uuid": nodeUUID,
-	})
+	query := qNodeEpisodeCount
+	params := map[string]any{"uuid": nodeUUID}
+	if h.view.sharedKey() {
+		query = qNodeEpisodeCountShared
+		params["group_id"] = h.view.GroupID()
+	}
+	rows, err := h.execViewQuery(ctx, op, query, params)
 	if err != nil {
 		return 0, err
 	}
@@ -169,9 +245,13 @@ func (h episodeHelperOps) NodeEpisodeCount(ctx context.Context, nodeUUID string)
 // input of that node's summary rebuild.
 func (h episodeHelperOps) EpisodesByNode(ctx context.Context, nodeUUID string) ([]models.EpisodicNode, error) {
 	const op = "episodes-by-node"
-	rows, err := h.execViewQuery(ctx, op, qEpisodesByNode, map[string]any{
-		"entity_node_uuid": nodeUUID,
-	})
+	query := qEpisodesByNode
+	params := map[string]any{"entity_node_uuid": nodeUUID}
+	if h.view.sharedKey() {
+		query = qEpisodesByNodeShared
+		params["group_id"] = h.view.GroupID()
+	}
+	rows, err := h.execViewQuery(ctx, op, query, params)
 	if err != nil {
 		return nil, err
 	}
@@ -189,9 +269,13 @@ func (h episodeHelperOps) DeleteEntityEdges(ctx context.Context, uuids []string)
 	if len(uuids) == 0 {
 		return nil
 	}
-	_, err := h.execViewQuery(ctx, "delete-entity-edges", qDeleteEntityEdges, map[string]any{
-		"uuids": uuids,
-	})
+	query := qDeleteEntityEdges
+	params := map[string]any{"uuids": uuids}
+	if h.view.sharedKey() {
+		query = qDeleteEntityEdgesShared
+		params["group_id"] = h.view.GroupID()
+	}
+	_, err := h.execViewQuery(ctx, "delete-entity-edges", query, params)
 	return err
 }
 
@@ -201,17 +285,25 @@ func (h episodeHelperOps) DeleteEntityNodes(ctx context.Context, uuids []string)
 	if len(uuids) == 0 {
 		return nil
 	}
-	_, err := h.execViewQuery(ctx, "delete-entity-nodes", qDeleteEntityNodes, map[string]any{
-		"uuids": uuids,
-	})
+	query := qDeleteEntityNodes
+	params := map[string]any{"uuids": uuids}
+	if h.view.sharedKey() {
+		query = qDeleteEntityNodesShared
+		params["group_id"] = h.view.GroupID()
+	}
+	_, err := h.execViewQuery(ctx, "delete-entity-nodes", query, params)
 	return err
 }
 
 // DeleteEpisode dispatches the episode's detach delete.
 func (h episodeHelperOps) DeleteEpisode(ctx context.Context, uuid string) error {
-	_, err := h.execViewQuery(ctx, "delete-episode", qDeleteEpisode, map[string]any{
-		"uuid": uuid,
-	})
+	query := qDeleteEpisode
+	params := map[string]any{"uuid": uuid}
+	if h.view.sharedKey() {
+		query = qDeleteEpisodeShared
+		params["group_id"] = h.view.GroupID()
+	}
+	_, err := h.execViewQuery(ctx, "delete-episode", query, params)
 	return err
 }
 
@@ -232,7 +324,11 @@ func (h episodeHelperOps) RetrieveEpisodes(ctx context.Context, reference time.T
 	}
 	var query string
 	if saga != nil {
-		query = fmt.Sprintf(qRetrieveEpisodesSaga, sourceClause)
+		if h.view.sharedKey() {
+			query = fmt.Sprintf(qRetrieveEpisodesSagaShared, sourceClause)
+		} else {
+			query = fmt.Sprintf(qRetrieveEpisodesSaga, sourceClause)
+		}
 		params["saga_name"] = *saga
 		params["group_id"] = h.view.GroupID()
 	} else {

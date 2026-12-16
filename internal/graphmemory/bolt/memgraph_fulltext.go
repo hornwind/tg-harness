@@ -12,26 +12,31 @@ import (
 // Memgraph lexical rendering and the per-scope statement builders. Every
 // statement follows the query forms proved on the pinned server: the
 // procedure is called with a bound index name, a bound query body and an
-// explicit candidate limit, and the eligibility predicates attach to the
-// yielded rows BEFORE the Cypher limit, which is what makes filtering ahead
-// of the internal candidate cap possible.
+// explicit candidate window, and the eligibility predicates attach to the
+// yielded rows BEFORE the final slice, which is what makes filtering ahead of
+// the internal candidate cap possible.
 //
-// Three server properties shape the node, episode and community builders.
+// Three server properties shape every lexical builder.
 //
 // Only the catch-all field is addressable, so a body is always rendered as
 // all:(...); a property-qualified body fails with an unknown-field error
 // even when the index was created with an explicit property list.
 //
 // The procedure's default candidate limit is 1000 and it truncates BEFORE
-// any downstream predicate, so every statement passes an explicit limit.
-// For the three node scopes that limit sits above the candidate volume the
-// surface can produce. The fact scope cannot know that volume in advance, so
-// it passes a window and completes it from the evidence (see below).
+// any downstream predicate, so every statement passes an explicit window and
+// never assumes it is complete: the statement counts the raw documents the
+// procedure yielded, before any join, partition predicate, filter,
+// deduplication or candidate slice, and reports that count next to the
+// candidates. A count equal to the window means the window may have been
+// truncated, so the attempt yields no candidates at all and the caller
+// doubles the window; a count below it is a complete observation and is the
+// only attempt whose candidates are used. The measured contract behind that
+// rule is recorded in the fact-scope feasibility evidence.
 //
 // One node matching through several indexed properties is yielded once per
-// matching document, so each statement aggregates by node identity keeping
-// the maximum score. That preserves the one-row-per-candidate meaning the
-// candidate operations promise; returning the raw yield would let one node
+// matching document, so each statement aggregates by candidate identity
+// keeping the maximum score. That preserves the one-row-per-candidate meaning
+// the candidate operations promise; returning the raw yield would let one node
 // occupy several candidate positions.
 //
 // The fact scope differs because this provider cannot index relationship
@@ -39,14 +44,6 @@ import (
 // node whose name, fact and group_id the fact_ft text index covers, and the
 // fact statement matches that projection natively and joins it back to the
 // canonical edge by partition, relationship UUID and both exact endpoints.
-// A window is therefore never assumed complete: the statement counts the raw
-// documents the procedure yielded, before any join, partition predicate,
-// filter, deduplication or candidate slice, and reports that count next to
-// the candidates. A count equal to the window means the window may have been
-// truncated, so the attempt yields no candidates at all and the caller
-// doubles the window; a count below it is a complete observation and is the
-// only attempt whose candidates are used. The measured contract behind that
-// rule is recorded in the fact-scope feasibility evidence.
 
 const (
 	// memgraphEntityTextIndex is the Entity text index of the schema plan.
@@ -58,11 +55,10 @@ const (
 	memgraphCommunityTextIndex = "com_ft"
 	// memgraphFactTextIndex is the derived fact projection's text index.
 	memgraphFactTextIndex = "fact_ft"
-	// memgraphSearchLimit is the candidate limit passed to the text-search
-	// procedure by the three node scopes. It sits above the measured
-	// candidate volumes of the search surface and above the server's
-	// confirmed internal default of 1000, so the eligibility predicates see
-	// the whole match set.
+	// memgraphSearchLimit is the initial window passed to the text-search
+	// procedure by the entity, episode and community scopes. It is only the
+	// starting point: a saturated attempt doubles it until one attempt
+	// observes fewer raw documents than it asked for.
 	memgraphSearchLimit = 5000
 	// memgraphFactSearchWindow is the initial window of the fact scope's
 	// completion loop. It is only the starting point: a saturated attempt
@@ -78,12 +74,20 @@ const (
 // one renders with a leading backslash and matches as literal text.
 const memgraphReservedChars = `+-(){}[]^"~*?:\/!&`
 
-// qMemgraphTextSearch is the recorded text-search head: the procedure with
-// its index, body and candidate-limit arguments, then the yielded node and
-// score. Everything attached after it is a predicate on the yielded rows.
-const qMemgraphTextSearch = `
+// qMemgraphScopedSearchHead is the recorded text-search head of the entity,
+// episode and community scopes plus the raw pre-filter document count. The
+// sentinel row keeps the envelope alive when the window holds no documents or
+// is saturated; it is added only after the count, so it never inflates it.
+const qMemgraphScopedSearchHead = `
 CALL text_search.search($index, $query, {limit: $search_limit})
-YIELD node AS n, score`
+YIELD node AS n, score
+WITH collect({node: n, score: score}) AS hits
+WITH hits, size(hits) AS raw_count
+UNWIND CASE
+  WHEN raw_count >= $search_limit THEN [{node: null, score: null}]
+  ELSE hits + [{node: null, score: null}]
+END AS hit
+WITH raw_count, hit.node AS n, hit.score AS score`
 
 // qMemgraphFactSearchHead is the recorded text-search head of the fact scope
 // plus its control envelope: the raw document count is taken before anything
@@ -131,13 +135,23 @@ WITH raw_count, collect({uuid: uuid, score: score}) AS matched
 RETURN raw_count,
        [c IN matched WHERE c.uuid IS NOT NULL][0..$limit] AS candidates`
 
-// qMemgraphScoredTail is the shared scored tail: aggregate by candidate
-// identity keeping the maximum score, then order and limit.
-const qMemgraphScoredTail = `
-WITH %s.uuid AS uuid, max(score) AS score
-RETURN uuid, score
+// qMemgraphScopedSearchTail is the shared scoped tail: apply the scope
+// predicates, aggregate by candidate identity keeping the maximum score,
+// order descending, then slice the collected list to the final limit. The
+// predicate failure maps to a null sentinel so the envelope stays alive even
+// when every document is filtered out; null identities are removed before the
+// slice, so a sentinel never consumes a rank position.
+const qMemgraphScopedSearchTail = `
+WITH raw_count,
+     CASE WHEN n IS NOT NULL AND %s
+          THEN {uuid: n.uuid, score: score}
+          ELSE {uuid: null, score: null}
+     END AS row
+WITH raw_count, row.uuid AS uuid, max(row.score) AS score
 ORDER BY score DESC
-LIMIT $limit`
+WITH raw_count, collect({uuid: uuid, score: score}) AS matched
+RETURN raw_count,
+       [c IN matched WHERE c.uuid IS NOT NULL][0..$limit] AS candidates`
 
 // RenderTantivyBody renders the surviving sanitized tokens as the Tantivy
 // OR query: all:(a OR b). The pipe form is not Tantivy syntax, so the OR
@@ -165,8 +179,8 @@ func escapeTantivyToken(token string) string {
 }
 
 // MemgraphEntityFulltextStatement assembles the entity-scope lexical
-// statement: the recorded text-search head, the partition predicate and the
-// node filter as the yield's WHERE, then the scored tail.
+// statement: the recorded text-search head with its raw document envelope,
+// the partition predicate and the node filter inside the scoped tail.
 func MemgraphEntityFulltextStatement(body string, limit int, filter *search.NodeSearchFilter, partition SearchPartition) (string, map[string]any, error) {
 	clauses, filterParams, err := NodeFilterClauses(filter)
 	if err != nil {
@@ -181,9 +195,8 @@ func MemgraphEntityFulltextStatement(body string, limit int, filter *search.Node
 	maps.Copy(params, filterParams)
 	clauses = slices.Concat([]string{PartitionPredicate(params, partition, "n")}, clauses)
 	var b strings.Builder
-	b.WriteString(qMemgraphTextSearch)
-	_, _ = fmt.Fprintf(&b, "\nWITH n, score\nWHERE %s", strings.Join(clauses, " AND "))
-	_, _ = fmt.Fprintf(&b, qMemgraphScoredTail, "n")
+	b.WriteString(qMemgraphScopedSearchHead)
+	_, _ = fmt.Fprintf(&b, qMemgraphScopedSearchTail, strings.Join(clauses, " AND "))
 	return b.String(), params, nil
 }
 
@@ -228,7 +241,7 @@ func memgraphFactEndpointLabels() []string {
 
 // MemgraphEpisodeFulltextStatement assembles the episode-scope lexical
 // statement. The episode scope carries no filter surface, so its only
-// predicate is the partition.
+// predicate is the partition inside the scoped tail.
 func MemgraphEpisodeFulltextStatement(body string, limit int, partition SearchPartition) (string, map[string]any, error) {
 	params := map[string]any{
 		"index":        memgraphEpisodeTextIndex,
@@ -237,9 +250,8 @@ func MemgraphEpisodeFulltextStatement(body string, limit int, partition SearchPa
 		"limit":        limit,
 	}
 	var b strings.Builder
-	b.WriteString(qMemgraphTextSearch)
-	_, _ = fmt.Fprintf(&b, "\nWITH n AS e, score\nWHERE %s", PartitionPredicate(params, partition, "e"))
-	_, _ = fmt.Fprintf(&b, qMemgraphScoredTail, "e")
+	b.WriteString(qMemgraphScopedSearchHead)
+	_, _ = fmt.Fprintf(&b, qMemgraphScopedSearchTail, PartitionPredicate(params, partition, "n"))
 	return b.String(), params, nil
 }
 
@@ -253,8 +265,7 @@ func MemgraphCommunityFulltextStatement(body string, limit int, partition Search
 		"limit":        limit,
 	}
 	var b strings.Builder
-	b.WriteString(qMemgraphTextSearch)
-	_, _ = fmt.Fprintf(&b, "\nWITH n AS c, score\nWHERE %s", PartitionPredicate(params, partition, "c"))
-	_, _ = fmt.Fprintf(&b, qMemgraphScoredTail, "c")
+	b.WriteString(qMemgraphScopedSearchHead)
+	_, _ = fmt.Fprintf(&b, qMemgraphScopedSearchTail, PartitionPredicate(params, partition, "n"))
 	return b.String(), params, nil
 }

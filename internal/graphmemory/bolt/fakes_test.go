@@ -324,7 +324,6 @@ type testHarness struct {
 	log     *eventLog
 
 	connectMu     sync.Mutex
-	connectCalls  int
 	connectTarget targetSpec
 }
 
@@ -340,7 +339,6 @@ func newTestHarness(t *testing.T, dialect *fakeDialect) *testHarness {
 	}
 	h.root.connect = func(ctx context.Context, target targetSpec) (driverHandle, error) {
 		h.connectMu.Lock()
-		h.connectCalls++
 		h.connectTarget = target
 		h.connectMu.Unlock()
 		log.add(evConnect)
@@ -352,13 +350,6 @@ func newTestHarness(t *testing.T, dialect *fakeDialect) *testHarness {
 	h.root.closeStage = log.add
 	t.Cleanup(func() { _ = h.root.Close() })
 	return h
-}
-
-// connects reports how often the dial seam ran.
-func (h *testHarness) connects() int {
-	h.connectMu.Lock()
-	defer h.connectMu.Unlock()
-	return h.connectCalls
 }
 
 // recordedState reads the readiness state under the root lock.

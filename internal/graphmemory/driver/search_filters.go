@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hornwind/tg-harness/internal/graphmemory/grapherr"
 	"github.com/hornwind/tg-harness/internal/graphmemory/models"
 	"github.com/hornwind/tg-harness/internal/graphmemory/search"
 	"github.com/hornwind/tg-harness/internal/graphmemory/utils"
@@ -149,9 +150,14 @@ func edgeFilterClauses(f *search.EdgeSearchFilter) ([]string, map[string]any, er
 	return clauses, params, nil
 }
 
-// validateLabels rejects labels unsafe to interpolate into a label
-// alternation before any query text is built.
+// validateLabels rejects an explicitly empty label list and labels unsafe to
+// interpolate into a label alternation before any query text is built. A nil
+// label field means unset and is handled by the callers before this check.
 func validateLabels(labels []string) error {
+	if len(labels) == 0 {
+		return grapherr.NewValidationError("search-filters",
+			"the label filter is set but lists no labels: an empty alternation matches nothing or everything depending on the renderer, so it is rejected before any query text is built. Supply at least one label, or leave the filter unset")
+	}
 	for _, label := range labels {
 		if err := models.ValidateLabel(label); err != nil {
 			return err

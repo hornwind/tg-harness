@@ -76,6 +76,18 @@ WITH n, node
 SET n.name_embedding = vecf32(node.name_embedding)
 RETURN n.uuid AS uuid`
 
+// qEntityNodeSaveFmtShared is the shared-key variant: the merge identity
+// carries the row's group partition so the same UUID under the other logical
+// group is a distinct node rather than an overwrite.
+const qEntityNodeSaveFmtShared = `
+UNWIND $nodes AS node
+MERGE (n:Entity {uuid: node.uuid, group_id: node.group_id})
+SET n:%s
+SET n = node
+WITH n, node
+SET n.name_embedding = vecf32(node.name_embedding)
+RETURN n.uuid AS uuid`
+
 // qEntityNodeReturn is the entity node read projection. Custom attributes
 // arrive as the flattened property map; labels(n) carries the implicit
 // Entity label, which the converter strips.
@@ -96,10 +108,22 @@ WHERE n.uuid IN $uuids`
 WHERE n.group_id IN $group_ids`
 )
 
+const (
+	qEntityNodeByUUIDShared  = `MATCH (n:Entity {uuid: $uuid, group_id: $group_id})`
+	qEntityNodeByUUIDsShared = `MATCH (n:Entity)
+WHERE n.uuid IN $uuids AND n.group_id = $group_id`
+)
+
 // qEpisodeSave persists a homogeneous episode batch through one UNWIND.
 const qEpisodeSave = `
 UNWIND $episodes AS episode
 MERGE (n:Episodic {uuid: episode.uuid})
+SET n = {uuid: episode.uuid, name: episode.name, group_id: episode.group_id, source_description: episode.source_description, source: episode.source, content: episode.content, entity_edges: episode.entity_edges, created_at: episode.created_at, valid_at: episode.valid_at}
+RETURN n.uuid AS uuid`
+
+const qEpisodeSaveShared = `
+UNWIND $episodes AS episode
+MERGE (n:Episodic {uuid: episode.uuid, group_id: episode.group_id})
 SET n = {uuid: episode.uuid, name: episode.name, group_id: episode.group_id, source_description: episode.source_description, source: episode.source, content: episode.content, entity_edges: episode.entity_edges, created_at: episode.created_at, valid_at: episode.valid_at}
 RETURN n.uuid AS uuid`
 
@@ -122,10 +146,21 @@ WHERE e.uuid IN $uuids`
 WHERE e.group_id IN $group_ids`
 )
 
+const (
+	qEpisodeByUUIDShared  = `MATCH (e:Episodic {uuid: $uuid, group_id: $group_id})`
+	qEpisodeByUUIDsShared = `MATCH (e:Episodic)
+WHERE e.uuid IN $uuids AND e.group_id = $group_id`
+)
+
 // qCommunitySave writes one community node; its embedding is wrapped in
 // vecf32 for vector-index visibility.
 const qCommunitySave = `
 MERGE (n:Community {uuid: $uuid})
+SET n = {uuid: $uuid, name: $name, group_id: $group_id, summary: $summary, created_at: $created_at, name_embedding: vecf32($name_embedding)}
+RETURN n.uuid AS uuid`
+
+const qCommunitySaveShared = `
+MERGE (n:Community {uuid: $uuid, group_id: $group_id})
 SET n = {uuid: $uuid, name: $name, group_id: $group_id, summary: $summary, created_at: $created_at, name_embedding: vecf32($name_embedding)}
 RETURN n.uuid AS uuid`
 
@@ -145,10 +180,21 @@ WHERE c.uuid IN $uuids`
 WHERE c.group_id IN $group_ids`
 )
 
+const (
+	qCommunityByUUIDShared  = `MATCH (c:Community {uuid: $uuid, group_id: $group_id})`
+	qCommunityByUUIDsShared = `MATCH (c:Community)
+WHERE c.uuid IN $uuids AND c.group_id = $group_id`
+)
+
 // qSagaSave writes one saga node. The summarize watermarks stay null in v1;
 // null map values remove the properties, matching the pinned write shape.
 const qSagaSave = `
 MERGE (n:Saga {uuid: $uuid})
+SET n = {uuid: $uuid, name: $name, group_id: $group_id, created_at: $created_at, summary: $summary, first_episode_uuid: $first_episode_uuid, last_episode_uuid: $last_episode_uuid, last_summarized_at: $last_summarized_at, last_summarized_episode_valid_at: $last_summarized_episode_valid_at}
+RETURN n.uuid AS uuid`
+
+const qSagaSaveShared = `
+MERGE (n:Saga {uuid: $uuid, group_id: $group_id})
 SET n = {uuid: $uuid, name: $name, group_id: $group_id, created_at: $created_at, summary: $summary, first_episode_uuid: $first_episode_uuid, last_episode_uuid: $last_episode_uuid, last_summarized_at: $last_summarized_at, last_summarized_episode_valid_at: $last_summarized_episode_valid_at}
 RETURN n.uuid AS uuid`
 
@@ -170,6 +216,22 @@ WHERE s.uuid IN $uuids`
 	qSagaByGroup = `MATCH (s:Saga)
 WHERE s.group_id IN $group_ids`
 )
+
+const (
+	qSagaByUUIDShared  = `MATCH (s:Saga {uuid: $uuid, group_id: $group_id})`
+	qSagaByUUIDsShared = `MATCH (s:Saga)
+WHERE s.uuid IN $uuids AND s.group_id = $group_id`
+)
+
+// nodeReadStatement selects the pinned read statement on dedicated keys and
+// the partition-scoped variant on the shared key, binding $group_id there.
+func nodeReadStatement(view *GraphView, params map[string]any, dedicated, shared, suffix string) string {
+	if !view.sharedKey() {
+		return dedicated + suffix
+	}
+	params["group_id"] = view.groupID
+	return shared + suffix
+}
 
 // EntityNodeRepo persists Entity nodes. Each node is written by its own
 // statement carrying that node's full colon-joined label chain; batches
@@ -203,13 +265,24 @@ func (r *EntityNodeRepo) SaveBatch(ctx context.Context, nodes []models.EntityNod
 	if err := prevalidateEntityNodes(nodes, r.view.root.cfg.VectorDimension); err != nil {
 		return err
 	}
-	// staged holds each UUID's merged attributes as the batch has prepared
-	// it so far, so a repeated UUID merges against the earlier row's result
-	// instead of re-reading the same pre-batch state.
-	staged := make(map[string]models.Attributes, len(nodes))
+	for _, node := range nodes {
+		if err := r.view.validateRowGroupID(opEntityNodeSave, kindEntityNode, node.GroupID); err != nil {
+			return err
+		}
+	}
+	// staged holds each node identity's merged attributes as the batch has
+	// prepared it so far, so a repeated identity merges against the earlier
+	// row's result instead of re-reading the same pre-batch state. The group
+	// partition is part of the identity.
+	type nodeIdentity struct {
+		groupID string
+		uuid    string
+	}
+	staged := make(map[nodeIdentity]models.Attributes, len(nodes))
 	prepared := make([]preparedNode, 0, len(nodes))
 	for _, node := range nodes {
-		prior, seen := staged[node.UUID]
+		key := nodeIdentity{groupID: node.GroupID, uuid: node.UUID}
+		prior, seen := staged[key]
 		if !seen {
 			existing, err := r.findByUUID(ctx, node.UUID)
 			if err != nil {
@@ -221,7 +294,7 @@ func (r *EntityNodeRepo) SaveBatch(ctx context.Context, nodes []models.EntityNod
 		if err != nil {
 			return err
 		}
-		staged[node.UUID] = merged
+		staged[key] = merged
 		prepared = append(prepared, p)
 	}
 	for _, p := range prepared {
@@ -247,6 +320,9 @@ func (r *EntityNodeRepo) Save(ctx context.Context, node models.EntityNode) error
 // every node; it stays callable on its own for update paths.
 func (r *EntityNodeRepo) MergeAttributesAdditive(ctx context.Context, node models.EntityNode) error {
 	if err := prevalidateEntityNodes([]models.EntityNode{node}, r.view.root.cfg.VectorDimension); err != nil {
+		return err
+	}
+	if err := r.view.validateRowGroupID(opEntityNodeSave, kindEntityNode, node.GroupID); err != nil {
 		return err
 	}
 	return r.saveMerged(ctx, node)
@@ -312,7 +388,11 @@ func (r *EntityNodeRepo) prepareMerged(node models.EntityNode, prior models.Attr
 	if err != nil {
 		return preparedNode{}, nil, err
 	}
-	return preparedNode{query: fmt.Sprintf(qEntityNodeSaveFmt, labelExpr), params: params}, merged, nil
+	queryFormat := qEntityNodeSaveFmt
+	if r.view.sharedKey() {
+		queryFormat = qEntityNodeSaveFmtShared
+	}
+	return preparedNode{query: fmt.Sprintf(queryFormat, labelExpr), params: params}, merged, nil
 }
 
 // GetByUUID returns exactly one entity node; a missing UUID is an error
@@ -321,9 +401,9 @@ func (r *EntityNodeRepo) GetByUUID(ctx context.Context, uuid string) (models.Ent
 	if uuid == "" {
 		return models.EntityNode{}, emptyUUIDError(opEntityNodeGet, kindEntityNode)
 	}
-	rows, err := execStatement(ctx, r.view, r.exec, opEntityNodeGet,
-		fmt.Sprintf("%s\nRETURN%s", qEntityNodeByUUID, qEntityNodeReturn),
-		map[string]any{"uuid": uuid})
+	params := map[string]any{"uuid": uuid}
+	query := nodeReadStatement(r.view, params, qEntityNodeByUUID, qEntityNodeByUUIDShared, fmt.Sprintf("\nRETURN%s", qEntityNodeReturn))
+	rows, err := execStatement(ctx, r.view, r.exec, opEntityNodeGet, query, params)
 	if err != nil {
 		return models.EntityNode{}, err
 	}
@@ -348,9 +428,9 @@ func (r *EntityNodeRepo) GetByUUIDs(ctx context.Context, uuids []string) ([]mode
 	if len(uuids) == 0 {
 		return nil, nil
 	}
-	rows, err := execStatement(ctx, r.view, r.exec, opEntityNodeGet,
-		fmt.Sprintf("%s\nRETURN%s", qEntityNodeByUUIDs, qEntityNodeReturn),
-		map[string]any{"uuids": uuids})
+	params := map[string]any{"uuids": uuids}
+	query := nodeReadStatement(r.view, params, qEntityNodeByUUIDs, qEntityNodeByUUIDsShared, fmt.Sprintf("\nRETURN%s", qEntityNodeReturn))
+	rows, err := execStatement(ctx, r.view, r.exec, opEntityNodeGet, query, params)
 	if err != nil {
 		return nil, err
 	}
@@ -385,9 +465,9 @@ func (r *EntityNodeRepo) GetByGroupIDs(ctx context.Context, groupIDs []string, l
 
 // findByUUID is the tolerant internal lookup backing the additive merge.
 func (r *EntityNodeRepo) findByUUID(ctx context.Context, uuid string) (models.EntityNode, error) {
-	rows, err := execStatement(ctx, r.view, r.exec, opEntityNodeGet,
-		fmt.Sprintf("%s\nRETURN%s", qEntityNodeByUUID, qEntityNodeReturn),
-		map[string]any{"uuid": uuid})
+	params := map[string]any{"uuid": uuid}
+	query := nodeReadStatement(r.view, params, qEntityNodeByUUID, qEntityNodeByUUIDShared, fmt.Sprintf("\nRETURN%s", qEntityNodeReturn))
+	rows, err := execStatement(ctx, r.view, r.exec, opEntityNodeGet, query, params)
 	if err != nil {
 		return models.EntityNode{}, err
 	}
@@ -416,6 +496,11 @@ func (r *EpisodicNodeRepo) SaveBatch(ctx context.Context, episodes []models.Epis
 	if err := prevalidateEpisodes(episodes); err != nil {
 		return err
 	}
+	for _, episode := range episodes {
+		if err := r.view.validateRowGroupID(opEpisodeSave, kindEpisodeNode, episode.GroupID); err != nil {
+			return err
+		}
+	}
 	if len(episodes) == 0 {
 		return nil
 	}
@@ -437,7 +522,11 @@ func (r *EpisodicNodeRepo) SaveBatch(ctx context.Context, episodes []models.Epis
 	if err != nil {
 		return err
 	}
-	_, err = execStatement(ctx, r.view, r.exec, opEpisodeSave, qEpisodeSave, params)
+	query := qEpisodeSave
+	if r.view.sharedKey() {
+		query = qEpisodeSaveShared
+	}
+	_, err = execStatement(ctx, r.view, r.exec, opEpisodeSave, query, params)
 	return err
 }
 
@@ -449,9 +538,9 @@ func (r *EpisodicNodeRepo) Save(ctx context.Context, episode models.EpisodicNode
 // findByUUID is the tolerant lookup backing the get-or-update primitive.
 // A missing episode returns the zero value and false, not an error.
 func (r *EpisodicNodeRepo) findByUUID(ctx context.Context, uuid string) (models.EpisodicNode, bool, error) {
-	rows, err := execStatement(ctx, r.view, r.exec, opEpisodeGet,
-		fmt.Sprintf("%s\nRETURN%s", qEpisodeByUUID, qEpisodeReturn),
-		map[string]any{"uuid": uuid})
+	params := map[string]any{"uuid": uuid}
+	query := nodeReadStatement(r.view, params, qEpisodeByUUID, qEpisodeByUUIDShared, fmt.Sprintf("\nRETURN%s", qEpisodeReturn))
+	rows, err := execStatement(ctx, r.view, r.exec, opEpisodeGet, query, params)
 	if err != nil {
 		return models.EpisodicNode{}, false, err
 	}
@@ -479,6 +568,11 @@ func (r *CommunityNodeRepo) SaveBatch(ctx context.Context, nodes []models.Commun
 		return err
 	}
 	for _, node := range nodes {
+		if err := r.view.validateRowGroupID(opCommunitySave, kindCommunityNode, node.GroupID); err != nil {
+			return err
+		}
+	}
+	for _, node := range nodes {
 		if err := r.save(ctx, node); err != nil {
 			return err
 		}
@@ -503,7 +597,11 @@ func (r *CommunityNodeRepo) save(ctx context.Context, node models.CommunityNode)
 	if err != nil {
 		return err
 	}
-	_, err = execStatement(ctx, r.view, r.exec, opCommunitySave, qCommunitySave, params)
+	query := qCommunitySave
+	if r.view.sharedKey() {
+		query = qCommunitySaveShared
+	}
+	_, err = execStatement(ctx, r.view, r.exec, opCommunitySave, query, params)
 	return err
 }
 
@@ -512,9 +610,9 @@ func (r *CommunityNodeRepo) GetByUUID(ctx context.Context, uuid string) (models.
 	if uuid == "" {
 		return models.CommunityNode{}, emptyUUIDError(opCommunityGet, kindCommunityNode)
 	}
-	rows, err := execStatement(ctx, r.view, r.exec, opCommunityGet,
-		fmt.Sprintf("%s\nRETURN%s", qCommunityByUUID, qCommunityReturn),
-		map[string]any{"uuid": uuid})
+	params := map[string]any{"uuid": uuid}
+	query := nodeReadStatement(r.view, params, qCommunityByUUID, qCommunityByUUIDShared, fmt.Sprintf("\nRETURN%s", qCommunityReturn))
+	rows, err := execStatement(ctx, r.view, r.exec, opCommunityGet, query, params)
 	if err != nil {
 		return models.CommunityNode{}, err
 	}
@@ -537,9 +635,9 @@ func (r *CommunityNodeRepo) GetByUUIDs(ctx context.Context, uuids []string) ([]m
 	if len(uuids) == 0 {
 		return nil, nil
 	}
-	rows, err := execStatement(ctx, r.view, r.exec, opCommunityGet,
-		fmt.Sprintf("%s\nRETURN%s", qCommunityByUUIDs, qCommunityReturn),
-		map[string]any{"uuids": uuids})
+	params := map[string]any{"uuids": uuids}
+	query := nodeReadStatement(r.view, params, qCommunityByUUIDs, qCommunityByUUIDsShared, fmt.Sprintf("\nRETURN%s", qCommunityReturn))
+	rows, err := execStatement(ctx, r.view, r.exec, opCommunityGet, query, params)
 	if err != nil {
 		return nil, err
 	}
@@ -584,6 +682,11 @@ func (r *SagaNodeRepo) SaveBatch(ctx context.Context, nodes []models.SagaNode) e
 		return err
 	}
 	for _, node := range nodes {
+		if err := r.view.validateRowGroupID(opSagaSave, kindSagaNode, node.GroupID); err != nil {
+			return err
+		}
+	}
+	for _, node := range nodes {
 		if err := r.save(ctx, node); err != nil {
 			return err
 		}
@@ -611,7 +714,11 @@ func (r *SagaNodeRepo) save(ctx context.Context, node models.SagaNode) error {
 	if err != nil {
 		return err
 	}
-	_, err = execStatement(ctx, r.view, r.exec, opSagaSave, qSagaSave, params)
+	query := qSagaSave
+	if r.view.sharedKey() {
+		query = qSagaSaveShared
+	}
+	_, err = execStatement(ctx, r.view, r.exec, opSagaSave, query, params)
 	return err
 }
 
@@ -620,9 +727,9 @@ func (r *SagaNodeRepo) GetByUUID(ctx context.Context, uuid string) (models.SagaN
 	if uuid == "" {
 		return models.SagaNode{}, emptyUUIDError(opSagaGet, kindSagaNode)
 	}
-	rows, err := execStatement(ctx, r.view, r.exec, opSagaGet,
-		fmt.Sprintf("%s\nRETURN%s", qSagaByUUID, qSagaReturn),
-		map[string]any{"uuid": uuid})
+	params := map[string]any{"uuid": uuid}
+	query := nodeReadStatement(r.view, params, qSagaByUUID, qSagaByUUIDShared, fmt.Sprintf("\nRETURN%s", qSagaReturn))
+	rows, err := execStatement(ctx, r.view, r.exec, opSagaGet, query, params)
 	if err != nil {
 		return models.SagaNode{}, err
 	}
@@ -645,9 +752,9 @@ func (r *SagaNodeRepo) GetByUUIDs(ctx context.Context, uuids []string) ([]models
 	if len(uuids) == 0 {
 		return nil, nil
 	}
-	rows, err := execStatement(ctx, r.view, r.exec, opSagaGet,
-		fmt.Sprintf("%s\nRETURN%s", qSagaByUUIDs, qSagaReturn),
-		map[string]any{"uuids": uuids})
+	params := map[string]any{"uuids": uuids}
+	query := nodeReadStatement(r.view, params, qSagaByUUIDs, qSagaByUUIDsShared, fmt.Sprintf("\nRETURN%s", qSagaReturn))
+	rows, err := execStatement(ctx, r.view, r.exec, opSagaGet, query, params)
 	if err != nil {
 		return nil, err
 	}
@@ -758,9 +865,9 @@ func (r *EpisodicNodeRepo) GetByUUIDs(ctx context.Context, uuids []string) ([]mo
 	if len(uuids) == 0 {
 		return nil, nil
 	}
-	rows, err := execStatement(ctx, r.view, r.exec, opEpisodeGet,
-		fmt.Sprintf("%s\nRETURN DISTINCT%s", qEpisodeByUUIDs, qEpisodeReturn),
-		map[string]any{"uuids": uuids})
+	params := map[string]any{"uuids": uuids}
+	query := nodeReadStatement(r.view, params, qEpisodeByUUIDs, qEpisodeByUUIDsShared, fmt.Sprintf("\nRETURN DISTINCT%s", qEpisodeReturn))
+	rows, err := execStatement(ctx, r.view, r.exec, opEpisodeGet, query, params)
 	if err != nil {
 		return nil, err
 	}

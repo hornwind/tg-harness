@@ -302,6 +302,105 @@ func TestRerankDocumentsUnicodeBudgetBoundary(t *testing.T) {
 	}
 }
 
+func episodeCERecipe(limit int, minScore float64) *Recipe {
+	return &Recipe{
+		Name:             "episode-ce-floor",
+		Scope:            ScopeEpisode,
+		Methods:          []Method{MethodBM25},
+		Reranker:         RerankerCrossEncoder,
+		Limit:            limit,
+		RerankerMinScore: minScore,
+	}
+}
+
+func scriptEpisodes(env *searchEnv, ids, contents []string, scores []float64) {
+	candidates := make([]Candidate, len(ids))
+	for i, id := range ids {
+		candidates[i] = Candidate{UUID: id}
+		env.reader.episodes[id] = models.EpisodicNode{UUID: id, Content: contents[i]}
+		env.reranker.scores[contents[i]] = scores[i]
+	}
+	env.episode.response = candidates
+}
+
+// The episode cross-encoder seeds RRF at zero and applies the configured
+// floor only to cross-encoder scores: a positive floor above a seed score
+// must not exclude the candidate before the reranker sees it.
+func TestEpisodeCrossEncoderFloorAppliesToModelScores(t *testing.T) {
+	t.Parallel()
+	env := newSearchEnv(t, failingEmbedder(t))
+	ids := []string{"ep-0", "ep-1", "ep-2"}
+	contents := []string{"passage zero", "passage one", "passage two"}
+	scriptEpisodes(env, ids, contents, []float64{0.9, 0.9, 0.2})
+
+	res, err := Entry(t.Context(), env.deps, SearchInput{Query: "q", Recipe: episodeCERecipe(10, 0.75)})
+	require.NoError(t, err)
+	assert.Equal(t, contents, rerankedTexts(t, env), "every seeded passage reaches the reranker in RRF seed order")
+	assert.Equal(t, []string{"ep-0", "ep-1"}, episodeUUIDs(res.Episodes))
+	assert.Equal(t, []float64{0.9, 0.9}, res.EpisodeScores)
+}
+
+// A zero floor keeps zero-score model results, content dedup retains the
+// last UUID, and passage order follows the RRF seed.
+func TestEpisodeCrossEncoderSeedOrderDedupZeroFloor(t *testing.T) {
+	t.Parallel()
+	env := newSearchEnv(t, failingEmbedder(t))
+	ids := []string{"ep-0", "ep-1", "ep-2"}
+	contents := []string{"duplicate content", "duplicate content", "other content"}
+	scriptEpisodes(env, ids, contents, []float64{0.4, 0.4, 0.0})
+
+	res, err := Entry(t.Context(), env.deps, SearchInput{Query: "q", Recipe: episodeCERecipe(10, 0)})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"duplicate content", "other content"}, rerankedTexts(t, env))
+	assert.Equal(t, []string{"ep-1", "ep-2"}, episodeUUIDs(res.Episodes))
+	assert.Equal(t, []float64{0.4, 0.0}, res.EpisodeScores)
+}
+
+// Pure RRF keeps applying the recipe floor to fused reciprocal-rank scores.
+func TestEpisodeRRFKeepsFusionFloor(t *testing.T) {
+	t.Parallel()
+	env := newSearchEnv(t, failingEmbedder(t))
+	ids := []string{"rrf-0", "rrf-1", "rrf-2"}
+	scriptEpisodes(env, ids, ids, []float64{1, 1, 1})
+	recipe := &Recipe{
+		Name: "episode-rrf-floor", Scope: ScopeEpisode,
+		Methods: []Method{MethodBM25}, Reranker: RerankerRRF,
+		Limit: 10, RerankerMinScore: 0.75,
+	}
+
+	res, err := Entry(t.Context(), env.deps, SearchInput{Query: "q", Recipe: recipe})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"rrf-0"}, episodeUUIDs(res.Episodes))
+	assert.Equal(t, []float64{1}, res.EpisodeScores)
+}
+
+// A combined recipe's top-level floor reaches the episode cross-encoder
+// as a model-score floor, not a seed filter; its sub-recipe floor is
+// ignored on the combined path.
+func TestCombinedRecipeEpisodeCrossEncoderPostRerankFloor(t *testing.T) {
+	t.Parallel()
+	env := newSearchEnv(t, failingEmbedder(t))
+	ids := []string{"cep-0", "cep-1", "cep-2"}
+	contents := []string{"combined zero", "combined one", "combined two"}
+	scriptEpisodes(env, ids, contents, []float64{0.9, 0.9, 0.2})
+	combined := &CombinedRecipe{
+		Name: "combined-episode-ce-floor",
+		Episode: &Recipe{
+			Name: "combined-episode", Scope: ScopeEpisode,
+			Methods: []Method{MethodBM25}, Reranker: RerankerCrossEncoder,
+			Limit: 99, RerankerMinScore: 0,
+		},
+		Limit:            10,
+		RerankerMinScore: 0.75,
+	}
+
+	res, err := Entry(t.Context(), env.deps, SearchInput{Query: "q", Combined: combined})
+	require.NoError(t, err)
+	assert.Equal(t, contents, rerankedTexts(t, env))
+	assert.Equal(t, []string{"cep-0", "cep-1"}, episodeUUIDs(res.Episodes))
+	assert.Equal(t, []float64{0.9, 0.9}, res.EpisodeScores)
+}
+
 func TestCrossEncoderZeroRuneBudget(t *testing.T) {
 	t.Parallel()
 	for _, count := range []int{2, 30, 31} {

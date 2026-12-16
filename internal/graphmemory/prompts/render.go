@@ -395,15 +395,6 @@ func nodeSummaryPairsJSON(pairs []NodeSummaryPair) (string, error) {
 	return promptJSON(items)
 }
 
-// stringsJSON renders a plain string list as prompt JSON.
-func stringsJSON(values []string) (string, error) {
-	items := make([]any, len(values))
-	for i, v := range values {
-		items[i] = v
-	}
-	return promptJSON(items)
-}
-
 // runeLen counts string length in code points, matching the Python
 // len() the attribute cap uses.
 func runeLen(s string) int {

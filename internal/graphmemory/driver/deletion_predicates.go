@@ -18,6 +18,11 @@ MATCH (n:Entity)-[e:RELATES_TO]->(m:Entity)
 WHERE e.uuid IN $uuids
 DELETE e`
 
+const qDeleteRelatesToEdgesShared = `
+MATCH (n:Entity)-[e:RELATES_TO]->(m:Entity)
+WHERE e.uuid IN $uuids AND e.group_id = $group_id
+DELETE e`
+
 // qDeleteEpisodicNode is the episode detach delete restricted to the
 // Episodic label: the node and every incident edge go together, which
 // kills the incident MENTIONS, NEXT_EPISODE and HAS_EPISODE edges without
@@ -31,6 +36,14 @@ WITH collect(r.uuid) AS edge_uuids, n
 DETACH DELETE n
 RETURN edge_uuids`
 
+const qDeleteEpisodicNodeShared = `
+MATCH (n:Episodic {uuid: $uuid, group_id: $group_id})
+OPTIONAL MATCH (n)-[r]-()
+WHERE r.group_id = $group_id
+WITH collect(r.uuid) AS edge_uuids, n
+DETACH DELETE n
+RETURN edge_uuids`
+
 // DeleteRelatesToEdges dispatches the kind-restricted fact-edge delete.
 // An empty UUID list is a no-op without dispatch, matching an empty
 // IN-list match.
@@ -38,9 +51,13 @@ func (d deletionOps) DeleteRelatesToEdges(ctx context.Context, uuids []string) e
 	if len(uuids) == 0 {
 		return nil
 	}
-	_, err := d.execViewQuery(ctx, "delete-relates-to-edges", qDeleteRelatesToEdges, map[string]any{
-		"uuids": uuids,
-	})
+	query := qDeleteRelatesToEdges
+	params := map[string]any{"uuids": uuids}
+	if d.view.sharedKey() {
+		query = qDeleteRelatesToEdgesShared
+		params["group_id"] = d.view.GroupID()
+	}
+	_, err := d.execViewQuery(ctx, "delete-relates-to-edges", query, params)
 	return err
 }
 
@@ -48,8 +65,12 @@ func (d deletionOps) DeleteRelatesToEdges(ctx context.Context, uuids []string) e
 // delete. The UUID comes from an Episodic-scoped read upstream; a blank
 // UUID would simply match nothing.
 func (d deletionOps) DeleteEpisodicNode(ctx context.Context, uuid string) error {
-	_, err := d.execViewQuery(ctx, "delete-episodic-node", qDeleteEpisodicNode, map[string]any{
-		"uuid": uuid,
-	})
+	query := qDeleteEpisodicNode
+	params := map[string]any{"uuid": uuid}
+	if d.view.sharedKey() {
+		query = qDeleteEpisodicNodeShared
+		params["group_id"] = d.view.GroupID()
+	}
+	_, err := d.execViewQuery(ctx, "delete-episodic-node", query, params)
 	return err
 }

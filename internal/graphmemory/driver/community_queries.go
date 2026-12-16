@@ -63,6 +63,14 @@ RETURN
 uuid,
 count`
 
+const qCommunityNeighborsShared = `
+MATCH (n:Entity {group_id: $group_id, uuid: $uuid})-[e:RELATES_TO]-(m: Entity {group_id: $group_id})
+WHERE e.group_id = $group_id
+WITH count(e) AS count, m.uuid AS uuid
+RETURN
+uuid,
+count`
+
 // qCommunityRemove is the pinned scoped delete run before every rebuild
 // (community_operations.py:313-321, called from graphiti.py:1878).
 const qCommunityRemove = `
@@ -74,6 +82,17 @@ DETACH DELETE c`
 // (community_operations.py:343-350).
 const qMembershipCommunity = `
 MATCH (c:Community)-[:HAS_MEMBER]->(n:Entity {uuid: $entity_uuid})
+RETURN
+c.uuid AS uuid,
+c.name AS name,
+c.group_id AS group_id,
+c.created_at AS created_at,
+c.name_embedding AS name_embedding,
+c.summary AS summary`
+
+const qMembershipCommunityShared = `
+MATCH (c:Community)-[r:HAS_MEMBER]->(n:Entity {uuid: $entity_uuid})
+WHERE c.group_id = $group_id AND n.group_id = $group_id AND r.group_id = $group_id
 RETURN
 c.uuid AS uuid,
 c.name AS name,
@@ -95,12 +114,29 @@ c.created_at AS created_at,
 c.name_embedding AS name_embedding,
 c.summary AS summary`
 
+const qNeighborCommunitiesShared = `
+MATCH (c:Community)-[hm:HAS_MEMBER]->(m:Entity)-[r:RELATES_TO]-(n:Entity {uuid: $entity_uuid})
+WHERE c.group_id = $group_id AND m.group_id = $group_id AND n.group_id = $group_id
+AND hm.group_id = $group_id AND r.group_id = $group_id
+RETURN
+c.uuid AS uuid,
+c.name AS name,
+c.group_id AS group_id,
+c.created_at AS created_at,
+c.name_embedding AS name_embedding,
+c.summary AS summary`
+
 // qCommunityEndpointsLabeled resolves both endpoints with explicit
 // labels: the community on the source side and the entity on the target
 // side.
 const qCommunityEndpointsLabeled = `
 MATCH (community:Community {uuid: $community_uuid})
 MATCH (node:Entity {uuid: $entity_uuid})
+RETURN community.uuid AS community_uuid, node.uuid AS entity_uuid`
+
+const qCommunityEndpointsLabeledShared = `
+MATCH (community:Community {uuid: $community_uuid, group_id: $group_id})
+MATCH (node:Entity {uuid: $entity_uuid, group_id: $group_id})
 RETURN community.uuid AS community_uuid, node.uuid AS entity_uuid`
 
 // qCommunityEndpointsUnlabeled is the pinned FalkorDB save-query match
@@ -111,6 +147,11 @@ RETURN community.uuid AS community_uuid, node.uuid AS entity_uuid`
 const qCommunityEndpointsUnlabeled = `
 MATCH (community:Community {uuid: $community_uuid})
 MATCH (node {uuid: $entity_uuid})
+RETURN community.uuid AS community_uuid, node.uuid AS entity_uuid`
+
+const qCommunityEndpointsUnlabeledShared = `
+MATCH (community:Community {uuid: $community_uuid, group_id: $group_id})
+MATCH (node {uuid: $entity_uuid, group_id: $group_id})
 RETURN community.uuid AS community_uuid, node.uuid AS entity_uuid`
 
 // GroupEntities lists the bound scope's entities for the projection.
@@ -131,7 +172,11 @@ func (c communityQueryOps) GroupEntities(ctx context.Context) ([]models.EntityNo
 // NeighborsWithCounts returns one projection entry per neighbor entity of
 // one node, with the count of RELATES_TO edges connecting them.
 func (c communityQueryOps) NeighborsWithCounts(ctx context.Context, nodeUUID string) ([]neighborCount, error) {
-	rows, err := c.execViewQuery(ctx, opCommunityNeighbors, qCommunityNeighbors, map[string]any{
+	query := qCommunityNeighbors
+	if c.view.sharedKey() {
+		query = qCommunityNeighborsShared
+	}
+	rows, err := c.execViewQuery(ctx, opCommunityNeighbors, query, map[string]any{
 		"group_id": c.view.GroupID(),
 		"uuid":     nodeUUID,
 	})
@@ -164,9 +209,13 @@ func (c communityQueryOps) RemoveGroups(ctx context.Context) error {
 // MembershipCommunity returns the community already containing one
 // entity, found=false when no membership exists.
 func (c communityQueryOps) MembershipCommunity(ctx context.Context, entityUUID string) (models.CommunityNode, bool, error) {
-	rows, err := c.execViewQuery(ctx, opMembershipLookup, qMembershipCommunity, map[string]any{
-		"entity_uuid": entityUUID,
-	})
+	query := qMembershipCommunity
+	params := map[string]any{"entity_uuid": entityUUID}
+	if c.view.sharedKey() {
+		query = qMembershipCommunityShared
+		params["group_id"] = c.view.GroupID()
+	}
+	rows, err := c.execViewQuery(ctx, opMembershipLookup, query, params)
 	if err != nil {
 		return models.CommunityNode{}, false, err
 	}
@@ -176,9 +225,13 @@ func (c communityQueryOps) MembershipCommunity(ctx context.Context, entityUUID s
 // NeighborCommunities returns the communities of the entities connected
 // to one entity.
 func (c communityQueryOps) NeighborCommunities(ctx context.Context, entityUUID string) ([]models.CommunityNode, error) {
-	rows, err := c.execViewQuery(ctx, opNeighborLookup, qNeighborCommunities, map[string]any{
-		"entity_uuid": entityUUID,
-	})
+	query := qNeighborCommunities
+	params := map[string]any{"entity_uuid": entityUUID}
+	if c.view.sharedKey() {
+		query = qNeighborCommunitiesShared
+		params["group_id"] = c.view.GroupID()
+	}
+	rows, err := c.execViewQuery(ctx, opNeighborLookup, query, params)
 	if err != nil {
 		return nil, err
 	}
@@ -192,10 +245,16 @@ func (c communityQueryOps) NeighborCommunities(ctx context.Context, entityUUID s
 // CommunityEndpointsLabeled reports whether the community-entity pair
 // resolves with both endpoint labels explicit.
 func (c communityQueryOps) CommunityEndpointsLabeled(ctx context.Context, communityUUID, entityUUID string) (bool, error) {
-	rows, err := c.execViewQuery(ctx, opCommunityEdgeMatch, qCommunityEndpointsLabeled, map[string]any{
+	query := qCommunityEndpointsLabeled
+	params := map[string]any{
 		"community_uuid": communityUUID,
 		"entity_uuid":    entityUUID,
-	})
+	}
+	if c.view.sharedKey() {
+		query = qCommunityEndpointsLabeledShared
+		params["group_id"] = c.view.GroupID()
+	}
+	rows, err := c.execViewQuery(ctx, opCommunityEdgeMatch, query, params)
 	if err != nil {
 		return false, err
 	}
@@ -205,10 +264,16 @@ func (c communityQueryOps) CommunityEndpointsLabeled(ctx context.Context, commun
 // CommunityEndpointsUnlabeled reports whether the pair resolves through
 // the pinned fallback query whose target side carries no label.
 func (c communityQueryOps) CommunityEndpointsUnlabeled(ctx context.Context, communityUUID, entityUUID string) (bool, error) {
-	rows, err := c.execViewQuery(ctx, opCommunityEdgeMatch, qCommunityEndpointsUnlabeled, map[string]any{
+	query := qCommunityEndpointsUnlabeled
+	params := map[string]any{
 		"community_uuid": communityUUID,
 		"entity_uuid":    entityUUID,
-	})
+	}
+	if c.view.sharedKey() {
+		query = qCommunityEndpointsUnlabeledShared
+		params["group_id"] = c.view.GroupID()
+	}
+	rows, err := c.execViewQuery(ctx, opCommunityEdgeMatch, query, params)
 	if err != nil {
 		return false, err
 	}
