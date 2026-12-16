@@ -16,12 +16,12 @@ import (
 const fixtureFact = "fixture temporal record anchor reference"
 
 // revisionMarker makes the revising fact of the recurrence fixture textually
-// distinct from the fact it revises, which is what routes it through the
-// dedupe and invalidation path instead of the verbatim-recurrence path.
+// distinct from the fact it revises, so the scripted dedupe response can ask
+// for the contradiction that closes the original interval.
 const revisionMarker = "revision"
 
-// The recurrence fixtures share one endpoint pair, so the re-assertion can
-// match the originally stored fact verbatim.
+// The recurrence fixtures share one endpoint pair and the re-assertion repeats
+// the original fact text verbatim, so only its later validity start differs.
 const (
 	recurrenceSource = "Lane Recurrence Source"
 	recurrenceTarget = "Lane Recurrence Target"
@@ -216,8 +216,9 @@ func (c *corpus) edgesResponse(user string) (string, error) {
 
 // duplicateResponse renders the edge dedupe response. Only the revising fact
 // of the recurrence fixture asks for a contradiction, and it asks for the
-// first candidate, which is the fact it revises: that pair is unique to the
-// recurrence fixtures, so the candidate list holds exactly one edge.
+// first candidate, which is the fact it revises. Every other fact, including
+// the verbatim re-assertion after the closed interval, reports neither a
+// duplicate nor a contradiction, so it is stored as its own fact.
 func (c *corpus) duplicateResponse(user string) (string, error) {
 	newFact, found := sectionText(user, "<NEW FACT>", "</NEW FACT>")
 	if !found {

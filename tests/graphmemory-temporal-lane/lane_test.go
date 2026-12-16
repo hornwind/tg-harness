@@ -172,7 +172,7 @@ func pinnedRecipe(corpusSize int) *search.Recipe {
 // fusion pass with a zero minimum keeps every candidate.
 func recipePin(fixtureCount int) string {
 	return fmt.Sprintf(
-		"edge-hybrid-search-rrf clone, methods bm25+cosine_similarity, reranker rrf, limit %d (above the %d-fixture corpus, which stores one fewer fact because the re-assertion reuses a stored interval), min_score 0, bm25_min_score 0, reranker_min_score 0; the reranker stays on because the edge executor implements no no-rerank branch, so a recipe naming no reranker returns an empty set for every query, whereas fusion with a zero minimum drops no candidate",
+		"edge-hybrid-search-rrf clone, methods bm25+cosine_similarity, reranker rrf, limit %d (above the %d-fact corpus, one fact per fixture), min_score 0, bm25_min_score 0, reranker_min_score 0; the reranker stays on because the edge executor implements no no-rerank branch, so a recipe naming no reranker returns an empty set for every query, whereas fusion with a zero minimum drops no candidate",
 		2*fixtureCount, fixtureCount)
 }
 
@@ -238,14 +238,14 @@ func seedByName(t *testing.T, seeds []seededFact, name string) seededFact {
 // assertWriteExpectations pins the write-side behavior the fixtures are built
 // around: deliberate nulls stay null, offset-equivalent instants normalize to
 // one instant, a contradicted fact receives both an end and an expiry stamp,
-// and a verbatim re-assertion keeps the prior interval and adds provenance
-// only.
+// and a verbatim re-assertion after a closed interval is stored as a new open
+// fact.
 func assertWriteExpectations(t *testing.T, seeds []seededFact) {
 	t.Helper()
 
-	wantFacts := len(seeds) - 1 // the re-assertion reuses its stored fact
+	wantFacts := len(seeds) // every fixture creates one fact
 	if got := len(captureFacts(seeds)); got != wantFacts {
-		t.Errorf("the corpus produced %d stored facts, want %d (per fixture: %s): every fixture creates one fact except the verbatim re-assertion, which must reuse the stored one",
+		t.Errorf("the corpus produced %d stored facts, want %d (per fixture: %s): every fixture creates one fact; a re-assertion after a closed interval starts a new fact instead of reusing the ended one",
 			got, wantFacts, fixtureFactCounts(seeds))
 	}
 
@@ -285,9 +285,10 @@ func assertWriteExpectations(t *testing.T, seeds []seededFact) {
 	assertRecurrence(t, seeds)
 }
 
-// assertRecurrence pins the verbatim-recurrence behavior: the contradiction
-// ends the stored fact, and the later re-assertion reuses it with its prior
-// interval and nothing but provenance added.
+// assertRecurrence pins the recurrence behavior: the contradiction ends the
+// stored fact, and the later re-assertion starts after that closed interval,
+// so it is stored as a new open fact with its own provenance instead of
+// reopening or reusing the ended interval.
 func assertRecurrence(t *testing.T, seeds []seededFact) {
 	t.Helper()
 	base := seedByName(t, seeds, "recurrence-base")
@@ -320,22 +321,31 @@ func assertRecurrence(t *testing.T, seeds []seededFact) {
 		t.Errorf("the contradicted fact's validity start changed to %v; invalidation must not re-date the interval it ends", invalidated.ValidAt)
 	}
 
+	reassertStart := mustTime("2024-11-01T00:00:00Z")
 	if len(reassert.edges) != 1 {
-		t.Fatalf("the re-assertion episode reported %d facts, want exactly the reused fact", len(reassert.edges))
+		t.Fatalf("the re-assertion episode reported %d facts, want exactly the new fact", len(reassert.edges))
 	}
-	reused := reassert.edges[0]
-	if reused.UUID != baseFact.UUID {
-		t.Errorf("the verbatim re-assertion created fact %s instead of reusing %s", reused.UUID, baseFact.UUID)
+	reasserted := reassert.edges[0]
+	if reasserted.UUID == baseFact.UUID {
+		t.Errorf("the re-assertion after the closed interval reused fact %s instead of creating a new fact", baseFact.UUID)
 	}
-	if reused.ValidAt == nil || !reused.ValidAt.Equal(baseStart) {
-		t.Errorf("the reused fact's validity start is %v, want the original %v: a re-assertion must not re-date the interval", reused.ValidAt, baseStart)
+	if reasserted.ValidAt == nil || !reasserted.ValidAt.Equal(reassertStart) {
+		t.Errorf("the re-asserted fact's validity start is %v, want %v", reasserted.ValidAt, reassertStart)
 	}
-	if reused.InvalidAt == nil || !reused.InvalidAt.Equal(revisionEnd) {
-		t.Errorf("the reused fact's validity end is %v, want the prior ended interval's end %v", reused.InvalidAt, revisionEnd)
+	if reasserted.InvalidAt != nil {
+		t.Errorf("the re-asserted fact's validity end is %v, want none: an assertion after the closed interval stays open", reasserted.InvalidAt)
 	}
-	if !slices.Contains(reused.Episodes, base.episodeUUID) || !slices.Contains(reused.Episodes, reassert.episodeUUID) {
-		t.Errorf("the reused fact's provenance lists %v, want both the original episode %s and the re-asserting episode %s",
-			reused.Episodes, base.episodeUUID, reassert.episodeUUID)
+	if reasserted.ExpiredAt != nil {
+		t.Errorf("the re-asserted fact's expiry stamp is %v, want none", reasserted.ExpiredAt)
+	}
+	if !slices.Equal(reasserted.Episodes, []string{reassert.episodeUUID}) {
+		t.Errorf("the re-asserted fact's provenance lists %v, want only the re-asserting episode %s",
+			reasserted.Episodes, reassert.episodeUUID)
+	}
+	finalBase := captureFacts(seeds)[baseFact.UUID]
+	if finalBase.InvalidAt == nil || !finalBase.InvalidAt.Equal(revisionEnd) {
+		t.Errorf("the original fact's validity end after the re-assertion is %v, want the closed end %v: a later re-assertion must not reopen the ended interval",
+			finalBase.InvalidAt, revisionEnd)
 	}
 }
 
