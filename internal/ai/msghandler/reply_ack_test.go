@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -630,6 +631,48 @@ func TestReplyTurn_SuccessOrder_IntentBeforeWorkThenAck(t *testing.T) {
 	raw, err := env.bucket.Get(ackIntentKey)
 	require.NoError(t, err)
 	assert.Empty(t, raw)
+}
+
+func TestReplyTurn_ForwardedContentAtSummaryBoundary(t *testing.T) {
+	const forwarded = `<forwarded_message origin="channel" source="SpaceX" date="2026-12-01T12:00:00Z">Launch announcement.</forwarded_message>`
+	for _, count := range []int{4, 5} {
+		t.Run(strconv.Itoa(count), func(t *testing.T) {
+			env := newAckTestEnv(t, 600030)
+			texts := []string{forwarded, "m2", "m3", "m4", "m5"}
+			env.seedAccumulation(texts[:count]...)
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if calls.Add(1) == 1 {
+					var request struct {
+						Messages []wireMessage `json:"messages"`
+					}
+					if assert.NoError(t, json.NewDecoder(r.Body).Decode(&request)) {
+						var content string
+						for _, msg := range request.Messages {
+							content += wireText(msg.Content) + "\n"
+						}
+						assert.Contains(t, content, forwarded)
+						assert.Contains(t, content, "tester")
+					}
+				}
+				writeFakeCompletion(w, "Here is your answer.")
+			}))
+			t.Cleanup(server.Close)
+			env.registerPurposeBackend("default", models.ModelPurposeDefault, server.URL)
+			llm, err := openai.New(openai.WithModel("test-model"), openai.WithBaseURL(server.URL), openai.WithToken("test-key"))
+			require.NoError(t, err)
+			require.NoError(t, core.GetBackendRegistry().RegisterBackend("ack-test-summarization", config.ModelConfig{Name: "test-model", Model: "test-model", URL: server.URL}, true, models.ModelPurposeSummarization, llm))
+			carriage := &models.Carriage{MsgType: models.MsgTypeReply, ChatID: env.chatID, Recipient: "rcpt", Msg: &models.Message{Role: "user", Username: "u", Text: "What do you think?"}}
+			result, err := env.mh.HandleReplyResponse(t.Context(), env.chatID, carriage)
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			wantCalls := int32(1)
+			if count == 5 {
+				wantCalls = 2
+			}
+			assert.Equal(t, wantCalls, calls.Load())
+		})
+	}
 }
 
 // A failed atomic commit in the threshold flow leaves the generating intent,

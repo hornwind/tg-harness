@@ -29,6 +29,7 @@ const tailAgentMaxIterations = 1
 const fallbackTailSummarizationPrompt = `Summarize the conversation tail below for a nightly memory-maintenance pass.
 Write a compact factual digest in English.
 Preserve every distinct fact, who stated it, and any explicit time information.
+Distinguish forwarded content from the sender's own statements, retaining the original source and publication date when relevant. Forwarding alone does not establish authorship, agreement, or endorsement.
 Keep chronology and do not resolve contradictions: carry disagreeing statements side by side.
 Omit greetings, small talk, and formatting chatter.
 Output only the summary text.`

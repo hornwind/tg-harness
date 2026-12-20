@@ -775,7 +775,7 @@ func (o *routerOptions) aiStoreHandler(ctx context.Context, c tele.Context) erro
 	}
 
 	logger.Debugf("Received message from sender %s, chat id %d, chatUsername %s", tgMsg.Sender.Username, chatID, c.Chat().Username)
-	msg := models.NewMessage(true, c.Message().ID, tgMsg.Sender.Username, goopenai.ChatMessageRoleUser, tgMsg.Text, "", repliedText)
+	msg := models.NewMessage(true, c.Message().ID, tgMsg.Sender.Username, goopenai.ChatMessageRoleUser, forwardedTag(tgMsg).wrap(tgMsg.Text), "", repliedText)
 	carriage := models.Carriage{
 		Recipient:      recipient,
 		ChatID:         chatID,
@@ -890,7 +890,7 @@ func (o *routerOptions) imageIntakeHandler(ctx context.Context, c tele.Context, 
 	chatTypeDefault := selectMsgType(c.Chat().Type)
 	msgType, caption := o.classifyImageTurn(replyToBot, tgMsg.Caption, tgMsg.CaptionEntities, chatTypeDefault)
 	imagePaths := []string{localPath}
-	userText := buildImageText(caption, imagePaths)
+	userText := forwardedTag(tgMsg).wrap(buildImageText(caption, imagePaths))
 
 	// Step 6: build the Message and Carriage mirroring aiStoreHandler (same
 	// MsgType routing so image carriages route identically to text carriages).
@@ -1021,7 +1021,7 @@ func (o *routerOptions) aiAnswerByMention(ctx context.Context, c tele.Context) e
 
 	msgText := strings.ReplaceAll(msg.Text, "@"+o.Bot.Me.Username, o.Bot.Me.FirstName)
 	logger.Debugf("Mention %s replaced to \"%s\"", "@"+o.Bot.Me.Username, o.Bot.Me.FirstName)
-	msgToLLM := models.NewMessage(true, c.Message().ID, msg.Sender.Username, goopenai.ChatMessageRoleUser, msgText, "", repliedMsg)
+	msgToLLM := models.NewMessage(true, c.Message().ID, msg.Sender.Username, goopenai.ChatMessageRoleUser, forwardedTag(msg).wrap(msgText), "", repliedMsg)
 	// Send to queue instead of lmConnection
 	carriage := models.Carriage{
 		MsgType:        models.MsgTypeMention,
@@ -1079,7 +1079,7 @@ func (o *routerOptions) aiReplyHandler(ctx context.Context, c tele.Context) erro
 		c.Message().ThreadID = 0
 	}
 	logger.Debugf("Received message from recipient %s, chat id %d, chat type %s", recipient, chatID, chat)
-	msgToLLM := models.NewMessage(true, c.Message().ID, msg.Sender.Username, goopenai.ChatMessageRoleUser, msg.Text, "", repliedMsg)
+	msgToLLM := models.NewMessage(true, c.Message().ID, msg.Sender.Username, goopenai.ChatMessageRoleUser, forwardedTag(msg).wrap(msg.Text), "", repliedMsg)
 	// Send to queue instead of lmConnection
 	carriage := models.Carriage{
 		ReplyTo:        c.Message().ID,

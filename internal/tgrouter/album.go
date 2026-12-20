@@ -57,6 +57,7 @@ type albumBatch struct {
 	leaderMsgID     int
 	files           []albumFile
 	caption         string // first non-empty caption in arrival order
+	forwarded       forwardTag
 	replyToBot      bool   // leader's reply-to-bot flag (parity with single-photo intake)
 	replyToText     string // leader's related message, including any available image path
 	relatedSticker  *models.StickerMetadata
@@ -177,6 +178,9 @@ func (b *albumBuffer) add(c tele.Context, localPath, caption string) error {
 		}
 		b.batches[albumID] = batch
 	}
+	if batch.forwarded == "" {
+		batch.forwarded = forwardedTag(tgMsg)
+	}
 	batch.files = append(batch.files, albumFile{localPath: localPath, msgID: tgMsg.ID})
 	// First non-empty caption wins (arrival order). A caption on a later photo
 	// is only used if no earlier photo carried one. captionEntities is captured
@@ -272,6 +276,7 @@ func (b *albumBuffer) extractAndEnqueue(albumID string, gen uint64, requireGen b
 		replyToID = batch.leaderMsgID
 	}
 	text := buildAlbumText(caption, len(paths), paths)
+	text = batch.forwarded.wrap(text)
 
 	carriage := models.Carriage{
 		Recipient:      batch.recipient,

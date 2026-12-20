@@ -41,14 +41,12 @@ func buildRelatedMessage(chatID int64, replied *tele.Message) string {
 		text = strings.TrimSpace(text)
 	}
 	path := localImagePath(chatID, replied)
-	if path == "" {
-		return text
+	if path != "" {
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+			text = buildImageText(text, []string{path})
+		}
 	}
-	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() {
-		return text
-	}
-	return buildImageText(text, []string{path})
+	return forwardedTag(replied).wrap(text)
 }
 
 func stickerMetadata(msg *tele.Message) *models.StickerMetadata {
