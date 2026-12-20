@@ -256,6 +256,7 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 		log.WithError(err).Error("Error generating content")
 		return nil, fmt.Errorf("failed to generate content: %w", err)
 	}
+	logMainReasoningContent(chatID, backendName, resp0)
 
 	log.WithInt64("chatID", chatID).
 		WithInt64("elapsedMs", time.Since(llmStart).Milliseconds()).
@@ -388,10 +389,27 @@ func generateContinuation(ctx context.Context, chatID int64, backend *core.Backe
 	if err != nil {
 		return nil, err
 	}
+	if recordTokens {
+		logMainReasoningContent(chatID, backendName, resp)
+	}
 	log.WithInt64("chatID", chatID).
 		WithInt64("elapsedMs", time.Since(llmStart).Milliseconds()).
 		Debug("LLM call finished")
 	return resp, nil
+}
+
+func logMainReasoningContent(chatID int64, backendName string, resp *llms.ContentResponse) {
+	if resp == nil || len(resp.Choices) == 0 || resp.Choices[0] == nil {
+		return
+	}
+	reasoningContent := extractReasoningContent(resp)
+	if reasoningContent == "" {
+		return
+	}
+	log.WithInt64("chatID", chatID).
+		WithString("backend", backendName).
+		WithString("reasoningContent", reasoningContent).
+		Debug("LLM returned reasoning content")
 }
 
 func (mh *MessageHandler) toolCallHandler(ctx context.Context, chatID int64, backend *core.Backend, historyptr *[]llms.MessageContent, toolsList *[]llms.Tool, firstResp *llms.ContentResponse, params core.ScaledParameters, recordTokens bool, steeringRun *chatSteeringRun, stage *turnStage) (*llms.ContentResponse, error) {
