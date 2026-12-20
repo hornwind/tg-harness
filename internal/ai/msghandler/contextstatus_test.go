@@ -360,6 +360,58 @@ func TestMainChatTerminalObservation(t *testing.T) {
 		assert.Empty(t, statusResults(msgs))
 	})
 
+	t.Run("both-empty superseded attempt is neither persisted nor replayed", func(t *testing.T) {
+		mh := newStatusTestHandler(t)
+		server, requests := newStatusCaptureServer(t,
+			fmt.Sprintf(statusBothEmptyBody, 85000),
+			fmt.Sprintf(statusPlainBody, "recovered", 40000),
+		)
+		registerStatusBackend(t, "default", models.ModelPurposeDefault, server.URL, 100000)
+
+		result, err := mh.HandleImmediateResponse(t.Context(), int64(991006), statusCarriage(991006))
+		require.NoError(t, err)
+		require.NotNil(t, result)
+		assert.Equal(t, "recovered", result.Msg.Text)
+
+		bodies := requests()
+		require.Len(t, bodies, 2)
+		firstRequest := parseWireMessages(t, bodies[0])
+		retryRequest := parseWireMessages(t, bodies[1])
+		assert.Equal(t, firstRequest, retryRequest,
+			"the retry must reuse clean history without an empty assistant placeholder")
+
+		bucket, err := mh.storage.GetCtxBucket("991006")
+		require.NoError(t, err)
+		stored, err := bucket.GetCurrentContext("")
+		require.NoError(t, err)
+		require.Len(t, stored, 2, "only the user input and the accepted answer are durable")
+		assert.Equal(t, "user", stored[0].Role)
+		assert.Equal(t, "hello", stored[0].Text)
+		assert.Equal(t, "assistant", stored[1].Role)
+		assert.Equal(t, "recovered", stored[1].Text)
+	})
+
+	t.Run("both-empty after retry fails closed without persistence", func(t *testing.T) {
+		mh := newStatusTestHandler(t)
+		server, requests := newStatusCaptureServer(t,
+			fmt.Sprintf(statusBothEmptyBody, 85000),
+			fmt.Sprintf(statusBothEmptyBody, 40000),
+		)
+		registerStatusBackend(t, "default", models.ModelPurposeDefault, server.URL, 100000)
+
+		result, err := mh.HandleImmediateResponse(t.Context(), int64(991007), statusCarriage(991007))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "empty response after retry")
+		assert.Nil(t, result)
+		assert.Len(t, requests(), 2)
+
+		bucket, err := mh.storage.GetCtxBucket("991007")
+		require.NoError(t, err)
+		stored, err := bucket.GetCurrentContext("")
+		require.NoError(t, err)
+		assert.Empty(t, stored, "a failed empty retry must not persist a partial turn")
+	})
+
 	t.Run("seam observes terminal and empty responses directly", func(t *testing.T) {
 		// The terminal and both-empty responses are observed by the seam:
 		// the tracker advances and the response's call list stays empty.

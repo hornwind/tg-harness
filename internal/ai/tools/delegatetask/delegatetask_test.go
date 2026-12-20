@@ -17,6 +17,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/ctxwiring"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/ai/skills"
+	"github.com/hornwind/tg-harness/internal/messagestorage"
 	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/agentpool"
@@ -576,7 +577,10 @@ func TestForkContext_PrefixIdentity(t *testing.T) {
 	// Unknown agent + no skills => suffix is a single human message.
 	tool := NewDelegateTaskTool(&mockSchemaProvider{repo: repo})
 	forkMgr := ctxwiring.NewManager(repo, false, requeststate.ScopeSubagentLeaf)
-	_, full := tool.buildForkContext(ctx, forkMgr, "", nil, "FORK-TASK-PROMPT")
+	_, full, forkErr := tool.buildForkContext(ctx, forkMgr, "", nil, "FORK-TASK-PROMPT")
+	if forkErr != nil {
+		t.Fatalf("fork context: %v", forkErr)
+	}
 	require.NotEmpty(t, full)
 
 	prefix := full[:len(full)-1] // drop the trailing human message
@@ -605,7 +609,10 @@ func TestForkContext_NoBucketWrites(t *testing.T) {
 	tool := NewDelegateTaskTool(&mockSchemaProvider{repo: repo})
 	forkMgr := ctxwiring.NewManager(repo, false, requeststate.ScopeSubagentLeaf)
 
-	_, hist := tool.buildForkContext(contextWithChatID(5050), forkMgr, "", nil, "prompt")
+	_, hist, forkErr := tool.buildForkContext(contextWithChatID(5050), forkMgr, "", nil, "prompt")
+	if forkErr != nil {
+		t.Fatalf("fork context: %v", forkErr)
+	}
 	require.NotEmpty(t, hist)
 
 	assert.Equal(t, 0, bkt.setCalls, "fork Build must not call Set")
@@ -663,7 +670,10 @@ func TestForkContext_BuildErrorFallback(t *testing.T) {
 	forkMgr := ctxwiring.NewManager(repo, false, requeststate.ScopeSubagentLeaf)
 
 	obs := captureLogs(t)
-	_, hist := tool.buildForkContext(contextWithChatID(6060), forkMgr, "AGENT-CONTENT", nil, "prompt")
+	_, hist, forkErr := tool.buildForkContext(contextWithChatID(6060), forkMgr, "AGENT-CONTENT", nil, "prompt")
+	if forkErr != nil {
+		t.Fatalf("fork context: %v", forkErr)
+	}
 	require.NotEmpty(t, hist)
 
 	// Fallback shape (isolated construction via buildIsolatedContext): leading system, trailing human.
@@ -705,7 +715,10 @@ func TestForkContext_MissingChatIDFallback(t *testing.T) {
 
 	obs := captureLogs(t)
 	// context.Background() carries no request ID -> GetChatIDFromContext false.
-	_, hist := tool.buildForkContext(context.Background(), forkMgr, "", nil, "prompt")
+	_, hist, forkErr := tool.buildForkContext(context.Background(), forkMgr, "", nil, "prompt")
+	if forkErr != nil {
+		t.Fatalf("fork context: %v", forkErr)
+	}
 	require.NotEmpty(t, hist)
 	require.GreaterOrEqual(t, len(hist), 2)
 	assert.Equal(t, llms.ChatMessageTypeSystem, hist[0].Role)
@@ -778,11 +791,9 @@ func TestForkContext_SkillLoadFailureSkips(t *testing.T) {
 		"expected a warn carrying skill=missing-skill")
 }
 
-// TestForkContext_SanitizesMalformedToolCallArgs (sanitize inheritance): a
-// stored assistant tool call with malformed-JSON arguments (the known DeepSeek
-// failure mode) builds through the fork path and the produced history carries
-// sanitized arguments.
-func TestForkContext_SanitizesMalformedToolCallArgs(t *testing.T) {
+// Stored malformed argument strings survive replay verbatim.
+
+func TestForkContext_PreservesMalformedToolCallArgs(t *testing.T) {
 	setupForkConfig(t)
 	seedForkSkills(t, map[string]string{})
 
@@ -813,7 +824,10 @@ func TestForkContext_SanitizesMalformedToolCallArgs(t *testing.T) {
 	tool := NewDelegateTaskTool(&mockSchemaProvider{repo: repo})
 	forkMgr := ctxwiring.NewManager(repo, false, requeststate.ScopeSubagentLeaf)
 
-	_, hist := tool.buildForkContext(contextWithChatID(7070), forkMgr, "", nil, "prompt")
+	_, hist, forkErr := tool.buildForkContext(contextWithChatID(7070), forkMgr, "", nil, "prompt")
+	if forkErr != nil {
+		t.Fatalf("fork context: %v", forkErr)
+	}
 	require.NotEmpty(t, hist)
 
 	var sanitized *llms.ToolCall
@@ -830,8 +844,8 @@ func TestForkContext_SanitizesMalformedToolCallArgs(t *testing.T) {
 	}
 	require.NotNil(t, sanitized, "expected an assistant tool call in the built history")
 	require.NotNil(t, sanitized.FunctionCall)
-	assert.Equal(t, "{}", sanitized.FunctionCall.Arguments,
-		"malformed arguments must be sanitized to {}")
+	assert.Equal(t, "this is not json", sanitized.FunctionCall.Arguments,
+		"stored arguments must survive replay verbatim")
 	assert.Equal(t, "some_tool", sanitized.FunctionCall.Name, "function name must be preserved")
 }
 
@@ -1099,7 +1113,10 @@ func TestBuildForkContext_ReportsForkOnReadyBuild(t *testing.T) {
 	tool := NewDelegateTaskTool(&mockSchemaProvider{repo: repo})
 	forkMgr := ctxwiring.NewManager(repo, false, requeststate.ScopeSubagentLeaf)
 
-	mode, msgs := tool.buildForkContext(contextWithChatID(4242), forkMgr, "", nil, "FORK-TASK-PROMPT")
+	mode, msgs, forkErr := tool.buildForkContext(contextWithChatID(4242), forkMgr, "", nil, "FORK-TASK-PROMPT")
+	if forkErr != nil {
+		t.Fatalf("fork context: %v", forkErr)
+	}
 	assert.Equal(t, constructionFork, mode)
 	require.NotEmpty(t, msgs)
 	last := msgs[len(msgs)-1]
@@ -1116,7 +1133,10 @@ func TestBuildForkContext_ReportsIsolatedOnNilRepository(t *testing.T) {
 	tool := NewDelegateTaskTool(&mockSchemaProvider{})
 	mgr := ctxwiring.NewManager(nil, false, requeststate.ScopeSubagentLeaf)
 
-	mode, msgs := tool.buildForkContext(contextWithChatID(8080), mgr, "", nil, "prompt")
+	mode, msgs, forkErr := tool.buildForkContext(contextWithChatID(8080), mgr, "", nil, "prompt")
+	if forkErr != nil {
+		t.Fatalf("fork context: %v", forkErr)
+	}
 	assert.Equal(t, constructionIsolated, mode)
 	require.NotEmpty(t, msgs)
 }
@@ -1131,7 +1151,10 @@ func TestBuildForkContext_ReportsIsolatedOnMissingChatID(t *testing.T) {
 	tool := NewDelegateTaskTool(&mockSchemaProvider{repo: repo})
 	forkMgr := ctxwiring.NewManager(repo, false, requeststate.ScopeSubagentLeaf)
 
-	mode, msgs := tool.buildForkContext(context.Background(), forkMgr, "", nil, "prompt")
+	mode, msgs, forkErr := tool.buildForkContext(context.Background(), forkMgr, "", nil, "prompt")
+	if forkErr != nil {
+		t.Fatalf("fork context: %v", forkErr)
+	}
 	assert.Equal(t, constructionIsolated, mode)
 	require.NotEmpty(t, msgs)
 }
@@ -1149,7 +1172,10 @@ func TestBuildForkContext_ReportsIsolatedOnBuildError(t *testing.T) {
 	tool := NewDelegateTaskTool(&mockSchemaProvider{repo: repo})
 	forkMgr := ctxwiring.NewManager(repo, false, requeststate.ScopeSubagentLeaf)
 
-	mode, msgs := tool.buildForkContext(contextWithChatID(9090), forkMgr, "", nil, "prompt")
+	mode, msgs, forkErr := tool.buildForkContext(contextWithChatID(9090), forkMgr, "", nil, "prompt")
+	if forkErr != nil {
+		t.Fatalf("fork context: %v", forkErr)
+	}
 	assert.Equal(t, constructionIsolated, mode)
 	require.NotEmpty(t, msgs)
 }
@@ -1164,7 +1190,10 @@ func TestBuildForkContext_ReportsIsolatedOnNonReadyStatus(t *testing.T) {
 	repo := &mockRepo{bucket: newForkBucket()}
 	tool := NewDelegateTaskTool(&mockSchemaProvider{repo: repo})
 
-	mode, msgs := tool.buildForkContext(contextWithChatID(9191), nonReadyManager{}, "", nil, "prompt")
+	mode, msgs, forkErr := tool.buildForkContext(contextWithChatID(9191), nonReadyManager{}, "", nil, "prompt")
+	if forkErr != nil {
+		t.Fatalf("fork context: %v", forkErr)
+	}
 	assert.Equal(t, constructionIsolated, mode)
 	require.NotEmpty(t, msgs)
 }
@@ -1327,4 +1356,36 @@ func TestDelegateTaskTool_MetricIncrements(t *testing.T) {
 		assert.Equal(t, beforeTuple+1, tupleValue("unknown", "completed"))
 		assert.Equal(t, beforeAll+1, sumDelegateTaskCalls(t), "exactly one increment per invocation")
 	})
+}
+
+type invalidHistoryManager struct {
+	ctxbuild.Manager
+	err error
+}
+
+func (m invalidHistoryManager) Build(context.Context, int64) (*ctxbuild.BuildResult, error) {
+	return nil, m.err
+}
+
+func TestForkContextRejectsInvalidHistory(t *testing.T) {
+	repo := &mockRepo{bucket: newForkBucket()}
+	tool := NewDelegateTaskTool(&mockSchemaProvider{repo: repo})
+	for _, cause := range []error{messagestorage.ErrInvalidRecord, messagestorage.ErrUnsupportedProjection} {
+		mode, history, err := tool.buildForkContext(contextWithChatID(123), invalidHistoryManager{err: fmt.Errorf("wrapped: %w", cause)}, "", nil, "task")
+		require.ErrorIs(t, err, cause)
+		require.Equal(t, constructionFork, mode)
+		require.Empty(t, history)
+	}
+}
+
+func (b *forkBucket) ReadCompactionState(keys []string) ([]*models.Message, map[string][]byte, string, error) {
+	values := make(map[string][]byte, len(keys))
+	for _, key := range keys {
+		values[key] = append([]byte(nil), b.data[key]...)
+	}
+	return append([]*models.Message(nil), b.messages...), values, "fixture", nil
+}
+
+func (b *forkBucket) CommitCompactionState(_ []*models.Message, _ map[string][]byte, _ string, _ []*models.Message, _ map[string][]byte) error {
+	return fmt.Errorf("this context fixture supports read-only builds")
 }

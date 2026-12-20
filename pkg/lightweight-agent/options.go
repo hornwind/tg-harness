@@ -3,8 +3,8 @@ package agent
 import (
 	"context"
 
-	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/logging"
 )
 
 // CompactionHook may rewrite the in-memory history before the next LLM call.
@@ -30,10 +30,17 @@ type Options struct {
 	// percentage checking and automatic status injection while the
 	// context_status tool itself stays callable.
 	ContextCapacity int64
+
+	singleGeneration bool
 }
 
 // Option is a functional option
 type Option func(*Options)
+
+// WithSingleGeneration leaves tool execution, history updates and context-status ownership to the caller.
+func WithSingleGeneration() Option {
+	return func(o *Options) { o.singleGeneration = true }
+}
 
 // WithMaxIterations sets the maximum tool calling iterations
 func WithMaxIterations(n int) Option {

@@ -1,16 +1,16 @@
 package ctxbuild
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"strconv"
-
-	"github.com/hornwind/tg-harness/internal/models"
 )
 
 // PrepareCompaction performs a read-only split of the chat's history into a
 // head (the portion to summarize) and a tail (the portion to keep verbatim).
-// It does NOT mutate storage. The caller summarizes plan.Head and then
-// calls CommitCompaction to finalize.
+// It reads one coherent snapshot and does not mutate storage. The caller
+// summarizes plan.Head and then calls CommitCompaction to finalize.
 //
 // percentage controls where the split occurs: count = len(history)*percentage/100.
 // Must be greater than zero; percentage <= 0 yields ErrInvalidCompactionPercentage.
@@ -25,26 +25,32 @@ func (m *manager) PrepareCompaction(ctx context.Context, chatID int64, percentag
 	entry.mu.Lock()
 	defer entry.mu.Unlock()
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	bucketName := strconv.FormatInt(chatID, 10)
 	ctxBkt, err := m.repo.GetCtxBucket(bucketName)
 	if err != nil {
 		return nil, bucketError("prepare compaction", chatID, err)
 	}
-
-	return m.splitForCompaction(chatID, ctxBkt, percentage), nil
+	store, err := compactionStore(ctxBkt, "prepare compaction", chatID)
+	if err != nil {
+		return nil, err
+	}
+	snap, err := readCompactionSnapshot(store, "prepare compaction", chatID, []string{KeyCompactedContext})
+	if err != nil {
+		return nil, err
+	}
+	return buildCompactionPlan(chatID, snap, percentage, m.opts.ChatTarget)
 }
 
 // CommitCompaction finalizes a compaction with the caller-produced summary.
-// The summary replaces the stored compacted_context; the tail replaces the
-// live history; the head is archived (non-fatal on archive error). Side
-// effects follow D6 exactly: skills/agents reloads and the wiki pipeline
-// trigger are delegated to the caller. When plan.MerkleEnvelope is non-nil
-// (set by Build on a static-context change), it is written to KeyMerkleTree
-// AFTER StoreAndSwitchContext swaps the live history. Writing it before the
-// switch would commit the new baseline while the live history is still the
-// un-compacted old data, suppressing the retry; a switch failure must leave
-// the stale envelope so the next Build re-detects and retries. The write is
-// non-fatal: a write failure also means the next Build re-detects and retries.
+// The summary, retained tail, incarnation pointer and any merkle baseline or
+// pin update commit atomically through the coherent-state capability after
+// validating the raw snapshot. A stale plan or failed write leaves the
+// previous history and summary intact. Post-commit dreaming capture, archive
+// and context cleanup remain non-fatal.
 func (m *manager) CommitCompaction(ctx context.Context, chatID int64, summary string, plan *CompactionPlan) error {
 	// Acquire per-chat lock (D3).
 	entry := m.acquireLock(chatID)
@@ -52,63 +58,49 @@ func (m *manager) CommitCompaction(ctx context.Context, chatID int64, summary st
 	entry.mu.Lock()
 	defer entry.mu.Unlock()
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	bucketName := strconv.FormatInt(chatID, 10)
 	ctxBkt, err := m.repo.GetCtxBucket(bucketName)
 	if err != nil {
 		return bucketError("commit compaction", chatID, err)
 	}
-
-	// Step 1: Store summary (always, even when empty, to clear stale data).
-	if err := ctxBkt.Set(KeyCompactedContext, []byte(summary)); err != nil {
-		return storeError("commit compaction", chatID, "Set compacted_context", err.Error())
+	store, err := compactionStore(ctxBkt, "commit compaction", chatID)
+	if err != nil {
+		return err
+	}
+	if err := validateBoundPlan(plan, m.opts.ChatTarget, chatID); err != nil {
+		return err
 	}
 
-	// Step 2: Build newContext from plan.Tail.
-	var tailLen int
-	if plan != nil {
-		tailLen = len(plan.Tail)
+	updates := map[string][]byte{
+		KeyCompactedContext: []byte(summary),
 	}
-	newContext := make([]*models.Message, 0, tailLen+2)
-
-	if plan != nil {
-		newContext = append(newContext, plan.Tail...)
+	for key, value := range plan.updates {
+		updates[key] = bytes.Clone(value)
 	}
-
-	// Step 3: Trim leading orphan tool messages. A tool-role message at the
-	// start has no preceding tool_call, which LLM APIs reject. splitForCompaction
-	// already trims, but the caller may supply a plan built another way, so
-	// re-trim at the storage boundary.
-	newContext = trimLeadingToolResponses(newContext)
-
-	// Step 4: StoreAndSwitchContext (replaces live history).
-	if err := ctxBkt.StoreAndSwitchContext("", newContext); err != nil {
-		return storeError("commit compaction", chatID, "StoreAndSwitchContext", err.Error())
+	if plan.MerkleEnvelope != nil {
+		updates[KeyMerkleTree] = bytes.Clone(plan.MerkleEnvelope)
 	}
 
-	// Persist the merkle envelope carried by the plan. Build sets this only
-	// when it detected a static-context change. This write runs AFTER
-	// StoreAndSwitchContext so a history-switch failure leaves the stale
-	// envelope in place; the next Build then re-detects and retries. Writing
-	// it earlier would commit the new baseline before the history is actually
-	// swapped, suppressing the retry and (because Build prepends
-	// compacted_context) serving duplicated content. Token/tool compaction
-	// paths leave plan.MerkleEnvelope nil, so the stored envelope is
-	// preserved untouched. Non-fatal: a write failure means the next Build
-	// re-detects and retries.
-	if plan != nil && plan.MerkleEnvelope != nil {
-		if err := ctxBkt.Set(KeyMerkleTree, plan.MerkleEnvelope); err != nil {
-			m.logger.WithError(err).WithInt64("chatID", chatID).
-				Warn("failed to write merkle envelope")
-		}
+	if err := store.CommitCompactionState(
+		plan.expectedHistory,
+		cloneValues(plan.expectedValues),
+		plan.revision,
+		plan.Tail,
+		updates,
+	); err != nil {
+		return fmt.Errorf(
+			"commit compaction failed for chat %d: coherent state validation or atomic switch failed; the previous history and summary remain active. Retry with a fresh plan. Cause: %w",
+			chatID, err,
+		)
 	}
 
 	// Dreaming capture: hand the committed summary to the configured
-	// callback between the merkle write above and the archive step below.
-	// An empty summary never captures. The callback cannot fail this
-	// commit: its error is logged as a capture coverage loss and dropped,
-	// so the missed output is visible without endangering the live chat.
-	// Compactions that never reach this point (a write without a switch)
-	// never capture.
+	// callback. An empty summary never captures. Its error is logged as a
+	// capture coverage loss and dropped.
 	if summary != "" && m.opts.CompactionCapture != nil {
 		if err := m.opts.CompactionCapture(chatID, summary); err != nil {
 			m.logger.WithError(err).WithInt64("chatID", chatID).
@@ -116,18 +108,17 @@ func (m *manager) CommitCompaction(ctx context.Context, chatID int64, summary st
 		}
 	}
 
-	// Step 5: Archive head (non-fatal; errors logged inside the helper).
-	if plan != nil {
-		m.archiveContextMessages(chatID, plan.Head)
-	}
+	// Archive raw head rows only (never the synthetic previous summary).
+	// Non-fatal; errors logged inside the helper.
+	m.archiveContextMessages(chatID, plan.archiveHead)
 
-	// Step 6: Reset context_length to 512 (non-fatal).
+	// Reset context_length to 512 (non-fatal).
 	if err := ctxBkt.Set(KeyContextLength, encodeContextLength(512)); err != nil {
 		m.logger.WithError(err).WithInt64("chatID", chatID).
 			Warn("failed to reset context length after compaction")
 	}
 
-	// Step 7: Clear loaded_skills (non-fatal).
+	// Clear loaded_skills (non-fatal).
 	if err := ctxBkt.Set(KeyLoadedSkills, nil); err != nil {
 		m.logger.WithError(err).WithInt64("chatID", chatID).
 			Warn("failed to clear loaded_skills during compaction")
@@ -136,10 +127,11 @@ func (m *manager) CommitCompaction(ctx context.Context, chatID int64, summary st
 	return nil
 }
 
-// CompactContextWithPinnedMemory sets the chat's pinned memory and returns a
-// CompactionPlan for the caller to summarize (D2: the module is LLM-free).
-// The split uses Options.PinnedCompactionPercentage (default 82). Returns
-// (*CompactionPlan, error) per D5.
+// CompactContextWithPinnedMemory returns a CompactionPlan carrying the
+// pinned-memory update for the caller to summarize and commit (D2: the module
+// is LLM-free). The pin and compaction commit atomically in CommitCompaction;
+// a read or planning failure leaves pinned memory unchanged. The split uses
+// Options.PinnedCompactionPercentage (default 82).
 func (m *manager) CompactContextWithPinnedMemory(ctx context.Context, chatID int64, memory string) (*CompactionPlan, error) {
 	// Acquire per-chat lock (D3).
 	entry := m.acquireLock(chatID)
@@ -147,15 +139,30 @@ func (m *manager) CompactContextWithPinnedMemory(ctx context.Context, chatID int
 	entry.mu.Lock()
 	defer entry.mu.Unlock()
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	bucketName := strconv.FormatInt(chatID, 10)
 	ctxBkt, err := m.repo.GetCtxBucket(bucketName)
 	if err != nil {
 		return nil, bucketError("compact with pinned memory", chatID, err)
 	}
-
-	if err := ctxBkt.Set(KeyPinnedMemory, []byte(memory)); err != nil {
-		return nil, storeError("compact with pinned memory", chatID, "Set pinned_memory", err.Error())
+	store, err := compactionStore(ctxBkt, "compact with pinned memory", chatID)
+	if err != nil {
+		return nil, err
 	}
-
-	return m.splitForCompaction(chatID, ctxBkt, m.opts.PinnedCompactionPercentage), nil
+	snap, err := readCompactionSnapshot(
+		store, "compact with pinned memory", chatID,
+		[]string{KeyCompactedContext, KeyPinnedMemory},
+	)
+	if err != nil {
+		return nil, err
+	}
+	plan, err := buildCompactionPlan(chatID, snap, m.opts.PinnedCompactionPercentage, m.opts.ChatTarget)
+	if err != nil {
+		return nil, err
+	}
+	plan.updates = map[string][]byte{KeyPinnedMemory: []byte(memory)}
+	return plan, nil
 }

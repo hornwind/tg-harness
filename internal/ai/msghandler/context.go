@@ -108,8 +108,8 @@ func (mh *MessageHandler) calculateScaledParameters(chatID int64, backend *core.
 	return scaledParams, nil
 }
 
-func (mh *MessageHandler) ctxBuild(ctx context.Context, chatID int64, injectEphemeralSkills []string) ([]llms.MessageContent, error) {
-	ctxManager := ctxwiring.NewManager(mh.storage, config.GetConfig().EnableMerkleCompaction, requeststate.ScopeMain)
+func (mh *MessageHandler) ctxBuild(ctx context.Context, chatID int64, injectEphemeralSkills []string, extraOpts ...ctxbuild.Option) ([]llms.MessageContent, error) {
+	ctxManager := ctxwiring.NewManager(mh.storage, config.GetConfig().EnableMerkleCompaction, requeststate.ScopeMain, extraOpts...)
 
 	buldResult, err := ctxManager.Build(ctx, chatID)
 	if err != nil {

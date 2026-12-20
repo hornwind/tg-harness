@@ -393,9 +393,11 @@ func (o *LLM) GenerateContent(ctx context.Context, messages []llms.MessageConten
 	choices := make([]*llms.ContentChoice, len(result.Choices))
 	for i, c := range result.Choices {
 		choices[i] = &llms.ContentChoice{
-			Content:          c.Message.Content,
-			ReasoningContent: c.Message.ReasoningContent,
-			StopReason:       fmt.Sprint(c.FinishReason),
+			NativeMessage:      append([]byte(nil), c.Message.NativeMessage...),
+			NativeCaptureError: c.Message.NativeCaptureError,
+			Content:            c.Message.Content,
+			ReasoningContent:   c.Message.ReasoningContent,
+			StopReason:         fmt.Sprint(c.FinishReason),
 			GenerationInfo: map[string]any{
 				"CompletionTokens":  result.Usage.CompletionTokens,
 				"PromptTokens":      result.Usage.PromptTokens,

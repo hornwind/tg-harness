@@ -78,11 +78,11 @@ Keep a clear picture of what is dispatched, what is pending, and what failed, an
 //
 // Returns:
 //   - ctxbuild.Manager ready for Build / BuildMinimal
-func NewManager(repo models.Repository, enableMerkleCompaction bool, scope requeststate.ToolScope) ctxbuild.Manager {
+func NewManager(repo models.Repository, enableMerkleCompaction bool, scope requeststate.ToolScope, extraOpts ...ctxbuild.Option) ctxbuild.Manager {
 	return newManager(repo, enableMerkleCompaction,
 		config.GetConfig().MainSystemPromptFilePath,
 		"./rules", // hardcode. TODO: move to config
-		scope,
+		scope, extraOpts...,
 	)
 }
 
@@ -105,7 +105,7 @@ func NewParameterizedManager(repo models.Repository, enableMerkleCompaction bool
 // (available agents, skills reminder, persisted skills) plus the ctxbuild
 // option set; only the identity inputs and the caller's scope vary between
 // callers.
-func newManager(repo models.Repository, enableMerkleCompaction bool, systemPromptPath, rulesDir string, scope requeststate.ToolScope) ctxbuild.Manager {
+func newManager(repo models.Repository, enableMerkleCompaction bool, systemPromptPath, rulesDir string, scope requeststate.ToolScope, extraOpts ...ctxbuild.Option) ctxbuild.Manager {
 	log := logging.GetLogger().WithString("component", "ctxwiring")
 
 	// Step 1: available-agents block. On loader failure behavior matches the
@@ -171,6 +171,7 @@ func newManager(repo models.Repository, enableMerkleCompaction bool, systemPromp
 	if capture := currentCaptureFunc(); capture != nil {
 		opts = append(opts, ctxbuild.WithCompactionCapture(capture))
 	}
+	opts = append(opts, extraOpts...)
 	return ctxbuild.New(repo, opts...)
 }
 

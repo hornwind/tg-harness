@@ -68,6 +68,15 @@ type CompactionPlan struct {
 	// which is correct for token/tool compaction paths that use the
 	// under-optioned newCtxManager and must not touch the stored envelope.
 	MerkleEnvelope []byte
+
+	// Snapshot-bound commit data. Head is the summarizer input; archiveHead
+	// holds only raw snapshot rows (no synthetic previous summary).
+	expectedHistory []*models.Message
+	expectedValues  map[string][]byte
+	revision        string
+	archiveHead     []*models.Message
+	updates         map[string][]byte
+	snapshotBound   bool
 }
 
 // Rule is a single loaded rule file: its filename stem (no .md) and contents.

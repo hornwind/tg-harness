@@ -222,6 +222,35 @@ func detectContextChange(
 	toolCatalog string,
 	historyNonEmpty bool,
 ) (changed bool, culprit string, newEnvelope []byte, currentRoot []byte, storedRoot []byte, err error) {
+	storedData, getErr := ctxBkt.Get(KeyMerkleTree)
+	if getErr != nil {
+		logging.GetLogger().
+			WithError(getErr).
+			WithString("key", KeyMerkleTree).
+			Warn("failed to read stored merkle envelope; seeding a fresh baseline")
+		return detectContextChangeWithBaseline(
+			systemPrompt, agentReminder, skillsReminder, rules, toolCatalog,
+			historyNonEmpty, nil, false,
+		)
+	}
+	return detectContextChangeWithBaseline(
+		systemPrompt, agentReminder, skillsReminder, rules, toolCatalog,
+		historyNonEmpty, storedData, len(storedData) > 0,
+	)
+}
+
+// detectContextChangeWithBaseline compares the current static context against
+// a baseline already read in the caller's coherent snapshot. Missing or empty
+// baseline data is a seed case; read failures are handled by the snapshot
+// reader before this function is called.
+func detectContextChangeWithBaseline(
+	systemPrompt, agentReminder, skillsReminder string,
+	rules []Rule,
+	toolCatalog string,
+	historyNonEmpty bool,
+	storedData []byte,
+	storedPresent bool,
+) (changed bool, culprit string, newEnvelope []byte, currentRoot []byte, storedRoot []byte, err error) {
 	root, leaves, computeErr := computeContextMerkle(systemPrompt, agentReminder, skillsReminder, rules, toolCatalog)
 	if computeErr != nil {
 		return false, "", nil, nil, nil, computeErr
@@ -232,14 +261,7 @@ func detectContextChange(
 		return false, "", nil, nil, nil, encodeErr
 	}
 
-	storedData, getErr := ctxBkt.Get(KeyMerkleTree)
-	if getErr != nil || len(storedData) == 0 {
-		if getErr != nil {
-			logging.GetLogger().
-				WithError(getErr).
-				WithString("key", KeyMerkleTree).
-				Warn("failed to read stored merkle envelope; seeding a fresh baseline")
-		}
+	if !storedPresent || len(storedData) == 0 {
 		// No baseline exists: seed case. storedRoot is nil because nothing
 		// was decoded; the caller writes newEnvelope as the fresh baseline.
 		return false, "", envelope, root, nil, nil

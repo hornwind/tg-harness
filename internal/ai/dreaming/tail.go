@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/hornwind/tg-harness/internal/messagestorage"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/hornwind/tg-harness/pkg/agentpool"
@@ -55,12 +56,28 @@ func readLiveTail(repo models.Repository, chatID int64) ([]*models.Message, erro
 
 // renderTail renders the tail messages with the protected summarization
 // renderer, the same renderer the compaction summarization path uses.
-func renderTail(messages []*models.Message) string {
+func renderTail(messages []*models.Message) (string, error) {
+	rows := make([]models.Message, len(messages))
+	for i, msg := range messages {
+		if msg == nil {
+			return "", fmt.Errorf("nil dreaming tail row: %w", messagestorage.ErrInvalidRecord)
+		}
+		rows[i] = *msg
+	}
+	if _, err := messagestorage.ValidateAndAdjustSplit(rows, len(rows)); err != nil {
+		return "", fmt.Errorf("invalid dreaming tail groups: %w", err)
+	}
 	var builder strings.Builder
 	for _, msg := range messages {
-		builder.WriteString(msg.StringForSummarization())
+		text, err := messagestorage.VisibleText(*msg)
+		if err != nil {
+			return "", fmt.Errorf("dreaming tail projection: %w", err)
+		}
+		visible := *msg
+		visible.Text = text
+		builder.WriteString(visible.StringForSummarization())
 	}
-	return builder.String()
+	return builder.String(), nil
 }
 
 // tailPrompt returns the configured compaction summarization prompt when
@@ -107,7 +124,11 @@ func (c *Coordinator) summarizeTail(
 		// synthetic status injection; no tools are advertised anyway.
 		lightweight.WithContextCapacity(0),
 	)
-	history := lightweight.BuildHistory(tailPrompt(), renderTail(messages), nil)
+	tail, err := renderTail(messages)
+	if err != nil {
+		return "", err
+	}
+	history := lightweight.BuildHistory(tailPrompt(), tail, nil)
 	resultCh := make(chan *agentpool.AgentResult, 1)
 	task := &agentpool.AgentTask{
 		ID:      fmt.Sprintf("dreaming-tail-%d-%d", run.chatID, run.deadline.UnixNano()),

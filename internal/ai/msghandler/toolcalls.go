@@ -23,6 +23,11 @@ type toolCallProcessor interface {
 // propagate: they become error ToolCallResponses for the LLM, exactly as in
 // the previous sequential implementation.
 func executeSingleToolCall(ctx context.Context, processor toolCallProcessor, toolCall llms.ToolCall) llms.MessageContent {
+	message, _ := executeSingleToolCallOutcome(ctx, processor, toolCall)
+	return message
+}
+
+func executeSingleToolCallOutcome(ctx context.Context, processor toolCallProcessor, toolCall llms.ToolCall) (llms.MessageContent, bool) {
 	// Main-turn dispatch is the outermost tool surface: bind Main only when
 	// no scope marker is present so a context that already carries one keeps
 	// it.
@@ -52,7 +57,7 @@ func executeSingleToolCall(ctx context.Context, processor toolCallProcessor, too
 					Content:    err.Error(),
 				},
 			},
-		}
+		}, true
 	}
 
 	// Handle different result types from ProcessToolCall
@@ -87,7 +92,7 @@ func executeSingleToolCall(ctx context.Context, processor toolCallProcessor, too
 						Content:    fmt.Sprintf("Failed to marshal tool result: %s", err.Error()),
 					},
 				},
-			}
+			}, true
 		}
 	}
 
@@ -106,7 +111,7 @@ func executeSingleToolCall(ctx context.Context, processor toolCallProcessor, too
 				Content:    string(resultJSON), // Tool result as JSON string
 			},
 		},
-	}
+	}, false
 }
 
 // executeToolCallsWith executes tool calls and appends their responses to
@@ -117,9 +122,17 @@ func executeSingleToolCall(ctx context.Context, processor toolCallProcessor, too
 // appended in one batch after wg.Wait(), preserving the response order
 // required by the tool-calls-history rule.
 func executeToolCallsWith(ctx context.Context, processor toolCallProcessor, toolCalls []llms.ToolCall, history *[]llms.MessageContent) error {
+	_, err := executeToolCallsWithOutcomes(ctx, processor, toolCalls, history)
+	return err
+}
+
+// executeToolCallsWithOutcomes also reports whether each executed call ended
+// in a known error, in original call order.
+func executeToolCallsWithOutcomes(ctx context.Context, processor toolCallProcessor, toolCalls []llms.ToolCall, history *[]llms.MessageContent) ([]bool, error) {
 	log.WithInt("toolCallCount", len(toolCalls)).Debug("Executing tool calls")
 
 	responses := make([]llms.MessageContent, len(toolCalls))
+	outcomes := make([]bool, len(toolCalls))
 
 	var wg sync.WaitGroup
 	for i, toolCall := range toolCalls {
@@ -153,18 +166,19 @@ func executeToolCallsWith(ctx context.Context, processor toolCallProcessor, tool
 								},
 							},
 						}
+						outcomes[slot] = true
 					}
 				}()
-				responses[slot] = executeSingleToolCall(ctx, processor, call)
+				responses[slot], outcomes[slot] = executeSingleToolCallOutcome(ctx, processor, call)
 			})
 			continue
 		}
 		// Sequential tool: run inline, in original order.
-		responses[i] = executeSingleToolCall(ctx, processor, toolCall)
+		responses[i], outcomes[i] = executeSingleToolCallOutcome(ctx, processor, toolCall)
 	}
 	wg.Wait()
 
 	// Append all responses in original call order.
 	*history = append(*history, responses...)
-	return nil
+	return outcomes, nil
 }

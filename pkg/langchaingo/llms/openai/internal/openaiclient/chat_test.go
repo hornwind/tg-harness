@@ -103,6 +103,7 @@ func TestChatMessage_MarshalUnmarshal(t *testing.T) {
 	var msg2 ChatMessage
 	err = json.Unmarshal(text, &msg2)
 	require.NoError(t, err)
+	msg.NativeMessage = text
 	require.Equal(t, msg, msg2)
 }
 
@@ -120,6 +121,7 @@ func TestChatMessage_MarshalUnmarshal_WithReasoning(t *testing.T) {
 	var msg2 ChatMessage
 	err = json.Unmarshal(text, &msg2)
 	require.NoError(t, err)
+	msg.NativeMessage = text
 	require.Equal(t, msg, msg2)
 }
 

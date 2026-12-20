@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math/rand"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -147,7 +146,12 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 		injectAdditionalSkills = append(injectAdditionalSkills, "summary-answering-rules")
 	}
 
-	msgs, err := mh.ctxBuild(ctx, chatID, injectAdditionalSkills)
+	backend, backendErr := core.GetBackendRegistry().GetBackend("default")
+	var buildOpts []ctxbuild.Option
+	if backendErr == nil && backend != nil {
+		buildOpts = append(buildOpts, ctxbuild.WithChatTarget(backend.ChatOrigin()))
+	}
+	msgs, err := mh.ctxBuild(ctx, chatID, injectAdditionalSkills, buildOpts...)
 	if err != nil {
 		// Fail closed: without the built rules and history a turn must never
 		// look normal. Skip enrichment, backend lookup, generation, tools,
@@ -157,22 +161,24 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 			chatID, err,
 		)
 	}
+	if backendErr != nil {
+		return nil, backendErr
+	}
+	if backend == nil || backend.GetLLM() == nil {
+		return nil, fmt.Errorf("failed to get default backend")
+	}
 
-	// conversationContext, err := mh.buildContext(ctx, chatID, injectAdditionalSkills)
-	// if err != nil {
-	// 	return nil, err
-	// }
-
+	durableIncoming := durableIncomingMessage(carriage)
 	lastMsg, err := mh.prepareIncoming(ctx, chatID, carriage)
 	if err != nil {
 		return nil, err
 	}
 	if steeringRun != nil && steeringRun.poll != nil {
-		if err := mh.persistIncoming(chatID, carriage.Msg); err != nil {
+		if err := mh.persistIncoming(chatID, &durableIncoming); err != nil {
 			return nil, err
 		}
 	} else {
-		msgsToStore = append(msgsToStore, *carriage.Msg)
+		msgsToStore = append(msgsToStore, durableIncoming)
 	}
 	// conversationContext = append(conversationContext, lastMsg)
 	cm := make([]llms.ChatMessage, 0, 1)
@@ -180,19 +186,7 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 	userMsg := ChatMessagesToMessageContents(cm)
 	msgs = append(msgs, userMsg...)
 
-	// msgs := ChatMessagesToMessageContents(conversationContext)
-	// validateToolCallHistory(msgs)
-	// msgs = sanitizeToolCallHistory(msgs)
-
 	// replacement end
-	backend, err := core.GetBackendRegistry().GetBackend("default")
-	if err != nil {
-		return nil, err
-	}
-	llm := backend.GetLLM()
-	if llm == nil {
-		return nil, fmt.Errorf("failed to get default backend")
-	}
 
 	// One fresh context-status tracker per message execution, taking its
 	// capacity from this resolved default backend with no second lookup.
@@ -252,25 +246,14 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 			WithString("backend", backendName).
 			Warn("backend name empty; falling back to unknown")
 	}
+	stage := newTurnStage(backend.ChatOrigin())
 	llmStart := time.Now()
 	log.WithInt64("chatID", chatID).Debug("LLM call started")
 	resp0, err := trackLLMCall(chatID, backendName, true, func() (*llms.ContentResponse, error) {
-		return llm.GenerateContent(
-			ctx,
-			*historyptr,
-			llms.WithTemperature(params.Temperature),
-			llms.WithTools(toolsList),
-			llms.WithThinkingBudget(16384),
-			llms.WithPresencePenalty(params.PresencePenalty),
-			llms.WithFrequencyPenalty(params.FrequencyPenalty),
-			llms.WithTopP(params.TopP),
-			llms.WithReturnThinking(true),
-			llms.WithThinkingMode(backend.GetThinkingMode()),
-			llms.WithInterleaveThinking(true),
-		)
+		return generatePooled(ctx, backend, *historyptr, chatGenerationOptions(backend, params, toolsList)...)
 	})
 	if err != nil {
-		log.Errorf("Error generating content: %v", err)
+		log.WithError(err).Error("Error generating content")
 		return nil, fmt.Errorf("failed to generate content: %w", err)
 	}
 
@@ -282,48 +265,17 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 
 	_ = mh.storeContextLength(chatID, resp0tt)
 
-	// Store initial history length before toolCallHandler
-	historyLenBefore := len(*historyptr)
-
-	// Renew notifier
-	// notifier.Notify(chatID)
-	resp, err := mh.toolCallHandler(ctx, chatID, backend, historyptr, &toolsList, resp0, params, true, steeringRun)
+	resp, err := mh.toolCallHandler(ctx, chatID, backend, historyptr, &toolsList, resp0, params, true, steeringRun, stage)
 	if err != nil {
-		llms.ShowMessageContents(log, *historyptr)
 		return nil, fmt.Errorf("process failed in toolCallHandler: %w", err)
 	}
 
-	// Store history length after toolCallHandler
-	historyLenAfter := len(*historyptr)
-
-	// log.Debug("Print history after toolCallHandler")
-
-	for i, choice := range resp.Choices {
-		log.Debug("choice ", i, " content: ", choice.Content)
+	stagedRows, err := stage.build()
+	if err != nil {
+		return nil, fmt.Errorf("failed to encode generated history: %w", err)
 	}
+	msgsToStore = append(msgsToStore, stagedRows...)
 
-	log.Debug("Reasoning content: ", resp.Choices[0].ReasoningContent)
-
-	if historyLenAfter > historyLenBefore {
-		for i := historyLenBefore; i < historyLenAfter; i++ {
-			msgContent := (*historyptr)[i]
-			modelMsg := bboltstor.MessageContentToModel(msgContent, config.GetConfig().CharacterName)
-			msgsToStore = append(msgsToStore, *modelMsg)
-			log.WithString("role", modelMsg.Role).
-				WithInt("messageIndex", i).
-				Debug("Stored tool chain message to conversation history")
-		}
-	}
-
-	// msgFromLLM := models.NewMessage(
-	// 	false,
-	// 	0,
-	// 	config.GetConfig().CharacterName,
-	// 	"assistant",
-	// 	resp.Choices[0].Content,
-	// 	"",
-	// 	"",
-	// )
 	msgFromLLM := &models.Message{
 		ID:               0,
 		Username:         config.GetConfig().CharacterName,
@@ -333,10 +285,9 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 		RelatedMsg:       "",
 		ReasoningContent: resp.Choices[0].ReasoningContent,
 	}
-	if strings.TrimSpace(msgFromLLM.Text) == "" {
-		log.WithString("LLM returned empty response, skipping message creation", msgFromLLM.Text).Warn()
-	} else {
-		msgsToStore = append(msgsToStore, *msgFromLLM)
+
+	if err := validateMessageBatch(msgsToStore); err != nil {
+		return nil, fmt.Errorf("failed to validate message batch: %w", err)
 	}
 
 	bucketName := strconv.FormatInt(chatID, 10)
@@ -344,8 +295,19 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 	if err != nil {
 		return nil, fmt.Errorf("failed to get context bucket %s: %w", bucketName, err)
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("response generation canceled before persistence: %w", err)
+	}
 
-	if err := ctxBkt.StoreMessages("", msgsToStore); err != nil {
+	if turn := accumulationTurnFrom(ctx); turn != nil {
+		commitStore, ok := ctxBkt.(accumulationTurnStorage)
+		if !ok {
+			return nil, fmt.Errorf("context bucket %s does not support atomic accumulation turn commit; history was not modified", bucketName)
+		}
+		if err := commitStore.CommitAccumulationTurn(msgsToStore, ackIntentKey, turn.expected, turn.committed); err != nil {
+			return nil, fmt.Errorf("failed to commit accumulation turn: %w", err)
+		}
+	} else if err := ctxBkt.StoreMessages("", msgsToStore); err != nil {
 		return nil, fmt.Errorf("failed to store messages: %w", err)
 	}
 
@@ -404,47 +366,13 @@ func (mh *MessageHandler) drainAttachments(requestID string) []string {
 	return files
 }
 
-func (mh *MessageHandler) toolCallHandler(ctx context.Context, chatID int64, backend *core.Backend, historyptr *[]llms.MessageContent, toolsList *[]llms.Tool, firstResp *llms.ContentResponse, params core.ScaledParameters, recordTokens bool, steeringRun *chatSteeringRun) (*llms.ContentResponse, error) {
-	// Record this response's token usage as the current observation and
-	// append at most one synthetic status call, before the assistant
-	// message reaches history. Terminal responses and the both-empty
-	// regenerate path fall through this too: observed, never injected.
-	observeAndInjectStatus(ctx, firstResp)
+func isBothEmptyChoice(choice *llms.ContentChoice) bool {
+	return len(choice.ToolCalls) == 0 && choice.Content == ""
+}
 
-	// If no tool calls and we have content, return immediately
-	if len(firstResp.Choices[0].ToolCalls) == 0 && firstResp.Choices[0].Content != "" {
-		log.Debug("No tool calls found in first response")
-		return firstResp, nil
-	}
-
-	// Add first response to history
-	// historyptr = updateMessageHistory(historyptr, firstResp)
-	updateMessageHistoryPtr(true, historyptr, firstResp)
-	assistantIndex := len(*historyptr) - 1
-	debugMsg := (*historyptr)[assistantIndex]
-	log.WithInt64("chatID", chatID).
-		Debug("Reasoning in last message in history: ", debugMsg.ReasoningContent)
-	// llms.ShowMessageContents(log, (*historyptr)[len(*historyptr)-1:])
-
-	// Execute tool calls from first response
-	if len(firstResp.Choices[0].ToolCalls) > 0 && mh.toolExecutor != nil {
-		if err := executeToolCallsWith(ctx, sendingProcessor{processor: mh.toolExecutor, sender: senderForRun(steeringRun), stickerSender: stickerSenderForRun(steeringRun)}, firstResp.Choices[0].ToolCalls, historyptr); err != nil {
-			log.WithError(err).Error("Failed to execute tool calls")
-			// Continue without tool execution - will try to get response from LLM
-		}
-	}
-
-	if steeringRun != nil && steeringRun.poll != nil && len(firstResp.Choices[0].ToolCalls) > 0 {
-		if err := mh.injectSteering(ctx, chatID, steeringRun, historyptr, assistantIndex); err != nil {
-			return nil, err
-		}
-	}
-
-	llm := backend.GetLLM()
-	// Generate final response with tool results included in history.
-	// The backend name is resolved once here; recursive self-calls resolve
-	// it again in their own frame, which is correct since each frame is a
-	// distinct GenerateContent invocation that gets its own latency sample.
+// generateContinuation runs one continuation model call with the existing
+// configured options and metrics observation.
+func generateContinuation(ctx context.Context, chatID int64, backend *core.Backend, history []llms.MessageContent, toolsList []llms.Tool, params core.ScaledParameters, recordTokens bool) (*llms.ContentResponse, error) {
 	backendName := backend.GetName()
 	if backendName == "" {
 		backendName = "unknown"
@@ -454,47 +382,178 @@ func (mh *MessageHandler) toolCallHandler(ctx context.Context, chatID int64, bac
 	}
 	llmStart := time.Now()
 	log.WithInt64("chatID", chatID).Debug("LLM call started")
-	finalResp, err := trackLLMCall(chatID, backendName, recordTokens, func() (*llms.ContentResponse, error) {
-		return llm.GenerateContent(
-			ctx,
-			*historyptr,
-			llms.WithTemperature(params.Temperature),
-			llms.WithTools(*toolsList),
-			llms.WithThinkingBudget(16384),
-			llms.WithPresencePenalty(params.PresencePenalty),
-			llms.WithFrequencyPenalty(params.FrequencyPenalty),
-			llms.WithTopP(params.TopP),
-			llms.WithReturnThinking(true),
-			llms.WithThinkingMode(backend.GetThinkingMode()),
-			llms.WithInterleaveThinking(true),
-		)
+	resp, err := trackLLMCall(chatID, backendName, recordTokens, func() (*llms.ContentResponse, error) {
+		return generatePooled(ctx, backend, history, chatGenerationOptions(backend, params, toolsList)...)
 	})
+	if err != nil {
+		return nil, err
+	}
+	log.WithInt64("chatID", chatID).
+		WithInt64("elapsedMs", time.Since(llmStart).Milliseconds()).
+		Debug("LLM call finished")
+	return resp, nil
+}
+
+func (mh *MessageHandler) toolCallHandler(ctx context.Context, chatID int64, backend *core.Backend, historyptr *[]llms.MessageContent, toolsList *[]llms.Tool, firstResp *llms.ContentResponse, params core.ScaledParameters, recordTokens bool, steeringRun *chatSteeringRun, stage *turnStage) (*llms.ContentResponse, error) {
+	if firstResp == nil || len(firstResp.Choices) == 0 || firstResp.Choices[0] == nil {
+		return nil, fmt.Errorf("LLM returned no response choices")
+	}
+	choice := firstResp.Choices[0]
+
+	// A both-empty response is a superseded attempt: observe its usage,
+	// discard it without staging or appending a placeholder, and retry once
+	// against clean history. A second empty answer fails closed.
+	if isBothEmptyChoice(choice) {
+		observeAndInjectStatus(ctx, firstResp)
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("empty response retry canceled: %w", err)
+		}
+		retryResp, err := generateContinuation(ctx, chatID, backend, *historyptr, *toolsList, params, recordTokens)
+		if err != nil {
+			log.WithError(err).Error("Error generating content after empty response")
+			return nil, fmt.Errorf("failed to regenerate content after empty response: %w", err)
+		}
+		if retryResp == nil || len(retryResp.Choices) == 0 || retryResp.Choices[0] == nil {
+			return nil, fmt.Errorf("LLM returned no response choices after empty response")
+		}
+		if isBothEmptyChoice(retryResp.Choices[0]) {
+			return nil, fmt.Errorf("LLM returned empty response after retry")
+		}
+		return mh.toolCallHandler(ctx, chatID, backend, historyptr, toolsList, retryResp, params, recordTokens, steeringRun, stage)
+	}
+
+	var pending *stagedGeneration
+	if stage != nil {
+		var err error
+		pending, err = stage.acceptChoice(choice)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	// Record this response's token usage as the current observation and
+	// append at most one synthetic status call, before the assistant
+	// message reaches history. Terminal responses and the both-empty
+	// regenerate path fall through this too: observed, never injected.
+	synthetic := observeAndInjectStatus(ctx, firstResp)
+	if pending != nil && synthetic != nil {
+		if err := pending.addSynthetic(*synthetic, "context_status"); err != nil {
+			return nil, fmt.Errorf("context_status synthetic call is incomplete: %w", err)
+		}
+	}
+
+	// If no tool calls and we have content, return immediately.
+	if len(choice.ToolCalls) == 0 {
+		log.Debug("No tool calls found in first response")
+		return firstResp, nil
+	}
+	if mh.toolExecutor == nil {
+		return nil, fmt.Errorf("cannot execute %d tool call(s): tool executor is unavailable", len(choice.ToolCalls))
+	}
+	toolCalls := choice.ToolCalls
+
+	// Add first response to history
+	// historyptr = updateMessageHistory(historyptr, firstResp)
+	updateMessageHistoryPtr(true, historyptr, firstResp)
+	assistantIndex := len(*historyptr) - 1
+
+	// Execute tool calls from first response. Known per-tool failures are
+	// recorded as error responses, while infrastructure errors or missing
+	// outcomes fail closed before any continuation request.
+	outcomes, err := executeToolCallsWithOutcomes(ctx, sendingProcessor{processor: mh.toolExecutor, sender: senderForRun(steeringRun), stickerSender: stickerSenderForRun(steeringRun)}, toolCalls, historyptr)
+	if err != nil {
+		log.WithError(err).Error("Failed to execute tool calls")
+		return nil, fmt.Errorf("failed to execute tool calls: %w", err)
+	}
+	if len(outcomes) != len(toolCalls) {
+		return nil, fmt.Errorf("tool execution returned %d outcomes for %d tool calls", len(outcomes), len(toolCalls))
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("tool execution canceled before continuation: %w", err)
+	}
+	if pending != nil {
+		if err := stageToolOutcomes(historyptr, outcomes, pending); err != nil {
+			return nil, err
+		}
+	}
+
+	if steeringRun != nil && steeringRun.poll != nil && len(toolCalls) > 0 {
+		if err := mh.injectSteering(ctx, chatID, steeringRun, historyptr, assistantIndex); err != nil {
+			return nil, err
+		}
+		if pending != nil && steeringRun.lastInjection != nil {
+			injected := steeringRun.lastInjection
+			pending.synthetic = append(pending.synthetic, injected.call)
+			pending.addResult(injected.call.CallID, injected.call.Name, injected.output, nil)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("continuation canceled: %w", err)
+	}
+
+	// Generate final response with tool results included in history.
+	finalResp, err := generateContinuation(ctx, chatID, backend, *historyptr, *toolsList, params, recordTokens)
 	if err != nil {
 		log.WithError(err).Error("Error generating final content")
 		return nil, fmt.Errorf("failed to generate final content: %w", err)
 	}
+	if finalResp == nil || len(finalResp.Choices) == 0 || finalResp.Choices[0] == nil {
+		return nil, fmt.Errorf("LLM returned no response choices")
+	}
 
-	log.WithInt64("chatID", chatID).
-		WithInt64("elapsedMs", time.Since(llmStart).Milliseconds()).
-		Debug("LLM call finished")
-
-	// Renew notifier
-	// notifier := notifier.GetNotifier()
-	// notifier.Notify(chatID)
-	// updateMessageHistoryPtr(historyptr, finalResp)
+	// A both-empty continuation is another superseded attempt: route it
+	// through the same discard-and-retry path instead of staging it.
+	if isBothEmptyChoice(finalResp.Choices[0]) {
+		return mh.toolCallHandler(ctx, chatID, backend, historyptr, toolsList, finalResp, params, recordTokens, steeringRun, stage)
+	}
 
 	// If we have more tool calls, execute them recursively
 	if len(finalResp.Choices[0].ToolCalls) > 0 {
 		log.Debug("More tool calls in final response, recursing...")
-		return mh.toolCallHandler(ctx, chatID, backend, historyptr, toolsList, finalResp, params, recordTokens, steeringRun)
+		return mh.toolCallHandler(ctx, chatID, backend, historyptr, toolsList, finalResp, params, recordTokens, steeringRun, stage)
 	}
 
 	// Terminal response: final answers update the usage view too, but
 	// never receive a synthetic call (the tool-call list is empty).
-	observeAndInjectStatus(ctx, finalResp)
+	var terminal *stagedGeneration
+	if stage != nil {
+		terminal, err = stage.acceptChoice(finalResp.Choices[0])
+		if err != nil {
+			return nil, err
+		}
+	}
+	synthetic = observeAndInjectStatus(ctx, finalResp)
+	if terminal != nil && synthetic != nil {
+		if err := terminal.addSynthetic(*synthetic, "context_status"); err != nil {
+			return nil, fmt.Errorf("context_status synthetic call is incomplete: %w", err)
+		}
+	}
 
-	log.WithString("finalContent", finalResp.Choices[0].Content).Debug("Generated final response")
+	log.Debug("Generated final response")
 	return finalResp, nil
+}
+
+func stageToolOutcomes(historyptr *[]llms.MessageContent, outcomes []bool, pending *stagedGeneration) error {
+	if len(outcomes) == 0 {
+		return nil
+	}
+	start := len(*historyptr) - len(outcomes)
+	if start < 0 {
+		return fmt.Errorf("tool outcome history is inconsistent")
+	}
+	for i, isError := range outcomes {
+		message := (*historyptr)[start+i]
+		if message.Role != llms.ChatMessageTypeTool || len(message.Parts) != 1 {
+			return fmt.Errorf("tool result %d is not a single tool response", i)
+		}
+		response, ok := message.Parts[0].(llms.ToolCallResponse)
+		if !ok {
+			return fmt.Errorf("tool result %d has an unexpected content type", i)
+		}
+		knownError := isError
+		pending.addResult(response.ToolCallID, response.Name, response.Content, &knownError)
+	}
+	return nil
 }
 
 // observeAndInjectStatus records the first choice's token usage as the
@@ -504,15 +563,15 @@ func (mh *MessageHandler) toolCallHandler(ctx context.Context, chatID int64, bac
 // appended to history and never advances the notification watermark: the
 // watermark moves only when the status tool successfully reports, inside
 // the tool's own Call.
-func observeAndInjectStatus(ctx context.Context, resp *llms.ContentResponse) {
+func observeAndInjectStatus(ctx context.Context, resp *llms.ContentResponse) *llms.ToolCall {
 	if resp == nil || len(resp.Choices) == 0 {
 		// Failed generation or missing choices: keep the caller's
 		// existing handling; no observation, no injection.
-		return
+		return nil
 	}
 	tracker, ok := contextstatus.FromContext(ctx)
 	if !ok {
-		return
+		return nil
 	}
 	// Choices holds pointers, so choice aliases the shared response struct
 	// and the in-place append below mutates the response itself.
@@ -521,7 +580,7 @@ func observeAndInjectStatus(ctx context.Context, resp *llms.ContentResponse) {
 	if len(choice.ToolCalls) == 0 {
 		// Final answers stay final: no model roundtrip is added solely
 		// to report utilization.
-		return
+		return nil
 	}
 	names := make([]string, 0, len(choice.ToolCalls))
 	for _, tc := range choice.ToolCalls {
@@ -530,19 +589,21 @@ func observeAndInjectStatus(ctx context.Context, resp *llms.ContentResponse) {
 		}
 	}
 	if !tracker.ShouldInject(names) {
-		return
+		return nil
 	}
 	// One synthetic call after all model-supplied calls. The type field is
 	// serialized without omitempty, so an empty type would emit "type":""
 	// and providers would reject the replayed call.
-	choice.ToolCalls = append(choice.ToolCalls, llms.ToolCall{
+	call := llms.ToolCall{
 		ID:   fmt.Sprintf("call_ctxstatus_%d", time.Now().UnixNano()),
 		Type: "function",
 		FunctionCall: &llms.FunctionCall{
 			Name:      contextstatus.ToolName,
 			Arguments: "{}",
 		},
-	})
+	}
+	choice.ToolCalls = append(choice.ToolCalls, call)
+	return &call
 }
 
 // executeToolCalls executes a list of tool calls and adds their responses to history
@@ -700,6 +761,26 @@ type ackIntent struct {
 	Stage      string                     `json:"stage"`
 }
 
+// accumulationTurnStorage is the structural storage capability the consuming
+// turn needs: identity-bearing acknowledgment plus one atomic compare-and-swap
+// commit of the replacement history and the committed intent stage.
+type accumulationTurnStorage interface {
+	accumulationAckStorage
+	CommitAccumulationTurn(messages []models.Message, key string, expected, committed []byte) error
+}
+
+// accumulationTurnCapability resolves the atomic turn-commit capability,
+// refusing to consume records through a bucket that cannot support it.
+func accumulationTurnCapability(b models.ContextBucket) (accumulationTurnStorage, error) {
+	store, ok := b.(accumulationTurnStorage)
+	if !ok {
+		return nil, fmt.Errorf(
+			"context bucket does not support atomic accumulation turn commit (history append with intent stage); refusing to consume accumulation records",
+		)
+	}
+	return store, nil
+}
+
 // accumulationAckCapability resolves the acknowledgment storage capability
 // from a context bucket, refusing to consume records through a bucket that
 // cannot support identity-based acknowledgment.
@@ -713,13 +794,12 @@ func accumulationAckCapability(b models.ContextBucket) (accumulationAckStorage, 
 	return store, nil
 }
 
-// writeAckIntent persists the intent record for the given identities.
-func writeAckIntent(store accumulationAckStorage, identities []bboltstor.RecordIdentity, stage string) error {
+func encodeAckIntent(identities []bboltstor.RecordIdentity, stage string) ([]byte, error) {
 	data, err := json.Marshal(ackIntent{Identities: identities, Stage: stage})
 	if err != nil {
-		return fmt.Errorf("failed to encode accumulation ack intent: %w", err)
+		return nil, err
 	}
-	return store.Set(ackIntentKey, data)
+	return data, nil
 }
 
 // clearAckIntent removes the intent record using the store's empty-value
@@ -816,19 +896,6 @@ func acknowledgeAccumulation(ctx context.Context, chatID int64, store accumulati
 	return ackRetry(ctx, chatID, "clear intent", func() error {
 		return clearAckIntent(store)
 	})
-}
-
-// finalizeAccumulationAck completes a consuming turn whose replacement
-// history has been persisted: advance the intent to committed, then
-// acknowledge and clear. The committed turn is never regenerated; only
-// these idempotent steps retry.
-func finalizeAccumulationAck(ctx context.Context, chatID int64, store accumulationAckStorage, identities []bboltstor.RecordIdentity) error {
-	if err := ackRetry(ctx, chatID, "advance stage", func() error {
-		return writeAckIntent(store, identities, ackStageCommitted)
-	}); err != nil {
-		return err
-	}
-	return acknowledgeAccumulation(ctx, chatID, store, identities)
 }
 
 // recoverAckIntent completes a leftover intent before a new snapshot is

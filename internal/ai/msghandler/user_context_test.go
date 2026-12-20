@@ -115,7 +115,9 @@ func TestHandleImmediateResponse_UserContextNotPersisted(t *testing.T) {
 			assert.Equal(t, 1, strings.Count(current.Content, sentinel))
 			assert.Contains(t, current.Content, fmt.Sprintf("%s\n\n<graph_memory>", rawText))
 			assert.Contains(t, current.Content, "<username>alice</username>")
-			assert.Equal(t, "EXISTING-INSTRUCTIONS\nBASELINE-REPLY-PROMPT", carriage.Msg.Instructions)
+			assert.Contains(t, current.Content, "EXISTING-INSTRUCTIONS\nBASELINE-REPLY-PROMPT")
+			assert.Equal(t, "EXISTING-INSTRUCTIONS", carriage.Msg.Instructions,
+				"request preparation must not mutate the incoming creation instructions")
 			assert.Equal(t, rawText, carriage.Msg.Text)
 
 			bucket, err := repo.GetCtxBucket(strconv.FormatInt(chatID, 10))
@@ -123,7 +125,11 @@ func TestHandleImmediateResponse_UserContextNotPersisted(t *testing.T) {
 			stored, err := bucket.GetCurrentContext("")
 			require.NoError(t, err)
 			require.GreaterOrEqual(t, len(stored), 2)
-			assert.Equal(t, *carriage.Msg, *stored[0])
+			assert.Equal(t, "user", stored[0].Role)
+			assert.Equal(t, "alice", stored[0].Username)
+			assert.Equal(t, rawText, stored[0].Text)
+			assert.Equal(t, "EXISTING-INSTRUCTIONS", stored[0].Instructions,
+				"only the explicit creation instructions are durable")
 			for _, msg := range stored {
 				encoded, marshalErr := json.Marshal(msg)
 				require.NoError(t, marshalErr)

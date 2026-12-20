@@ -5,8 +5,8 @@ import (
 	"testing"
 
 	"github.com/hornwind/tg-harness/internal/models"
-	"github.com/hornwind/tg-harness/tests/unit/factories"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
+	"github.com/hornwind/tg-harness/tests/unit/factories"
 )
 
 // --- Cycle 1: user-role mapping ---

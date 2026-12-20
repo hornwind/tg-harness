@@ -14,6 +14,7 @@ import (
 	"github.com/adrianbrad/queue"
 	"github.com/cenkalti/backoff/v5"
 	"github.com/hornwind/tg-harness/internal/ai/msghandler"
+	"github.com/hornwind/tg-harness/internal/messagestorage"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/queuepool"
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
@@ -320,8 +321,8 @@ func TestNormalization_RollsBackOnCorruptRecord(t *testing.T) {
 			if len(k) != 8 {
 				return nil
 			}
-			msg := &models.Message{}
-			if err := msg.UnmarshalJSON(v); err != nil {
+			msg, err := messagestorage.Decode(v)
+			if err != nil {
 				return nil //nolint:nilerr // Skip the deliberately corrupt record while checking the intact sibling's rollback.
 			}
 			siblingTimestamp = msg.Timestamp
@@ -383,8 +384,8 @@ func TestCleanupFault_RealStorage_RollsBack(t *testing.T) {
 			if len(k) != 8 {
 				return nil
 			}
-			msg := &models.Message{}
-			if err := msg.UnmarshalJSON(v); err != nil {
+			msg, err := messagestorage.Decode(v)
+			if err != nil {
 				return err
 			}
 			body = msg.Text

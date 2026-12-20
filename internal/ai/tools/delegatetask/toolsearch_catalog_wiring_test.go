@@ -358,3 +358,15 @@ func TestIsolatedFallbackUsesIsolatedScope(t *testing.T) {
 	assert.Contains(t, withoutSet[0].Content, "specialized autonomous AI sub-agent")
 	assertCatalogInsertion(t, withSet, withoutSet, set.Catalog(requeststate.ScopeSubagentLeaf))
 }
+
+func (b *catalogBucket) ReadCompactionState(keys []string) ([]*models.Message, map[string][]byte, string, error) {
+	values := make(map[string][]byte, len(keys))
+	for _, key := range keys {
+		values[key] = append([]byte(nil), []byte(nil)...)
+	}
+	return append([]*models.Message(nil), b.messages...), values, "fixture", nil
+}
+
+func (b *catalogBucket) CommitCompactionState(_ []*models.Message, _ map[string][]byte, _ string, _ []*models.Message, _ map[string][]byte) error {
+	return fmt.Errorf("this context fixture supports read-only builds")
+}

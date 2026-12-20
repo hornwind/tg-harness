@@ -11,11 +11,12 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/tools"
 	"github.com/hornwind/tg-harness/internal/ai/tools/tasktool"
 	"github.com/hornwind/tg-harness/internal/cron"
+	"github.com/hornwind/tg-harness/internal/messagestorage"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/agentpool"
-	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
+	"github.com/hornwind/tg-harness/pkg/logging"
 )
 
 // =============================================================================
@@ -82,6 +83,8 @@ func (a *cronLLMBackendAdapter) GetLLM() cron.LLM {
 }
 
 // GetThinkingMode returns the wrapped backend's configured thinking mode.
+func (a *cronLLMBackendAdapter) ChatOrigin() messagestorage.Origin { return a.backend.ChatOrigin() }
+
 func (a *cronLLMBackendAdapter) GetThinkingMode() llms.ThinkingMode {
 	return a.backend.GetThinkingMode()
 }

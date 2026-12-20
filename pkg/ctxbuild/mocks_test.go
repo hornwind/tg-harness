@@ -1,7 +1,9 @@
 package ctxbuild
 
 import (
+	"bytes"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 
@@ -16,13 +18,17 @@ import (
 // Mirrors the established pattern from internal/ai/msghandler/handlers_test.go
 // with errorOn* boolean flags for error injection.
 type MockContextBucket struct {
-	mu           sync.RWMutex
-	messages     map[string][]*models.Message // prefix -> messages
-	data         map[string][]byte            // key -> value
-	errorOnGet   bool
-	errorOnStore bool
-	errorOnSet   bool
-	errorOnClear bool
+	mu                     sync.RWMutex
+	messages               map[string][]*models.Message // prefix -> messages
+	data                   map[string][]byte            // key -> value
+	revision               uint64
+	errorOnGet             bool
+	errorOnStore           bool
+	errorOnSet             bool
+	errorOnClear           bool
+	errorOnCompactionRead  bool
+	errorOnCompactionWrite bool
+	keyReadErrors          map[string]bool
 }
 
 // NewMockContextBucket creates an empty MockContextBucket.
@@ -31,6 +37,130 @@ func NewMockContextBucket() *MockContextBucket {
 		messages: make(map[string][]*models.Message),
 		data:     make(map[string][]byte),
 	}
+}
+
+func (m *MockContextBucket) bumpRevisionLocked() {
+	m.revision++
+}
+
+func (m *MockContextBucket) snapshotRevisionLocked() string {
+	return fmt.Sprintf("%d", m.revision)
+}
+
+// ReadCompactionState returns a coherent copy of the main history, present
+// requested key values, and the current opaque revision.
+func (m *MockContextBucket) ReadCompactionState(keys []string) ([]*models.Message, map[string][]byte, string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.errorOnGet || m.errorOnCompactionRead {
+		return nil, nil, "", fmt.Errorf("mock compaction read error")
+	}
+	history := make([]*models.Message, 0, len(m.messages[""]))
+	for _, msg := range m.messages[""] {
+		if msg == nil {
+			history = append(history, nil)
+			continue
+		}
+		copied := *msg
+		if copied.StorageRecord != nil {
+			copied.StorageRecord = bytes.Clone(copied.StorageRecord)
+		}
+		history = append(history, &copied)
+	}
+	values := make(map[string][]byte, len(keys))
+	for _, key := range keys {
+		if m.keyReadErrors[key] {
+			return nil, nil, "", fmt.Errorf("mock compaction key read error for %s", key)
+		}
+		value, ok := m.data[key]
+		if !ok {
+			values[key] = nil
+			continue
+		}
+		if value == nil {
+			values[key] = nil
+			continue
+		}
+		values[key] = bytes.Clone(value)
+	}
+	return history, values, m.snapshotRevisionLocked(), nil
+}
+
+// CommitCompactionState validates the snapshot and atomically switches the
+// main history and key updates. Any mismatch or injected error leaves storage
+// untouched.
+func (m *MockContextBucket) CommitCompactionState(expected []*models.Message, expectedValues map[string][]byte, revision string, tail []*models.Message, updates map[string][]byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.errorOnSet || m.errorOnCompactionWrite {
+		return fmt.Errorf("mock compaction commit error")
+	}
+	if revision != m.snapshotRevisionLocked() {
+		return fmt.Errorf("stale compaction revision")
+	}
+	if !sameMessages(m.messages[""], expected) {
+		return fmt.Errorf("stale compaction history")
+	}
+	for key, expectedValue := range expectedValues {
+		current, ok := m.data[key]
+		if expectedValue == nil {
+			if ok && current != nil {
+				return fmt.Errorf("stale compaction value for %s", key)
+			}
+			continue
+		}
+		if !ok || !bytes.Equal(current, expectedValue) {
+			return fmt.Errorf("stale compaction value for %s", key)
+		}
+	}
+
+	newMessages := make([]*models.Message, len(tail))
+	for i, msg := range tail {
+		if msg == nil {
+			continue
+		}
+		copied := *msg
+		if copied.StorageRecord != nil {
+			copied.StorageRecord = bytes.Clone(copied.StorageRecord)
+		}
+		newMessages[i] = &copied
+	}
+	if m.data == nil {
+		m.data = make(map[string][]byte)
+	}
+	for key, value := range updates {
+		if value == nil {
+			m.data[key] = nil
+			continue
+		}
+		m.data[key] = bytes.Clone(value)
+	}
+	if m.messages == nil {
+		m.messages = make(map[string][]*models.Message)
+	}
+	m.messages[""] = newMessages
+	m.bumpRevisionLocked()
+	return nil
+}
+
+func sameMessages(current, expected []*models.Message) bool {
+	if len(current) != len(expected) {
+		return false
+	}
+	for i := range current {
+		if current[i] == nil || expected[i] == nil {
+			if current[i] != expected[i] {
+				return false
+			}
+			continue
+		}
+		if !reflect.DeepEqual(*current[i], *expected[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // StoreMessages appends copies of the given messages under the prefix.
@@ -50,6 +180,7 @@ func (m *MockContextBucket) StoreMessages(prefix string, messages []models.Messa
 		msgCopy := messages[i]
 		m.messages[prefix] = append(m.messages[prefix], &msgCopy)
 	}
+	m.bumpRevisionLocked()
 	return nil
 }
 
@@ -83,6 +214,7 @@ func (m *MockContextBucket) StoreAndSwitchContext(prefix string, ctxMsgs []*mode
 
 	m.messages[prefix] = make([]*models.Message, len(ctxMsgs))
 	copy(m.messages[prefix], ctxMsgs)
+	m.bumpRevisionLocked()
 	return nil
 }
 
@@ -111,6 +243,7 @@ func (m *MockContextBucket) ShrinkTo(prefix string, keepLastN int) error {
 			m.messages[prefix] = msgs[len(msgs)-keepLastN:]
 		}
 	}
+	m.bumpRevisionLocked()
 	return nil
 }
 
@@ -128,6 +261,7 @@ func (m *MockContextBucket) Set(key string, value []byte) error {
 	}
 
 	m.data[key] = value
+	m.bumpRevisionLocked()
 	return nil
 }
 
@@ -173,6 +307,31 @@ func (m *MockContextBucket) SetErrorOnSet(enabled bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.errorOnSet = enabled
+}
+
+// SetErrorOnCompactionRead toggles error injection for ReadCompactionState.
+func (m *MockContextBucket) SetErrorOnCompactionRead(enabled bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.errorOnCompactionRead = enabled
+}
+
+// SetErrorOnCompactionWrite toggles error injection for CommitCompactionState.
+func (m *MockContextBucket) SetErrorOnCompactionWrite(enabled bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.errorOnCompactionWrite = enabled
+}
+
+// SetErrorOnKeyRead toggles error injection for one requested key in
+// ReadCompactionState. Missing keys still return no error.
+func (m *MockContextBucket) SetErrorOnKeyRead(key string, enabled bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.keyReadErrors == nil {
+		m.keyReadErrors = make(map[string]bool)
+	}
+	m.keyReadErrors[key] = enabled
 }
 
 // Compile-time interface satisfaction checks.

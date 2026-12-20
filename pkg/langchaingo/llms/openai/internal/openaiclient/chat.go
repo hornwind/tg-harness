@@ -245,6 +245,8 @@ type ResponseFormat struct {
 
 // ChatMessage is a message in a chat request.
 type ChatMessage struct { //nolint:musttag
+	NativeMessage      json.RawMessage `json:"-"`
+	NativeCaptureError error           `json:"-"`
 	// The role of the author of this message. One of system, user, assistant, function, or tool.
 	Role string
 
@@ -284,6 +286,9 @@ func (m ChatMessage) MarshalJSON() ([]byte, error) {
 	}
 	if len(m.MultiContent) > 0 {
 		msg := struct {
+			NativeMessage      json.RawMessage `json:"-"`
+			NativeCaptureError error           `json:"-"`
+
 			Role         string             `json:"role"`
 			Content      string             `json:"-"`
 			MultiContent []llms.ContentPart `json:"content,omitempty"`
@@ -303,6 +308,9 @@ func (m ChatMessage) MarshalJSON() ([]byte, error) {
 		return json.Marshal(msg)
 	}
 	msg := struct {
+		NativeMessage      json.RawMessage `json:"-"`
+		NativeCaptureError error           `json:"-"`
+
 		Role         string             `json:"role"`
 		Content      string             `json:"content"`
 		MultiContent []llms.ContentPart `json:"-"`
@@ -353,6 +361,8 @@ func (m *ChatMessage) UnmarshalJSON(data []byte) error {
 	if err != nil {
 		return err
 	}
+	m.NativeMessage = bytes.Clone(data)
+	m.NativeCaptureError = nil
 	m.Role = msg.Role
 	m.Content = msg.Content
 	m.MultiContent = msg.MultiContent
@@ -463,6 +473,9 @@ type Usage struct {
 
 // StreamedChatResponsePayload is a chunk from the stream.
 type StreamedChatResponsePayload struct {
+	NativePayload      json.RawMessage `json:"-"`
+	NativeCaptureError error           `json:"-"`
+
 	ID      string  `json:"id,omitempty"`
 	Created float64 `json:"created,omitempty"`
 	Model   string  `json:"model,omitempty"`
@@ -634,12 +647,12 @@ func parseStreamingChatResponse(ctx context.Context, r *http.Response, payload *
 				return
 			}
 			var streamPayload StreamedChatResponsePayload
-			err := json.NewDecoder(bytes.NewReader([]byte(data))).Decode(&streamPayload)
+			err := json.Unmarshal([]byte(data), &streamPayload)
 			if err != nil {
-				// Skip non-JSON data values that some providers might send
-				// This could happen if the data field contains non-JSON content
-				continue
+				streamPayload.NativeCaptureError = fmt.Errorf("malformed native stream chunk")
 			}
+
+			streamPayload.NativePayload = bytes.Clone([]byte(data))
 
 			// Non-blocking send with context check
 			select {
@@ -672,9 +685,14 @@ func combineStreamingChatResponse(
 		},
 	}
 
+	var capture nativeStreamCapture
 	for streamResponse := range responseChan {
+		capture.add(streamResponse)
 		if streamResponse.Error != nil {
 			return nil, streamResponse.Error
+		}
+		if capture.err != nil {
+			continue
 		}
 
 		if streamResponse.Usage != nil {
@@ -693,6 +711,17 @@ func combineStreamingChatResponse(
 			continue
 		}
 		choice := streamResponse.Choices[0]
+		found := false
+		for _, candidate := range streamResponse.Choices {
+			if candidate.Index == 0 {
+				choice = candidate
+				found = true
+				break
+			}
+		}
+		if !found {
+			continue
+		}
 		chunk := []byte(choice.Delta.Content)
 		// Merge reasoning: prefer reasoning_content (DeepSeek); fall back to reasoning (Ollama).
 		reasoningDelta := choice.Delta.ReasoningContent
@@ -725,6 +754,15 @@ func combineStreamingChatResponse(
 				return nil, fmt.Errorf("streaming reasoning func returned an error: %w", err)
 			}
 		}
+	}
+	message := &response.Choices[0].Message
+	message.NativeMessage, message.NativeCaptureError = capture.finish()
+	if message.NativeCaptureError == nil && len(message.NativeMessage) > 0 {
+		var assembled ChatMessage
+		if err := json.Unmarshal(message.NativeMessage, &assembled); err != nil {
+			return nil, err
+		}
+		*message = assembled
 	}
 	return &response, nil
 }

@@ -3,6 +3,7 @@ package delegatetask
 import (
 	"context"
 	"errors"
+	"github.com/hornwind/tg-harness/internal/messagestorage"
 	"testing"
 
 	"github.com/hornwind/tg-harness/internal/ai/ctxwiring"
@@ -20,6 +21,10 @@ type mockLeafBackend struct {
 	name          string
 	contextLength int
 	thinkingMode  llms.ThinkingMode
+}
+
+func (m mockLeafBackend) ChatOrigin() messagestorage.Origin {
+	return messagestorage.Origin{API: "openai_chat", Backend: m.name, Model: "test-model"}
 }
 
 func (m mockLeafBackend) GetLLM() llms.Model    { return nil }
@@ -214,7 +219,10 @@ func TestBuildLeafRequest_FallbackParity(t *testing.T) {
 	forkMgr := ctxwiring.NewManager(repo, false, requeststate.ScopeSubagentLeaf)
 
 	// context.Background() carries no chat ID: the fork builder falls back.
-	mode, history := tool.buildForkContext(context.Background(), forkMgr, "", nil, "prompt")
+	mode, history, forkErr := tool.buildForkContext(context.Background(), forkMgr, "", nil, "prompt")
+	if forkErr != nil {
+		t.Fatalf("fork context: %v", forkErr)
+	}
 	require.Equal(t, constructionIsolated, mode)
 	require.NotEmpty(t, history)
 

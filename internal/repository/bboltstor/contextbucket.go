@@ -1,12 +1,14 @@
 package bboltstor
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
 
+	"github.com/hornwind/tg-harness/internal/messagestorage"
 	"github.com/hornwind/tg-harness/internal/models"
 	"go.bryk.io/pkg/ulid"
 	"go.etcd.io/bbolt"
@@ -42,36 +44,106 @@ func GetContextBucket(repo models.Repository, ctxBucketName string) (*ContextBuc
 	}, nil
 }
 
+func decodeStoredMessage(raw []byte) (*models.Message, error) {
+	msg, err := messagestorage.Decode(raw)
+	if err != nil {
+		return nil, fmt.Errorf("decode stored message: %w", err)
+	}
+	return &msg, nil
+}
+
+func forEachMessageRow(bucket *bbolt.Bucket, fn func(k, v []byte) error) error {
+	return bucket.ForEach(func(k, v []byte) error {
+		if len(k) != 8 {
+			// Reserved non-record keys never surface as messages.
+			return nil
+		}
+		return fn(k, v)
+	})
+}
+
+func appendRowsTx(contexts *bbolt.Bucket, prefix string, rows [][]byte) error {
+	curStr := prepareKey(prefix, "current")
+	currentContext := contexts.Get([]byte(curStr))
+	if currentContext == nil {
+		return fmt.Errorf("current %s not found", curStr)
+	}
+	curCtxBkt := contexts.Bucket(currentContext)
+	if curCtxBkt == nil {
+		return fmt.Errorf("current %s bucket not found", curStr)
+	}
+	for _, row := range rows {
+		key, err := curCtxBkt.NextSequence()
+		if err != nil {
+			return err
+		}
+		if err := curCtxBkt.Put(u64tob(key), row); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func switchContextTx(contexts *bbolt.Bucket, prefix string, rows [][]byte) error {
+	curStr := prepareKey(prefix, "current")
+	currentContext := contexts.Get([]byte(curStr))
+	if currentContext == nil {
+		return fmt.Errorf("current context not found")
+	}
+	ctxa := prepareKey(prefix, "ctxA")
+	nextContext := []byte(ctxa)
+	if string(currentContext) == ctxa {
+		nextContext = []byte(prepareKey(prefix, "ctxB"))
+	}
+	// cleanup next context
+	if err := contexts.DeleteBucket(nextContext); err != nil {
+		return err
+	}
+	// create next context
+	nextCtxBkt, err := contexts.CreateBucketIfNotExists(nextContext)
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		key, err := nextCtxBkt.NextSequence()
+		if err != nil {
+			return err
+		}
+		if err := nextCtxBkt.Put(u64tob(key), row); err != nil {
+			return err
+		}
+	}
+	// switch current context
+	if err := rotateIncarnation(contexts, prefix); err != nil {
+		return err
+	}
+	return contexts.Put([]byte(curStr), nextContext)
+}
+
+func encodeRows(messages []models.Message) ([][]byte, error) {
+	rows := make([][]byte, 0, len(messages))
+	for _, msg := range messages {
+		raw, err := messagestorage.Encode(msg)
+		if err != nil {
+			return nil, err
+		}
+		rows = append(rows, raw)
+	}
+	return rows, nil
+}
+
 // store message into current context
 func (c *ContextBucket) StoreMessages(prefix string, messages []models.Message) error {
+	rows, err := encodeRows(messages)
+	if err != nil {
+		return err
+	}
 	return c.DB.Batch(func(tx *bbolt.Tx) error {
 		contexts := tx.Bucket([]byte(c.CtxBucketName))
 		if contexts == nil {
 			return fmt.Errorf("bucket %s not found", c.CtxBucketName)
 		}
-		curStr := prepareKey(prefix, "current")
-		currentContext := contexts.Get([]byte(curStr))
-		if currentContext == nil {
-			return fmt.Errorf("current %s not found", curStr)
-		}
-		curCtxBkt := contexts.Bucket(currentContext)
-		if curCtxBkt == nil {
-			return fmt.Errorf("current %s bucket not found", curStr)
-		}
-		for _, m := range messages {
-			data, err := m.MarshalJSON()
-			if err != nil {
-				return err
-			}
-			key, err := curCtxBkt.NextSequence()
-			if err != nil {
-				return err
-			}
-			if err := curCtxBkt.Put(u64tob(key), data); err != nil {
-				return err
-			}
-		}
-		return nil
+		return appendRowsTx(contexts, prefix, rows)
 	})
 }
 
@@ -89,16 +161,19 @@ func (c *ContextBucket) GetMessages(prefix, bucketName string) ([]*models.Messag
 		if bucket == nil {
 			return fmt.Errorf("bucket %s not found", bucketName)
 		}
-		return bucket.ForEach(func(k, v []byte) error {
-			msg := &models.Message{}
-			if err := msg.UnmarshalJSON(v); err != nil {
+		return forEachMessageRow(bucket, func(k, v []byte) error {
+			msg, err := decodeStoredMessage(v)
+			if err != nil {
 				return err
 			}
 			messages = append(messages, msg)
 			return nil
 		})
 	})
-	return messages, err
+	if err != nil {
+		return nil, err
+	}
+	return messages, nil
 }
 
 // GetLastMessage retrieves the last message from the current context bucket.
@@ -121,16 +196,19 @@ func (c *ContextBucket) GetLastMessage(prefix string) (*models.Message, error) {
 		if curCtxBkt == nil {
 			return fmt.Errorf("%s context bucket not found", ctxName)
 		}
-		_, v := curCtxBkt.Cursor().Last()
-		if v == nil {
-			log.WithString("context", ctxName).Debug("no messages found")
+		cur := curCtxBkt.Cursor()
+		for k, v := cur.Last(); k != nil; k, v = cur.Prev() {
+			if len(k) != 8 {
+				continue
+			}
+			msg, err := decodeStoredMessage(v)
+			if err != nil {
+				return err
+			}
+			lastMsg = msg
 			return nil
 		}
-		msg := &models.Message{}
-		if err := msg.UnmarshalJSON(v); err != nil {
-			return err
-		}
-		lastMsg = msg
+		log.WithString("context", ctxName).Debug("no messages found")
 		return nil
 	})
 	return lastMsg, err
@@ -156,9 +234,9 @@ func (c *ContextBucket) GetCurrentContext(prefix string) ([]*models.Message, err
 			return fmt.Errorf("%s context bucket not found in bucket \"%s\"", currentContext, ctxName)
 		}
 
-		return ctxBkt.ForEach(func(k, v []byte) error {
-			msg := &models.Message{}
-			if err := msg.UnmarshalJSON(v); err != nil {
+		return forEachMessageRow(ctxBkt, func(k, v []byte) error {
+			msg, err := decodeStoredMessage(v)
+			if err != nil {
 				return err
 			}
 			messages = append(messages, msg)
@@ -166,58 +244,31 @@ func (c *ContextBucket) GetCurrentContext(prefix string) ([]*models.Message, err
 		})
 	})
 	// log.Debugf("Successfully retrieved %d messages from current context in bucket %s", len(messages), c.CtxBucketName)
-	return messages, err
+	if err != nil {
+		return nil, err
+	}
+	return messages, nil
 }
 
 // Store new context and switch current context
 func (c *ContextBucket) StoreAndSwitchContext(prefix string, ctxMsgs []*models.Message) error {
+	rows := make([][]byte, 0, len(ctxMsgs))
+	for _, msg := range ctxMsgs {
+		if msg == nil {
+			return fmt.Errorf("message cannot be nil")
+		}
+		raw, err := messagestorage.Encode(*msg)
+		if err != nil {
+			return err
+		}
+		rows = append(rows, raw)
+	}
 	return c.DB.Update(func(tx *bbolt.Tx) error {
 		contexts := tx.Bucket([]byte(c.CtxBucketName))
 		if contexts == nil {
 			return fmt.Errorf("bucket %s not found", c.CtxBucketName)
 		}
-		curStr := prepareKey(prefix, "current")
-		currentContext := contexts.Get([]byte(curStr))
-		if currentContext == nil {
-			return fmt.Errorf("current context not found")
-		}
-		ctxa := prepareKey(prefix, "ctxA")
-		nextContext := []byte(ctxa)
-		if string(currentContext) == ctxa {
-			nextContext = []byte(prepareKey(prefix, "ctxB"))
-		}
-		// cleanup next context
-		if err := contexts.DeleteBucket(nextContext); err != nil {
-			return err
-		}
-		// create next context
-		nextCtxBkt, err := contexts.CreateBucketIfNotExists(nextContext)
-		if err != nil {
-			return err
-		}
-
-		if len(ctxMsgs) > 0 {
-			// insert messages
-			for _, msg := range ctxMsgs {
-				key, err := nextCtxBkt.NextSequence()
-				if err != nil {
-					return err
-				}
-				data, err := msg.MarshalJSON()
-				if err != nil {
-					return err
-				}
-				if err := nextCtxBkt.Put(u64tob(key), data); err != nil {
-					return err
-				}
-			}
-		}
-
-		// switch current context
-		if err := rotateIncarnation(contexts, prefix); err != nil {
-			return err
-		}
-		return contexts.Put([]byte(curStr), nextContext)
+		return switchContextTx(contexts, prefix, rows)
 	})
 }
 
@@ -233,55 +284,39 @@ func (c *ContextBucket) ShrinkTo(prefix string, keepLastN int) error {
 		if currentContext == nil {
 			return fmt.Errorf("%s context not found", curStr)
 		}
-		ctxa := prepareKey(prefix, "ctxA")
-		nextContext := []byte(ctxa)
-		if string(currentContext) == ctxa {
-			nextContext = []byte(prepareKey(prefix, "ctxB"))
-		}
-		// cleanup next context
-		if err := contexts.DeleteBucket(nextContext); err != nil {
-			return err
-		}
-		// create next context
-		nextCtxBkt, err := contexts.CreateBucketIfNotExists(nextContext)
-		if err != nil {
-			return err
-		}
-
-		msgs := make([][]byte, 0, keepLastN)
-
-		// collect messages
 		curCtxBkt := contexts.Bucket(currentContext)
 		if curCtxBkt == nil {
 			return fmt.Errorf("current context bucket not found")
 		}
-		cur := curCtxBkt.Cursor()
-		counter := 0
-		for k, v := cur.Last(); (k != nil) && (counter < keepLastN); k, v = cur.Prev() {
-			msgs = append(msgs, v)
-			counter++
-		}
-		if len(msgs) == 0 {
+		if keepLastN <= 0 {
 			return fmt.Errorf("no messages found, 0 msgs collected from %s context", curStr)
 		}
 
-		// insert messages
-		for i := len(msgs) - 1; i >= 0; i-- {
-			key, err := nextCtxBkt.NextSequence()
+		var rawRows [][]byte
+		var messages []models.Message
+		if err := forEachMessageRow(curCtxBkt, func(k, v []byte) error {
+			msg, err := messagestorage.Decode(v)
 			if err != nil {
 				return err
 			}
-			if err := nextCtxBkt.Put(u64tob(key), msgs[i]); err != nil {
-				return err
-			}
-		}
-
-		// switch current context
-		log.Infoln("Context bucket", c.CtxBucketName, "shrunk to", keepLastN, "messages")
-		if err := rotateIncarnation(contexts, prefix); err != nil {
+			rawRows = append(rawRows, bytes.Clone(v))
+			messages = append(messages, msg)
+			return nil
+		}); err != nil {
 			return err
 		}
-		return contexts.Put([]byte(curStr), nextContext)
+		if len(rawRows) == 0 {
+			return fmt.Errorf("no messages found, 0 msgs collected from %s context", curStr)
+		}
+
+		split := max(len(rawRows)-keepLastN, 0)
+		adjusted, err := messagestorage.ValidateAndAdjustSplit(messages, split)
+		if err != nil {
+			return fmt.Errorf("invalid shrink cut: %w", err)
+		}
+
+		log.Infoln("Context bucket", c.CtxBucketName, "shrunk to", keepLastN, "messages")
+		return switchContextTx(contexts, prefix, rawRows[adjusted:])
 	})
 }
 
@@ -307,7 +342,7 @@ func (c *ContextBucket) Get(key string) ([]byte, error) {
 		if bucket == nil {
 			return fmt.Errorf("bucket %s not found", c.CtxBucketName)
 		}
-		value = bucket.Get([]byte(key))
+		value = bytes.Clone(bucket.Get([]byte(key)))
 		return nil
 	})
 	return value, err
@@ -655,13 +690,9 @@ func (c *ContextBucket) GetCurrentContextWithKeys(prefix string) ([]KeyedMessage
 		if err != nil {
 			return err
 		}
-		return curCtxBkt.ForEach(func(k, v []byte) error {
-			if len(k) != 8 {
-				// Reserved non-record keys never surface as messages.
-				return nil
-			}
-			msg := &models.Message{}
-			if err := msg.UnmarshalJSON(v); err != nil {
+		return forEachMessageRow(curCtxBkt, func(k, v []byte) error {
+			msg, err := decodeStoredMessage(v)
+			if err != nil {
 				return err
 			}
 			keyed = append(keyed, KeyedMessage{
@@ -674,7 +705,10 @@ func (c *ContextBucket) GetCurrentContextWithKeys(prefix string) ([]KeyedMessage
 			return nil
 		})
 	})
-	return keyed, err
+	if err != nil {
+		return nil, err
+	}
+	return keyed, nil
 }
 
 // GetCurrentContextWithNormalizedTimestamps returns the active nested
@@ -701,24 +735,24 @@ func (c *ContextBucket) GetCurrentContextWithNormalizedTimestamps(prefix string,
 		if err != nil {
 			return err
 		}
-		return curCtxBkt.ForEach(func(k, v []byte) error {
-			if len(k) != 8 {
-				// Reserved non-record keys never surface as messages.
-				return nil
-			}
-			msg := &models.Message{}
-			if err := msg.UnmarshalJSON(v); err != nil {
+		return forEachMessageRow(curCtxBkt, func(k, v []byte) error {
+			msg, err := decodeStoredMessage(v)
+			if err != nil {
 				return err
 			}
 			if msg.Timestamp == "" {
-				msg.Timestamp = stamp
-				normalized, err := msg.MarshalJSON()
+				normalizedRaw, err := messagestorage.SetTimestamp(v, stamp)
 				if err != nil {
 					return err
 				}
-				if err := curCtxBkt.Put(k, normalized); err != nil {
+				normalizedMsg, err := decodeStoredMessage(normalizedRaw)
+				if err != nil {
 					return err
 				}
+				if err := curCtxBkt.Put(k, normalizedMsg.StorageRecord); err != nil {
+					return err
+				}
+				msg = normalizedMsg
 			}
 			keyed = append(keyed, KeyedMessage{
 				Identity: RecordIdentity{
@@ -730,7 +764,10 @@ func (c *ContextBucket) GetCurrentContextWithNormalizedTimestamps(prefix string,
 			return nil
 		})
 	})
-	return keyed, err
+	if err != nil {
+		return nil, err
+	}
+	return keyed, nil
 }
 
 // RemoveRecordsByIdentities deletes exactly the records named by ids from
@@ -763,5 +800,223 @@ func (c *ContextBucket) RemoveRecordsByIdentities(prefix string, ids []RecordIde
 			}
 		}
 		return nil
+	})
+}
+
+type compactionRevision struct {
+	Context     string  `json:"context"`
+	Bucket      string  `json:"bucket"`
+	Incarnation *string `json:"incarnation"`
+}
+
+func makeCompactionRevision(contextName string, currentContext, incarnation []byte) (string, error) {
+	rev := compactionRevision{
+		Context: contextName,
+		Bucket:  string(currentContext),
+	}
+	if incarnation != nil {
+		token := string(incarnation)
+		rev.Incarnation = &token
+	}
+	raw, err := json.Marshal(rev)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+func sameStoredBytes(a, b []byte) bool {
+	if (a == nil) != (b == nil) {
+		return false
+	}
+	return bytes.Equal(a, b)
+}
+
+// ReadCompactionState reads the main history, requested root keys and a
+// revision naming the active bucket instance in one read transaction. Legacy
+// buckets are not mutated; expected message StorageRecord bytes are the
+// exact raw rows committed later.
+func (c *ContextBucket) ReadCompactionState(keys []string) ([]*models.Message, map[string][]byte, string, error) {
+	var history []*models.Message
+	var values map[string][]byte
+	var revision string
+	err := c.DB.View(func(tx *bbolt.Tx) error {
+		contexts := tx.Bucket([]byte(c.CtxBucketName))
+		if contexts == nil {
+			return fmt.Errorf("bucket %s not found", c.CtxBucketName)
+		}
+		curStr := prepareKey("", "current")
+		currentContext := contexts.Get([]byte(curStr))
+		if currentContext == nil {
+			return fmt.Errorf("%s context not found", curStr)
+		}
+		ctxBkt := contexts.Bucket(currentContext)
+		if ctxBkt == nil {
+			return fmt.Errorf("%s context bucket not found", currentContext)
+		}
+		rev, err := makeCompactionRevision(c.CtxBucketName, currentContext, contexts.Get([]byte(incarnationKeyName(""))))
+		if err != nil {
+			return err
+		}
+
+		var messages []*models.Message
+		if err := forEachMessageRow(ctxBkt, func(k, v []byte) error {
+			msg, err := decodeStoredMessage(v)
+			if err != nil {
+				return err
+			}
+			messages = append(messages, msg)
+			return nil
+		}); err != nil {
+			return err
+		}
+		flat := make([]models.Message, len(messages))
+		for i, msg := range messages {
+			if msg == nil {
+				return fmt.Errorf("decoded message %d is nil", i)
+			}
+			flat[i] = *msg
+		}
+		if _, err := messagestorage.ValidateAndAdjustSplit(flat, 0); err != nil {
+			return fmt.Errorf("invalid active history: %w", err)
+		}
+
+		requested := make(map[string][]byte, len(keys))
+		for _, key := range keys {
+			requested[key] = bytes.Clone(contexts.Get([]byte(key)))
+		}
+		history = messages
+		values = requested
+		revision = rev
+		return nil
+	})
+	if err != nil {
+		return nil, nil, "", err
+	}
+	return history, values, revision, nil
+}
+
+// CommitCompactionState atomically verifies the expected main-history snapshot
+// and root key values, writes the tail and updates, and switches the active
+// bucket. expected messages must carry StorageRecord bytes from the snapshot.
+func (c *ContextBucket) CommitCompactionState(expected []*models.Message, expectedValues map[string][]byte, revision string, tail []*models.Message, updates map[string][]byte) error {
+	if revision == "" {
+		return fmt.Errorf("compaction revision is empty")
+	}
+	expectedRaw := make([][]byte, len(expected))
+	flatExpected := make([]models.Message, len(expected))
+	for i, msg := range expected {
+		if msg == nil {
+			return fmt.Errorf("expected message %d is nil", i)
+		}
+		if len(msg.StorageRecord) == 0 {
+			return fmt.Errorf("expected message %d has no stored record", i)
+		}
+		expectedRaw[i] = bytes.Clone(msg.StorageRecord)
+		flatExpected[i] = *msg
+	}
+	if _, err := messagestorage.ValidateAndAdjustSplit(flatExpected, 0); err != nil {
+		return fmt.Errorf("invalid expected history: %w", err)
+	}
+
+	tailRows := make([][]byte, len(tail))
+	flatTail := make([]models.Message, len(tail))
+	for i, msg := range tail {
+		if msg == nil {
+			return fmt.Errorf("tail message %d is nil", i)
+		}
+		raw, err := messagestorage.Encode(*msg)
+		if err != nil {
+			return fmt.Errorf("encode tail message %d: %w", i, err)
+		}
+		tailRows[i] = raw
+		flatTail[i] = *msg
+	}
+	if _, err := messagestorage.ValidateAndAdjustSplit(flatTail, 0); err != nil {
+		return fmt.Errorf("invalid compaction tail: %w", err)
+	}
+
+	return c.DB.Update(func(tx *bbolt.Tx) error {
+		contexts := tx.Bucket([]byte(c.CtxBucketName))
+		if contexts == nil {
+			return fmt.Errorf("bucket %s not found", c.CtxBucketName)
+		}
+		curStr := prepareKey("", "current")
+		currentContext := contexts.Get([]byte(curStr))
+		if currentContext == nil {
+			return fmt.Errorf("%s context not found", curStr)
+		}
+		ctxBkt := contexts.Bucket(currentContext)
+		if ctxBkt == nil {
+			return fmt.Errorf("%s context bucket not found", currentContext)
+		}
+		currentRevision, err := makeCompactionRevision(c.CtxBucketName, currentContext, contexts.Get([]byte(incarnationKeyName(""))))
+		if err != nil {
+			return err
+		}
+		if currentRevision != revision {
+			return fmt.Errorf("compaction state is stale: active bucket revision changed")
+		}
+
+		var count int
+		if err := forEachMessageRow(ctxBkt, func(k, v []byte) error {
+			if count >= len(expectedRaw) {
+				return fmt.Errorf("compaction state is stale: unexpected appended record")
+			}
+			if !bytes.Equal(v, expectedRaw[count]) {
+				return fmt.Errorf("compaction state is stale: record %d changed", count)
+			}
+			count++
+			return nil
+		}); err != nil {
+			return err
+		}
+		if count != len(expectedRaw) {
+			return fmt.Errorf("compaction state is stale: expected %d records, found %d", len(expectedRaw), count)
+		}
+		for key, want := range expectedValues {
+			if !sameStoredBytes(contexts.Get([]byte(key)), want) {
+				return fmt.Errorf("compaction state is stale: root key %q changed", key)
+			}
+		}
+
+		if err := switchContextTx(contexts, "", tailRows); err != nil {
+			return err
+		}
+		for key, value := range updates {
+			if err := contexts.Put([]byte(key), value); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// CommitAccumulationTurn appends the main history records and advances the
+// acknowledgment intent root key in one transaction when the current intent
+// still matches expected.
+func (c *ContextBucket) CommitAccumulationTurn(messages []models.Message, key string, expected, committed []byte) error {
+	if key == "" {
+		return fmt.Errorf("accumulation turn key is empty")
+	}
+	if len(expected) == 0 {
+		return fmt.Errorf("expected accumulation intent is empty")
+	}
+	rows, err := encodeRows(messages)
+	if err != nil {
+		return err
+	}
+	return c.DB.Update(func(tx *bbolt.Tx) error {
+		contexts := tx.Bucket([]byte(c.CtxBucketName))
+		if contexts == nil {
+			return fmt.Errorf("bucket %s not found", c.CtxBucketName)
+		}
+		if !bytes.Equal(contexts.Get([]byte(key)), expected) {
+			return fmt.Errorf("accumulation intent %s is stale or missing", key)
+		}
+		if err := appendRowsTx(contexts, "", rows); err != nil {
+			return err
+		}
+		return contexts.Put([]byte(key), committed)
 	})
 }

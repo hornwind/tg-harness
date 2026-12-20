@@ -14,6 +14,7 @@
 //
 //	Allowed imports:
 //	  - internal/models
+//	  - internal/messagestorage (pure record codec and validation)
 //	  - github.com/hornwind/tg-harness/pkg/langchaingo/llms (types only)
 //	  - pkg/logging
 //	  - Go stdlib (including maps and slices)
@@ -25,12 +26,12 @@
 // # Compaction model
 //
 // Compaction is a two-phase, caller-driven operation because this package does
-// not call the LLM. When Build detects that the rules SHA changed or the context
-// exceeds the configured percentage of compacted state, it returns a
-// [BuildResult] with Status == [BuildStatusPendingCompaction] and a
-// [*CompactionPlan]. The caller is responsible for summarizing plan.Head with
-// its own LLM, then calling Manager.CommitCompaction with the summary, and
-// finally calling Build again to obtain ready-to-send messages:
+// not call the LLM. Build reads history, summary and merkle baseline through a
+// coherent snapshot; when static context changes it returns a [BuildResult]
+// with Status == [BuildStatusPendingCompaction] and a [*CompactionPlan]. The
+// caller summarizes plan.Head with its own LLM, commits with
+// Manager.CommitCompaction (atomic history/summary/incarnation/baseline switch
+// after raw-snapshot validation), and calls Build again:
 //
 //	result, err := mgr.Build(ctx, chatID)
 //	if err != nil { /* handle */ }
@@ -41,6 +42,12 @@
 //	    if err != nil { /* handle */ }
 //	}
 //	// use result.Messages
+//
+// Active replay projects validated stored records directly into
+// llms.MessageContent. Trusted configured prompts and instructions are system
+// messages; stored historical system rows, prior summaries, pinned memory and
+// wiki/model notes remain unprivileged user content. Stored instructions are
+// never replayed. The storage bucket must expose [CompactionStateStore].
 //
 // # Storage layout
 //

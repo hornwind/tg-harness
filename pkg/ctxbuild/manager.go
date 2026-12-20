@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/hornwind/tg-harness/internal/models"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"github.com/hornwind/tg-harness/pkg/logging"
 )
 
@@ -151,32 +152,53 @@ func (m *manager) Build(ctx context.Context, chatID int64) (*BuildResult, error)
 		return nil, err
 	}
 
-	// Step 5: merkle static-context change detection (gated). The detection
-	// block only runs when EnableMerkleCompaction is true. The history read
-	// here is local to the gate (only historyNonEmpty is consumed); step 6.10
-	// performs its own independent read for message assembly.
+	// Step 4b: read one coherent snapshot of history and relevant keys.
+	// Missing keys are omitted; read failures fail closed before any
+	// summary, generation, archive or pin change.
+	store, err := compactionStore(ctxBkt, "context build", chatID)
+	if err != nil {
+		return nil, err
+	}
+	snapshotKeys := []string{KeyCompactedContext, KeyPinnedMemory}
 	if m.opts.EnableMerkleCompaction {
-		history, err := ctxBkt.GetCurrentContext("")
-		if err != nil {
-			return nil, fmt.Errorf("failed to read current context for merkle detection: %w", err)
-		}
-		historyNonEmpty := len(history) > 0
+		snapshotKeys = append(snapshotKeys, KeyMerkleTree)
+	}
+	snap, err := readCompactionSnapshot(store, "context build", chatID, snapshotKeys)
+	if err != nil {
+		return nil, err
+	}
 
-		changed, culprit, newEnvelope, currentRoot, storedRoot, err := detectContextChange(
-			ctxBkt,
+	// Reject malformed or foreign history even when a pending compaction
+	// would otherwise be returned. No fallback conversion is attempted.
+	if err := validateHistoryForReplay(snap.history, m.opts.ChatTarget, "context build", chatID); err != nil {
+		return nil, err
+	}
+
+	// Step 5: merkle static-context change detection (gated). The baseline
+	// and history come from the same coherent snapshot read above.
+	if m.opts.EnableMerkleCompaction {
+		historyNonEmpty := len(snap.history) > 0
+		baseline, baselinePresent := snap.values[KeyMerkleTree]
+
+		changed, culprit, newEnvelope, currentRoot, storedRoot, err := detectContextChangeWithBaseline(
 			systemPrompt,
 			m.opts.AvailableAgents,
 			m.opts.SkillsReminder,
 			rulesIdx.Rules,
 			m.opts.ForkToolCatalog,
 			historyNonEmpty,
+			baseline,
+			baselinePresent,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("merkle change detection failed: %w", err)
 		}
 
 		if changed {
-			plan := m.splitForCompaction(chatID, ctxBkt, m.opts.AutoCompactionPercentage)
+			plan, err := buildCompactionPlan(chatID, snap, m.opts.AutoCompactionPercentage, m.opts.ChatTarget)
+			if err != nil {
+				return nil, err
+			}
 			plan.MerkleEnvelope = newEnvelope
 
 			m.logger.WithInt64("chatID", chatID).
@@ -195,10 +217,6 @@ func (m *manager) Build(ctx context.Context, chatID int64) (*BuildResult, error)
 		// history is empty, or the stored envelope is the legacy version being
 		// migrated. Runs under the per-chat lock (entry.mu acquired at
 		// step 1), so concurrent Builds for the same chat cannot double-write.
-		// storedRoot is nil exactly in these cases (no stored envelope, empty
-		// history, or legacy migration); detectContextChange always returns a
-		// non-nil newEnvelope on success, so a len-only guard would write on
-		// every Build.
 		if storedRoot == nil && len(newEnvelope) > 0 {
 			m.logger.WithInt64("chatID", chatID).Debug("seeding merkle baseline envelope")
 			if err := ctxBkt.Set(KeyMerkleTree, newEnvelope); err != nil {
@@ -212,37 +230,31 @@ func (m *manager) Build(ctx context.Context, chatID int64) (*BuildResult, error)
 	// This is an emergency brake / gradual-rollout mechanism, not a restore
 	// of legacy behavior.
 
-	// Step 6: assemble messages in exact order.
-	var allMessages []*models.Message
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
-	// Pinned memory and compacted context are read once; miss-errors are
-	// treated as empty content by the guards on the wraps below.
-	compactedContext, _ := ctxBkt.Get(KeyCompactedContext)
-	pinnedMemory, _ := ctxBkt.Get(KeyPinnedMemory)
+	// Step 6: assemble messages in exact order. Trusted configured
+	// instructions are emitted directly as system MessageContent; stored
+	// historical rows and summaries/pins remain unprivileged user content.
+	contents := make([]llms.MessageContent, 0, len(snap.history)+8)
 
 	// 6.1 Base system prompt (bare text, no wrapper).
-	allMessages = append(allMessages, &models.Message{
-		Role: "system",
-		Text: systemPrompt,
-	})
+	contents = append(contents, systemMessage(systemPrompt))
 
 	// 6.2 Rules: one <rule> system message per entry, already sorted.
-	allMessages = append(allMessages, rulesToMessages(rulesIdx)...)
+	for _, msg := range rulesToMessages(rulesIdx) {
+		contents = append(contents, systemMessage(msg.Text))
+	}
 
 	// 6.3 Available agents (skip when empty).
 	if m.opts.AvailableAgents != "" {
-		allMessages = append(allMessages, &models.Message{
-			Role: "system",
-			Text: fmt.Sprintf("<available_agents>\n%s\n</available_agents>", m.opts.AvailableAgents),
-		})
+		contents = append(contents, systemMessage(fmt.Sprintf("<available_agents>\n%s\n</available_agents>", m.opts.AvailableAgents)))
 	}
 
 	// 6.4 Skills reminder (verbatim, skip when empty; caller already wraps it).
 	if m.opts.SkillsReminder != "" {
-		allMessages = append(allMessages, &models.Message{
-			Role: "system",
-			Text: m.opts.SkillsReminder,
-		})
+		contents = append(contents, systemMessage(m.opts.SkillsReminder))
 	}
 
 	// 6.5 Loaded skills: alphabetical by name, skip empty bodies, read-only
@@ -252,46 +264,32 @@ func (m *manager) Build(ctx context.Context, chatID int64) (*BuildResult, error)
 		if body == "" {
 			continue
 		}
-		allMessages = append(allMessages, &models.Message{
-			Role: "system",
-			Text: fmt.Sprintf("<loaded_skill name=%q>\n%s\n</loaded_skill>", name, body),
-		})
+		contents = append(contents, systemMessage(fmt.Sprintf("<loaded_skill name=%q>\n%s\n</loaded_skill>", name, body)))
 	}
 
-	// 6.6 Deferred-tool catalog: an injected, pre-rendered display
-	// message. The same option string is hashed as the tool_catalog leaf of
-	// the merkle static-context detection above, so a catalog change between
-	// restarts triggers compaction on the next Build; the envelope write
-	// itself happens in the detection block, not here. An empty option
-	// value emits nothing, keeping legacy output byte-identical.
+	// 6.6 Deferred-tool catalog: an injected, pre-rendered display message.
 	if m.opts.ForkToolCatalog != "" {
-		allMessages = append(allMessages, &models.Message{
-			Role: "system",
-			Text: m.opts.ForkToolCatalog,
-		})
+		contents = append(contents, systemMessage(m.opts.ForkToolCatalog))
 	}
 
 	// 6.7 Pinned memory (skip when empty; never emit lone wrapper tags).
-	if len(pinnedMemory) > 0 {
-		allMessages = append(allMessages, &models.Message{
-			Role: "system",
-			Text: fmt.Sprintf("<pinned_memory>\n%s\n</pinned_memory>", string(pinnedMemory)),
-		})
+	// Pinned memory is unverified historical content, never system authority.
+	if pinnedMemory, ok := snap.values[KeyPinnedMemory]; ok && len(pinnedMemory) > 0 {
+		contents = append(contents, historicalUserMessage(fmt.Sprintf("<pinned_memory>\n%s\n</pinned_memory>", string(pinnedMemory))))
 	}
 
-	// 6.8 Compacted context (skip when empty).
-	if len(compactedContext) > 0 {
-		allMessages = append(allMessages, &models.Message{
-			Role: "system",
-			Text: fmt.Sprintf("<context_summary>\n%s\n</context_summary>", string(compactedContext)),
-		})
+	// 6.8 Compacted context (skip when empty). Prior summaries remain
+	// historical unprivileged user content.
+	if compactedContext, ok := snap.values[KeyCompactedContext]; ok && len(compactedContext) > 0 {
+		contents = append(contents, historicalUserMessage(fmt.Sprintf("<context_summary>\n%s\n</context_summary>", string(compactedContext))))
 	}
 
-	// 6.9 Example dialog: verbatim, original roles preserved.
-	for i := range m.opts.ExampleDialogue {
-		msg := m.opts.ExampleDialogue[i]
-		allMessages = append(allMessages, &msg)
+	// 6.9 Example dialog: verbatim, configured roles preserved.
+	dialogue, err := projectConfiguredDialogue(m.opts.ExampleDialogue)
+	if err != nil {
+		return nil, err
 	}
+	contents = append(contents, dialogue...)
 
 	// 6.10 Live DB history (oldest-first). Drop any stale persisted
 	// skills-reminder entry: Build emits a fresh copy at step 6.4, so a
@@ -299,11 +297,8 @@ func (m *manager) Build(ctx context.Context, chatID int64) (*BuildResult, error)
 	// filter (Text equality plus Role=="system" for safety) -- not Username,
 	// because Username="system_reminder" is shared with the wiki-index
 	// message which has different text and must be preserved.
-	history, err := ctxBkt.GetCurrentContext("")
-	if err != nil {
-		return nil, storeError("context build", chatID, "GetCurrentContext (history read)", err.Error())
-	}
-	for _, msg := range history {
+	filteredHistory := make([]*models.Message, 0, len(snap.history))
+	for _, msg := range snap.history {
 		if m.opts.SkillsReminder != "" &&
 			msg != nil &&
 			msg.Role == "system" &&
@@ -311,15 +306,13 @@ func (m *manager) Build(ctx context.Context, chatID int64) (*BuildResult, error)
 			m.logger.WithInt64("chatID", chatID).Info("dropping stale persisted skills-reminder")
 			continue
 		}
-		allMessages = append(allMessages, msg)
+		filteredHistory = append(filteredHistory, msg)
 	}
-
-	// Step 7: convert to llms.MessageContent.
-	chatMsgs := ModelToChatMessageBatch(allMessages, m.opts.CharacterName)
-	contents := ChatMessagesToMessageContents(chatMsgs)
-
-	validateToolCallHistory(contents)
-	contents = sanitizeToolCallHistory(contents)
+	projectedHistory, err := projectHistoryMessages(filteredHistory, m.opts.CharacterName, chatID)
+	if err != nil {
+		return nil, err
+	}
+	contents = append(contents, projectedHistory...)
 
 	// Step 8: return ready.
 	return &BuildResult{
@@ -328,48 +321,7 @@ func (m *manager) Build(ctx context.Context, chatID int64) (*BuildResult, error)
 	}, nil
 }
 
-// --- splitForCompaction ---
-
-// splitForCompaction reads history and splits at percentage without mutating
-// storage. PrepareCompaction is a thin wrapper around it.
-func (m *manager) splitForCompaction(chatID int64, ctxBkt models.ContextBucket, percentage int) *CompactionPlan {
-	var list []*models.Message
-
-	// 1. Prepend prior compacted_context as a synthetic user message if present.
-	if compacted, err := ctxBkt.Get(KeyCompactedContext); err == nil && len(compacted) > 0 {
-		list = append(list, &models.Message{
-			Role:     "user",
-			Text:     string(compacted),
-			Username: "previous_compacted_context",
-		})
-	}
-
-	// 2. Append current context.
-	history, _ := ctxBkt.GetCurrentContext("")
-	list = append(list, history...)
-
-	// 3. Empty list -> nil plan fields.
-	if len(list) == 0 {
-		return &CompactionPlan{
-			ChatID:     chatID,
-			Head:       nil,
-			Tail:       nil,
-			Percentage: percentage,
-		}
-	}
-
-	// 4. Split at percentage boundary; trim leading tool messages from tail.
-	count := len(list) * percentage / 100
-	head := list[:count]
-	tail := trimLeadingToolResponses(list[count:])
-
-	return &CompactionPlan{
-		ChatID:     chatID,
-		Head:       head,
-		Tail:       tail,
-		Percentage: percentage,
-	}
-}
+// --- trimLeadingToolResponses ---
 
 // trimLeadingToolResponses removes leading tool-role messages from the tail
 // after a compaction split. This prevents the new context from starting with
