@@ -691,6 +691,7 @@ models:
     api_key: sk-test123
     model: gpt-4
     max_tokens: 4096
+    context_length: 128000
     health_check:
       enabled: true
       interval: 30s
@@ -738,6 +739,7 @@ models:
     api_key: sk-test123
     model: gpt-4
     max_tokens: 4096
+    context_length: 128000
     health_check:
       enabled: true
       interval: 30s
@@ -856,6 +858,7 @@ models:
     api_key: sk-test123
     model: gpt-4
     max_tokens: 4096
+    context_length: 128000
     health_check: {}
 `,
 			verify: func(t *testing.T, cfg *Config) {
@@ -887,6 +890,7 @@ models:
     api_key: sk-test123
     model: gpt-4
     max_tokens: 4096
+    context_length: 128000
     health_check:
       enabled: true
       interval: 30s
@@ -945,6 +949,7 @@ models:
     api_key: sk-test123
     model: gpt-4
     max_tokens: 4096
+    context_length: 128000
     health_check:
       enabled: true
       interval: 30s

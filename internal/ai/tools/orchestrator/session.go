@@ -14,11 +14,13 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/ai/ctxwiring"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/internal/ai/sessionrewrite"
 	"github.com/hornwind/tg-harness/internal/ai/tools/graphtools"
 	"github.com/hornwind/tg-harness/internal/ai/tools/parallel"
 	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/queuepool"
+	"github.com/hornwind/tg-harness/pkg/agentpool"
 	"github.com/hornwind/tg-harness/pkg/config"
 	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/hornwind/tg-harness/pkg/sessioncompact"
@@ -69,6 +71,8 @@ type sessionBackend interface {
 	GetContextLength() int
 	GetName() string
 	GetThinkingMode() llms.ThinkingMode
+	GetMaxTokens() int
+	CoreBackend() *core.Backend
 }
 
 // registryBackend adapts the registry's concrete backend to the session
@@ -82,6 +86,8 @@ func (r registryBackend) GetLLM() llms.Model                 { return r.b.GetLLM
 func (r registryBackend) GetContextLength() int              { return r.b.GetContextLength() }
 func (r registryBackend) GetName() string                    { return r.b.GetName() }
 func (r registryBackend) GetThinkingMode() llms.ThinkingMode { return r.b.GetThinkingMode() }
+func (r registryBackend) GetMaxTokens() int                  { return r.b.GetMaxTokens() }
+func (r registryBackend) CoreBackend() *core.Backend         { return r.b }
 
 // defaultResolveBackend picks the agent-purpose backend. When none is
 // registered the registry falls back to the default backend with a
@@ -110,6 +116,10 @@ const (
 	outcomeFailed  outcomeKind = "failed"
 )
 
+// sessionReplayReasoning ties the provider option that returns reasoning_content
+// to the compaction request shape so size estimates include replayed reasoning.
+const sessionReplayReasoning = true
+
 // runSession is the session goroutine: build the orchestrator context,
 // select the backend, run the agent loop directly (no pool - the session
 // has no deadline; pool submissions happen only inside delegate_task
@@ -132,7 +142,7 @@ func (t *Tool) runSession(ctx context.Context, s *Session, taskPrompt string, cf
 		if r := recover(); r != nil {
 			t.log.WithInt64("chat_id", s.ChatID).
 				WithString("session_id", s.Key).
-				WithAny("panic", fmt.Sprintf("%v", r)).
+				WithString("panic_type", fmt.Sprintf("%T", r)).
 				Error("orchestration session panicked")
 			t.deliverTerminal(ctx, s, outcomeFailed,
 				fmt.Sprintf("Orchestration %s failed: an internal error occurred (panic recovered); see the application logs", s.Key))
@@ -168,10 +178,10 @@ func (t *Tool) runSession(ctx context.Context, s *Session, taskPrompt string, cf
 	if err != nil {
 		t.log.WithInt64("chat_id", s.ChatID).
 			WithString("session_id", s.Key).
-			WithError(err).
+			WithString("error_category", lightweight.SafeErrorCategory(err)).
 			Error("orchestration session has no backend")
 		t.deliverTerminal(ctx, s, outcomeFailed,
-			fmt.Sprintf("Orchestration %s failed: %v", s.Key, err))
+			fmt.Sprintf("Orchestration %s failed: no AI backend is available for orchestration; check the configured models and backend health", s.Key))
 		return
 	}
 	t.log.WithInt64("chat_id", s.ChatID).
@@ -198,29 +208,43 @@ func (t *Tool) runSession(ctx context.Context, s *Session, taskPrompt string, cf
 		// executions report their own utilization.
 		lightweight.WithContextCapacity(int64(backend.GetContextLength())),
 	}
-	if cfg.Compaction.Enabled {
-		// Session-scoped compaction instrument; the archive identity is the
-		// session key and stop-cancel reaches the cleanup call through the
-		// session ctx the hook receives.
-		compactor := sessioncompact.New(
-			cfg.Compaction,
-			backend.GetLLM(),
-			backend.GetContextLength(),
-			s.Key,
-			s.ChatID,
-			agentLogger,
-			backend.GetThinkingMode(),
-		)
-		agentOpts = append(agentOpts, lightweight.WithCompactionHook(compactor.Hook()))
-	}
-
 	llmOpts := []llms.CallOption{
 		llms.WithTools(filteredTools),
 		llms.WithThinkingBudget(16384),
 		// Reasoning models require reasoning_content in assistant messages
 		// carrying tool calls.
-		llms.WithReturnThinking(true),
+		llms.WithReturnThinking(sessionReplayReasoning),
 		llms.WithThinkingMode(backend.GetThinkingMode()),
+	}
+
+	if cfg.Compaction.Enabled {
+		pool := agentpool.GetManager().Pool()
+		appSession, sessionErr := sessionrewrite.NewSession(sessionrewrite.SessionParams{
+			Compaction:      cfg.Compaction,
+			Registry:        core.GetBackendRegistry(),
+			Pool:            pool,
+			Running:         backend.CoreBackend(),
+			BackendName:     backend.GetName(),
+			ContextTokens:   backend.GetContextLength(),
+			MaxTokensHint:   backend.GetMaxTokens(),
+			Tools:           filteredTools,
+			ReplayReasoning: sessionReplayReasoning,
+			Layout:          sessioncompact.NewMinimalLayout(len(history)),
+			Identity:        s.Key,
+			ChatID:          s.ChatID,
+			Logger:          agentLogger,
+			TaskTimeout:     sessionrewrite.AgentPoolTaskTimeout(config.GetConfig()),
+		})
+		if sessionErr != nil {
+			t.log.WithInt64("chat_id", s.ChatID).
+				WithString("session_id", s.Key).
+				WithString("error_category", lightweight.SafeErrorCategory(sessionErr)).
+				Error("orchestration session compaction setup failed")
+			t.deliverTerminal(ctx, s, outcomeFailed,
+				fmt.Sprintf("Orchestration %s failed: session compaction setup failed; check the configured models, agent pool, and orchestrator.compaction settings", s.Key))
+			return
+		}
+		agentOpts = append(agentOpts, lightweight.WithSessionCompactor(appSession.Session))
 	}
 
 	agent := lightweight.New(backend.GetLLM(), newSessionExecutor(s, t.bridge), agentOpts...)
@@ -238,18 +262,37 @@ func (t *Tool) finishRun(ctx context.Context, s *Session, resp *llms.ContentResp
 			finalText = resp.Choices[0].Content
 		}
 		t.deliverTerminal(ctx, s, outcomeSuccess, finalText)
-	case errors.Is(err, context.Canceled):
+	case errors.Is(err, context.Canceled), errors.Is(err, lightweight.ErrContextCancelled):
 		t.deliverTerminal(ctx, s, outcomeStopped,
 			fmt.Sprintf("Orchestration %s was stopped; no result was produced", s.Key))
 	case errors.Is(err, lightweight.ErrCompactionStorm):
 		t.deliverTerminal(ctx, s, outcomeFailed,
 			fmt.Sprintf("Orchestration %s failed: compaction storm - repeated ineffective compaction aborted the session", s.Key))
+	case errors.Is(err, lightweight.ErrMandatoryBudgetExceeded):
+		t.deliverTerminal(ctx, s, outcomeFailed,
+			fmt.Sprintf("Orchestration %s failed: mandatory session content exceeds the usable input budget after compaction; reduce the task or raise models[].context_length or lower orchestrator.compaction.generation_reserve", s.Key))
+	case errors.Is(err, lightweight.ErrCompactionStorageFailed):
+		t.deliverTerminal(ctx, s, outcomeFailed,
+			fmt.Sprintf("Orchestration %s failed: session compaction could not publish required archive files; check orchestrator.compaction.archive_dir permissions and available disk space", s.Key))
 	case errors.Is(err, lightweight.ErrMaxIterationsExceeded):
 		t.deliverTerminal(ctx, s, outcomeFailed,
 			fmt.Sprintf("Orchestration %s failed: iteration limit reached before the objective was completed; refine the task or raise the configured limit", s.Key))
 	default:
 		t.deliverTerminal(ctx, s, outcomeFailed,
-			fmt.Sprintf("Orchestration %s failed: %v", s.Key, err))
+			fmt.Sprintf("Orchestration %s failed: %s", s.Key, safeRunFailureReason(err)))
+	}
+}
+
+func safeRunFailureReason(err error) string {
+	switch {
+	case errors.Is(err, lightweight.ErrModelPanic):
+		return "an internal error occurred (panic recovered); see the application logs"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "the execution deadline or backend request timeout expired; retry or check backend latency"
+	case errors.Is(err, lightweight.ErrNoContent):
+		return "the model backend returned an empty response; retry"
+	default:
+		return "the model backend returned an error; check the backend configuration and application logs"
 	}
 }
 
@@ -315,7 +358,7 @@ func (t *Tool) logDeliveryFailure(s *Session, kind outcomeKind, err error, queue
 		WithString("session_id", s.Key).
 		WithString("outcome", string(kind)).
 		WithString("queue", queueName).
-		WithError(err).
+		WithString("error_category", lightweight.SafeErrorCategory(err)).
 		Error("terminal envelope could not be delivered; message dropped")
 }
 

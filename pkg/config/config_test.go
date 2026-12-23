@@ -116,6 +116,7 @@ models:
     model: configured-model
     url: https://api.example.com/v1
     api_key: model-key
+    context_length: 128000
     top_p: 0.85
     frequency_penalty: 0.25
     health_check:

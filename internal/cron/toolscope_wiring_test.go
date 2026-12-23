@@ -11,6 +11,7 @@ import (
 
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/models"
+	"github.com/hornwind/tg-harness/pkg/agentpool"
 )
 
 // scopeCapturingExecutor implements AgentExecutor and records the context
@@ -26,6 +27,8 @@ func (e *scopeCapturingExecutor) Submit(ctx context.Context, task *AgentTask) er
 	e.ctx = ctx
 	return nil
 }
+
+func (e *scopeCapturingExecutor) Pool() *agentpool.AgentPool { return nil }
 
 func (e *scopeCapturingExecutor) captured() context.Context {
 	e.mu.Lock()

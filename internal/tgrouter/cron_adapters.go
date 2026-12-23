@@ -2,6 +2,7 @@ package tgrouter
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -72,6 +73,12 @@ func (a *cronBackendRegistryAdapter) GetBackend(name string) (cron.LLMBackend, e
 	return &cronLLMBackendAdapter{backend: backend}, nil
 }
 
+// CoreRegistry returns the wrapped application backend registry for summary
+// routing and automatic default alias resolution.
+func (a *cronBackendRegistryAdapter) CoreRegistry() *core.BackendRegistry {
+	return a.registry
+}
+
 // cronLLMBackendAdapter adapts core.Backend to cron.LLMBackend interface.
 type cronLLMBackendAdapter struct {
 	backend *core.Backend
@@ -93,6 +100,21 @@ func (a *cronLLMBackendAdapter) GetThinkingMode() llms.ThinkingMode {
 // agents can compute their own utilization.
 func (a *cronLLMBackendAdapter) ContextLength() int {
 	return a.backend.GetContextLength()
+}
+
+// GetName returns the wrapped backend's registry name.
+func (a *cronLLMBackendAdapter) GetName() string {
+	return a.backend.GetName()
+}
+
+// GetMaxTokens returns the wrapped backend's maximum-token planning hint.
+func (a *cronLLMBackendAdapter) GetMaxTokens() int {
+	return a.backend.GetMaxTokens()
+}
+
+// CoreBackend returns the wrapped registry backend for summary routing.
+func (a *cronLLMBackendAdapter) CoreBackend() *core.Backend {
+	return a.backend
 }
 
 // cronLLMAdapter adapts openai.LLM to cron.LLM interface.
@@ -178,9 +200,10 @@ func (a *cronAgentExecutorAdapter) Submit(ctx context.Context, task *cron.AgentT
 	// Convert cron.AgentTask to agentpool.AgentTask
 	poolTask := &agentpool.AgentTask{
 		ID:         task.ID,
-		Agent:      &cronAgentAdapter{agent: task.Agent},
+		Agent:      task.Agent,
 		History:    task.History,
 		LLMOptions: task.LLMOptions,
+
 		OnComplete: func(result *agentpool.AgentResult) {
 			if task.OnComplete != nil {
 				cronResult := &cron.AgentResult{
@@ -193,16 +216,29 @@ func (a *cronAgentExecutorAdapter) Submit(ctx context.Context, task *cron.AgentT
 			}
 		},
 	}
-	return a.pool.Submit(ctx, poolTask)
+	return mapCronPoolError(a.pool.Submit(ctx, poolTask))
 }
 
-// cronAgentAdapter wraps cron.Agent to implement agentpool.Agent interface.
-type cronAgentAdapter struct {
-	agent cron.Agent
+// Pool returns the shared pool used to execute cron tasks and summaries.
+func (a *cronAgentExecutorAdapter) Pool() *agentpool.AgentPool {
+	return a.pool
 }
 
-func (a *cronAgentAdapter) Execute(ctx context.Context, history *[]llms.MessageContent, opts ...llms.CallOption) (*llms.ContentResponse, error) {
-	return a.agent.Execute(ctx, history, opts...)
+// mapCronPoolError translates pool sentinels to the cron interface's local
+// sentinels so controller error classification works in production.
+func mapCronPoolError(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, agentpool.ErrPoolFull):
+		return cron.ErrAgentPoolFull
+	case errors.Is(err, agentpool.ErrPoolStopped):
+		return cron.ErrAgentPoolStopped
+	case errors.Is(err, agentpool.ErrInvalidTask):
+		return cron.ErrInvalidAgentTask
+	default:
+		return err
+	}
 }
 
 // =============================================================================

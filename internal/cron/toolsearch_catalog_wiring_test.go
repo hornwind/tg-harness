@@ -15,6 +15,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/tools/tasktool"
 	"github.com/hornwind/tg-harness/internal/ai/tools/toolsearch"
 	"github.com/hornwind/tg-harness/internal/models"
+	"github.com/hornwind/tg-harness/pkg/agentpool"
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/ctxbuild"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
@@ -59,6 +60,8 @@ func (e *AgentExecutorCapture) Submit(ctx context.Context, task *AgentTask) erro
 	e.task = task
 	return nil
 }
+
+func (e *AgentExecutorCapture) Pool() *agentpool.AgentPool { return nil }
 
 // cronFixtureTool adapts one fixture declaration to toolsearch.ToolView.
 type cronFixtureTool struct{ tool llms.Tool }

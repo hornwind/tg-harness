@@ -31,6 +31,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/ai/ctxwiring"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/internal/ai/sessionrewrite"
 	"github.com/hornwind/tg-harness/internal/ai/skills"
 	"github.com/hornwind/tg-harness/internal/ai/tools/graphtools"
 	"github.com/hornwind/tg-harness/internal/messagestorage"
@@ -103,7 +104,7 @@ func resolveTimeout(log *logging.Logger) time.Duration {
 	}
 	timeout, err := cfg.GetDelegateTaskConfig().GetTimeout()
 	if err != nil {
-		log.WithError(err).
+		log.WithString("error_category", lightweight.SafeErrorCategory(err)).
 			WithString("component", "delegatetask").
 			WithString("configured", cfg.GetDelegateTaskConfig().Timeout).
 			Warn("configured delegate_task timeout is invalid; falling back to the 70m default")
@@ -188,6 +189,8 @@ type leafBackend interface {
 	GetContextLength() int
 	GetName() string
 	GetThinkingMode() llms.ThinkingMode
+	GetMaxTokens() int
+	CoreBackend() *core.Backend
 }
 
 // backendAccessor resolves the backend serving one leaf run; production
@@ -207,6 +210,8 @@ func (h backendHandle) GetLLM() llms.Model                 { return h.backend.Ge
 func (h backendHandle) GetContextLength() int              { return h.backend.GetContextLength() }
 func (h backendHandle) GetName() string                    { return h.backend.GetName() }
 func (h backendHandle) GetThinkingMode() llms.ThinkingMode { return h.backend.GetThinkingMode() }
+func (h backendHandle) GetMaxTokens() int                  { return h.backend.GetMaxTokens() }
+func (h backendHandle) CoreBackend() *core.Backend         { return h.backend }
 
 // agentPurposeBackend resolves the backend configured for agent runs. With
 // no agent-purpose model configured the registry falls back to the default
@@ -256,42 +261,74 @@ func buildLeafRequest(mode constructionMode, schemas toolSchemaProvider, resolve
 	opts := []llms.CallOption{
 		llms.WithTools(tools),
 		llms.WithThinkingBudget(16384),
-		llms.WithReturnThinking(true),
+		llms.WithReturnThinking(leafReplayReasoning),
 		llms.WithThinkingMode(backend.GetThinkingMode()),
 	}
 
 	return leafRequest{Tools: tools, Options: opts, Backend: backend}, nil
 }
 
+// leafReplayReasoning ties the leaf request option that returns reasoning_content
+// to the compaction request shape so size estimates include replayed reasoning.
+const leafReplayReasoning = true
+
 // newLeafIdentity builds the archive-name identity for one leaf run.
 func newLeafIdentity(chatID int64) string {
 	return fmt.Sprintf("leaf_%d_%d", chatID, time.Now().UnixNano())
 }
 
-// leafCompactionHook returns the compaction hook for a leaf run, or nil
-// when leaf compaction is disabled (the default). The hook is built from
-// the leaf's own backend and context length so archive naming and cleanup
-// calls stay leaf-scoped.
-func leafCompactionHook(llm llms.Model, contextLength int, chatID int64, filteredTools []llms.Tool, log *logging.Logger, thinkingMode llms.ThinkingMode) lightweight.CompactionHook {
-	cfg := config.GetConfig()
-	if cfg == nil {
-		return nil
+// leafCompactionEnabled reports whether the independent delegate-task leaf
+// compaction switch is on.
+func leafCompactionEnabled(appCfg *config.Config) bool {
+	if appCfg == nil {
+		return false
 	}
-	orchCfg := cfg.GetOrchestratorConfig()
-	if orchCfg == nil || !orchCfg.Compaction.LeafEnabled {
-		return nil
+	orchCfg := appCfg.GetOrchestratorConfig()
+	return orchCfg != nil && orchCfg.Compaction.LeafEnabled
+}
+
+// leafCompactionSession returns a fresh adaptive compaction session for one
+// enabled leaf run. The session uses the leaf's own backend, request tools,
+// captured layout, identity and archive policy so compaction stays
+// leaf-scoped.
+func leafCompactionSession(appCfg *config.Config, backend leafBackend, chatID int64, tools []llms.Tool, log *logging.Logger, layout sessioncompact.Layout) (*sessionrewrite.ApplicationSession, error) {
+	if !leafCompactionEnabled(appCfg) {
+		return nil, fmt.Errorf("leaf compaction is disabled")
 	}
+	orchCfg := appCfg.GetOrchestratorConfig()
 
 	// The compaction reminder tells the leaf to read the archive back; if
 	// the leaf has no file-read tool that instruction cannot be followed,
 	// so say so up front. The archive still serves the user directly.
-	if !hasFileReadTool(filteredTools) {
+	if !hasFileReadTool(tools) {
 		log.WithString("component", "delegatetask").
 			Warn("leaf compaction is enabled but the leaf toolset has no file-read tool; the leaf cannot read compaction archives back")
 	}
 
-	identity := newLeafIdentity(chatID)
-	return sessioncompact.New(orchCfg.Compaction, llm, contextLength, identity, chatID, log, thinkingMode).Hook()
+	pool := agentpool.GetManager().Pool()
+	if pool == nil {
+		return nil, fmt.Errorf("agent pool not initialized")
+	}
+	appSession, err := sessionrewrite.NewSession(sessionrewrite.SessionParams{
+		Compaction:      orchCfg.Compaction,
+		Registry:        core.GetBackendRegistry(),
+		Pool:            pool,
+		Running:         backend.CoreBackend(),
+		BackendName:     backend.GetName(),
+		ContextTokens:   backend.GetContextLength(),
+		MaxTokensHint:   backend.GetMaxTokens(),
+		Tools:           tools,
+		ReplayReasoning: leafReplayReasoning,
+		Layout:          layout,
+		Identity:        newLeafIdentity(chatID),
+		ChatID:          chatID,
+		Logger:          log,
+		TaskTimeout:     sessionrewrite.AgentPoolTaskTimeout(appCfg),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("initialize leaf compaction: %w", err)
+	}
+	return appSession, nil
 }
 
 // hasFileReadTool reports whether any tool name matches a known file-read
@@ -468,13 +505,13 @@ func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, erro
 	// 1. Parse JSON input
 	var params map[string]interface{}
 	if err := json.Unmarshal([]byte(input), &params); err != nil {
-		log.WithError(err).Warn("failed to parse input")
-		return "", fmt.Errorf("invalid JSON input: %w", err)
+		log.WithString("error_category", lightweight.SafeErrorCategory(err)).Warn("failed to parse input")
+		return "", wrapLeafError("invalid JSON input: the delegate_task arguments are not valid JSON; provide a JSON object with a non-empty prompt", err)
 	}
 
 	// 2. Validate parameters
 	if err := t.ValidateParameters(params); err != nil {
-		log.WithError(err).Warn("invalid parameters")
+		log.WithString("error_category", lightweight.SafeErrorCategory(err)).Warn("invalid parameters")
 		return "", err
 	}
 
@@ -499,7 +536,7 @@ func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, erro
 		if err != nil {
 			// Log warning, fall back to default
 			log.WithString("subagent_type", subagentType).
-				WithError(err).
+				WithString("error_category", lightweight.SafeErrorCategory(err)).
 				Warn("agent not found, using default prompt")
 			systemPromptToUse = defaultSystemPrompt
 		} else {
@@ -526,14 +563,18 @@ func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, erro
 	// construction.
 	var history []llms.MessageContent
 	var mode constructionMode
+	var layout sessioncompact.Layout
 	repo := t.executor.GetRepository()
 	selectedBackend, err := agentPurposeBackend()
 	if err != nil {
-		return "", err
+		return "", wrapLeafError(
+			"delegate_task could not resolve a backend for the subagent; check the configured models and agent-purpose backend",
+			err,
+		)
 	}
 	ctxManager := ctxwiring.NewManager(repo, false, requeststate.ScopeSubagentLeaf, ctxbuild.WithChatTarget(selectedBackend.ChatOrigin()))
 	if forkContext {
-		mode, history, err = t.buildForkContext(ctx, ctxManager, agentContent, skillsToLoad, prompt)
+		mode, history, layout, err = t.buildForkContext(ctx, ctxManager, agentContent, skillsToLoad, prompt)
 		if err != nil {
 			return "", err
 		}
@@ -542,7 +583,7 @@ func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, erro
 			Info("using forked context for subagent")
 	} else {
 		mode = constructionIsolated
-		history = buildIsolatedContext(ctxManager, systemPromptToUse, skillsToLoad, prompt)
+		history, layout = buildIsolatedContextWithLayout(ctxManager, systemPromptToUse, skillsToLoad, prompt)
 	}
 
 	// One read of the graph-tools switch per call. Every per-run effect that
@@ -559,14 +600,17 @@ func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, erro
 	// the filtered subset.
 	req, err := buildLeafRequest(mode, t.executor, func() (leafBackend, error) { return selectedBackend, nil }, excluded)
 	if err != nil {
-		log.WithError(err).Error("failed to get backend")
-		return "", err
+		log.WithString("error_category", lightweight.SafeErrorCategory(err)).Error("failed to get backend")
+		return "", wrapLeafError(
+			"delegate_task could not prepare the subagent request; check the configured models and backend registry",
+			err,
+		)
 	}
 
-	// 7. Create lightweight agent. The compaction hook is wired only when
-	// leaf compaction is enabled in the configuration; when disabled the
-	// option is omitted entirely, so the leaf loop runs byte-identically to
-	// a hook-free agent.
+	// 7. Create lightweight agent. Session compaction is wired only when leaf
+	// compaction is enabled in the configuration; when disabled the option is
+	// omitted entirely, so the leaf loop runs without session compaction
+	// state or preflight.
 	agentLogger := log.WithString("component", "lightweight-agent")
 	leafExecutor := leafExecutorFor(
 		mode,
@@ -582,15 +626,24 @@ func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, erro
 		// construction and both receive it.
 		lightweight.WithContextCapacity(int64(req.Backend.GetContextLength())),
 	}
-	if hook := leafCompactionHook(
-		req.Backend.GetLLM(),
-		req.Backend.GetContextLength(),
-		chatID,
-		req.Tools,
-		agentLogger,
-		req.Backend.GetThinkingMode(),
-	); hook != nil {
-		agentOpts = append(agentOpts, lightweight.WithCompactionHook(hook))
+	appCfg := config.GetConfig()
+	if leafCompactionEnabled(appCfg) {
+		compactionSession, err := leafCompactionSession(
+			appCfg,
+			req.Backend,
+			chatID,
+			req.Tools,
+			agentLogger,
+			layout,
+		)
+		if err != nil {
+			log.WithString("error_category", lightweight.SafeErrorCategory(err)).Error("failed to initialize leaf compaction")
+			return "", wrapLeafError(
+				"delegate_task could not initialize session compaction for the subagent; check orchestrator.compaction and agent_pool configuration",
+				err,
+			)
+		}
+		agentOpts = append(agentOpts, lightweight.WithSessionCompactor(compactionSession.Session))
 	}
 	agent := lightweight.New(req.Backend.GetLLM(), leafExecutor, agentOpts...)
 
@@ -604,7 +657,6 @@ func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, erro
 	// 9. Create task (the pool-side per-task timeout carries the same
 	// value as the tool cap above)
 	task := buildAgentTask(agent, &history, req.Options, timeout)
-
 	// 10. Submit to pool with configured timeout
 	ctx = withLeafActor(ctx, subagentType)
 	// Leaf spawn boundary: the subagent's own tool calls run on the leaf
@@ -633,15 +685,29 @@ func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, erro
 			Warn("backend name is empty; using \"unknown\" for the metric label")
 	}
 	defer observeSubagentDuration(result, backendName, agentNameLabel)
-	if err != nil {
-		log.WithError(err).Error("pool submission failed")
-		return "", fmt.Errorf("subagent submission failed: %w", err)
+	// SubmitSync returns the task's execution error both as result.Error and
+	// as err, so classify execution failures before submission failures.
+	// Only caller cancellation/deadline or the agent's own stop sentinel is a
+	// stop; a provider timeout that wraps context.DeadlineExceeded while the
+	// caller context is live remains an execution failure.
+	if result != nil && result.Error != nil {
+		if leafStopped(ctx, result.Error) {
+			log.WithString("error_category", lightweight.SafeErrorCategory(result.Error)).Warn("subagent stopped")
+			return "", leafStoppedError(ctx, result.Error)
+		}
+		log.WithString("error_category", lightweight.SafeErrorCategory(result.Error)).Error("subagent execution failed")
+		return "", leafExecutionError(result.Error)
 	}
-
-	// 11. Check for execution error
-	if result.Error != nil {
-		log.WithError(result.Error).Error("subagent execution failed")
-		return "", fmt.Errorf("subagent execution failed: %w", result.Error)
+	if err != nil {
+		if leafStopped(ctx, err) {
+			log.WithString("error_category", lightweight.SafeErrorCategory(err)).Warn("subagent stopped")
+			return "", leafStoppedError(ctx, err)
+		}
+		log.WithString("error_category", lightweight.SafeErrorCategory(err)).Error("pool submission failed")
+		return "", wrapLeafError(
+			"subagent submission failed: the agent pool could not accept the task; retry later or check pool capacity and application logs",
+			err,
+		)
 	}
 
 	// 12. Extract response content
@@ -674,7 +740,7 @@ func observeSubagentDuration(result *agentpool.AgentResult, backendName, agentNa
 			logging.GetLogger().
 				WithString("component", "metrics").
 				WithString("metric", "subagent_duration_seconds").
-				WithError(fmt.Errorf("%v", r)).
+				WithString("panic_type", fmt.Sprintf("%T", r)).
 				Warn("observation panicked; swallowed")
 		}
 	}()
@@ -698,36 +764,52 @@ func observeSubagentDuration(result *agentpool.AgentResult, backendName, agentNa
 //
 // Unavailable context falls back to isolated construction. Invalid or unsupported
 // stored history aborts the run before generation.
-func (t *delegateTaskTool) buildForkContext(ctx context.Context, mgr ctxbuild.Manager, agentContent string, skillsToLoad []string, prompt string) (constructionMode, []llms.MessageContent, error) {
+func (t *delegateTaskTool) buildForkContext(ctx context.Context, mgr ctxbuild.Manager, agentContent string, skillsToLoad []string, prompt string) (constructionMode, []llms.MessageContent, sessioncompact.Layout, error) {
 	log := logging.GetLogger().WithString("component", "delegatetask-fork")
 
 	// Fallbacks reuse the same skill and reminder layout as isolated runs.
+	isolatedFallback := func() (constructionMode, []llms.MessageContent, sessioncompact.Layout, error) {
+		isolated, layout := buildIsolatedContextWithLayout(mgr, fallbackSystemPrompt(agentContent), skillsToLoad, prompt)
+		return constructionIsolated, isolated, layout, nil
+	}
 	if t.executor.GetRepository() == nil {
 		log.Warn("repository not available; subagent runs on isolated minimal context")
 		log.Info("subagent run starting on fallback context (isolated minimal)")
-		return constructionIsolated, buildIsolatedContext(mgr, fallbackSystemPrompt(agentContent), skillsToLoad, prompt), nil
+		return isolatedFallback()
 	}
 
 	chatID, ok := requeststate.GetChatIDFromContext(ctx)
 	if !ok {
 		log.Warn("no chat ID in request state; subagent runs on isolated minimal context")
 		log.Info("subagent run starting on fallback context (isolated minimal)")
-		return constructionIsolated, buildIsolatedContext(mgr, fallbackSystemPrompt(agentContent), skillsToLoad, prompt), nil
+		return isolatedFallback()
 	}
 
 	result, err := mgr.Build(ctx, chatID)
 	if errors.Is(err, messagestorage.ErrInvalidRecord) || errors.Is(err, messagestorage.ErrUnsupportedProjection) {
-		return constructionFork, nil, fmt.Errorf("invalid fork history: %w", err)
+		return constructionFork, nil, sessioncompact.Layout{}, wrapLeafError(
+			"invalid fork history: the stored chat history cannot be projected for forked execution; start the subagent without fork_context",
+			err,
+		)
 	}
 	if err != nil || result == nil || result.Status != ctxbuild.BuildStatusReady {
-		log.WithError(err).
+		log.WithString("error_category", lightweight.SafeErrorCategory(err)).
 			WithInt64("chatID", chatID).
 			Warn("failed to build forked context from chat history (bucket missing or unreadable); subagent proceeds on isolated minimal context without conversation history")
 		log.Info("subagent run starting on fallback context (isolated minimal)")
-		return constructionIsolated, buildIsolatedContext(mgr, fallbackSystemPrompt(agentContent), skillsToLoad, prompt), nil
+		return isolatedFallback()
 	}
 
-	return constructionFork, appendSubagentSuffix(result.Messages, agentContent, skillsToLoad, prompt), nil
+	history := appendSubagentSuffix(result.Messages, agentContent, skillsToLoad, prompt)
+	layout := sessioncompact.NewForkLayout(sessioncompact.ForkCounts{
+		ProtectedStatic:       result.Composition.ProtectedStatic,
+		ProtectedPinnedMemory: result.Composition.ProtectedPinnedMemory,
+		EligiblePriorSummary:  result.Composition.EligiblePriorSummary,
+		ProtectedExamples:     result.Composition.ProtectedExamples,
+		EligibleInherited:     result.Composition.EligibleInherited,
+		ProtectedTask:         len(history) - len(result.Messages),
+	})
+	return constructionFork, history, layout, nil
 }
 
 // appendSubagentSuffix appends the subagent-specific messages after the
@@ -749,7 +831,7 @@ func appendSubagentSuffix(prefix []llms.MessageContent, agentContent string, ski
 		skill, err := skills.GetLoader().GetSkill(skillName)
 		if err != nil {
 			log.WithString("skill", skillName).
-				WithError(err).
+				WithString("error_category", lightweight.SafeErrorCategory(err)).
 				Warn("skill not found for agent, skipping")
 			continue
 		}
@@ -765,6 +847,68 @@ func appendSubagentSuffix(prefix []llms.MessageContent, agentContent string, ski
 		Role:  llms.ChatMessageTypeHuman,
 		Parts: []llms.ContentPart{llms.TextContent{Text: prompt}},
 	})
+}
+
+// leafStopped reports whether a leaf result or submission error represents a
+// caller cancellation/deadline or the agent's own stop sentinel, rather than
+// an infrastructure failure. A backend-originated context.DeadlineExceeded
+// alone does not qualify while the caller context remains live.
+func leafStopped(ctx context.Context, err error) bool {
+	return ctx.Err() != nil || errors.Is(err, lightweight.ErrContextCancelled)
+}
+
+// leafWrappedError keeps the typed cause for errors.Is/errors.As while
+// exposing only fixed safe text; provider and compaction errors may contain
+// payloads that must not reach the tool response or logs.
+type leafWrappedError struct {
+	message string
+	cause   error
+}
+
+func (e *leafWrappedError) Error() string {
+	return e.message
+}
+
+func (e *leafWrappedError) Unwrap() error {
+	return e.cause
+}
+
+func wrapLeafError(message string, cause error) error {
+	return &leafWrappedError{message: message, cause: cause}
+}
+
+func leafStoppedError(ctx context.Context, err error) error {
+	message := "subagent stopped: execution was canceled; no result was produced"
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() != nil && !errors.Is(ctx.Err(), context.Canceled) {
+		message = "subagent stopped: the execution deadline expired; no result was produced"
+	}
+	return wrapLeafError(message, err)
+}
+
+func leafExecutionError(err error) error {
+	var message string
+	switch {
+	case errors.Is(err, lightweight.ErrCompactionStorm):
+		message = "subagent execution failed: compaction storm - repeated ineffective compaction aborted the session"
+	case errors.Is(err, lightweight.ErrMandatoryBudgetExceeded):
+		message = "subagent execution failed: mandatory session content exceeds the usable input budget after compaction; reduce the task or use a model with a larger context window"
+	case errors.Is(err, lightweight.ErrCompactionStorageFailed):
+		message = "subagent execution failed: session compaction could not publish required archive files; check orchestrator.compaction.archive_dir permissions and available disk space"
+	case errors.Is(err, lightweight.ErrMaxIterationsExceeded):
+		message = "subagent execution failed: iteration limit reached before completion; narrow the task or raise the configured limit"
+	case errors.Is(err, context.DeadlineExceeded):
+		message = "subagent execution failed: the model request timed out; retry or use a faster backend"
+	default:
+		message = "subagent execution failed: the model backend returned an error; retry or check the backend configuration and application logs"
+	}
+	return wrapLeafError(message, err)
+}
+
+// buildIsolatedContextWithLayout builds a standalone subagent context and
+// captures its minimal construction layout in one place.
+func buildIsolatedContextWithLayout(mgr ctxbuild.Manager, systemPrompt string, skillsToLoad []string, prompt string) ([]llms.MessageContent, sessioncompact.Layout) {
+	history := buildIsolatedContext(mgr, systemPrompt, skillsToLoad, prompt)
+	return history, sessioncompact.NewMinimalLayout(len(history))
 }
 
 // buildIsolatedContext builds a standalone subagent context with no repository
@@ -783,7 +927,7 @@ func buildIsolatedContext(mgr ctxbuild.Manager, systemPrompt string, skillsToLoa
 		skill, err := skills.GetLoader().GetSkill(skillName)
 		if err != nil {
 			log.WithString("skill", skillName).
-				WithError(err).
+				WithString("error_category", lightweight.SafeErrorCategory(err)).
 				Warn("skill not found for agent, skipping")
 			continue
 		}

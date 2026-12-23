@@ -1,39 +1,47 @@
 package config
 
-// CompactionConfig configures mid-session history compaction for the
-// orchestrator. It is nested under OrchestratorConfig.
+// CompactionConfig configures adaptive mid-session history compaction for the
+// orchestrator and delegate-task leaf sessions. It is nested under
+// OrchestratorConfig.
 type CompactionConfig struct {
-	// Enabled turns mid-session compaction on or off. When false, sessions
-	// run without compaction and rely solely on the model context limit.
+	// Enabled turns mid-session compaction on or off for orchestrator
+	// sessions. When false, orchestrator sessions run without adaptive
+	// compaction.
 	Enabled bool `yaml:"enabled" mapstructure:"enabled"`
 
-	// TriggerRatio is the fraction of the model context usage above which
-	// compaction is attempted before the next LLM call.
+	// LeafEnabled turns compaction on for delegate_task leaf subagents and
+	// scheduled subagent runs. It is independent of Enabled and off by
+	// default.
+	LeafEnabled bool `yaml:"leaf_enabled" mapstructure:"leaf_enabled"`
+
+	// TriggerRatio is the fraction of the model context window at which
+	// compaction triggers before the next working request.
 	TriggerRatio float64 `yaml:"trigger_ratio" mapstructure:"trigger_ratio"`
 
-	// CharFallbackCeiling is the total history character count above which
-	// compaction triggers when token usage is unavailable. This is an
-	// uncalibrated heuristic: it exists as a safety net, not a precise
-	// signal.
-	CharFallbackCeiling int `yaml:"char_fallback_ceiling" mapstructure:"char_fallback_ceiling"`
+	// TargetRatio is the soft fraction of the model context window to retain
+	// after compaction.
+	TargetRatio float64 `yaml:"target_ratio" mapstructure:"target_ratio"`
 
-	// CompactRatio is the fraction of unpinned history archived per
-	// compaction run.
-	CompactRatio float64 `yaml:"compact_ratio" mapstructure:"compact_ratio"`
+	// GenerationReserve is the explicit token reserve for generation. Zero
+	// selects positive models[].max_tokens as a planning hint when available,
+	// otherwise a bounded trial reserve.
+	GenerationReserve int `yaml:"generation_reserve" mapstructure:"generation_reserve"`
 
-	// ArchiveDir is the directory where compaction archives are written.
+	// ArchiveDir is the directory where session archives are written.
 	ArchiveDir string `yaml:"archive_dir" mapstructure:"archive_dir"`
 
-	// CleanupPrompt is the prompt used to clean the archived verbatim
-	// transcript into structured notes. Empty string selects the built-in
-	// default prompt.
+	// CleanupPrompt is the system prompt used to summarize archived
+	// transcripts. Empty string selects the built-in adaptive prompt.
 	CleanupPrompt string `yaml:"cleanup_prompt" mapstructure:"cleanup_prompt"`
-
-	// LeafEnabled turns compaction on for delegate_task leaf subagents. It
-	// is off by default so main-bot delegation behavior stays unchanged
-	// until leaf compaction is explicitly opted into.
-	LeafEnabled bool `yaml:"leaf_enabled" mapstructure:"leaf_enabled"`
 }
+
+// Legacy compaction keys removed from the active schema. They are checked
+// during configuration loading so operators receive migration guidance
+// instead of silent re-interpretation.
+const (
+	legacyCompactionCompactRatioKey        = "orchestrator.compaction.compact_ratio"
+	legacyCompactionCharFallbackCeilingKey = "orchestrator.compaction.char_fallback_ceiling"
+)
 
 // OrchestratorConfig holds configuration for the orchestrator sessions.
 type OrchestratorConfig struct {
@@ -59,8 +67,9 @@ type OrchestratorConfig struct {
 }
 
 // DefaultOrchestratorConfig returns the default orchestrator configuration:
-// 48-way subagent dispatch, a 256-iteration loop cap, compaction enabled at
-// 75% context usage with a 50% archive ratio, and leaf compaction off.
+// 48-way subagent dispatch, a 256-iteration loop cap, orchestrator compaction
+// enabled with a 75% trigger, 50% target and automatic reserve, and leaf
+// compaction off.
 func DefaultOrchestratorConfig() OrchestratorConfig {
 	return OrchestratorConfig{
 		SystemPromptFile: "",
@@ -68,13 +77,13 @@ func DefaultOrchestratorConfig() OrchestratorConfig {
 		MaxSubagents:     48,
 		MaxIterations:    256,
 		Compaction: CompactionConfig{
-			Enabled:             true,
-			TriggerRatio:        0.75,
-			CharFallbackCeiling: 400000,
-			CompactRatio:        0.5,
-			ArchiveDir:          "./orchestrator_archive",
-			CleanupPrompt:       "",
-			LeafEnabled:         false,
+			Enabled:           true,
+			LeafEnabled:       false,
+			TriggerRatio:      0.75,
+			TargetRatio:       0.5,
+			GenerationReserve: 0,
+			ArchiveDir:        "./orchestrator_archive",
+			CleanupPrompt:     "",
 		},
 	}
 }

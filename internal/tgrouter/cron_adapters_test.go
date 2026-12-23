@@ -1,12 +1,20 @@
 package tgrouter
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/hornwind/tg-harness/internal/ai/agents"
 	"github.com/hornwind/tg-harness/internal/ai/tools/tasktool"
+	"github.com/hornwind/tg-harness/internal/cron"
+	"github.com/hornwind/tg-harness/pkg/agentpool"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -58,4 +66,140 @@ func TestCronAdapter_ExcludesTaskTools(t *testing.T) {
 		assert.Contains(t, cronSchemaExcludedTools, name)
 	}
 	assert.ElementsMatch(t, cronSchemaExcludedTools, tasktool.ToolNames)
+}
+
+type cronAdapterTestAgent struct{}
+
+func (a *cronAdapterTestAgent) Execute(
+	_ context.Context,
+	_ *[]llms.MessageContent,
+	_ ...llms.CallOption,
+) (*llms.ContentResponse, error) {
+	return &llms.ContentResponse{
+		Choices: []*llms.ContentChoice{{Content: "adapter-answer"}},
+	}, nil
+}
+
+func TestCronAgentExecutorAdapter_CompletesOnce(t *testing.T) {
+	pool := agentpool.New(
+		agentpool.WithMaxWorkers(1),
+		agentpool.WithTaskTimeout(5*time.Second),
+	)
+	t.Cleanup(pool.StopAndWait)
+	adapter := &cronAgentExecutorAdapter{pool: pool}
+	assert.Same(t, pool, adapter.Pool())
+
+	done := make(chan *cron.AgentResult, 1)
+	var callbacks atomic.Int64
+	history := []llms.MessageContent{}
+
+	err := adapter.Submit(t.Context(), &cron.AgentTask{
+		ID:      "cron-adapter-task",
+		Agent:   &cronAdapterTestAgent{},
+		History: &history,
+		OnComplete: func(result *cron.AgentResult) {
+			callbacks.Add(1)
+			done <- result
+		},
+	})
+	require.NoError(t, err)
+	select {
+	case result := <-done:
+		require.NotNil(t, result)
+		assert.Equal(t, "cron-adapter-task", result.TaskID)
+		assert.NoError(t, result.Error)
+		require.NotNil(t, result.Response)
+		assert.Equal(t, "adapter-answer", result.Response.Choices[0].Content)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for cron adapter completion")
+	}
+	pool.StopAndWait()
+	assert.Equal(t, int64(1), callbacks.Load(), "completion callback must run once")
+}
+
+func TestCronAgentExecutorAdapter_MapsPoolErrors(t *testing.T) {
+	tests := []struct {
+		name string
+		in   error
+		want error
+	}{
+		{name: "nil", in: nil, want: nil},
+		{name: "pool full", in: agentpool.ErrPoolFull, want: cron.ErrAgentPoolFull},
+		{name: "wrapped pool full", in: fmt.Errorf("admission: %w", agentpool.ErrPoolFull), want: cron.ErrAgentPoolFull},
+		{name: "pool stopped", in: agentpool.ErrPoolStopped, want: cron.ErrAgentPoolStopped},
+		{name: "invalid task", in: agentpool.ErrInvalidTask, want: cron.ErrInvalidAgentTask},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := mapCronPoolError(tt.in)
+			if tt.want == nil {
+				assert.NoError(t, got)
+				return
+			}
+			require.Error(t, got)
+			assert.ErrorIs(t, got, tt.want)
+		})
+	}
+
+	unrelated := errors.New("unrelated pool failure")
+	assert.ErrorIs(t, mapCronPoolError(unrelated), unrelated)
+
+	pool := agentpool.New(agentpool.WithMaxWorkers(1))
+	pool.StopAndWait()
+	adapter := &cronAgentExecutorAdapter{pool: pool}
+	history := []llms.MessageContent{}
+	err := adapter.Submit(t.Context(), &cron.AgentTask{
+		Agent:   &cronAdapterTestAgent{},
+		History: &history,
+	})
+	assert.ErrorIs(t, err, cron.ErrAgentPoolStopped)
+
+	err = adapter.Submit(t.Context(), &cron.AgentTask{
+		Agent:   &cronAdapterTestAgent{},
+		History: nil,
+	})
+	assert.ErrorIs(t, err, cron.ErrInvalidAgentTask)
+}
+
+type holdingCronAgent struct{ entered, release chan struct{} }
+
+func (a holdingCronAgent) Execute(ctx context.Context, _ *[]llms.MessageContent, _ ...llms.CallOption) (*llms.ContentResponse, error) {
+	close(a.entered)
+	select {
+	case <-a.release:
+		return &llms.ContentResponse{}, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func TestCronAdapterRejectsWithoutCallbackAndAllowsRetry(t *testing.T) {
+	pool := agentpool.New(agentpool.WithMaxWorkers(1), agentpool.WithQueueSize(1), agentpool.WithNonBlocking(true))
+	t.Cleanup(pool.StopAndWait)
+	adapter := cronAgentExecutorAdapter{pool: pool}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	hold := holdingCronAgent{make(chan struct{}), make(chan struct{})}
+	h := []llms.MessageContent{}
+	require.NoError(t, adapter.Submit(ctx, &cron.AgentTask{ID: "held", Agent: hold, History: &h}))
+	select {
+	case <-hold.entered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	queued := make(chan struct{})
+	require.NoError(t, adapter.Submit(ctx, &cron.AgentTask{ID: "queued", Agent: &cronAdapterTestAgent{}, History: &h, OnComplete: func(*cron.AgentResult) { close(queued) }}))
+	var callbacks atomic.Int32
+	retry := &cron.AgentTask{ID: "retry", Agent: &cronAdapterTestAgent{}, History: &h, OnComplete: func(*cron.AgentResult) { callbacks.Add(1) }}
+	require.ErrorIs(t, adapter.Submit(ctx, retry), cron.ErrAgentPoolFull)
+	close(hold.release)
+	select {
+	case <-queued:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	require.Zero(t, callbacks.Load())
+	require.NoError(t, adapter.Submit(ctx, retry))
+	pool.StopAndWait()
+	require.EqualValues(t, 1, callbacks.Load())
 }

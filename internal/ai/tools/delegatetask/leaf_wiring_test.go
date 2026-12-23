@@ -6,16 +6,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
 
+	"github.com/hornwind/tg-harness/internal/ai/core"
+	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/config"
 	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/hornwind/tg-harness/pkg/logging"
+	"github.com/hornwind/tg-harness/pkg/sessioncompact"
 )
 
 // leafWiringMockLLM satisfies llms.Model for the compactor constructor; the
@@ -128,29 +131,72 @@ func captureLeafLogs(t *testing.T) *observer.ObservedLogs {
 	return obs
 }
 
-func TestLeafCompactionHook_DisabledByDefault(t *testing.T) {
+func TestLeafCompactionSession_DisabledByDefault(t *testing.T) {
 	setLeafEnabled(t, false)
-	logger := &logging.Logger{}
+	backend := mockLeafBackend{name: "default", contextLength: 1000}
+	assert.False(t, leafCompactionEnabled(config.GetConfig()), "leaf compaction off must not be enabled")
 
-	hook := leafCompactionHook(&leafWiringMockLLM{}, 1000, 7, nil, logger, llms.ThinkingModeXHigh)
-	assert.Nil(t, hook, "leaf compaction off must yield a nil hook - no compactor is built")
+	session, err := leafCompactionSession(config.GetConfig(), backend, 7, nil, logging.GetLogger(), sessioncompact.NewMinimalLayout(0))
+	require.Error(t, err)
+	assert.Nil(t, session, "disabled leaf compaction must not build session state")
+	assert.Contains(t, err.Error(), "disabled")
 }
 
-func TestLeafCompactionHook_Enabled(t *testing.T) {
+func TestLeafCompactionSession_Enabled(t *testing.T) {
 	setLeafEnabled(t, true)
-	logger := &logging.Logger{}
+	appLogger := logging.GetLogger()
+	obs := captureLeafLogs(t)
+	ctx := config.GetConfig()
+	ctx.AgentPool = config.DefaultAgentPoolConfig()
+	coreBackend := registerLeafCoreBackend(t, "leaf-meta-backend", 1000, 800)
+	backend := mockLeafBackend{
+		name:          "leaf-meta-backend",
+		contextLength: 1000,
+		maxTokens:     800,
+		coreBackend:   coreBackend,
+	}
 
 	tools := []llms.Tool{
 		{Type: "function", Function: &llms.FunctionDefinition{Name: "read_text_file"}},
 	}
-	hook := leafCompactionHook(&leafWiringMockLLM{}, 1000, 7, tools, logger, llms.ThinkingModeXHigh)
-	assert.NotNil(t, hook, "leaf compaction on must wire the hook")
+	session, err := leafCompactionSession(ctx, backend, 7, tools, appLogger, sessioncompact.NewMinimalLayout(0))
+	require.NoError(t, err)
+	assert.NotNil(t, session, "leaf compaction on must wire a fresh session")
+	assert.NotNil(t, session.Session)
+	assert.NotNil(t, session.Rewriter)
+
+	// The non-zero max_tokens hint must reach limit planning: 800 leaves the
+	// default 1000-token window unusable and triggers the documented
+	// correction warning (1000 target 500, corrected reserve 250).
+	entries := obs.FilterMessage("automatic generation reserve corrected").All()
+	require.Len(t, entries, 1)
+	fields := entries[0].ContextMap()
+	assert.Equal(t, "leaf-meta-backend", fields["backend"])
+	assert.Equal(t, int64(1000), fields["capacity"])
+	assert.Equal(t, int64(800), fields["original_reserve"])
+	assert.Equal(t, int64(250), fields["corrected_reserve"])
 }
 
-// TestLeafCompactionHook_FileReadWarning: the FR-32 warning fires when the
+func registerLeafCoreBackend(t *testing.T, name string, contextLength, maxTokens int) *core.Backend {
+	t.Helper()
+	registry := core.GetBackendRegistry()
+	cfg := config.ModelConfig{
+		Name:          name,
+		Purpose:       models.ModelPurposeAgent,
+		ContextLength: contextLength,
+		MaxTokens:     maxTokens,
+	}
+	require.NoError(t, registry.RegisterBackend(name, cfg, true, models.ModelPurposeAgent, nil))
+	t.Cleanup(func() { _ = registry.RemoveBackend(name) })
+	backend, err := registry.GetBackend(name)
+	require.NoError(t, err)
+	return backend
+}
+
+// TestLeafCompactionSession_FileReadWarning: the warning fires when the
 // wired leaf toolset cannot read archives back, and stays silent when it
 // can.
-func TestLeafCompactionHook_FileReadWarning(t *testing.T) {
+func TestLeafCompactionSession_FileReadWarning(t *testing.T) {
 	t.Run("no file-read tool warns", func(t *testing.T) {
 		setLeafEnabled(t, true)
 		obs := captureLeafLogs(t)
@@ -158,8 +204,11 @@ func TestLeafCompactionHook_FileReadWarning(t *testing.T) {
 		tools := []llms.Tool{
 			{Type: "function", Function: &llms.FunctionDefinition{Name: "websearch"}},
 		}
-		hook := leafCompactionHook(&leafWiringMockLLM{}, 1000, 7, tools, logging.GetLogger(), llms.ThinkingModeXHigh)
-		require.NotNil(t, hook)
+		appCfg := config.GetConfig()
+		appCfg.AgentPool = config.DefaultAgentPoolConfig()
+		session, err := leafCompactionSession(appCfg, mockLeafBackend{name: "default", contextLength: 1000}, 7, tools, logging.GetLogger(), sessioncompact.NewMinimalLayout(0))
+		require.NoError(t, err)
+		require.NotNil(t, session)
 
 		warned := false
 		for _, e := range obs.FilterLevelExact(zapcore.WarnLevel).All() {
@@ -177,8 +226,11 @@ func TestLeafCompactionHook_FileReadWarning(t *testing.T) {
 		tools := []llms.Tool{
 			{Type: "function", Function: &llms.FunctionDefinition{Name: "mcp_filesystem_read_text_file"}},
 		}
-		hook := leafCompactionHook(&leafWiringMockLLM{}, 1000, 7, tools, logging.GetLogger(), llms.ThinkingModeXHigh)
-		require.NotNil(t, hook)
+		appCfg := config.GetConfig()
+		appCfg.AgentPool = config.DefaultAgentPoolConfig()
+		session, err := leafCompactionSession(appCfg, mockLeafBackend{name: "default", contextLength: 1000}, 7, tools, logging.GetLogger(), sessioncompact.NewMinimalLayout(0))
+		require.NoError(t, err)
+		require.NotNil(t, session)
 
 		for _, e := range obs.FilterLevelExact(zapcore.WarnLevel).All() {
 			assert.NotContains(t, e.Message, "no file-read tool",

@@ -3,11 +3,12 @@ package delegatetask
 import (
 	"context"
 	"errors"
-	"github.com/hornwind/tg-harness/internal/messagestorage"
 	"testing"
 
+	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/ai/ctxwiring"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/internal/messagestorage"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/stretchr/testify/assert"
@@ -20,16 +21,20 @@ import (
 type mockLeafBackend struct {
 	name          string
 	contextLength int
+	maxTokens     int
 	thinkingMode  llms.ThinkingMode
+	coreBackend   *core.Backend
 }
 
 func (m mockLeafBackend) ChatOrigin() messagestorage.Origin {
 	return messagestorage.Origin{API: "openai_chat", Backend: m.name, Model: "test-model"}
 }
 
-func (m mockLeafBackend) GetLLM() llms.Model    { return nil }
-func (m mockLeafBackend) GetContextLength() int { return m.contextLength }
-func (m mockLeafBackend) GetName() string       { return m.name }
+func (m mockLeafBackend) GetLLM() llms.Model         { return nil }
+func (m mockLeafBackend) GetContextLength() int      { return m.contextLength }
+func (m mockLeafBackend) GetName() string            { return m.name }
+func (m mockLeafBackend) GetMaxTokens() int          { return m.maxTokens }
+func (m mockLeafBackend) CoreBackend() *core.Backend { return m.coreBackend }
 func (m mockLeafBackend) GetThinkingMode() llms.ThinkingMode {
 	if m.thinkingMode == "" {
 		return llms.ThinkingModeXHigh
@@ -219,7 +224,7 @@ func TestBuildLeafRequest_FallbackParity(t *testing.T) {
 	forkMgr := ctxwiring.NewManager(repo, false, requeststate.ScopeSubagentLeaf)
 
 	// context.Background() carries no chat ID: the fork builder falls back.
-	mode, history, forkErr := tool.buildForkContext(context.Background(), forkMgr, "", nil, "prompt")
+	mode, history, _, forkErr := tool.buildForkContext(context.Background(), forkMgr, "", nil, "prompt")
 	if forkErr != nil {
 		t.Fatalf("fork context: %v", forkErr)
 	}
