@@ -68,7 +68,12 @@ func FillRegistry(cfg *config.Config) error {
 		if err != nil {
 			log.WithError(err).Error("Failed to create default OpenAI backend")
 		} else {
-			if err := registry.RegisterBackend("default", cfg.Models[0], true, models.ModelPurposeDefault, backend); err != nil {
+			origin := cfg.Models[0].Name
+			if origin == "" {
+				origin = "default"
+			}
+			meta := registrationMetadata{origin: origin, automaticAlias: true}
+			if err := registry.registerBackend("default", cfg.Models[0], true, models.ModelPurposeDefault, backend, meta); err != nil {
 				log.WithError(err).Error("Failed to register default OpenAI backend")
 			}
 		}
