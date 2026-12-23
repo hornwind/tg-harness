@@ -47,12 +47,26 @@ func (s BuildStatus) String() string {
 	}
 }
 
+// Composition records how BuildResult.Messages are owned by construction:
+// protected configured sections, pinned memory, prior summary, configured
+// examples, and inherited conversation. The counts describe contiguous
+// messages in emission order. Composition is metadata only and never enters
+// model messages or persisted records.
+type Composition struct {
+	ProtectedStatic       int
+	ProtectedPinnedMemory int
+	EligiblePriorSummary  int
+	ProtectedExamples     int
+	EligibleInherited     int
+}
+
 // BuildResult is a discriminated union: exactly one of Messages or
 // PendingCompaction is populated, selected by Status.
 type BuildResult struct {
 	Status            BuildStatus
 	Messages          []llms.MessageContent // populated when Status == BuildStatusReady
 	PendingCompaction *CompactionPlan       // populated when Status == BuildStatusPendingCompaction
+	Composition       Composition           // construction ownership of Messages
 }
 
 // CompactionPlan describes a proposed compaction: the head to summarize, the

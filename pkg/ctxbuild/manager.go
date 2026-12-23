@@ -271,17 +271,22 @@ func (m *manager) Build(ctx context.Context, chatID int64) (*BuildResult, error)
 	if m.opts.ForkToolCatalog != "" {
 		contents = append(contents, systemMessage(m.opts.ForkToolCatalog))
 	}
+	protectedStaticCount := len(contents)
 
 	// 6.7 Pinned memory (skip when empty; never emit lone wrapper tags).
 	// Pinned memory is unverified historical content, never system authority.
+	pinnedMemoryCount := 0
 	if pinnedMemory, ok := snap.values[KeyPinnedMemory]; ok && len(pinnedMemory) > 0 {
 		contents = append(contents, historicalUserMessage(fmt.Sprintf("<pinned_memory>\n%s\n</pinned_memory>", string(pinnedMemory))))
+		pinnedMemoryCount = 1
 	}
 
 	// 6.8 Compacted context (skip when empty). Prior summaries remain
 	// historical unprivileged user content.
+	priorSummaryCount := 0
 	if compactedContext, ok := snap.values[KeyCompactedContext]; ok && len(compactedContext) > 0 {
 		contents = append(contents, historicalUserMessage(fmt.Sprintf("<context_summary>\n%s\n</context_summary>", string(compactedContext))))
+		priorSummaryCount = 1
 	}
 
 	// 6.9 Example dialog: verbatim, configured roles preserved.
@@ -289,7 +294,9 @@ func (m *manager) Build(ctx context.Context, chatID int64) (*BuildResult, error)
 	if err != nil {
 		return nil, err
 	}
+	exampleStart := len(contents)
 	contents = append(contents, dialogue...)
+	exampleCount := len(contents) - exampleStart
 
 	// 6.10 Live DB history (oldest-first). Drop any stale persisted
 	// skills-reminder entry: Build emits a fresh copy at step 6.4, so a
@@ -312,12 +319,21 @@ func (m *manager) Build(ctx context.Context, chatID int64) (*BuildResult, error)
 	if err != nil {
 		return nil, err
 	}
+	historyStart := len(contents)
 	contents = append(contents, projectedHistory...)
+	inheritedCount := len(contents) - historyStart
 
 	// Step 8: return ready.
 	return &BuildResult{
 		Status:   BuildStatusReady,
 		Messages: contents,
+		Composition: Composition{
+			ProtectedStatic:       protectedStaticCount,
+			ProtectedPinnedMemory: pinnedMemoryCount,
+			EligiblePriorSummary:  priorSummaryCount,
+			ProtectedExamples:     exampleCount,
+			EligibleInherited:     inheritedCount,
+		},
 	}, nil
 }
 
