@@ -523,7 +523,7 @@ func (mh *MessageHandler) summarizeMessages(ctx context.Context, chatID int64, p
 		FrequencyPenalty: float64(backend.GetFrequencyPenalty()),
 		PresencePenalty:  float64(backend.GetPresencePenalty()),
 	}
-	resp, err := mh.toolCallHandler(ctx, chatID, backend, historyptr, &toolsList, resp0, summarizationParams, false, nil, nil)
+	resp, err := mh.toolCallHandler(ctx, chatID, backend, historyptr, &toolsList, resp0, summarizationParams, false, nil, nil, generatePooled)
 	if err != nil {
 		log.WithString("chatID", strconv.FormatInt(chatID, 10)).
 			WithError(err).

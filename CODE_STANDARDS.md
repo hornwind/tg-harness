@@ -84,7 +84,11 @@ contracts. Useful entry points are:
 
 ### LLM integration
 
-All application LLM generation, including tool-free and structured calls, must use concrete
+The main conversation's initial generation, empty-response retry, and post-tool continuations
+must execute synchronously on the chat worker, outside `pkg/agentpool`, through a concrete
+single-generation lightweight agent. These calls inherit the turn context and use the configured
+backend's `request_timeout`. Pool admission and `agent_pool.task_timeout` apply only to pooled tasks.
+All other application LLM generation, including auxiliary calls inside `msghandler`, must use concrete
 agents from [pkg/lightweight-agent](pkg/lightweight-agent/doc.go) through the existing
 [pkg/agentpool](pkg/agentpool). Extend these shared implementations compatibly when needed.
 Do not introduce feature-specific substitutes, custom `Agent`-compatible implementations,

@@ -20,6 +20,10 @@
 //   - handlers.go — singleton lifecycle (NewMessageHandler, GetMessageHandler),
 //     HandleImmediateResponse, the recursive tool-call loop (toolCallHandler,
 //     executeToolCalls), and CleanupAccumulation
+//   - generation.go — generateOnChatWorker runs a main-turn model request
+//     synchronously. generatePooled submits one model request to the shared
+//     agent pool for auxiliary generation and future callers that need shared
+//     pool scheduling.
 //   - reply.go — HandleReplyResponse, HandleAccumulationResponse,
 //     createEnhancedReplyMessage, summarizeMessages
 //   - compaction.go — context compaction and archiving: filterToolCallMessages,
@@ -46,11 +50,13 @@
 //
 // It builds the conversation context via buildContext, appends the incoming message,
 // selects the default chat backend from the registry, computes scaled parameters from
-// the stored context length, and runs GenerateContent. The response is fed through
-// toolCallHandler, which executes any tool calls and recurses until the model returns
-// a final answer. The assistant message (with ReasoningContent preserved) and any
-// tool-chain messages are persisted to the chat bucket, and checkContextLength may
-// trigger auto-compaction afterwards.
+// the stored context length, and runs one model call on the chat worker. The response
+// is fed through toolCallHandler, which executes any tool calls and uses the same
+// generation route for retries and continuations. Model requests inherit the
+// turn's context and use the registered backend's HTTP timeout. The assistant
+// message (with ReasoningContent preserved) and any tool-chain messages are
+// persisted to the chat bucket. checkContextLength may trigger auto-compaction
+// afterwards.
 //
 //	// Basic immediate response
 //	handler := msghandler.NewMessageHandler(repository)

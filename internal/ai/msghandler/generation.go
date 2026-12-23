@@ -10,6 +10,23 @@ import (
 	agent "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 )
 
+type generationFunc func(context.Context, *core.Backend, []llms.MessageContent, ...llms.CallOption) (*llms.ContentResponse, error)
+
+func generateOnChatWorker(ctx context.Context, backend *core.Backend, history []llms.MessageContent, opts ...llms.CallOption) (*llms.ContentResponse, error) {
+	if backend == nil || backend.GetLLM() == nil {
+		return nil, fmt.Errorf("chat backend is not configured")
+	}
+	model := agent.New(backend.GetLLM(), nil, agent.WithSingleGeneration())
+	resp, err := model.Execute(ctx, &history, opts...)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		return nil, err
+	}
+	return resp, nil
+}
+
 // generatePooled runs one configured chat model call through the shared
 // concrete lightweight agent and agent pool. The handler keeps ownership of
 // the turn's tool loop, history mutation, capture and persistence.
