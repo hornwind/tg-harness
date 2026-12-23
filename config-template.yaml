@@ -34,7 +34,8 @@ health_check:
 steering_mode_enabled: true
 
 # AI Models configuration
-# You can configure multiple models/backends here
+# You can configure multiple models/backends here. Each entry needs a unique
+# case-sensitive name; duplicate names fail startup.
 models:
   # Primary backend - GPT-4 (health check disabled)
   - name: "gpt-4"
@@ -42,6 +43,7 @@ models:
     url: "https://api.openai.com/v1"  # Optional: defaults to OpenAI
     model: "gpt-4"
     max_tokens: 1000
+    context_length: 128000             # Context-window size in tokens; required for compaction-capable roles.
     temperature: 0.7
     top_p: 0.9
     frequency_penalty: 0.0
@@ -52,8 +54,7 @@ models:
     thinking_mode: "xhigh"
     # Optional fields shared by all model entries:
     # request_timeout: "30s"           # Example duration string.
-    # context_length: 128000            # Example context-window size in tokens.
-    # trigger_compaction_at: 96000      # Example threshold in tokens.
+    # trigger_compaction_at: 96000      # Example threshold in tokens for main-chat compaction.
     # purpose: "chat"                  # chat | agent | vision | default | summarization
     # capabilities: ["text"]           # text | image-understanding | video-understanding | audio-understanding
     # json_schema_response_format: false # Native JSON Schema response format; default false.
@@ -449,7 +450,10 @@ aletheia:
 #     request_timeout: "30s" # Positive duration string.
 
 # Orchestrator defaults from DefaultOrchestratorConfig; leave commented to
-# keep them. The character fallback ceiling is an uncalibrated heuristic.
+# keep them. Summary fallback may send removed conversation text, tool
+# arguments and results to other configured endpoints or accounts. The bot
+# does not bundle a file reader: allow the configured MCP file-read tool to
+# read archive_dir when archive read-back is required.
 # orchestrator:
 #   system_prompt_file: ""
 #   rules_dir: ""
@@ -457,12 +461,12 @@ aletheia:
 #   max_iterations: 256
 #   compaction:
 #     enabled: true
-#     trigger_ratio: 0.75 # Fraction of context used.
-#     char_fallback_ceiling: 400000 # History characters; uncalibrated fallback.
-#     compact_ratio: 0.5 # Fraction of unpinned history archived per run.
-#     archive_dir: "./orchestrator_archive"
-#     cleanup_prompt: ""
-#     leaf_enabled: false # Delegate-task leaf compaction defaults off.
+#     leaf_enabled: false # Independent switch for delegate_task and scheduled subagent runs.
+#     trigger_ratio: 0.75 # Context-window usage fraction that triggers compaction.
+#     target_ratio: 0.50 # Soft fraction of the context window to retain after compaction.
+#     generation_reserve: 0 # Explicit token reserve; 0 selects max_tokens or a trial reserve.
+#     archive_dir: "./orchestrator_archive" # Private session subdirectories; readable by the MCP file-reader if permitted.
+#     cleanup_prompt: "" # Empty selects the built-in cleanup prompt; nonempty text is used verbatim. Main chat prompts are not used.
 
 # Delegate-task timeout is a duration string; the constructor default is 70m.
 # delegate_task:
