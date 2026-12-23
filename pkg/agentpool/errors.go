@@ -3,6 +3,9 @@ package agentpool
 import "errors"
 
 var (
+	// ErrGenerationContextEnded identifies cancellation or expiry owned by the caller or worker.
+	ErrGenerationContextEnded = errors.New("single generation caller or worker context ended")
+
 	// ErrPoolFull is returned when non-blocking submission fails
 	// because the task queue is at capacity.
 	//
@@ -37,4 +40,19 @@ var (
 	//
 	// Note: An empty history slice is valid, but a nil pointer is not.
 	ErrInvalidTask = errors.New("invalid task: agent and history are required")
+
+	// ErrInvalidSingleGeneration is returned when a single-generation request
+	// is missing its model or carries tool declarations.
+	ErrInvalidSingleGeneration = errors.New("invalid single generation request")
+
+	// ErrInlineUnavailable is returned when a requested inline
+	// single-generation capability is not active for this pool's task
+	// execution, including revoked capabilities and capabilities from another
+	// pool.
+	ErrInlineUnavailable = errors.New("inline single generation is not available")
+
+	// ErrInlineInProgress is returned when an inline single-generation
+	// capability is already executing; nested re-entry and concurrent reuse
+	// are rejected.
+	ErrInlineInProgress = errors.New("inline single generation is already in progress")
 )

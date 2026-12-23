@@ -19,6 +19,10 @@ func (a *Agent) toolLoop(
 	llmOpts []llms.CallOption,
 	depth int,
 ) (*llms.ContentResponse, error) {
+	return a.toolLoopWithSingleGeneration(ctx, history, resp, llmOpts, depth, nil)
+}
+
+func (a *Agent) toolLoopWithSingleGeneration(ctx context.Context, history *[]llms.MessageContent, resp *llms.ContentResponse, llmOpts []llms.CallOption, depth int, operation func(func(SingleGenerationOperation) error) error) (*llms.ContentResponse, error) {
 	// Enforce max iterations (0 = unlimited). Check before doing any work at
 	// this depth so the limit is the number of tool-call rounds executed, and
 	// history never ends with an unanswered tool_call.
@@ -72,14 +76,14 @@ func (a *Agent) toolLoop(
 			}
 			if a.options.Logger != nil {
 				a.options.Logger.
-					WithError(hookErr).
+					WithString("error_category", SafeErrorCategory(hookErr)).
 					Warn("compaction hook failed; continuing without compaction")
 			}
 		}
 	}
 
 	// Generate next response with tools
-	nextResp, err := a.generate(ctx, *history, llmOpts...)
+	nextResp, err := a.generateWorking(ctx, history, llmOpts, operation)
 	if err != nil {
 		return nil, err
 	}
@@ -95,7 +99,7 @@ func (a *Agent) toolLoop(
 
 	// Recurse if more tool calls
 	if len(nextResp.Choices[0].ToolCalls) > 0 {
-		return a.toolLoop(ctx, history, nextResp, llmOpts, depth+1)
+		return a.toolLoopWithSingleGeneration(ctx, history, nextResp, llmOpts, depth+1, operation)
 	}
 
 	// Terminal response: final answers update the usage view too, but never

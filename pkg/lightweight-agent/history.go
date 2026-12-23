@@ -108,7 +108,9 @@ func (a *Agent) executeSingleToolCall(ctx context.Context, executor ToolExecutor
 	content := marshalToolResult(result, err)
 
 	if err != nil && logger != nil {
-		logger.WithString("tool", tc.FunctionCall.Name).WithError(err).Error("Tool execution failed")
+		logger.WithString("tool", tc.FunctionCall.Name).
+			WithString("error_category", SafeErrorCategory(err)).
+			Error("Tool execution failed")
 	}
 
 	return llms.MessageContent{
@@ -143,7 +145,9 @@ func (a *Agent) executeToolCalls(ctx context.Context, executor ToolExecutor, too
 			content := marshalToolResult(result, err)
 
 			if err != nil && logger != nil {
-				logger.WithString("tool", tc.FunctionCall.Name).WithError(err).Error("Tool execution failed")
+				logger.WithString("tool", tc.FunctionCall.Name).
+					WithString("error_category", SafeErrorCategory(err)).
+					Error("Tool execution failed")
 			}
 
 			// Append tool response to history
@@ -196,7 +200,7 @@ func (a *Agent) executeToolCalls(ctx context.Context, executor ToolExecutor, too
 					if logger != nil {
 						logger.WithString("toolName", call.FunctionCall.Name).
 							WithString("toolCallID", call.ID).
-							WithAny("panic", r).
+							WithString("panic_type", fmt.Sprintf("%T", r)).
 							Error("Tool panicked during parallel execution")
 					}
 					responses[slot] = llms.MessageContent{
@@ -206,8 +210,8 @@ func (a *Agent) executeToolCalls(ctx context.Context, executor ToolExecutor, too
 								ToolCallID: call.ID,
 								Name:       call.FunctionCall.Name,
 								Content: fmt.Sprintf(
-									"tool %q panicked during execution: %v. The tool call failed; retry the call or try a different approach",
-									call.FunctionCall.Name, r,
+									"tool %q panicked during execution. The tool call failed; retry the call or try a different approach",
+									call.FunctionCall.Name,
 								),
 							},
 						},

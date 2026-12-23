@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
@@ -263,12 +263,13 @@ func TestCompactionHook_NonSentinelErrorFailOpen(t *testing.T) {
 	found := false
 	for _, e := range logs.FilterLevelExact(zapcore.WarnLevel).All() {
 		for _, f := range e.Context {
-			if f.Key == "error" {
+			if f.Key == "error_category" {
 				found = true
+				assert.NotEqual(t, hookErr.Error(), f.String, "the warn entry must not carry raw error text")
 			}
 		}
 	}
-	assert.True(t, found, "the warn entry must carry the error field")
+	assert.True(t, found, "the warn entry must carry the error_category field")
 }
 
 // TestCompactionHook_StormSentinelAborts: direct and wrapped ErrCompactionStorm

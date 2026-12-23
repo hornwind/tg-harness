@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // scriptExecutor is a mock ToolExecutor with per-call results, errors,
@@ -185,6 +185,7 @@ func TestParallelDispatch_PanicIsolatedToItsSlot(t *testing.T) {
 	assert.Contains(t, contents[1], "panicked")
 	assert.Contains(t, contents[1], "websearch_boom")
 	assert.Contains(t, contents[1], "retry")
+	assert.NotContains(t, contents[1], "boom-panic", "parallel panic recovery must not expose raw panic values")
 	assert.Equal(t, "\"s\"", contents[2])
 }
 
@@ -288,4 +289,5 @@ func TestParallelDispatch_PanicMessageIsActionable(t *testing.T) {
 			strings.Contains(contents[0], "websearch_boom") &&
 			strings.Contains(contents[0], "retry"),
 		"panic response must name the tool and suggest a recovery path: %s", contents[0])
+	assert.NotContains(t, contents[0], "boom-panic", "panic response must not expose raw panic values")
 }
