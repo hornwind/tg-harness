@@ -7,6 +7,8 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/tools/sendmessage"
 	"github.com/hornwind/tg-harness/internal/ai/tools/sendsticker"
 	"github.com/hornwind/tg-harness/internal/models"
+	"github.com/hornwind/tg-harness/pkg/agentpool"
+	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"github.com/stretchr/testify/require"
 	tele "gopkg.in/telebot.v4"
@@ -14,10 +16,15 @@ import (
 )
 
 func TestSendDuringMainTurnWithoutSteering(t *testing.T) {
-	server, bodies := newStatusCaptureServer(t, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"send1","type":"function","function":{"name":"send_message","arguments":"{\"text\":\"progress\"}"}}]}}]}`, `{"choices":[{"message":{"role":"assistant","content":"done"}}]}`)
+	server, bodies := newStatusCaptureServer(t,
+		`{"choices":[{"message":{"role":"assistant","content":null}}]}`,
+		`{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"send1","type":"function","function":{"name":"send_message","arguments":"{\"text\":\"progress\"}"}}]}}]}`,
+		`{"choices":[{"message":{"role":"assistant","content":"done"}}]}`,
+	)
 	registerStatusBackend(t, "default", models.ModelPurposeDefault, server.URL, 0)
 	mh := newStatusTestHandler(t)
 	require.NoError(t, mh.toolExecutor.RegisterTool(sendmessage.New()))
+	require.NoError(t, mh.toolExecutor.RegisterTool(sendsticker.New(nil)))
 	calls := 0
 	ctx := sendmessage.Bind(t.Context(), func(ctx context.Context, text string) error {
 		calls++
@@ -28,8 +35,15 @@ func TestSendDuringMainTurnWithoutSteering(t *testing.T) {
 	})
 	original := statusCarriage(1902)
 	original.Msg.ID = 77
+	pool := agentpool.GetManager().Pool()
+	submitted := pool.Stats().SubmittedTasks
+	// An expired pool-task budget must not reach any main-turn model request.
+	cfg := *config.GetConfig()
+	cfg.AgentPool.TaskTimeout = "1ns"
+	config.SetConfig(&cfg)
 	answer, err := mh.HandleImmediateResponse(ctx, 1902, original)
 	require.NoError(t, err)
+	require.Equal(t, submitted, pool.Stats().SubmittedTasks, "main-turn generations must run outside the shared pool")
 	require.Equal(t, "done", answer.Msg.Text)
 	bucket, e := mh.storage.GetCtxBucket("1902")
 	require.NoError(t, e)
@@ -43,10 +57,18 @@ func TestSendDuringMainTurnWithoutSteering(t *testing.T) {
 	}
 	require.Equal(t, 1, count)
 	require.Equal(t, 1, calls)
-	require.Len(t, bodies(), 2)
-	var request map[string]interface{}
-	require.NoError(t, json.Unmarshal([]byte(bodies()[1]), &request))
-	require.Contains(t, bodies()[1], "queued")
+	requests := bodies()
+	require.Len(t, requests, 3)
+	var first map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal([]byte(requests[0]), &first))
+	require.Contains(t, string(first["tools"]), `"name":"send_message"`)
+	require.NotContains(t, string(first["tools"]), `"name":"send_sticker"`)
+	for _, body := range requests[1:] {
+		var request map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal([]byte(body), &request))
+		require.JSONEq(t, string(first["tools"]), string(request["tools"]))
+	}
+	require.Contains(t, requests[2], "queued")
 }
 
 type senderScopeProcessor struct{ t *testing.T }

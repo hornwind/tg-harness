@@ -30,14 +30,21 @@ func TestCronAdapterForwardsCapacity(t *testing.T) {
 		URL:           "http://127.0.0.1:0",
 		APIKey:        "test-key",
 		ContextLength: 131072,
+		MaxTokens:     2048,
 	}
 	registry := core.GetBackendRegistry()
 	require.NoError(t, registry.RegisterBackend("cron-capacity-model", modelCfg, true, models.ModelPurposeDefault, fakeLLM))
 	t.Cleanup(func() { _ = registry.RemoveBackend("cron-capacity-model") })
 
 	adapter := &cronBackendRegistryAdapter{registry: registry}
+	assert.Same(t, registry, adapter.CoreRegistry())
 	backend, err := adapter.GetBackend("cron-capacity-model")
 	require.NoError(t, err)
 	assert.Equal(t, 131072, backend.ContextLength(),
 		"the adapter forwards the wrapped registry backend's context length")
+	assert.Equal(t, "cron-capacity-model", backend.GetName())
+	assert.Equal(t, 2048, backend.GetMaxTokens())
+	coreBackend, err := registry.GetBackend("cron-capacity-model")
+	require.NoError(t, err)
+	assert.Same(t, coreBackend, backend.CoreBackend())
 }

@@ -96,7 +96,7 @@ data: [DONE]
 	handler := newHandler(repo)
 	stage := newTurnStage(backend.ChatOrigin())
 	declarations := []llms.Tool{probe.GetOpenAISchema()}
-	terminal, err := handler.toolCallHandler(t.Context(), 990012, backend, &history, &declarations, result.Response, core.ScaledParameters{}, false, nil, stage)
+	terminal, err := handler.toolCallHandler(t.Context(), 990012, backend, &history, &declarations, result.Response, core.ScaledParameters{}, false, nil, stage, generatePooled)
 	require.NoError(t, err)
 	require.EqualValues(t, 2, probe.calls.Load())
 	require.Equal(t, "Here is your answer.", terminal.Choices[0].Content)

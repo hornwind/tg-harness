@@ -76,10 +76,12 @@ models:
     model: "m1"
     url: "https://api.example.com/v1"
     api_key: "sk-test"
+    context_length: 128000
   - name: "small-model"
     model: "m2"
     url: "https://api.example.com/v1"
     api_key: "sk-test"
+    context_length: 128000
 embedders:
   - name: "main"
     url: "https://api.example.com/v1"
@@ -113,6 +115,7 @@ models:
     model: "gpt-4o"
     url: "https://api.example.com/v1"
     api_key: "sk-test"
+    context_length: 128000
 chat_wiki:
   wiki_dir: "/data/my-wiki"
 `)
@@ -204,10 +207,12 @@ models:
     model: "m1"
     url: "https://api.example.com/v1"
     api_key: "sk-test"
+    context_length: 128000
   - name: "small-model"
     model: "m2"
     url: "https://api.example.com/v1"
     api_key: "sk-test"
+    context_length: 128000
 embedders:
   - name: "main"
     url: "https://api.example.com/v1"
@@ -1196,6 +1201,7 @@ models:
     model: "m1"
     url: "https://api.example.com/v1"
     api_key: "sk-test"
+    context_length: 128000
 embedders:
   - name: "main"
     url: "https://api.example.com/v1"

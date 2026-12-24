@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -45,8 +46,15 @@ func (a *Agent) Execute(
 	history *[]llms.MessageContent,
 	llmOpts ...llms.CallOption,
 ) (*llms.ContentResponse, error) {
+	return a.execute(ctx, history, nil, llmOpts...)
+}
+
+func (a *Agent) execute(ctx context.Context, history *[]llms.MessageContent, operation func(func(SingleGenerationOperation) error) error, llmOpts ...llms.CallOption) (*llms.ContentResponse, error) {
 	if a.options.singleGeneration {
 		return a.generate(ctx, *history, llmOpts...)
+	}
+	if finalizer, ok := a.options.sessionCompactor.(SessionCompactorFinalizer); ok {
+		defer finalizer.FinalizeExecution()
 	}
 
 	// One fresh context-status tracker per execution. Recursive tool-loop
@@ -57,7 +65,7 @@ func (a *Agent) Execute(
 	ctx = contextstatus.Bind(ctx, contextstatus.New(a.options.ContextCapacity, contextstatus.InjectOn))
 
 	// Initial LLM call
-	firstResp, err := a.generate(ctx, *history, llmOpts...)
+	firstResp, err := a.generateWorking(ctx, history, llmOpts, operation)
 	if err != nil {
 		return nil, err
 	}
@@ -66,10 +74,15 @@ func (a *Agent) Execute(
 	// appendAssistantMessage(history, firstResp, a.options.Logger)
 
 	// Enter tool loop
-	finalResp, err := a.toolLoop(ctx, history, firstResp, llmOpts, 0)
+	finalResp, err := a.toolLoopWithSingleGeneration(ctx, history, firstResp, llmOpts, 0, operation)
 	if err != nil {
 		// ShowMessageContents requires io.Writer; *logging.Logger implements it via Write.
-		if a.options.Logger != nil {
+		// Opt-in session compaction failures may follow sensitive history, so
+		// only legacy executions retain the diagnostic dump.
+		compactionTerminal := errors.Is(err, ErrCompactionStorm) ||
+			errors.Is(err, ErrMandatoryBudgetExceeded) ||
+			errors.Is(err, ErrCompactionStorageFailed)
+		if a.options.Logger != nil && a.options.sessionCompactor == nil && !compactionTerminal {
 			llms.ShowMessageContents(a.options.Logger, *history)
 		}
 		return nil, fmt.Errorf("process failed in toolCallHandler: %w", err)
@@ -82,6 +95,48 @@ func (a *Agent) Execute(
 	return finalResp, err
 }
 
+// generateWorking wraps one working generation with the optional session
+// compaction lifecycle. The submitted history length is captured after
+// BeforeRequest and paired with usage before the response mutates history.
+func (a *Agent) generateWorking(
+	ctx context.Context,
+	history *[]llms.MessageContent,
+	opts []llms.CallOption,
+	operation func(func(SingleGenerationOperation) error) error,
+) (*llms.ContentResponse, error) {
+	if a.options.sessionCompactor != nil {
+		before := a.options.sessionCompactor.BeforeRequest
+		if compactor, ok := a.options.sessionCompactor.(interface {
+			BeforeRequestWithSingleGeneration(context.Context, *[]llms.MessageContent, SingleGenerationOperation) error
+		}); ok && operation != nil {
+			before = func(c context.Context, h *[]llms.MessageContent) error {
+				return operation(func(op SingleGenerationOperation) error { return compactor.BeforeRequestWithSingleGeneration(c, h, op) })
+			}
+		}
+		if err := before(ctx, history); err != nil {
+			return nil, err
+		}
+	}
+	submittedLen := len(*history)
+	resp, err := a.generate(ctx, *history, opts...)
+	if err != nil {
+		return nil, err
+	}
+	if a.options.sessionCompactor != nil {
+		var generationInfo map[string]any
+		if len(resp.Choices) > 0 && resp.Choices[0] != nil {
+			generationInfo = resp.Choices[0].GenerationInfo
+		}
+		if err := a.options.sessionCompactor.ObserveResponse(ctx, ResponseObservation{
+			SubmittedLen:   submittedLen,
+			GenerationInfo: generationInfo,
+		}); err != nil {
+			return nil, fmt.Errorf("session response observation failed: %w", err)
+		}
+	}
+	return resp, nil
+}
+
 // generate keeps model failures inside the execution boundary so callers can
 // finish accepted work before a worker's context is canceled during cleanup.
 func (a *Agent) generate(ctx context.Context, history []llms.MessageContent, opts ...llms.CallOption) (resp *llms.ContentResponse, err error) {
@@ -90,8 +145,13 @@ func (a *Agent) generate(ctx context.Context, history []llms.MessageContent, opt
 	}
 	defer func() {
 		if recovered := recover(); recovered != nil {
+			if a.options.Logger != nil {
+				a.options.Logger.
+					WithString("panic_type", fmt.Sprintf("%T", recovered)).
+					Error("model call panicked")
+			}
 			resp = nil
-			err = fmt.Errorf("model call panicked (panic recovered): %v", recovered)
+			err = fmt.Errorf("%w (panic recovered); check the model backend", ErrModelPanic)
 		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			resp = nil

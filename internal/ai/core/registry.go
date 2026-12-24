@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -29,7 +30,10 @@ const autoCompactTriggerPercentage = 75
 // BackendRegistry implements a registry for managing LmBackend instances
 type BackendRegistry struct {
 	backends map[string]*Backend
-	mu       sync.RWMutex
+	// order records registration order so configuration order is stable even
+	// though backends is a map. Protected by mu.
+	order []string
+	mu    sync.RWMutex
 }
 
 // HealthStatus represents the current health status of a backend
@@ -52,6 +56,7 @@ type Backend struct {
 	presencePenalty     float32
 	llmBackend          *openai.LLM
 	contextLength       int
+	maxTokens           int
 	triggerCompactionAt int
 	consecutiveFailures int
 
@@ -69,6 +74,12 @@ type Backend struct {
 	apiKey          string // API key for authentication in health checks
 	lastHealthCheck time.Time
 	mu              sync.RWMutex
+
+	// The following fields are set once at registration and are read-only
+	// thereafter, so they are safe to read without the mutex.
+	registrationOrigin string
+	automaticAlias     bool
+	requestTimeout     time.Duration
 
 	// jsonSchemaResponseFormat records the ModelConfig structured-output
 	// switch; set once at registration; read-only thereafter, safe to
@@ -99,6 +110,26 @@ func configuredChatOrigin(model config.ModelConfig) messagestorage.Origin {
 // GetName returns the backend's registry key (e.g. "default").
 func (b *Backend) GetName() string {
 	return b.name
+}
+
+// ConfigurationOrigin identifies the configuration entry that produced this
+// backend. Distinct explicit registrations have distinct origins even when
+// endpoint, model and credentials match. A synthesized default alias shares
+// the origin of the entry it mirrors. The value contains no credentials.
+func (b *Backend) ConfigurationOrigin() string {
+	return b.registrationOrigin
+}
+
+// IsAutomaticAlias reports whether the backend was synthesized as the
+// automatic default alias of a configured entry.
+func (b *Backend) IsAutomaticAlias() bool {
+	return b.automaticAlias
+}
+
+// GetRequestTimeout returns the per-request timeout derived from the model
+// configuration, normalized with the same default used by the HTTP client.
+func (b *Backend) GetRequestTimeout() time.Duration {
+	return b.requestTimeout
 }
 
 // SetBackendAvailability sets the availability status of a backend (thread-safe)
@@ -149,6 +180,13 @@ func (b *Backend) GetCapabilities() []models.Capability {
 }
 func (b *Backend) GetContextLength() int {
 	return b.contextLength
+}
+
+// GetMaxTokens returns the configured maximum-token planning hint from
+// ModelConfig.MaxTokens. Zero means unset. It is a planning value only and
+// must not override actual generation parameters.
+func (b *Backend) GetMaxTokens() int {
+	return b.maxTokens
 }
 
 func (b *Backend) GetTriggerCompactionAt() int {
@@ -339,8 +377,20 @@ func normalizeCapabilities(in []models.Capability) []models.Capability {
 	return out
 }
 
+// registrationMetadata carries provenance recorded alongside a backend.
+// Explicit registrations use the registry key as their origin; FillRegistry
+// marks the synthesized default alias with the origin of the entry it clones.
+type registrationMetadata struct {
+	origin         string
+	automaticAlias bool
+}
+
 // RegisterBackend registers a new backend with the system
 func (r *BackendRegistry) RegisterBackend(name string, model config.ModelConfig, available bool, purpose models.ModelPurpose, backend *openai.LLM) error {
+	return r.registerBackend(name, model, available, purpose, backend, registrationMetadata{origin: name})
+}
+
+func (r *BackendRegistry) registerBackend(name string, model config.ModelConfig, available bool, purpose models.ModelPurpose, backend *openai.LLM, meta registrationMetadata) error {
 	if name == "" {
 		log.Error("backend name cannot be empty")
 		return fmt.Errorf("backend name cannot be empty")
@@ -349,9 +399,21 @@ func (r *BackendRegistry) RegisterBackend(name string, model config.ModelConfig,
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	if r.backends == nil {
+		r.backends = make(map[string]*Backend)
+	}
+
 	// Check if backend already exists
 	if _, exists := r.backends[name]; exists {
 		log.Warnf("backend %s already exists, overwriting", name)
+	}
+	if !slices.Contains(r.order, name) {
+		r.order = append(r.order, name)
+	}
+
+	origin := meta.origin
+	if origin == "" {
+		origin = name
 	}
 
 	// Derive health check URL from model URL
@@ -395,6 +457,7 @@ func (r *BackendRegistry) RegisterBackend(name string, model config.ModelConfig,
 		frequencyPenalty:    model.FrequencyPenalty,
 		presencePenalty:     model.PresencePenalty,
 		contextLength:       model.ContextLength,
+		maxTokens:           model.MaxTokens,
 		triggerCompactionAt: model.TriggerCompactionAt,
 		purpose:             purpose,
 		capabilities:        normalizeCapabilities(model.Capabilities),
@@ -413,6 +476,10 @@ func (r *BackendRegistry) RegisterBackend(name string, model config.ModelConfig,
 		presencePenaltyScaler:  presScaler,
 
 		jsonSchemaResponseFormat: model.JSONSchemaResponseFormat,
+
+		registrationOrigin: origin,
+		automaticAlias:     meta.automaticAlias,
+		requestTimeout:     resolveRequestTimeout(model.RequestTimeout),
 	}
 	log.Infof("backend %s registered successfully", name)
 	return nil
@@ -455,6 +522,24 @@ func (r *BackendRegistry) GetBackendByPurpose(purpose models.ModelPurpose) (*Bac
 	return r.GetBackend("default")
 }
 
+// OrderedBackends returns a snapshot of the registered backends in
+// configuration order. All mutations go through RegisterBackend and
+// RemoveBackend under r.mu, which keeps r.order aligned with r.backends;
+// re-registering an existing name replaces the backend without moving its
+// position.
+func (r *BackendRegistry) OrderedBackends() []*Backend {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	ordered := make([]*Backend, 0, len(r.order))
+	for _, name := range r.order {
+		if backend, ok := r.backends[name]; ok {
+			ordered = append(ordered, backend)
+		}
+	}
+	return ordered
+}
+
 // ListBackends returns all registered backend names
 func (r *BackendRegistry) ListBackends() []string {
 	r.mu.RLock()
@@ -485,6 +570,9 @@ func (r *BackendRegistry) RemoveBackend(name string) error {
 	}
 
 	delete(r.backends, name)
+	r.order = slices.DeleteFunc(r.order, func(existing string) bool {
+		return existing == name
+	})
 	log.Infof("backend %s removed successfully", name)
 	return nil
 }

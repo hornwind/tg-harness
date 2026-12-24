@@ -10,19 +10,26 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 
+	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/ai/ctxwiring"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/internal/ai/sessionrewrite"
 	"github.com/hornwind/tg-harness/internal/ai/skills"
 	"github.com/hornwind/tg-harness/internal/messagestorage"
 	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
+	"github.com/hornwind/tg-harness/pkg/agentpool"
+	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/ctxbuild"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	agent "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/hornwind/tg-harness/pkg/logging"
+	"github.com/hornwind/tg-harness/pkg/sessioncompact"
 )
 
 // defaultSystemPrompt is the last-resort system prompt for the isolated
@@ -31,9 +38,18 @@ import (
 // chain.
 const defaultSystemPrompt = "You are a helpful assistant executing a scheduled task."
 
+// scheduledReplayReasoning ties the provider option that returns reasoning
+// content to the compaction request shape so size estimates include replayed
+// reasoning.
+const scheduledReplayReasoning = true
+
 // controllerLog is the logger for the controller component.
 // Using a separate variable to avoid redeclaration with scheduler.go's log.
 var controllerLog = logging.GetLogger().WithString("component", "controller")
+
+// scheduledCompactionSequence makes each scheduled run's archive identity
+// unique even when retries start within the same clock tick.
+var scheduledCompactionSequence atomic.Uint64
 
 // AgentPoolError types for error handling.
 var (
@@ -42,6 +58,20 @@ var (
 	ErrInvalidAgentTask = errors.New("invalid agent task")
 	ErrArchiveFailed    = errors.New("archive operation failed")
 )
+
+// Preserve actionable storage and lifecycle causes without logging wrapped
+// run data, model output or arbitrary panic values.
+func cronCause(err error) string {
+	for _, cause := range []error{models.ErrRunNotFound, models.ErrBucketNotFound, models.ErrInvalidStatus, models.ErrInvalidTransition, context.Canceled, context.DeadlineExceeded, os.ErrPermission, os.ErrNotExist, os.ErrExist, os.ErrClosed} {
+		if errors.Is(err, cause) {
+			return cause.Error()
+		}
+	}
+	if code, ok := errors.AsType[syscall.Errno](err); ok {
+		return code.Error()
+	}
+	return fmt.Sprintf("%T", err)
+}
 
 // filterPendingRuns filters runs to return only pending ones scheduled at or before the threshold.
 // This replaces storage-level filtering with in-memory filtering.
@@ -68,15 +98,17 @@ func filterArchivableRuns(runs []*models.Run, threshold time.Time) []*models.Run
 	return archivable
 }
 
-// BackendRegistry provides access to LLM backends.
-// This interface abstracts the core.BackendRegistry to avoid import cycles.
+// BackendRegistry provides access to LLM backends and the application summary
+// registry.
 type BackendRegistry interface {
 	// GetBackend retrieves a backend by name.
 	GetBackend(name string) (LLMBackend, error)
+	// CoreRegistry returns the application registry that resolves summary
+	// candidates and automatic default aliases.
+	CoreRegistry() *core.BackendRegistry
 }
 
 // LLMBackend provides access to an LLM instance.
-// This interface abstracts the core.Backend to avoid import cycles.
 type LLMBackend interface {
 	ChatOrigin() messagestorage.Origin
 	// GetLLM returns the underlying LLM instance.
@@ -87,6 +119,12 @@ type LLMBackend interface {
 	// length so cron-built agents can compute their own utilization. It
 	// mirrors the registry backend's context length accessor.
 	ContextLength() int
+	// GetName returns the backend's registry name.
+	GetName() string
+	// GetMaxTokens returns the configured maximum-token planning hint.
+	GetMaxTokens() int
+	// CoreBackend returns the registry backend used for summary routing.
+	CoreBackend() *core.Backend
 }
 
 // LLM is the interface for LLM content generation.
@@ -111,11 +149,13 @@ type ToolExecutor interface {
 }
 
 // AgentExecutor executes agent tasks and delivers results via callback.
-// This interface abstracts agentpool.AgentPool to avoid import cycles.
 type AgentExecutor interface {
 	// Submit submits an agent task for execution.
 	// The OnComplete callback is called when execution finishes.
 	Submit(ctx context.Context, task *AgentTask) error
+	// Pool returns the shared agent pool that executes tasks and nested
+	// summary generation.
+	Pool() *agentpool.AgentPool
 }
 
 // AgentTask represents a single agent execution task.
@@ -662,10 +702,10 @@ func (c *Controller) processSubagentFlow(run *models.Run, runBucket models.RunBu
 	// Get LLM from registry
 	backend, err := c.backendRegistry.GetBackend("default")
 	if err != nil || backend == nil {
-		controllerLog.WithError(err).Error("default backend not found")
+		controllerLog.WithString("error_category", agent.SafeErrorCategory(err)).Error("default backend not found")
 		_ = run.MarkFailed("default backend not available")
 		if err := runBucket.UpdateRun(run); err != nil {
-			controllerLog.WithString("run_id", run.ID).WithError(err).
+			controllerLog.WithString("run_id", run.ID).WithString("error_category", agent.SafeErrorCategory(err)).
 				Warn("failed to update run status")
 		}
 		return
@@ -676,33 +716,32 @@ func (c *Controller) processSubagentFlow(run *models.Run, runBucket models.RunBu
 		controllerLog.Error("LLM not available from backend")
 		_ = run.MarkFailed("LLM not available")
 		if err := runBucket.UpdateRun(run); err != nil {
-			controllerLog.WithString("run_id", run.ID).WithError(err).
+			controllerLog.WithString("run_id", run.ID).WithString("error_category", agent.SafeErrorCategory(err)).
 				Warn("failed to update run status")
 		}
 		return
 	}
 
-	// Build history based on ForkContext setting
-	var history []llms.MessageContent
-	if run.ForkContext {
-		forked, err := c.buildForkedContext(c.ctx, run, ctxbuild.WithChatTarget(backend.ChatOrigin()))
-		if err != nil {
-			controllerLog.WithString("run_id", run.ID).
-				WithInt64("chat_id", run.ChatID).
-				WithError(err).
-				Error("fork context build failed, failing run")
-			_ = run.MarkFailed(err.Error())
-			if uerr := runBucket.UpdateRun(run); uerr != nil {
-				controllerLog.WithString("run_id", run.ID).WithError(uerr).
-					Warn("failed to update run status")
-			}
-			return
+	// Build history based on ForkContext setting. The construction layout is
+	// captured alongside the messages so compaction boundaries travel with
+	// the actual built context rather than being inferred later.
+	built, err := c.buildScheduledContext(c.ctx, run, ctxbuild.WithChatTarget(backend.ChatOrigin()))
+	if err != nil {
+		controllerLog.WithString("run_id", run.ID).
+			WithInt64("chat_id", run.ChatID).
+			WithString("error_category", agent.SafeErrorCategory(err)).
+			Error("fork context build failed, failing run")
+		_ = run.MarkFailed(fmt.Sprintf(
+			"failed to build scheduled subagent context for run %s (chat %d); check the system prompt file and chat storage, then retry",
+			run.ID, run.ChatID,
+		))
+		if uerr := runBucket.UpdateRun(run); uerr != nil {
+			controllerLog.WithString("run_id", run.ID).WithString("error_category", agent.SafeErrorCategory(uerr)).
+				Warn("failed to update run status")
 		}
-		history = forked
-	} else {
-		mgr := ctxwiring.NewManager(c.repo, false, requeststate.ScopeCron)
-		history = mgr.BuildMinimal(c.resolveIsolatedSystemPrompt(run), run.Prompt)
+		return
 	}
+	history := built.history
 
 	// Create lightweight-agent with tool access. The executor is guard-wrapped
 	// so tools excluded from subagent sessions are rejected at execution time;
@@ -713,11 +752,6 @@ func (c *Controller) processSubagentFlow(run *models.Run, runBucket models.RunBu
 		agent.SubagentExcludedTools,
 		fmt.Sprintf("cron run %s", run.ID),
 	)
-	ag := agent.New(llm, guardedExecutor,
-		// The cron run's own resolved backend capacity, so the run
-		// reports its own utilization.
-		agent.WithContextCapacity(int64(backend.ContextLength())),
-	)
 
 	// Build LLM options with tools. The schema array matches the execution
 	// guard above: both derive from the shared exclusion list, so a tool
@@ -726,18 +760,45 @@ func (c *Controller) processSubagentFlow(run *models.Run, runBucket models.RunBu
 	llmOpts := []llms.CallOption{
 		llms.WithTools(tools),
 		llms.WithThinkingBudget(16384),
-		llms.WithReturnThinking(true),
+		llms.WithReturnThinking(scheduledReplayReasoning),
 		llms.WithThinkingMode(backend.GetThinkingMode()),
 	}
 
-	// Create AgentTask with OnComplete callback using local types
+	agentOpts := []agent.Option{
+		// The cron run's own resolved backend capacity, so the run
+		// reports its own utilization.
+		agent.WithContextCapacity(int64(backend.ContextLength())),
+	}
+	appCfg := config.GetConfig()
+	if scheduledCompactionEnabled(appCfg) {
+		compactionSession, err := c.scheduledCompactionSession(appCfg, run, backend, built.layout, tools)
+		if err != nil {
+			controllerLog.WithString("run_id", run.ID).
+				WithInt64("chat_id", run.ChatID).
+				WithString("error_category", agent.SafeErrorCategory(err)).
+				Error("scheduled subagent compaction setup failed, failing run")
+			_ = run.MarkFailed(scheduledCompactionSetupFailureText())
+			if uerr := runBucket.UpdateRun(run); uerr != nil {
+				controllerLog.WithString("run_id", run.ID).WithString("error_category", agent.SafeErrorCategory(uerr)).
+					Warn("failed to update run status")
+			}
+			return
+		}
+		agentOpts = append(agentOpts, agent.WithSessionCompactor(compactionSession.Session))
+	}
+	ag := agent.New(llm, guardedExecutor, agentOpts...)
+
+	// Guard against injected executors reporting completion twice.
+	var completeOnce sync.Once
 	task := &AgentTask{
 		ID:         run.ID,
 		Agent:      ag,
 		History:    &history,
 		LLMOptions: llmOpts,
 		OnComplete: func(result *AgentResult) {
-			c.handleSubagentComplete(run, runBucket, result)
+			completeOnce.Do(func() {
+				c.handleSubagentComplete(run, runBucket, result)
+			})
 		},
 	}
 
@@ -752,14 +813,22 @@ func (c *Controller) processSubagentFlow(run *models.Run, runBucket models.RunBu
 
 	// Submit to AgentExecutor (injected dependency)
 	if err := c.agentExecutor.Submit(taskCtx, task); err != nil {
-		controllerLog.WithString("run_id", run.ID).WithError(err).
+		controllerLog.WithString("run_id", run.ID).WithString("error_category", agent.SafeErrorCategory(err)).
 			Warn("failed to submit to agent pool")
 		switch {
 		case errors.Is(err, ErrAgentPoolFull):
-			// Pool is full, leave run as running for retry
-			controllerLog.WithString("run_id", run.ID).
-				Warn("agent pool full, will retry")
-			return
+			// Full means admission was rejected. Undo the Running reservation
+			// only in this case, since accepted work owns its callback.
+			pending := *run
+			pending.Status = models.StatusPending
+			pending.StartedAt = nil
+			if retryErr := runBucket.UpdateRun(&pending); retryErr == nil {
+				controllerLog.WithString("run_id", run.ID).Warn("agent pool full, run returned to pending")
+				return
+			} else {
+				controllerLog.WithString("run_id", run.ID).WithString("cause", cronCause(retryErr)).Error("failed to restore pending run after pool rejection")
+			}
+			_ = run.MarkFailed("agent pool full and retry could not be persisted")
 		case errors.Is(err, ErrAgentPoolStopped):
 			// Pool is shutting down
 			controllerLog.WithString("run_id", run.ID).
@@ -767,14 +836,14 @@ func (c *Controller) processSubagentFlow(run *models.Run, runBucket models.RunBu
 			_ = run.MarkFailed("agent pool stopped")
 		case errors.Is(err, ErrInvalidAgentTask):
 			// Invalid task configuration
-			controllerLog.WithString("run_id", run.ID).WithError(err).
+			controllerLog.WithString("run_id", run.ID).WithString("error_category", agent.SafeErrorCategory(err)).
 				Error("invalid task")
-			_ = run.MarkFailed(err.Error())
+			_ = run.MarkFailed("invalid agent task")
 		default:
-			_ = run.MarkFailed(err.Error())
+			_ = run.MarkFailed("scheduled subagent could not be submitted to the agent pool; check pool health and application logs")
 		}
 		if err := runBucket.UpdateRun(run); err != nil {
-			controllerLog.WithString("run_id", run.ID).WithError(err).
+			controllerLog.WithString("run_id", run.ID).WithString("error_category", agent.SafeErrorCategory(err)).
 				Warn("failed to update run status")
 		}
 		return
@@ -801,10 +870,10 @@ func (c *Controller) handleSubagentComplete(
 	if result.Error != nil {
 		controllerLog.
 			WithString("run_id", run.ID).
-			WithError(result.Error).
+			WithString("error_category", agent.SafeErrorCategory(result.Error)).
 			WithAny("duration", result.Duration).
 			Warn("subagent execution failed")
-		_ = run.MarkFailed(result.Error.Error())
+		_ = run.MarkFailed(scheduledSubagentFailureText(result.Error))
 	} else {
 		// Extract response text
 		responseText := extractResponseText(result.Response)
@@ -816,7 +885,7 @@ func (c *Controller) handleSubagentComplete(
 
 	// Persist updated run
 	if err := runBucket.UpdateRun(run); err != nil {
-		controllerLog.WithString("run_id", run.ID).WithError(err).
+		controllerLog.WithString("run_id", run.ID).WithString("error_category", agent.SafeErrorCategory(err)).
 			Warn("failed to update run after completion")
 	}
 
@@ -839,7 +908,7 @@ func (c *Controller) handleSubagentComplete(
 func (c *Controller) observeSubagentDuration(run *models.Run, result *AgentResult) {
 	defer func() {
 		if r := recover(); r != nil {
-			controllerLog.WithAny("panic", r).
+			controllerLog.WithString("panic_type", fmt.Sprintf("%T", r)).
 				Warn("recovered panic while observing subagent duration metric")
 		}
 	}()
@@ -851,31 +920,161 @@ func (c *Controller) observeSubagentDuration(run *models.Run, result *AgentResul
 		return
 	}
 
-	// The cron path always resolves the "default" backend in
-	// processSubagentFlow. The controller's BackendRegistry returns the local
-	// LLMBackend interface, which abstracts core.Backend to avoid an import
-	// cycle and exposes no backend-name accessor, so the backend name is not
-	// reachable here; the literal matches what the registry resolves.
+	// The cron path resolves the "default" backend in processSubagentFlow.
+	// observeSubagentDuration does not receive the resolved backend, so the
+	// literal matches what the registry resolves.
 	metrics.SubagentDurationSeconds.
 		WithLabelValues("default", cmp.Or(run.Agent, "general_purpose"), "true", cmp.Or(run.JobName, "none")).
 		Observe(result.Duration.Seconds())
 }
 
-// buildForkedContext assembles the full subagent context for a fork-mode run:
-// the ctxbuild Build prefix for the run's chat (byte-identical to the main
-// conversation path, merkle change detection disabled so Build is read-only
-// and always ready), then the run's agent system message and one
+// scheduledCompactionEnabled reports whether the independent leaf compaction
+// switch is on for scheduled RunAsSubagent runs.
+func scheduledCompactionEnabled(appCfg *config.Config) bool {
+	if appCfg == nil {
+		return false
+	}
+	orchCfg := appCfg.GetOrchestratorConfig()
+	return orchCfg != nil && orchCfg.Compaction.LeafEnabled
+}
+
+// scheduledCompactionSession builds fresh adaptive compaction state for one
+// enabled scheduled subagent run, using the run's default working backend,
+// effective tools, captured layout and a unique archive identity.
+func (c *Controller) scheduledCompactionSession(
+	appCfg *config.Config,
+	run *models.Run,
+	backend LLMBackend,
+	layout sessioncompact.Layout,
+	tools []llms.Tool,
+) (*sessionrewrite.ApplicationSession, error) {
+	orchCfg := appCfg.GetOrchestratorConfig()
+	logger := logging.GetLogger().
+		WithString("component", "cron-subagent").
+		WithString("run_id", run.ID).
+		WithInt64("chat_id", run.ChatID)
+	if !scheduledToolsetCanReadFiles(tools) {
+		logger.Warn("scheduled subagent compaction is enabled but the run toolset has no file-read tool; the agent cannot read compaction archives back")
+	}
+	return sessionrewrite.NewSession(sessionrewrite.SessionParams{
+		Compaction:      orchCfg.Compaction,
+		Registry:        c.backendRegistry.CoreRegistry(),
+		Pool:            c.agentExecutor.Pool(),
+		Running:         backend.CoreBackend(),
+		BackendName:     backend.GetName(),
+		ContextTokens:   backend.ContextLength(),
+		MaxTokensHint:   backend.GetMaxTokens(),
+		Tools:           tools,
+		ReplayReasoning: scheduledReplayReasoning,
+		Layout:          layout,
+		Identity:        newScheduledCompactionIdentity(run),
+		ChatID:          run.ChatID,
+		Logger:          logger,
+		TaskTimeout:     sessionrewrite.AgentPoolTaskTimeout(appCfg),
+	})
+}
+
+// newScheduledCompactionIdentity builds a per-run archive identity that stays
+// unique across retries, even when they start in the same clock tick.
+func newScheduledCompactionIdentity(run *models.Run) string {
+	return fmt.Sprintf(
+		"cron_%d_%d_%d",
+		run.ChatID,
+		time.Now().UnixNano(),
+		scheduledCompactionSequence.Add(1),
+	)
+}
+
+// scheduledFileReadTools lists tool names that give a scheduled subagent
+// read-back access to a compaction archive. This backs a warning heuristic,
+// not a gate.
+var scheduledFileReadTools = []string{
+	"read_text_file",
+	"read_multiple_text_files",
+	"head_file",
+	"tail_file",
+	"read_file_lines",
+}
+
+// scheduledToolsetCanReadFiles reports whether any tool name matches a known
+// file-read tool, including MCP-prefixed filesystem tools.
+func scheduledToolsetCanReadFiles(tools []llms.Tool) bool {
+	for _, tool := range tools {
+		if tool.Function == nil {
+			continue
+		}
+		for _, reader := range scheduledFileReadTools {
+			if strings.Contains(tool.Function.Name, reader) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// scheduledSubagentFailureText maps terminal subagent failures to safe,
+// actionable persisted text without exposing raw payloads or messages.
+func scheduledSubagentFailureText(err error) string {
+	switch {
+	case errors.Is(err, agent.ErrContextCancelled), errors.Is(err, context.Canceled):
+		return "scheduled subagent stopped: execution was canceled; no result was produced"
+	case errors.Is(err, agent.ErrCompactionStorm):
+		return "scheduled subagent failed: compaction storm - repeated ineffective compaction aborted the session"
+	case errors.Is(err, agent.ErrMandatoryBudgetExceeded):
+		return "scheduled subagent failed: mandatory session content exceeds the usable input budget after compaction; reduce the task or raise models[].context_length or lower orchestrator.compaction.generation_reserve"
+	case errors.Is(err, agent.ErrCompactionStorageFailed):
+		return "scheduled subagent failed: session compaction could not publish required archive files; check orchestrator.compaction.archive_dir permissions and available disk space"
+	default:
+		return fmt.Sprintf(
+			"scheduled subagent failed: execution failed (%s); check the model backend and application logs",
+			agent.SafeErrorCategory(err),
+		)
+	}
+}
+
+// scheduledCompactionSetupFailureText maps setup failures to safe persisted
+// text without echoing configuration paths or backend error bodies.
+func scheduledCompactionSetupFailureText() string {
+	return "scheduled subagent compaction setup failed: check models, agent pool, backend registry, and orchestrator.compaction configuration"
+}
+
+// scheduledContext carries a built scheduled-subagent history together with
+// the construction-owned layout that describes its protected and eligible
+// regions.
+type scheduledContext struct {
+	history []llms.MessageContent
+	layout  sessioncompact.Layout
+}
+
+// buildScheduledContext builds the constructed context and its layout for a
+// scheduled subagent run. A fork failure is returned to the caller.
+func (c *Controller) buildScheduledContext(ctx context.Context, run *models.Run, extraOpts ...ctxbuild.Option) (scheduledContext, error) {
+	if run.ForkContext {
+		return c.buildForkedContextWithLayout(ctx, run, extraOpts...)
+	}
+	mgr := ctxwiring.NewManager(c.repo, false, requeststate.ScopeCron)
+	history := mgr.BuildMinimal(c.resolveIsolatedSystemPrompt(run), run.Prompt)
+	return scheduledContext{
+		history: history,
+		layout:  sessioncompact.NewMinimalLayout(len(history)),
+	}, nil
+}
+
+// buildForkedContextWithLayout assembles the full subagent context for a
+// fork-mode run: the ctxbuild Build prefix for the run's chat (byte-identical
+// to the main conversation path, merkle change detection disabled so Build is
+// read-only and always ready), then the run's agent system message and one
 // <loaded_skill> system message per frontmatter skill (only when the run
 // names a resolvable agent), then the run prompt as the final human message.
 //
 // A Build error or an unexpected non-Ready status fails the run: no fallback
 // context is built.
-func (c *Controller) buildForkedContext(ctx context.Context, run *models.Run, extraOpts ...ctxbuild.Option) ([]llms.MessageContent, error) {
+func (c *Controller) buildForkedContextWithLayout(ctx context.Context, run *models.Run, extraOpts ...ctxbuild.Option) (scheduledContext, error) {
 	mgr := ctxwiring.NewManager(c.repo, false, requeststate.ScopeCron, extraOpts...)
 
 	result, err := mgr.Build(ctx, run.ChatID)
 	if err != nil {
-		return nil, fmt.Errorf(
+		return scheduledContext{}, fmt.Errorf(
 			"failed to build conversation context for run %s (chat %d): %w. Check that the system prompt file and chat storage are readable, then re-run the job",
 			run.ID, run.ChatID, err,
 		)
@@ -884,12 +1083,13 @@ func (c *Controller) buildForkedContext(ctx context.Context, run *models.Run, ex
 		// Defensive: with merkle compaction disabled, Build can never return
 		// a non-Ready status. This branch is intentionally not covered by
 		// tests because the condition is unreachable.
-		return nil, fmt.Errorf(
+		return scheduledContext{}, fmt.Errorf(
 			"context build for run %s (chat %d) returned unexpected status %q (merkle compaction is disabled, status %q expected): this indicates a wiring bug, report it",
 			run.ID, run.ChatID, result.Status, ctxbuild.BuildStatusReady,
 		)
 	}
 
+	prefixCount := len(result.Messages)
 	messages := result.Messages
 
 	if run.Agent != "" {
@@ -897,7 +1097,7 @@ func (c *Controller) buildForkedContext(ctx context.Context, run *models.Run, ex
 		if err != nil {
 			controllerLog.WithString("run_id", run.ID).
 				WithString("agent", run.Agent).
-				WithError(err).
+				WithString("error_category", agent.SafeErrorCategory(err)).
 				Warn("cron run agent not found, proceeding without agent message and skills")
 		} else {
 			messages = append(messages, llms.MessageContent{
@@ -908,10 +1108,19 @@ func (c *Controller) buildForkedContext(ctx context.Context, run *models.Run, ex
 		}
 	}
 
-	return append(messages, llms.MessageContent{
+	history := append(messages, llms.MessageContent{
 		Role:  llms.ChatMessageTypeHuman,
 		Parts: []llms.ContentPart{llms.TextContent{Text: run.Prompt}},
-	}), nil
+	})
+	layout := sessioncompact.NewForkLayout(sessioncompact.ForkCounts{
+		ProtectedStatic:       result.Composition.ProtectedStatic,
+		ProtectedPinnedMemory: result.Composition.ProtectedPinnedMemory,
+		EligiblePriorSummary:  result.Composition.EligiblePriorSummary,
+		ProtectedExamples:     result.Composition.ProtectedExamples,
+		EligibleInherited:     result.Composition.EligibleInherited,
+		ProtectedTask:         len(history) - prefixCount,
+	})
+	return scheduledContext{history: history, layout: layout}, nil
 }
 
 // appendAgentSkillMessages appends one <loaded_skill> system message per skill
@@ -922,7 +1131,7 @@ func (c *Controller) appendAgentSkillMessages(messages []llms.MessageContent, ru
 	if err != nil {
 		controllerLog.WithString("run_id", run.ID).
 			WithString("agent", run.Agent).
-			WithError(err).
+			WithString("error_category", agent.SafeErrorCategory(err)).
 			Warn("failed to resolve agent skill names, skipping skills")
 		return messages
 	}
@@ -930,7 +1139,7 @@ func (c *Controller) appendAgentSkillMessages(messages []llms.MessageContent, ru
 		skill, err := skills.GetLoader().GetSkill(skillName)
 		if err != nil {
 			controllerLog.WithString("skill", skillName).
-				WithError(err).
+				WithString("error_category", agent.SafeErrorCategory(err)).
 				Warn("skill not found for agent, skipping")
 			continue
 		}
@@ -956,7 +1165,7 @@ func (c *Controller) resolveIsolatedSystemPrompt(run *models.Run) string {
 		if err != nil {
 			controllerLog.WithString("run_id", run.ID).
 				WithString("agent", run.Agent).
-				WithError(err).
+				WithString("error_category", agent.SafeErrorCategory(err)).
 				Warn("cron run agent not found, using standard system prompt")
 		} else {
 			return c.foldAgentSkillsIntoPrompt(content, run)
@@ -969,7 +1178,7 @@ func (c *Controller) resolveIsolatedSystemPrompt(run *models.Run) string {
 		if err == nil && len(data) > 0 {
 			return string(data)
 		}
-		controllerLog.WithString("path", promptPath).WithError(err).
+		controllerLog.WithString("path", promptPath).WithString("error_category", agent.SafeErrorCategory(err)).
 			Warn("failed to read system prompt file, using last-resort default prompt")
 	}
 	return defaultSystemPrompt
@@ -982,7 +1191,7 @@ func (c *Controller) foldAgentSkillsIntoPrompt(agentContent string, run *models.
 	if err != nil {
 		controllerLog.WithString("run_id", run.ID).
 			WithString("agent", run.Agent).
-			WithError(err).
+			WithString("error_category", agent.SafeErrorCategory(err)).
 			Warn("failed to resolve agent skill names, skipping skills")
 		return agentContent
 	}
@@ -993,7 +1202,7 @@ func (c *Controller) foldAgentSkillsIntoPrompt(agentContent string, run *models.
 		skill, err := skills.GetLoader().GetSkill(skillName)
 		if err != nil {
 			controllerLog.WithString("skill", skillName).
-				WithError(err).
+				WithString("error_category", agent.SafeErrorCategory(err)).
 				Warn("skill not found for agent, skipping")
 			continue
 		}

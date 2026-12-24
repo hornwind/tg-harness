@@ -605,6 +605,29 @@ func TestAgent_GenerationBoundary(t *testing.T) {
 	}
 }
 
+func TestAgent_ModelPanicLogsTypedPanicType(t *testing.T) {
+	const panicCanary = "MODEL-PANIC-VALUE-CANARY-e7a2"
+	observedCore, logs := observer.New(zapcore.DebugLevel)
+	logger := &logging.Logger{SugaredLogger: zap.New(observedCore).Sugar()}
+	model := &boundaryLLM{}
+	model.generate = func(context.Context) (*llms.ContentResponse, error) {
+		panic(panicCanary)
+	}
+	history := BuildHistory("system", "user", nil)
+	_, err := New(model, &mockExecutor{}, WithLogger(logger)).Execute(t.Context(), &history)
+	require.ErrorIs(t, err, ErrModelPanic)
+	assert.NotContains(t, err.Error(), panicCanary)
+	entries := logs.FilterMessage("model call panicked").All()
+	require.Len(t, entries, 1)
+	assert.Equal(t, "string", entries[0].ContextMap()["panic_type"])
+	for _, entry := range logs.All() {
+		assert.NotContains(t, entry.Message, panicCanary)
+		for field, value := range entry.ContextMap() {
+			assert.NotContains(t, fmt.Sprint(value), panicCanary, "field %q must not contain raw panic value", field)
+		}
+	}
+}
+
 func TestAgent_AlreadyCancelledMakesNoModelCall(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()

@@ -14,12 +14,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/ai/ctxwiring"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/ai/skills"
 	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/internal/models"
+	"github.com/hornwind/tg-harness/pkg/agentpool"
 	"github.com/hornwind/tg-harness/pkg/config"
+	"github.com/hornwind/tg-harness/pkg/ctxbuild"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/prometheus/client_golang/prometheus"
@@ -186,8 +189,9 @@ func (m *mockControllerRunBucket) getRun(id string) *models.Run {
 
 // mockBackendRegistry implements BackendRegistry
 type mockBackendRegistry struct {
-	backend *mockLLMBackend
-	err     error
+	backend      *mockLLMBackend
+	err          error
+	coreRegistry *core.BackendRegistry
 	// requested records every name passed to GetBackend; the mock serves
 	// the same backend for ANY name, so without the record the requested
 	// name is unassertable.
@@ -202,10 +206,17 @@ func (m *mockBackendRegistry) GetBackend(name string) (LLMBackend, error) {
 	return m.backend, nil
 }
 
+func (m *mockBackendRegistry) CoreRegistry() *core.BackendRegistry {
+	return m.coreRegistry
+}
+
 // mockLLMBackend implements LLMBackend
 type mockLLMBackend struct {
 	llm           LLM
 	contextLength int
+	name          string
+	maxTokens     int
+	coreBackend   *core.Backend
 }
 
 func (m *mockLLMBackend) ChatOrigin() messagestorage.Origin {
@@ -228,6 +239,12 @@ func (m *mockLLMBackend) GetThinkingMode() llms.ThinkingMode {
 	return llms.ThinkingModeLow
 }
 
+func (m *mockLLMBackend) GetName() string { return m.name }
+
+func (m *mockLLMBackend) GetMaxTokens() int { return m.maxTokens }
+
+func (m *mockLLMBackend) CoreBackend() *core.Backend { return m.coreBackend }
+
 // mockLLM implements LLM
 type mockLLM struct {
 	resp *llms.ContentResponse
@@ -240,12 +257,16 @@ type mockLLM struct {
 	// capturedOpts records the option set of every GenerateContent call so
 	// request-level assertions can materialize what the leaf actually sent.
 	capturedOpts [][]llms.CallOption
-	calls        int
+	// capturedMessages records a detached slice of each request's messages so
+	// compaction assertions can inspect what the model actually received.
+	capturedMessages [][]llms.MessageContent
+	calls            int
 }
 
 func (m *mockLLM) GenerateContent(ctx context.Context, messages []llms.MessageContent, opts ...llms.CallOption) (*llms.ContentResponse, error) {
 	m.calls++
 	m.capturedOpts = append(m.capturedOpts, opts)
+	m.capturedMessages = append(m.capturedMessages, append([]llms.MessageContent(nil), messages...))
 	if m.err != nil {
 		return nil, m.err
 	}
@@ -275,6 +296,8 @@ type mockToolExecutor struct {
 	tools            []llms.Tool
 	calls            []llms.ToolCall
 	filteredExcludes []string
+	result           any
+	results          []any
 }
 
 func (m *mockToolExecutor) GetToolSchemas() []llms.Tool {
@@ -296,6 +319,16 @@ func (m *mockToolExecutor) GetFilteredToolSchemas(excludeTools ...string) []llms
 
 func (m *mockToolExecutor) ProcessToolCall(ctx context.Context, tc llms.ToolCall) (any, error) {
 	m.calls = append(m.calls, tc)
+	if len(m.results) > 0 {
+		index := len(m.calls) - 1
+		if index >= len(m.results) {
+			index = len(m.results) - 1
+		}
+		return m.results[index], nil
+	}
+	if m.result != nil {
+		return m.result, nil
+	}
 	return "", nil
 }
 
@@ -371,6 +404,7 @@ type mockAgentExecutor struct {
 	mu        sync.Mutex
 	submitted []*AgentTask
 	err       error
+	pool      *agentpool.AgentPool
 }
 
 func newMockAgentExecutor() *mockAgentExecutor {
@@ -387,6 +421,10 @@ func (m *mockAgentExecutor) Submit(ctx context.Context, task *AgentTask) error {
 	}
 	m.submitted = append(m.submitted, task)
 	return nil
+}
+
+func (m *mockAgentExecutor) Pool() *agentpool.AgentPool {
+	return m.pool
 }
 
 func (m *mockAgentExecutor) getSubmittedTasks() []*AgentTask {
@@ -1184,6 +1222,584 @@ func TestProcessSubagentFlow_ForkRequestMatchesMainPath(t *testing.T) {
 	assert.True(t, gotCfg.ReturnThinking)
 }
 
+func newScheduledCompactionCallbackFixture(
+	t *testing.T,
+	executor *mockAgentExecutor,
+) (*models.Run, *mockControllerRunBucket, *mockResponseSender) {
+	t.Helper()
+	setupTestConfig(t)
+	seedSkills(t, map[string]string{})
+	archiveDir := filepath.Join(t.TempDir(), "compaction-callback")
+	enableScheduledLeafCompaction(t, archiveDir, "CALLBACK-CLEANUP-PROMPT")
+
+	repo := newMockControllerRepo()
+	runBucket, err := repo.GetRunBucket("4646")
+	require.NoError(t, err)
+	bucket := runBucket.(*mockControllerRunBucket)
+	backend := &mockLLMBackend{
+		llm:           &mockLLM{},
+		contextLength: 20000,
+		name:          "cron-callback",
+	}
+	registry := &mockBackendRegistry{
+		backend:      backend,
+		coreRegistry: core.GetBackendRegistry(),
+	}
+	sender := newMockResponseSender()
+	ctrl := newScheduledCompactionController(
+		t, repo, registry, &mockToolExecutor{tools: cronCompactionTools()},
+		sender, executor, newMockAgentResolver(),
+	)
+	run := &models.Run{
+		ID:            "run-callback",
+		ChatID:        4646,
+		JobName:       "callback-job",
+		Status:        models.StatusRunning,
+		Prompt:        "callback prompt",
+		RunAsSubagent: true,
+	}
+	bucket.addRun(run)
+	ctrl.processSubagentFlow(run, runBucket)
+	return run, bucket, sender
+}
+
+func newLocalCronPool(t *testing.T) *agentpool.AgentPool {
+	t.Helper()
+	pool := agentpool.New(agentpool.WithMaxWorkers(1))
+	t.Cleanup(pool.StopAndWait)
+	return pool
+}
+
+// TestProcessSubagentFlow_CompactionCallbackRunsOnce verifies the scheduled
+// completion callback handles only the first result, clearing the inline
+// binding first and never publishing a later duplicate result.
+func TestProcessSubagentFlow_CompactionCallbackRunsOnce(t *testing.T) {
+	executor := &mockAgentExecutor{pool: newLocalCronPool(t)}
+	run, bucket, sender := newScheduledCompactionCallbackFixture(t, executor)
+	tasks := executor.getSubmittedTasks()
+	require.Len(t, tasks, 1)
+
+	tasks[0].OnComplete(&AgentResult{
+		TaskID:   tasks[0].ID,
+		Response: finalTextResponse("only once"),
+	})
+	tasks[0].OnComplete(&AgentResult{
+		TaskID: tasks[0].ID,
+		Error:  errors.New("late duplicate result"),
+	})
+	assert.Equal(t, 1, bucket.getUpdateCallCount(),
+		"a duplicate completion callback must not publish twice")
+	updated := bucket.getRun(run.ID)
+	require.NotNil(t, updated)
+	assert.Equal(t, models.StatusCompleted, updated.Status)
+	assert.Equal(t, "only once", updated.Result)
+	assert.Equal(t, []string{"only once"}, sender.getMessages(4646))
+}
+
+// TestProcessSubagentFlow_CompactionPreservesGuard verifies the subagent
+// execution guard still rejects excluded tools when scheduled compaction is
+// enabled.
+func TestProcessSubagentFlow_CompactionPreservesGuard(t *testing.T) {
+	setupTestConfig(t)
+	seedSkills(t, map[string]string{})
+	archiveDir := filepath.Join(t.TempDir(), "compaction-guard")
+	enableScheduledLeafCompaction(t, archiveDir, "GUARD-CLEANUP")
+
+	repo := newMockControllerRepo()
+	runBucket, err := repo.GetRunBucket("4747")
+	require.NoError(t, err)
+	run := &models.Run{
+		ID:            "run-guard-compact",
+		ChatID:        4747,
+		JobName:       "guard-compact-job",
+		Status:        models.StatusRunning,
+		Prompt:        "try delegation with compaction enabled",
+		RunAsSubagent: true,
+	}
+	bucket := runBucket.(*mockControllerRunBucket)
+	bucket.addRun(run)
+
+	scripted := &mockLLM{responses: []*llms.ContentResponse{
+		{
+			Choices: []*llms.ContentChoice{{
+				ToolCalls: []llms.ToolCall{{
+					ID:           "guard-compact-call",
+					FunctionCall: &llms.FunctionCall{Name: "delegate_task", Arguments: "{}"},
+				}},
+			}},
+		},
+		finalTextResponse("guard held"),
+	}}
+	backend := &mockLLMBackend{
+		llm:           scripted,
+		contextLength: 20000,
+		name:          "cron-guard",
+	}
+	registry := &mockBackendRegistry{
+		backend:      backend,
+		coreRegistry: core.GetBackendRegistry(),
+	}
+	toolExecutor := &mockToolExecutor{tools: cronCompactionTools()}
+	executor := &mockAgentExecutor{pool: newLocalCronPool(t)}
+	ctrl := newScheduledCompactionController(
+		t, repo, registry, toolExecutor, newMockResponseSender(),
+		executor, newMockAgentResolver(),
+	)
+
+	ctrl.processSubagentFlow(run, runBucket)
+
+	tasks := executor.getSubmittedTasks()
+	require.Len(t, tasks, 1)
+
+	finalResp, err := tasks[0].Agent.Execute(t.Context(), tasks[0].History, tasks[0].LLMOptions...)
+	require.NoError(t, err)
+	require.NotNil(t, finalResp)
+	require.Len(t, finalResp.Choices, 1)
+	assert.Equal(t, "guard held", finalResp.Choices[0].Content)
+	assert.Empty(t, toolExecutor.calls, "the guarded call must never reach the tool executor")
+}
+
+func TestProcessSubagentFlow_CompactionForkBuildFailureStillFails(t *testing.T) {
+	setupTestConfig(t)
+	seedSkills(t, map[string]string{})
+	archiveDir := filepath.Join(t.TempDir(), "compaction-fork-failure")
+	enableScheduledLeafCompaction(t, archiveDir, "FORK-FAILURE-CLEANUP")
+
+	repo := newMockControllerRepo()
+	repo.setCtxBucketError(errors.New("storage unavailable"))
+	runBucket, err := repo.GetRunBucket("4849")
+	require.NoError(t, err)
+	run := &models.Run{
+		ID:            "run-fork-failure-compact",
+		ChatID:        4849,
+		JobName:       "fork-failure-job",
+		Status:        models.StatusRunning,
+		Prompt:        "fork should fail",
+		RunAsSubagent: true,
+		ForkContext:   true,
+	}
+	bucket := runBucket.(*mockControllerRunBucket)
+	bucket.addRun(run)
+	backend := &mockLLMBackend{llm: &mockLLM{}, contextLength: 20000, name: "cron-fork-failure"}
+	registry := &mockBackendRegistry{backend: backend, coreRegistry: core.GetBackendRegistry()}
+	executor := &mockAgentExecutor{pool: newLocalCronPool(t)}
+	sender := newMockResponseSender()
+	ctrl := newScheduledCompactionController(
+		t, repo, registry, &mockToolExecutor{tools: cronCompactionTools()},
+		sender, executor, newMockAgentResolver(),
+	)
+
+	ctrl.processSubagentFlow(run, runBucket)
+
+	updated := bucket.getRun(run.ID)
+	require.NotNil(t, updated)
+	assert.Equal(t, models.StatusFailed, updated.Status)
+	assert.Contains(t, updated.Error, "4849")
+	assert.Contains(t, updated.Error, "run-fork-failure-compact")
+	assert.Empty(t, executor.getSubmittedTasks())
+	assert.Empty(t, sender.getMessages(4849))
+	_, statErr := os.Stat(archiveDir)
+	assert.True(t, os.IsNotExist(statErr))
+}
+
+func TestProcessSubagentFlow_CompactionFailureCallbackMapping(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{
+			name: "storm",
+			err:  fmt.Errorf("process failed: %w", lightweight.ErrCompactionStorm),
+			want: "scheduled subagent failed: compaction storm - repeated ineffective compaction aborted the session",
+		},
+		{
+			name: "mandatory budget",
+			err:  fmt.Errorf("process failed: %w", lightweight.ErrMandatoryBudgetExceeded),
+			want: "scheduled subagent failed: mandatory session content exceeds the usable input budget after compaction; reduce the task or raise models[].context_length or lower orchestrator.compaction.generation_reserve",
+		},
+		{
+			name: "storage",
+			err:  fmt.Errorf("process failed: %w", lightweight.ErrCompactionStorageFailed),
+			want: "scheduled subagent failed: session compaction could not publish required archive files; check orchestrator.compaction.archive_dir permissions and available disk space",
+		},
+		{
+			name: "canceled",
+			err:  fmt.Errorf("process failed: %w", lightweight.ErrContextCancelled),
+			want: "scheduled subagent stopped: execution was canceled; no result was produced",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			executor := &mockAgentExecutor{pool: newLocalCronPool(t)}
+			run, bucket, sender := newScheduledCompactionCallbackFixture(t, executor)
+			tasks := executor.getSubmittedTasks()
+			require.Len(t, tasks, 1)
+
+			errorResult := &AgentResult{TaskID: tasks[0].ID, Error: tt.err}
+			tasks[0].OnComplete(errorResult)
+			tasks[0].OnComplete(errorResult)
+
+			assert.Equal(t, 1, bucket.getUpdateCallCount())
+			updated := bucket.getRun(run.ID)
+			require.NotNil(t, updated)
+			assert.Equal(t, models.StatusFailed, updated.Status)
+			assert.Equal(t, tt.want, updated.Error)
+			assert.Empty(t, sender.getMessages(4646),
+				"a failed scheduled run must not publish a chat result")
+		})
+	}
+}
+
+func TestProcessSubagentFlow_CompactionQueueFullLeavesRunForRetry(t *testing.T) {
+	setupTestConfig(t)
+	seedSkills(t, map[string]string{})
+	archiveDir := filepath.Join(t.TempDir(), "compaction-queue-full")
+	enableScheduledLeafCompaction(t, archiveDir, "QUEUE-FULL-CLEANUP")
+
+	repo := newMockControllerRepo()
+	runBucket, err := repo.GetRunBucket("4747")
+	require.NoError(t, err)
+	bucket := runBucket.(*mockControllerRunBucket)
+	run := &models.Run{
+		ID:            "run-queue-full",
+		ChatID:        4747,
+		JobName:       "queue-full-job",
+		Status:        models.StatusPending,
+		Prompt:        "queue full prompt",
+		RunAsSubagent: true,
+	}
+	require.NoError(t, run.MarkRunning())
+	bucket.addRun(run)
+	backend := &mockLLMBackend{llm: &mockLLM{}, contextLength: 20000, name: "cron-queue-full"}
+	registry := &mockBackendRegistry{backend: backend, coreRegistry: core.GetBackendRegistry()}
+	executor := &mockAgentExecutor{
+		err:  ErrAgentPoolFull,
+		pool: newLocalCronPool(t),
+	}
+	sender := newMockResponseSender()
+	ctrl := newScheduledCompactionController(
+		t, repo, registry, &mockToolExecutor{tools: cronCompactionTools()},
+		sender, executor, newMockAgentResolver(),
+	)
+
+	ctrl.processSubagentFlow(run, runBucket)
+
+	updated := bucket.getRun(run.ID)
+	require.NotNil(t, updated)
+	assert.Equal(t, models.StatusPending, updated.Status,
+		"queue-full admission failure keeps the run for retry")
+	assert.Empty(t, updated.Error)
+	require.Nil(t, updated.StartedAt)
+	require.Nil(t, updated.CompletedAt)
+	require.Equal(t, 1, bucket.getUpdateCallCount())
+	assert.Empty(t, sender.getMessages(4747))
+	assert.Empty(t, executor.getSubmittedTasks())
+	_, statErr := os.Stat(archiveDir)
+	assert.True(t, os.IsNotExist(statErr),
+		"queue-full leaves no archive storage behind")
+	executor.err = nil
+	ctrl.reconcile()
+	require.Eventually(t, func() bool { return len(executor.getSubmittedTasks()) == 1 }, time.Second, time.Millisecond)
+	task := executor.getSubmittedTasks()[0]
+	require.Equal(t, run.ID, task.ID)
+	task.OnComplete(&AgentResult{TaskID: task.ID})
+	ctrl.reconcile()
+	require.Equal(t, models.StatusCompleted, bucket.getRun(run.ID).Status)
+	require.Len(t, executor.getSubmittedTasks(), 1)
+}
+
+func TestProcessSubagentFlow_CompactionSetupFailureMarksRunFailed(t *testing.T) {
+	setupTestConfig(t)
+	seedSkills(t, map[string]string{})
+	archiveDir := filepath.Join(t.TempDir(), "compaction-setup-failure")
+	enableScheduledLeafCompaction(t, archiveDir, "SETUP-FAILURE-CLEANUP")
+
+	repo := newMockControllerRepo()
+	runBucket, err := repo.GetRunBucket("4848")
+	require.NoError(t, err)
+	bucket := runBucket.(*mockControllerRunBucket)
+	run := &models.Run{
+		ID:            "run-setup-failure",
+		ChatID:        4848,
+		JobName:       "setup-failure-job",
+		Status:        models.StatusRunning,
+		Prompt:        "setup failure prompt",
+		RunAsSubagent: true,
+	}
+	bucket.addRun(run)
+	backend := &mockLLMBackend{llm: &mockLLM{}, contextLength: 20000, name: "cron-setup-failure"}
+	registry := &mockBackendRegistry{backend: backend, coreRegistry: core.GetBackendRegistry()}
+	executor := &mockAgentExecutor{} // nil pool makes session setup fail
+	sender := newMockResponseSender()
+	ctrl := newScheduledCompactionController(
+		t, repo, registry, &mockToolExecutor{tools: cronCompactionTools()},
+		sender, executor, newMockAgentResolver(),
+	)
+
+	ctrl.processSubagentFlow(run, runBucket)
+
+	updated := bucket.getRun(run.ID)
+	require.NotNil(t, updated)
+	assert.Equal(t, models.StatusFailed, updated.Status)
+	assert.Contains(t, updated.Error, "scheduled subagent compaction setup failed")
+	assert.Contains(t, updated.Error, "agent pool")
+	assert.Contains(t, updated.Error, "backend registry")
+	assert.Equal(t, 1, bucket.getUpdateCallCount())
+	assert.Empty(t, sender.getMessages(4848))
+	assert.Empty(t, executor.getSubmittedTasks())
+}
+
+func TestProcessSubagentFlow_StoppedPoolMarksRunFailed(t *testing.T) {
+	setupTestConfig(t)
+	seedSkills(t, map[string]string{})
+	archiveDir := filepath.Join(t.TempDir(), "compaction-stopped-pool")
+	enableScheduledLeafCompaction(t, archiveDir, "STOPPED-POOL-CLEANUP")
+
+	repo := newMockControllerRepo()
+	runBucket, err := repo.GetRunBucket("4949")
+	require.NoError(t, err)
+	bucket := runBucket.(*mockControllerRunBucket)
+	run := &models.Run{
+		ID:            "run-stopped-pool",
+		ChatID:        4949,
+		JobName:       "stopped-pool-job",
+		Status:        models.StatusRunning,
+		Prompt:        "stopped pool prompt",
+		RunAsSubagent: true,
+	}
+	bucket.addRun(run)
+	backend := &mockLLMBackend{llm: &mockLLM{}, contextLength: 20000, name: "cron-stopped-pool"}
+	registry := &mockBackendRegistry{backend: backend, coreRegistry: core.GetBackendRegistry()}
+	executor := &mockAgentExecutor{
+		err:  ErrAgentPoolStopped,
+		pool: newLocalCronPool(t),
+	}
+	sender := newMockResponseSender()
+	ctrl := newScheduledCompactionController(
+		t, repo, registry, &mockToolExecutor{tools: cronCompactionTools()},
+		sender, executor, newMockAgentResolver(),
+	)
+
+	ctrl.processSubagentFlow(run, runBucket)
+
+	updated := bucket.getRun(run.ID)
+	require.NotNil(t, updated)
+	assert.Equal(t, models.StatusFailed, updated.Status)
+	assert.Equal(t, "agent pool stopped", updated.Error)
+	assert.Equal(t, 1, bucket.getUpdateCallCount())
+	assert.Empty(t, sender.getMessages(4949))
+}
+
+func TestProcessDirectMessageFlow_LeafCompactionEnabledInert(t *testing.T) {
+	setupTestConfig(t)
+	archiveDir := filepath.Join(t.TempDir(), "compaction-direct-inert")
+	enableScheduledLeafCompaction(t, archiveDir, "DIRECT-CLEANUP")
+	config.GetConfig().Orchestrator.Compaction.Enabled = true
+
+	repo := newMockControllerRepo()
+	runBucket, err := repo.GetRunBucket("5050")
+	require.NoError(t, err)
+	bucket := runBucket.(*mockControllerRunBucket)
+	run := &models.Run{
+		ID:            "run-direct-inert",
+		ChatID:        5050,
+		JobName:       "direct-job",
+		Status:        models.StatusRunning,
+		Prompt:        "ordinary cron prompt",
+		RunAsSubagent: false,
+	}
+	bucket.addRun(run)
+	registry := &mockBackendRegistry{err: errors.New("ordinary cron must not resolve an AI backend")}
+	executor := newMockAgentExecutor()
+	submitter := newMockPromptSubmitter()
+	ctrl, err := NewController(
+		DefaultControllerConfig(),
+		repo,
+		make(chan struct{}, 1),
+		registry,
+		&mockToolExecutor{},
+		newMockResponseSender(),
+		submitter,
+		executor,
+		newMockAgentResolver(),
+	)
+	require.NoError(t, err)
+
+	ctrl.processDirectMessageFlow(run, runBucket)
+
+	updated := bucket.getRun(run.ID)
+	require.NotNil(t, updated)
+	assert.Equal(t, models.StatusSubmitted, updated.Status)
+	assert.Equal(t, []string{"ordinary cron prompt"}, submitter.getPrompts(5050))
+	assert.Empty(t, registry.requested, "ordinary cron must not touch the backend registry")
+	assert.Empty(t, executor.getSubmittedTasks(), "ordinary cron must not submit an agent task")
+	_, statErr := os.Stat(archiveDir)
+	assert.True(t, os.IsNotExist(statErr), "ordinary cron must not create compaction archives")
+}
+
+func TestNewScheduledCompactionIdentityIsUniqueAcrossRetries(t *testing.T) {
+	setupTestConfig(t)
+	seedSkills(t, map[string]string{"cron-s1": "IDENTITY-SKILL-MARKER"})
+	archiveDir := filepath.Join(t.TempDir(), "compaction-identity")
+	enableScheduledLeafCompaction(t, archiveDir, "IDENTITY-CLEANUP-PROMPT")
+
+	summaryName := "cron-identity-summary"
+	workerName := "cron-identity-worker"
+	_, _ = registerCronCompactionBackend(
+		t, summaryName, 100000, 1000, models.ModelPurposeSummarization,
+		cronSummaryHandler("IDENTITY-SUMMARY-MARKER"),
+	)
+	_, workerCore := registerCronCompactionBackend(
+		t, workerName, 20000, 0, models.ModelPurposeAgent,
+		cronSummaryHandler("IDENTITY-WORKER-MARKER"),
+	)
+
+	runTemplate := &models.Run{
+		ID:            "same-run",
+		ChatID:        99,
+		JobName:       "identity-job",
+		Status:        models.StatusRunning,
+		Prompt:        "IDENTITY-TASK-MARKER",
+		RunAsSubagent: true,
+		ForkContext:   false,
+	}
+	firstIdentity := newScheduledCompactionIdentity(runTemplate)
+	secondIdentity := newScheduledCompactionIdentity(runTemplate)
+	assert.NotEqual(t, firstIdentity, secondIdentity)
+	assert.True(t, strings.HasPrefix(firstIdentity, "cron_99_"))
+	assert.True(t, strings.HasPrefix(secondIdentity, "cron_99_"))
+
+	readArchiveTree := func(root string) map[string]string {
+		t.Helper()
+		files := cronFilesUnder(t, root)
+		out := make(map[string]string, len(files))
+		for _, path := range files {
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			out[path] = string(data)
+		}
+		return out
+	}
+	archiveDirs := func() []string {
+		t.Helper()
+		entries, err := os.ReadDir(archiveDir)
+		require.NoError(t, err)
+		var dirs []string
+		for _, entry := range entries {
+			if entry.IsDir() {
+				dirs = append(dirs, filepath.Join(archiveDir, entry.Name()))
+			}
+		}
+		return dirs
+	}
+
+	var firstDir string
+	var firstTree map[string]string
+	for attempt := 1; attempt <= 2; attempt++ {
+		repo := newMockControllerRepo()
+		runBucket, err := repo.GetRunBucket("99")
+		require.NoError(t, err)
+		bucket := runBucket.(*mockControllerRunBucket)
+		run := *runTemplate
+		bucket.addRun(&run)
+
+		llm := &mockLLM{responses: []*llms.ContentResponse{
+			cronCompactionToolCallResponse(fmt.Sprintf("identity-call-%d-1", attempt)),
+			cronCompactionToolCallResponse(fmt.Sprintf("identity-call-%d-2", attempt)),
+			finalTextResponse(fmt.Sprintf("IDENTITY-FINAL-%d", attempt)),
+		}}
+		backend := &mockLLMBackend{
+			llm:           llm,
+			contextLength: 20000,
+			name:          workerName,
+			coreBackend:   workerCore,
+		}
+		registry := &mockBackendRegistry{
+			backend:      backend,
+			coreRegistry: core.GetBackendRegistry(),
+		}
+		tools := &mockToolExecutor{
+			tools: cronCompactionTools(),
+			results: []any{
+				fmt.Sprintf("IDENTITY-FIRST-RESULT-%d-%s", attempt, strings.Repeat("r", 12000)),
+				fmt.Sprintf("IDENTITY-SECOND-RESULT-%d-%s", attempt, strings.Repeat("s", 12000)),
+			},
+		}
+		sender := newMockResponseSender()
+		executor := newCronPoolExecutor(t)
+		resolver := newConfigurableAgentResolver()
+		resolver.content["cron-identity-agent"] = "IDENTITY-AGENT-MARKER"
+		resolver.skills["cron-identity-agent"] = []string{"cron-s1"}
+		run.Agent = "cron-identity-agent"
+		ctrl := newScheduledCompactionController(
+			t, repo, registry, tools, sender, executor, resolver,
+		)
+
+		ctrl.processSubagentFlow(&run, runBucket)
+		executor.wait(t)
+
+		updated := bucket.getRun(run.ID)
+		require.NotNil(t, updated)
+		assert.Equal(t, models.StatusCompleted, updated.Status, "attempt %d", attempt)
+		assert.Equal(t, fmt.Sprintf("IDENTITY-FINAL-%d", attempt), updated.Result)
+		assert.Equal(t, []string{fmt.Sprintf("IDENTITY-FINAL-%d", attempt)}, sender.getMessages(99))
+		assert.Len(t, tools.calls, 2)
+		require.Len(t, llm.capturedMessages, 3)
+		assert.Contains(t, cronLayoutText(llm.capturedMessages[2]), "IDENTITY-SUMMARY-MARKER")
+		assert.Equal(t, int64(1), executor.callbackCount())
+
+		dirs := archiveDirs()
+		require.Len(t, dirs, attempt, "each retry must publish into its own session directory")
+		if attempt == 1 {
+			firstDir = dirs[0]
+			firstTree = readArchiveTree(firstDir)
+			require.NotEmpty(t, firstTree)
+			found := false
+			for _, content := range firstTree {
+				if strings.Contains(content, "IDENTITY-FIRST-RESULT-1") {
+					found = true
+					break
+				}
+			}
+			assert.True(t, found, "first session archive must preserve the compacted tool result")
+			continue
+		}
+
+		assert.Contains(t, dirs, firstDir)
+		secondDir := dirs[0]
+		if secondDir == firstDir {
+			secondDir = dirs[1]
+		}
+		assert.NotEqual(t, firstDir, secondDir)
+		secondTree := readArchiveTree(secondDir)
+		require.NotEmpty(t, secondTree)
+		found := false
+		for _, content := range secondTree {
+			if strings.Contains(content, "IDENTITY-FIRST-RESULT-2") {
+				found = true
+				break
+			}
+		}
+		assert.True(t, found, "second session archive must preserve its compacted tool result")
+		assert.Equal(t, firstTree, readArchiveTree(firstDir), "first session archive must not be overwritten")
+	}
+}
+
+func TestScheduledToolsetCanReadFiles(t *testing.T) {
+	assert.False(t, scheduledToolsetCanReadFiles(nil))
+	assert.False(t, scheduledToolsetCanReadFiles([]llms.Tool{
+		{Type: "function", Function: &llms.FunctionDefinition{Name: "get_weather"}},
+		{Type: "function", Function: nil},
+	}))
+	assert.True(t, scheduledToolsetCanReadFiles([]llms.Tool{
+		{Type: "function", Function: &llms.FunctionDefinition{Name: "read_text_file"}},
+	}))
+	assert.True(t, scheduledToolsetCanReadFiles([]llms.Tool{
+		{Type: "function", Function: &llms.FunctionDefinition{Name: "mcp_filesystem_read_text_file"}},
+	}))
+}
+
 // TestProcessSubagentFlow_GuardAllowsNonExcludedTool proves the guard's
 // passthrough half through the same production wiring: a leaf call to an
 // allowed name reaches the executor and the run completes without any
@@ -1800,10 +2416,11 @@ func msgText(mc llms.MessageContent) string {
 	return sb.String()
 }
 
-// TestBuildForkedContext tests the buildForkedContext method against the
-// ctxbuild-backed fork path.
+// TestBuildForkedContext tests fork context construction through
+// buildForkedContextWithLayout against the ctxbuild-backed path.
 func TestBuildForkedContext(t *testing.T) {
 	setupTestConfig(t)
+	chatTarget := (&mockLLMBackend{}).ChatOrigin()
 
 	t.Run("no agent named: prefix plus final human prompt", func(t *testing.T) {
 		seedSkills(t, map[string]string{})
@@ -1816,8 +2433,9 @@ func TestBuildForkedContext(t *testing.T) {
 		}
 		run := &models.Run{ID: "r1", ChatID: 123, Prompt: "do the thing", ForkContext: true}
 
-		msgs, err := ctrl.buildForkedContext(t.Context(), run)
+		built, err := ctrl.buildForkedContextWithLayout(t.Context(), run, ctxbuild.WithChatTarget(chatTarget))
 		require.NoError(t, err)
+		msgs := built.history
 		require.NotEmpty(t, msgs)
 
 		var flat strings.Builder
@@ -1847,8 +2465,9 @@ func TestBuildForkedContext(t *testing.T) {
 		}
 		run := &models.Run{ID: "r2", ChatID: 456, Agent: "my-agent", Prompt: "run it", ForkContext: true}
 
-		msgs, err := ctrl.buildForkedContext(t.Context(), run)
+		built, err := ctrl.buildForkedContextWithLayout(t.Context(), run, ctxbuild.WithChatTarget(chatTarget))
 		require.NoError(t, err)
+		msgs := built.history
 
 		var agentIdx, s1Idx, s2Idx, humanIdx = -1, -1, -1, -1
 		for i, m := range msgs {
@@ -1888,8 +2507,9 @@ func TestBuildForkedContext(t *testing.T) {
 		}
 		run := &models.Run{ID: "r3", ChatID: 789, Agent: "ghost", Prompt: "test", ForkContext: true}
 
-		msgs, err := ctrl.buildForkedContext(t.Context(), run)
+		built, err := ctrl.buildForkedContextWithLayout(t.Context(), run, ctxbuild.WithChatTarget(chatTarget))
 		require.NoError(t, err)
+		msgs := built.history
 
 		for _, m := range msgs {
 			assert.NotEqual(t, "AGENT-CONTENT", msgText(m), "no agent content should be present")
@@ -1914,8 +2534,9 @@ func TestBuildForkedContext(t *testing.T) {
 		}
 		run := &models.Run{ID: "r4", ChatID: 321, Agent: "my-agent", Prompt: "go", ForkContext: true}
 
-		msgs, err := ctrl.buildForkedContext(t.Context(), run)
+		built, err := ctrl.buildForkedContextWithLayout(t.Context(), run, ctxbuild.WithChatTarget(chatTarget))
 		require.NoError(t, err)
+		msgs := built.history
 
 		var flat strings.Builder
 		for _, m := range msgs {
@@ -1936,7 +2557,7 @@ func TestBuildForkedContext(t *testing.T) {
 		}
 		run := &models.Run{ID: "r5", ChatID: 999, Prompt: "test", ForkContext: true}
 
-		_, err := ctrl.buildForkedContext(t.Context(), run)
+		_, err := ctrl.buildForkedContextWithLayout(t.Context(), run, ctxbuild.WithChatTarget(chatTarget))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "999")
 		assert.Contains(t, err.Error(), "r5")
@@ -2311,4 +2932,11 @@ func (m *mockContextBucket) ReadCompactionState(keys []string) ([]*models.Messag
 
 func (m *mockContextBucket) CommitCompactionState(_ []*models.Message, _ map[string][]byte, _ string, _ []*models.Message, _ map[string][]byte) error {
 	return fmt.Errorf("this context fixture supports read-only builds")
+}
+
+func TestCronCausePreservesSafeStorageErrors(t *testing.T) {
+	for _, cause := range []error{models.ErrRunNotFound, models.ErrBucketNotFound, os.ErrPermission, context.DeadlineExceeded} {
+		require.Equal(t, cause.Error(), cronCause(fmt.Errorf("private run payload: %w", cause)))
+	}
+	require.NotContains(t, cronCause(errors.New("private run payload")), "private")
 }

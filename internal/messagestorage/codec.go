@@ -234,7 +234,7 @@ func decodeV1(o object, m *models.Message) error {
 				return err
 			}
 		}
-		m.ToolCalls, _ = json.Marshal([]llms.ToolCallResponse{{ToolCallID: id, Name: name, Content: m.Text}})
+		m.ToolCalls, _ = json.Marshal([]llms.ToolCallResponse{{ToolCallID: id, Name: name, Content: m.Text}}) //nolint:errchkjson // ToolCallResponse marshals only strings; encoding cannot fail
 		return nil
 	}
 	if _, generated := data["origin"]; generated {
@@ -308,7 +308,7 @@ func decodeV1(o object, m *models.Message) error {
 				}
 				seenCalls[call.ID] = true
 			}
-			m.ToolCalls, _ = json.Marshal(calls)
+			m.ToolCalls, _ = json.Marshal(calls) //nolint:errchkjson // calls holds llms.ToolCall values whose marshaler encodes strings and a pre-marshaled function call; cannot fail
 		}
 		if raw, ok := data["synthetic_calls"]; ok {
 			entries, err := array(raw)
@@ -344,7 +344,7 @@ func decodeV1(o object, m *models.Message) error {
 				seenCalls[call.CallID] = true
 				parts = append(parts, llms.ToolCall{ID: call.CallID, Type: "function", FunctionCall: &llms.FunctionCall{Name: call.Name, Arguments: call.Arguments}})
 			}
-			m.ToolCalls, _ = json.Marshal(parts)
+			m.ToolCalls, _ = json.Marshal(parts) //nolint:errchkjson // parts holds llms.ToolCall/ToolCallResponse values whose marshalers encode only strings; cannot fail
 		}
 		return nil
 	}
@@ -581,14 +581,14 @@ func SetTimestamp(raw []byte, timestamp string) ([]byte, error) {
 		return nil, err
 	}
 	o, _ := objectAt(raw)
-	value, _ := json.Marshal(timestamp)
+	value, _ := json.Marshal(timestamp) //nolint:errchkjson // string encoding cannot fail
 	if _, v1 := o["v"]; v1 {
 		meta := object{}
 		if original, ok := o["telegram"]; ok {
 			meta, _ = objectAt(original)
 		}
 		meta["timestamp"] = value
-		o["telegram"], _ = json.Marshal(meta)
+		o["telegram"], _ = json.Marshal(meta) //nolint:errchkjson // meta values are validated RawMessage from objectAt plus a marshaled string; marshal cannot fail
 	} else {
 		o["timestamp"] = value
 	}

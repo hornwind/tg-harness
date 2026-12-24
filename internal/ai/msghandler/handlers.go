@@ -250,7 +250,7 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 	llmStart := time.Now()
 	log.WithInt64("chatID", chatID).Debug("LLM call started")
 	resp0, err := trackLLMCall(chatID, backendName, true, func() (*llms.ContentResponse, error) {
-		return generatePooled(ctx, backend, *historyptr, chatGenerationOptions(backend, params, toolsList)...)
+		return generateOnChatWorker(ctx, backend, *historyptr, chatGenerationOptions(backend, params, toolsList)...)
 	})
 	if err != nil {
 		log.WithError(err).Error("Error generating content")
@@ -266,7 +266,7 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 
 	_ = mh.storeContextLength(chatID, resp0tt)
 
-	resp, err := mh.toolCallHandler(ctx, chatID, backend, historyptr, &toolsList, resp0, params, true, steeringRun, stage)
+	resp, err := mh.toolCallHandler(ctx, chatID, backend, historyptr, &toolsList, resp0, params, true, steeringRun, stage, generateOnChatWorker)
 	if err != nil {
 		return nil, fmt.Errorf("process failed in toolCallHandler: %w", err)
 	}
@@ -373,7 +373,7 @@ func isBothEmptyChoice(choice *llms.ContentChoice) bool {
 
 // generateContinuation runs one continuation model call with the existing
 // configured options and metrics observation.
-func generateContinuation(ctx context.Context, chatID int64, backend *core.Backend, history []llms.MessageContent, toolsList []llms.Tool, params core.ScaledParameters, recordTokens bool) (*llms.ContentResponse, error) {
+func generateContinuation(ctx context.Context, chatID int64, backend *core.Backend, history []llms.MessageContent, toolsList []llms.Tool, params core.ScaledParameters, recordTokens bool, generate generationFunc) (*llms.ContentResponse, error) {
 	backendName := backend.GetName()
 	if backendName == "" {
 		backendName = "unknown"
@@ -384,7 +384,7 @@ func generateContinuation(ctx context.Context, chatID int64, backend *core.Backe
 	llmStart := time.Now()
 	log.WithInt64("chatID", chatID).Debug("LLM call started")
 	resp, err := trackLLMCall(chatID, backendName, recordTokens, func() (*llms.ContentResponse, error) {
-		return generatePooled(ctx, backend, history, chatGenerationOptions(backend, params, toolsList)...)
+		return generate(ctx, backend, history, chatGenerationOptions(backend, params, toolsList)...)
 	})
 	if err != nil {
 		return nil, err
@@ -412,7 +412,7 @@ func logMainReasoningContent(chatID int64, backendName string, resp *llms.Conten
 		Debug("LLM returned reasoning content")
 }
 
-func (mh *MessageHandler) toolCallHandler(ctx context.Context, chatID int64, backend *core.Backend, historyptr *[]llms.MessageContent, toolsList *[]llms.Tool, firstResp *llms.ContentResponse, params core.ScaledParameters, recordTokens bool, steeringRun *chatSteeringRun, stage *turnStage) (*llms.ContentResponse, error) {
+func (mh *MessageHandler) toolCallHandler(ctx context.Context, chatID int64, backend *core.Backend, historyptr *[]llms.MessageContent, toolsList *[]llms.Tool, firstResp *llms.ContentResponse, params core.ScaledParameters, recordTokens bool, steeringRun *chatSteeringRun, stage *turnStage, generate generationFunc) (*llms.ContentResponse, error) {
 	if firstResp == nil || len(firstResp.Choices) == 0 || firstResp.Choices[0] == nil {
 		return nil, fmt.Errorf("LLM returned no response choices")
 	}
@@ -426,7 +426,7 @@ func (mh *MessageHandler) toolCallHandler(ctx context.Context, chatID int64, bac
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("empty response retry canceled: %w", err)
 		}
-		retryResp, err := generateContinuation(ctx, chatID, backend, *historyptr, *toolsList, params, recordTokens)
+		retryResp, err := generateContinuation(ctx, chatID, backend, *historyptr, *toolsList, params, recordTokens, generate)
 		if err != nil {
 			log.WithError(err).Error("Error generating content after empty response")
 			return nil, fmt.Errorf("failed to regenerate content after empty response: %w", err)
@@ -437,7 +437,7 @@ func (mh *MessageHandler) toolCallHandler(ctx context.Context, chatID int64, bac
 		if isBothEmptyChoice(retryResp.Choices[0]) {
 			return nil, fmt.Errorf("LLM returned empty response after retry")
 		}
-		return mh.toolCallHandler(ctx, chatID, backend, historyptr, toolsList, retryResp, params, recordTokens, steeringRun, stage)
+		return mh.toolCallHandler(ctx, chatID, backend, historyptr, toolsList, retryResp, params, recordTokens, steeringRun, stage, generate)
 	}
 
 	var pending *stagedGeneration
@@ -510,7 +510,7 @@ func (mh *MessageHandler) toolCallHandler(ctx context.Context, chatID int64, bac
 	}
 
 	// Generate final response with tool results included in history.
-	finalResp, err := generateContinuation(ctx, chatID, backend, *historyptr, *toolsList, params, recordTokens)
+	finalResp, err := generateContinuation(ctx, chatID, backend, *historyptr, *toolsList, params, recordTokens, generate)
 	if err != nil {
 		log.WithError(err).Error("Error generating final content")
 		return nil, fmt.Errorf("failed to generate final content: %w", err)
@@ -522,13 +522,13 @@ func (mh *MessageHandler) toolCallHandler(ctx context.Context, chatID int64, bac
 	// A both-empty continuation is another superseded attempt: route it
 	// through the same discard-and-retry path instead of staging it.
 	if isBothEmptyChoice(finalResp.Choices[0]) {
-		return mh.toolCallHandler(ctx, chatID, backend, historyptr, toolsList, finalResp, params, recordTokens, steeringRun, stage)
+		return mh.toolCallHandler(ctx, chatID, backend, historyptr, toolsList, finalResp, params, recordTokens, steeringRun, stage, generate)
 	}
 
 	// If we have more tool calls, execute them recursively
 	if len(finalResp.Choices[0].ToolCalls) > 0 {
 		log.Debug("More tool calls in final response, recursing...")
-		return mh.toolCallHandler(ctx, chatID, backend, historyptr, toolsList, finalResp, params, recordTokens, steeringRun, stage)
+		return mh.toolCallHandler(ctx, chatID, backend, historyptr, toolsList, finalResp, params, recordTokens, steeringRun, stage, generate)
 	}
 
 	// Terminal response: final answers update the usage view too, but

@@ -232,7 +232,7 @@ func (e *sessionExecutor) interceptDelegateTask(ctx context.Context, tc llms.Too
 		e.log.WithInt64("chat_id", e.session.ChatID).
 			WithString("session_id", e.session.Key).
 			WithString("tool_call_id", tc.ID).
-			WithError(err).
+			WithString("error_category", lightweight.SafeErrorCategory(err)).
 			Warn("delegate_task dispatch failed")
 		return result, err
 	}

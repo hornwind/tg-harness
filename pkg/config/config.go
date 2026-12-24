@@ -497,6 +497,10 @@ func InitConfig(cmd *cobra.Command) (*Config, error) {
 		return nil, fmt.Errorf("failed to read config file: %w", err)
 	}
 
+	// Warn about retired compaction keys while their raw presence is still
+	// visible, before typed decoding discards unknown fields.
+	warnLegacyCompactionKeys(v)
+
 	// Check if a specific config file was provided via flag
 	// if configFile := cmd.Flag("config"); configFile != nil && configFile.Value.String() != "" {
 	// 	// Read config file if specified
@@ -613,12 +617,12 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("orchestrator.max_subagents", defaultConfig.Orchestrator.MaxSubagents)
 	v.SetDefault("orchestrator.max_iterations", defaultConfig.Orchestrator.MaxIterations)
 	v.SetDefault("orchestrator.compaction.enabled", defaultConfig.Orchestrator.Compaction.Enabled)
+	v.SetDefault("orchestrator.compaction.leaf_enabled", defaultConfig.Orchestrator.Compaction.LeafEnabled)
 	v.SetDefault("orchestrator.compaction.trigger_ratio", defaultConfig.Orchestrator.Compaction.TriggerRatio)
-	v.SetDefault("orchestrator.compaction.char_fallback_ceiling", defaultConfig.Orchestrator.Compaction.CharFallbackCeiling)
-	v.SetDefault("orchestrator.compaction.compact_ratio", defaultConfig.Orchestrator.Compaction.CompactRatio)
+	v.SetDefault("orchestrator.compaction.target_ratio", defaultConfig.Orchestrator.Compaction.TargetRatio)
+	v.SetDefault("orchestrator.compaction.generation_reserve", defaultConfig.Orchestrator.Compaction.GenerationReserve)
 	v.SetDefault("orchestrator.compaction.archive_dir", defaultConfig.Orchestrator.Compaction.ArchiveDir)
 	v.SetDefault("orchestrator.compaction.cleanup_prompt", defaultConfig.Orchestrator.Compaction.CleanupPrompt)
-	v.SetDefault("orchestrator.compaction.leaf_enabled", defaultConfig.Orchestrator.Compaction.LeafEnabled)
 
 	// DelegateTask defaults
 	v.SetDefault("delegate_task.timeout", defaultConfig.DelegateTask.Timeout)
@@ -893,6 +897,9 @@ func readConfigFile(v *viper.Viper) error {
 
 // loadFromViper loads configuration values from Viper
 func loadFromViper(v *viper.Viper, cfg *Config) error {
+	if err := validateRawGenerationReserve(v); err != nil {
+		return err
+	}
 	cfg.SteeringModeEnabled = v.GetBool("steering_mode_enabled")
 
 	// Telegram configuration
@@ -1086,9 +1093,30 @@ func formatModelValidationError(m *ModelConfig, index int, err error) error {
 }
 
 // validate checks if the configuration is valid
+func validateDuplicateModelNames(models []ModelConfig) error {
+	seen := make(map[string]int, len(models))
+	for i := range models {
+		if first, duplicate := seen[models[i].Name]; duplicate {
+			//nolint:staticcheck // startup guidance is written as a complete sentence for operators
+			return fmt.Errorf(
+				"models[%d].name duplicates models[%d].name (%q). Choose a unique backend name.",
+				i, first, models[i].Name,
+			)
+		}
+		seen[models[i].Name] = i
+	}
+	return nil
+}
+
 func (c *Config) validate() error {
 	if c.TgToken == "" {
 		return fmt.Errorf("telegram bot token is required")
+	}
+
+	// Model names are registry keys and must be unique across the entire
+	// configured list before any registry construction.
+	if err := validateDuplicateModelNames(c.Models); err != nil {
+		return err
 	}
 
 	// ImageGeneration provider completeness: fatal at startup, before any
@@ -1248,6 +1276,10 @@ func (c *Config) validate() error {
 		if err := getModelValidator().Struct(&c.Models[i]); err != nil {
 			return formatModelValidationError(&c.Models[i], i, err)
 		}
+	}
+
+	if err := c.validateCompaction(); err != nil {
+		return err
 	}
 
 	return nil

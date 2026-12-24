@@ -17,6 +17,7 @@ import (
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
 
+	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/config"
 	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
@@ -25,14 +26,14 @@ import (
 
 // observeLogs swaps the logging singleton's zap core for an observer;
 // restored on cleanup.
-func observeLogs(t *testing.T) (*zap.Logger, *observer.ObservedLogs) {
+func observeLogs(t *testing.T) *observer.ObservedLogs {
 	t.Helper()
 	core, obs := observer.New(zapcore.DebugLevel)
 	g := logging.GetLogger()
 	orig := g.SugaredLogger
 	g.SugaredLogger = zap.New(core).Sugar()
 	t.Cleanup(func() { g.SugaredLogger = orig })
-	return zap.New(core), obs
+	return obs
 }
 
 // runLLM is a scripted session LLM: sequential responses, optional error,
@@ -46,12 +47,14 @@ type runLLM struct {
 	panicOn      bool
 	block        bool
 	capturedOpts [][]llms.CallOption
+	sent         [][]llms.MessageContent
 }
 
 func (m *runLLM) GenerateContent(ctx context.Context, messages []llms.MessageContent, options ...llms.CallOption) (*llms.ContentResponse, error) {
 	m.mu.Lock()
 	m.calls++
 	call := m.calls
+	m.sent = append(m.sent, append([]llms.MessageContent(nil), messages...))
 	responses := m.responses
 	err, panicOn, block := m.err, m.panicOn, m.block
 	m.capturedOpts = append(m.capturedOpts, options)
@@ -91,6 +94,16 @@ func (m *runLLM) optSets() [][]llms.CallOption {
 	return append([][]llms.CallOption(nil), m.capturedOpts...)
 }
 
+func (m *runLLM) sentMessages() [][]llms.MessageContent {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([][]llms.MessageContent, len(m.sent))
+	for i, msgs := range m.sent {
+		out[i] = append([]llms.MessageContent(nil), msgs...)
+	}
+	return out
+}
+
 // runBackend is a fake session backend. An unset thinkingMode reports a
 // fixed non-default mode so option pins can tell a backend-derived value
 // from any hardcoded literal.
@@ -99,6 +112,8 @@ type runBackend struct {
 	ctxLen       int
 	name         string
 	thinkingMode llms.ThinkingMode
+	maxTokens    int
+	coreBackend  *core.Backend
 }
 
 func (b runBackend) GetLLM() llms.Model    { return b.llm }
@@ -110,6 +125,8 @@ func (b runBackend) GetThinkingMode() llms.ThinkingMode {
 	}
 	return b.thinkingMode
 }
+func (b runBackend) GetMaxTokens() int          { return b.maxTokens }
+func (b runBackend) CoreBackend() *core.Backend { return b.coreBackend }
 
 // envelope is one captured terminal delivery.
 type envelope struct {
@@ -376,7 +393,7 @@ func TestRunLoop_InputValidation(t *testing.T) {
 // failure envelope.
 func TestRunLoop_FailureEnvelope(t *testing.T) {
 	const chatID int64 = 205
-	llm := &runLLM{err: errors.New("provider exploded mid-run")}
+	llm := &runLLM{err: errors.New("provider exploded mid-run SECRET-ERROR-CANARY")}
 	h := newRunHarness(t, chatID, llm)
 
 	_, err := h.tool.Call(controlCtx(t, chatID), `{"prompt": "p"}`)
@@ -385,7 +402,8 @@ func TestRunLoop_FailureEnvelope(t *testing.T) {
 	envs := waitEnvelopes(t, h.rec)
 	require.Len(t, h.rec.all(), 1)
 	assert.Contains(t, envs[0].carriage.Msg.Text, "failed")
-	assert.Contains(t, envs[0].carriage.Msg.Text, "provider exploded")
+	assert.NotContains(t, envs[0].carriage.Msg.Text, "provider exploded")
+	assert.NotContains(t, envs[0].carriage.Msg.Text, "SECRET-ERROR-CANARY")
 }
 
 // TestRunLoop_StoppedEnvelope: canceling the session context mid-run
@@ -487,11 +505,49 @@ func TestFinishRun_Classification(t *testing.T) {
 			name:     "stopped",
 			err:      context.Canceled,
 			contains: []string{"was stopped"},
+			absent:   "iteration limit",
+		},
+		{
+			name:     "bare deadline exceeded fails",
+			err:      context.DeadlineExceeded,
+			contains: []string{"failed", "deadline"},
+			absent:   "was stopped",
+		},
+		{
+			name:     "wrapped provider timeout fails",
+			err:      fmt.Errorf("request timeout: %w", context.DeadlineExceeded),
+			contains: []string{"failed", "request timeout"},
+			absent:   "was stopped",
+		},
+		{
+			name:     "parent deadline stop sentinel stops",
+			err:      fmt.Errorf("%w: %w", lightweight.ErrContextCancelled, context.DeadlineExceeded),
+			contains: []string{"was stopped"},
+			absent:   "iteration limit",
+		},
+		{
+			name:     "context canceled sentinel stopped",
+			err:      lightweight.ErrContextCancelled,
+			contains: []string{"was stopped"},
+			absent:   "iteration limit",
 		},
 		{
 			name:     "compaction storm",
 			err:      fmt.Errorf("wrapped: %w", lightweight.ErrCompactionStorm),
 			contains: []string{"compaction storm"},
+			absent:   "iteration limit",
+		},
+		{
+			name:     "mandatory budget",
+			err:      fmt.Errorf("wrapped: %w", lightweight.ErrMandatoryBudgetExceeded),
+			contains: []string{"mandatory session content", "models[].context_length", "generation_reserve"},
+			absent:   "iteration limit",
+		},
+		{
+			name:     "storage failed",
+			err:      fmt.Errorf("wrapped: %w", lightweight.ErrCompactionStorageFailed),
+			contains: []string{"compaction could not publish", "archive_dir"},
+			absent:   "iteration limit",
 		},
 		{
 			name:     "max iterations",
@@ -500,8 +556,9 @@ func TestFinishRun_Classification(t *testing.T) {
 		},
 		{
 			name:     "generic failure",
-			err:      errors.New("backend 429"),
-			contains: []string{"failed", "backend 429"},
+			err:      errors.New("backend 429: SECRET-ERROR-CANARY"),
+			contains: []string{"failed", "model backend returned an error"},
+			absent:   "SECRET-ERROR-CANARY",
 		},
 	}
 
@@ -528,6 +585,34 @@ func TestFinishRun_Classification(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestFinishRun_ProviderTimeoutRecordsFailedNotStopped: a provider timeout
+// that wraps context.DeadlineExceeded while the session context is live is a
+// failure, not a user stop.
+func TestFinishRun_ProviderTimeoutRecordsFailedNotStopped(t *testing.T) {
+	const chatID int64 = 320
+	h := newRunHarness(t, chatID, &runLLM{})
+	s := &Session{
+		Key:        newSessionKey(chatID),
+		ChatID:     chatID,
+		cancel:     func() {},
+		StartedAt:  time.Now(),
+		dispatches: newDispatchRegistry(16),
+	}
+
+	beforeFailed := sessionTupleValue("320", "failed")
+	beforeStopped := sessionTupleValue("320", "stopped")
+
+	h.tool.finishRun(t.Context(), s, nil, fmt.Errorf("provider request timeout: %w", context.DeadlineExceeded))
+
+	envs := waitEnvelopes(t, h.rec)
+	require.Len(t, envs, 1)
+	assert.Contains(t, envs[0].carriage.Msg.Text, "failed")
+	assert.NotContains(t, envs[0].carriage.Msg.Text, "was stopped")
+	assert.Equal(t, beforeFailed+1, sessionTupleValue("320", "failed"))
+	assert.Equal(t, beforeStopped, sessionTupleValue("320", "stopped"),
+		"a provider timeout must not be counted as a stopped session")
 }
 
 // TestDeliver_ExactlyOnce: a second terminal attempt on the same session is
@@ -643,7 +728,7 @@ func TestRunLoop_FR32Warning(t *testing.T) {
 
 	// The Tool caches its derived logger at construction, so the observer
 	// must be installed before the harness builds the tool.
-	_, obs := observeLogs(t)
+	obs := observeLogs(t)
 
 	h := newRunHarness(t, chatID, llm)
 	h.bridge.schemas = []llms.Tool{

@@ -11,6 +11,7 @@ import (
 	"go.bryk.io/pkg/ulid"
 
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 )
 
 // AgentPool manages concurrent execution of lightweight agents.
@@ -45,6 +46,9 @@ type AgentPool struct {
 	// Incremented on Submit, decremented on completion.
 	// StopAndWait() blocks until this reaches zero.
 	wg sync.WaitGroup
+
+	// admissionMu serializes new drain reservations with shutdown.
+	admissionMu sync.Mutex
 
 	// submitted is the total number of submitted tasks.
 	// Use atomic operations for thread-safety.
@@ -165,66 +169,24 @@ func (p *AgentPool) Submit(ctx context.Context, task *AgentTask) error {
 		task.ID = id.String()
 	}
 
-	// Check if pool is stopped (explicit flag, not caller context)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	p.admissionMu.Lock()
 	if p.stopped.Load() {
+		p.admissionMu.Unlock()
 		return ErrPoolStopped
 	}
-
-	// Reject a dead caller context promptly with the correct error.
-	// The stopped flag above handles an actual pool Stop(); this handles
-	// a caller context that is already canceled or expired.
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	default:
-	}
-
-	// Increment submitted counter BEFORE submission (fixes race condition)
-	atomic.AddUint64(&p.submitted, 1)
 	p.wg.Add(1)
+	p.admissionMu.Unlock()
+	atomic.AddUint64(&p.submitted, 1)
 
 	// Extract requestID from caller's context to propagate to task context
 	requestID, _ := requeststate.GetRequestIDFromContext(ctx)
 
 	_, ok := p.pool.TrySubmit(func() {
 		defer p.wg.Done()
-
-		start := time.Now()
-		result := &AgentResult{TaskID: task.ID}
-
-		// Per-task timeout overrides the pool-wide default when set.
-		timeout := p.options.TaskTimeout
-		if task.Timeout > 0 {
-			timeout = task.Timeout
-		}
-
-		// Create timeout context from provided context (for proper cancellation)
-		taskCtx, cancel := context.WithTimeout(ctx, timeout)
-		defer cancel()
-
-		// Propagate requestID from caller's context to task context
-		if requestID != "" {
-			taskCtx = requeststate.SetRequestIDInContext(taskCtx, requestID)
-		}
-
-		// Execute agent
-		result.Response, result.Error = task.Agent.Execute(
-			taskCtx,
-			task.History,
-			task.LLMOptions...,
-		)
-		result.Duration = time.Since(start)
-
-		// Update metrics using atomic operations
-		atomic.AddUint64(&p.completed, 1)
-		if result.Error != nil {
-			atomic.AddUint64(&p.failed, 1)
-		}
-
-		// Call completion callback with panic recovery
-		if task.OnComplete != nil {
-			p.callOnComplete(task, result)
-		}
+		_ = p.executeTask(ctx, task, requestID)
 	})
 
 	if !ok {
@@ -237,12 +199,66 @@ func (p *AgentPool) Submit(ctx context.Context, task *AgentTask) error {
 	return nil
 }
 
+// executeTask runs one accepted task on a worker. Both submission paths use
+// it so timeout, request identity, inline capability lifetime, metrics and
+// callback behavior stay identical.
+func (p *AgentPool) executeTask(ctx context.Context, task *AgentTask, requestID string) error {
+	start := time.Now()
+	result := &AgentResult{TaskID: task.ID}
+
+	// Per-task timeout overrides the pool-wide default when set.
+	timeout := p.options.TaskTimeout
+	if task.Timeout > 0 {
+		timeout = task.Timeout
+	}
+
+	// Create timeout context from provided context (for proper cancellation)
+	taskCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	// Propagate requestID from caller's context to task context
+	if requestID != "" {
+		taskCtx = requeststate.SetRequestIDInContext(taskCtx, requestID)
+	}
+
+	func() {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				result.Error = fmt.Errorf("agent execution panic (%T)", recovered)
+			}
+		}()
+		if concrete, ok := task.Agent.(*lightweight.Agent); ok {
+			result.Response, result.Error = concrete.ExecuteWithSingleGeneration(taskCtx, task.History, func(run func(lightweight.SingleGenerationOperation) error) error {
+				inline := newInlineSingleGeneration(p, taskCtx)
+				defer inline.revoke()
+				return run(inline)
+			}, task.LLMOptions...)
+		} else {
+			result.Response, result.Error = task.Agent.Execute(taskCtx, task.History, task.LLMOptions...)
+		}
+	}()
+	result.Duration = time.Since(start)
+
+	// Update metrics using atomic operations
+	atomic.AddUint64(&p.completed, 1)
+	if result.Error != nil {
+		atomic.AddUint64(&p.failed, 1)
+	}
+
+	// Call completion callback with panic recovery
+	if task.OnComplete != nil {
+		p.callOnComplete(task, result)
+	}
+
+	return result.Error
+}
+
 // callOnComplete safely calls the OnComplete callback with panic recovery.
 func (p *AgentPool) callOnComplete(task *AgentTask, result *AgentResult) {
 	defer func() {
 		if r := recover(); r != nil {
 			if p.options.Logger != nil {
-				p.options.Logger.WithString("taskID", task.ID).WithAny("panic", r).
+				p.options.Logger.WithString("taskID", task.ID).WithString("panic_type", fmt.Sprintf("%T", r)).
 					Error("callback panic recovered")
 			}
 		}
@@ -340,12 +356,11 @@ func (p *AgentPool) SubmitSync(ctx context.Context, task *AgentTask) (*AgentResu
 	// Preserve any existing callback
 	originalCallback := task.OnComplete
 	task.OnComplete = func(result *AgentResult) {
+		defer func() { resultCh <- result }()
 		// Call original callback first (if any)
 		if originalCallback != nil {
 			originalCallback(result)
 		}
-		// Then deliver result
-		resultCh <- result
 	}
 
 	// Submit the task (pass ctx for requestID propagation)
@@ -360,11 +375,6 @@ func (p *AgentPool) SubmitSync(ctx context.Context, task *AgentTask) (*AgentResu
 		return result, result.Error
 	case <-ctx.Done():
 		// Caller context canceled
-		// Drain the channel in background to prevent memory leak
-		// Task continues running but caller gets ctx.Err()
-		go func() {
-			<-resultCh
-		}()
 		return nil, ctx.Err()
 	}
 }
@@ -411,76 +421,33 @@ func (p *AgentPool) SubmitGroup(ctx context.Context, tasks []*AgentTask) error {
 		}
 	}
 
-	// Check if pool is stopped (explicit flag, not caller context)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	p.admissionMu.Lock()
 	if p.stopped.Load() {
+		p.admissionMu.Unlock()
 		return ErrPoolStopped
 	}
-
-	// Reject a dead caller context promptly with the correct error.
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	default:
-	}
-
-	// Extract requestID from caller's context to propagate to task contexts
-	requestID, _ := requeststate.GetRequestIDFromContext(ctx)
-
-	// Track in-flight tasks for graceful shutdown
-	p.wg.Add(len(tasks))
+	// Reserve the entire submission and drain before Stop can observe zero work.
+	p.wg.Add(1)
+	p.admissionMu.Unlock()
+	defer p.wg.Done()
 	group := p.pool.NewGroup()
-
+	requestID, _ := requeststate.GetRequestIDFromContext(ctx)
+	var submissionErr error
 	for _, task := range tasks {
-		task := task // Capture loop variable
+		if p.stopped.Load() {
+			submissionErr = ErrPoolStopped
+			break
+		}
 		atomic.AddUint64(&p.submitted, 1)
-
-		group.SubmitErr(func() error {
-			defer p.wg.Done() // Signal completion for graceful shutdown
-
-			start := time.Now()
-			result := &AgentResult{TaskID: task.ID}
-
-			// Per-task timeout overrides the pool-wide default when set.
-			timeout := p.options.TaskTimeout
-			if task.Timeout > 0 {
-				timeout = task.Timeout
-			}
-
-			// Create timeout context from pool's context (for proper cancellation)
-			taskCtx, cancel := context.WithTimeout(ctx, timeout)
-			defer cancel()
-
-			// Propagate requestID from caller's context to task context
-			if requestID != "" {
-				taskCtx = requeststate.SetRequestIDInContext(taskCtx, requestID)
-			}
-
-			// Execute agent
-			result.Response, result.Error = task.Agent.Execute(
-				taskCtx,
-				task.History,
-				task.LLMOptions...,
-			)
-			result.Duration = time.Since(start)
-
-			// Update metrics atomically
-			atomic.AddUint64(&p.completed, 1)
-			if result.Error != nil {
-				atomic.AddUint64(&p.failed, 1)
-			}
-
-			// Call completion callback with panic recovery
-			if task.OnComplete != nil {
-				p.callOnComplete(task, result)
-			}
-
-			// Return error for group.Wait() to detect failures
-			return result.Error
-		})
+		group.SubmitErr(func() error { return p.executeTask(ctx, task, requestID) })
 	}
-
-	// Returns first error encountered, or nil if all succeeded
-	return group.Wait()
+	if err := group.Wait(); err != nil {
+		return err
+	}
+	return submissionErr
 }
 
 // Stop gracefully shuts down the pool.
@@ -500,7 +467,9 @@ func (p *AgentPool) SubmitGroup(ctx context.Context, tasks []*AgentTask) error {
 //	// Accepted tasks drain to completion
 func (p *AgentPool) Stop() {
 	p.stopOnce.Do(func() {
+		p.admissionMu.Lock()
 		p.stopped.Store(true) // Reject new submissions before stopping
+		p.admissionMu.Unlock()
 		// Drain before cancel: pond skips the submitted closure (and its
 		// wg.Done) when its context is already canceled, which would leak
 		// WaitGroup slots and hang StopAndWait. pool.Stop is non-blocking,

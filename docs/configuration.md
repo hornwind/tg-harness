@@ -30,7 +30,7 @@ Environment overrides are not shell interpolation inside YAML. A model key conta
 
 Keys use dotted notation for nesting and `[]` for list entries. `""`, `[]`, and `{}` mean empty string, list, and map. Unless noted, unset strings/numbers/bools have Go zero values; no provider-side generation default is implied. Durations use Go duration syntax such as `30s`, `5m`, or `2h` (`1d` is not a Go duration). Byte budgets measure UTF-8 bytes, not characters or tokens.
 
-Startup validates the Telegram token and many optional sections even when their features are disabled. The router additionally requires at least one model. Successful validation does not test credentials, endpoint availability, model support, or a live answer.
+Startup validates the Telegram token, model-name uniqueness, active compaction policy, model capacity for compaction-eligible roles when either compaction switch is enabled, and many optional sections even when their features are disabled. The router additionally requires at least one model. Successful validation does not test credentials, endpoint availability, model support, or a live answer.
 
 ## Bot, access, and prompts
 
@@ -65,7 +65,7 @@ Source: [ModelConfig](../pkg/config/config.go), [backend construction](../intern
 
 | Key | Default | Meaning and constraints |
 | --- | --- | --- |
-| `models[].name` | `""` | Backend registry name; must be nonempty for registration. Name an entry `default` or the first entry supplies that alias. |
+| `models[].name` | `""` | Backend registry name; must be nonempty for registration and unique across the entire `models` list. Name an entry `default` or the first entry supplies that alias. |
 | `models[].url` | OpenAI client default | OpenAI-compatible base URL; empty resolves to `https://api.openai.com/v1`. Application construction explicitly passes this field even when empty, overriding the client’s initial `OPENAI_BASE_URL` lookup. Set `url` explicitly for non-OpenAI endpoints. |
 | `models[].api_key` | `""` | Provider credential, passed directly to the client. |
 | `models[].model` | `""` | Provider model ID. Use an ID your endpoint actually serves. |
@@ -75,7 +75,7 @@ Source: [ModelConfig](../pkg/config/config.go), [backend construction](../intern
 | `models[].presence_penalty` | `0` | Presence penalty. |
 | `models[].max_tokens` | `0` | Generation token setting; zero is not a documented provider-independent output limit. |
 | `models[].request_timeout` | `15m` consumer fallback | One HTTP request timeout; empty or invalid duration falls back to 15 minutes. |
-| `models[].context_length` | `0` | Declared model context size in tokens; set accurately for context planning. |
+| `models[].context_length` | `0` | Declared model context size in tokens; set accurately for context planning. Must be positive for backends that fill an active compaction role. |
 | `models[].trigger_compaction_at` | 75% of `context_length` when zero | Compaction threshold in tokens; with both unset the derived value is zero. |
 | `models[].thinking_mode` | `xhigh` after registration | Allowed: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `auto`. Omitted configuration normalizes to `xhigh` at registration. Explicit `none` or `auto` does not set `reasoning_effort` in the normal backend-mode path; the empty wire field is omitted. |
 | `models[].purpose` | empty | Backend selection purpose: `chat`, `agent`, `vision`, `default`, or `summarization` are the documented choices. |
@@ -87,6 +87,20 @@ Source: [ModelConfig](../pkg/config/config.go), [backend construction](../intern
 Within `models[].scaling`, each of `temperature`, `top_p`, `frequency_penalty`, and `presence_penalty` has `start_val`, `end_val`, and `default` float fields (all zero if absent). Start/end cover 0%/100% context utilization; `default` is used when no stored token count exists. Temperature and top-p use linear scaling; penalties use the existing power scaler. Configure complete ranges intentionally.
 
 Backend construction logs and skips errors; registration does not make an inference request. Reasoning mode and sampling compatibility depend on your provider. Do not copy model-specific claims from template examples as universal requirements.
+
+### Model name uniqueness and compaction capacity
+
+`models[].name` values are registry keys. Startup rejects duplicate names across the entire list before registry construction, regardless of compaction switches. Comparison is exact and case-sensitive. The error names the duplicate entries and backend name, for example:
+
+```text
+models[3].name duplicates models[0].name ("summary"). Choose a unique backend name.
+```
+
+This is a startup-breaking change for configurations that reused a name: rename every duplicate entry to a unique name. Before restarting, update all references to renamed backends and verify that each resolves to the intended model and account. The same provider model may appear under distinct backend names, and names that differ only by case are distinct. The error does not include credentials.
+
+When `orchestrator.compaction.enabled` or `orchestrator.compaction.leaf_enabled` is true, startup also validates compaction capacity for every backend eligible for an active role: entries with purpose `agent` or `summarization`, plus the resolved default backend (an explicit entry named `default`, otherwise the automatic first-model alias). Unrelated `chat`, `vision`, or other entries are skipped, including entries whose purpose is `default` but whose name is not `default`. Both switches off skips these capacity requirements.
+
+For a backend with context size `C = models[].context_length`, target ratio `target_ratio`, and trigger ratio `trigger_ratio`, planning uses `T = floor(C * target_ratio)` and `G = floor(C * trigger_ratio)`. Startup requires `0 < T < G < C` after rounding. The reserve is an explicit `generation_reserve` `R` when positive; when zero, a positive `models[].max_tokens` supplies the planning reserve, otherwise a trial reserve `min(ceil(C/8), 32768)` is used. Planning computes `I = C - R` and effective trigger `E = min(G, I)` and requires `T < E`, with at least one reserved and one working token. An explicit reserve that violates this is rejected rather than clamped. An automatic reserve that violates it is corrected to `floor((C - T) / 2)` and logs a warning with the backend, context size, target, original and corrected reserve, and reason. For example, with `C = 32768`, `target_ratio = 0.50`, `trigger_ratio = 0.75`, and `max_tokens = 20480`, the automatic reserve is corrected from 20480 to 8192, making the effective trigger 24576; setting `generation_reserve: 20480` explicitly fails validation. The reserve is only a planning budget and never overrides backend generation parameters or equates a provider thinking budget. Tiny windows that cannot satisfy these inequalities are rejected; validation errors include the key, offending non-secret value, backend name where applicable, and allowed range.
 
 ## Health checks
 
@@ -201,13 +215,28 @@ Source: [orchestrator defaults](../pkg/config/orchestrator.go).
 | `orchestrator.rules_dir` | `""` | Rule documents; empty or missing directory simply loads no rules. |
 | `orchestrator.max_subagents` | `48` | Per-session subagent dispatch limit, separate from the shared pool. |
 | `orchestrator.max_iterations` | `256` | Orchestrator tool-loop cap; zero means unlimited. |
-| `orchestrator.compaction.enabled` | `true` | Enable mid-session history compaction. |
-| `orchestrator.compaction.trigger_ratio` | `0.75` | Context usage fraction that triggers compaction. |
-| `orchestrator.compaction.char_fallback_ceiling` | `400000` | History-character fallback when token usage is unavailable; an uncalibrated heuristic. |
-| `orchestrator.compaction.compact_ratio` | `0.5` | Fraction of unpinned history archived per compaction. |
-| `orchestrator.compaction.archive_dir` | `./orchestrator_archive` | Filesystem archive location. |
-| `orchestrator.compaction.cleanup_prompt` | `""` | Empty uses built-in transcript-cleanup prompt. |
-| `orchestrator.compaction.leaf_enabled` | `false` | Opt delegate-task leaf agents into compaction. |
+| `orchestrator.compaction.enabled` | `true` | Enable adaptive compaction for orchestrator sessions. Independent of `leaf_enabled`. |
+| `orchestrator.compaction.leaf_enabled` | `false` | Enable adaptive compaction for `delegate_task` leaf sessions and scheduled `RunAsSubagent` runs. Independent of `enabled`. |
+| `orchestrator.compaction.trigger_ratio` | `0.75` | Conservative estimated context-window usage fraction that triggers compaction before a working request; requires `0 < target_ratio < trigger_ratio < 1`. |
+| `orchestrator.compaction.target_ratio` | `0.50` | Soft fraction of the context window to retain after compaction; not a fraction of message history. |
+| `orchestrator.compaction.generation_reserve` | `0` | Nonnegative integer generation token reserve. Zero selects a positive `models[].max_tokens` planning hint or a trial `min(ceil(C/8), 32768)`; it does not change backend generation parameters or thinking budgets. |
+| `orchestrator.compaction.archive_dir` | `./orchestrator_archive` | Filesystem archive location for session transcripts and oversized tool results. |
+| `orchestrator.compaction.cleanup_prompt` | `""` | Empty uses the built-in adaptive cleanup prompt; a nonempty value replaces the cleanup system prompt verbatim while dynamic budget guidance stays separate. |
+
+Compaction planning uses the backend's declared `models[].context_length`; configure it accurately for every eligible role. The capacity inequalities and automatic-reserve correction are described under [Models](#models). Policy errors reject nonfinite ratios, values outside `0 < target_ratio < trigger_ratio < 1`, negative or nonintegral reserves, and unusable rounded windows. Explicit invalid values are never silently clamped.
+
+Summary cleanup resolves candidates per compaction instead of sticking to one fallback: the first available configured `summarization` backend, then the running session backend, then the `default` backend. Provider failures advance to the next candidate. **Privacy:** fallback routing may send removed conversation text, tool arguments, and tool outputs to another configured endpoint or account; configure summarization and default backends accordingly. The local archive remains on disk and is referenced in the replacement summary; reading it back requires a file-read tool available on that session surface (for example an MCP filesystem tool whose allowed directories include `archive_dir`). Archive files are published into a private per-session subdirectory (mode `0700`, files `0600`) under `archive_dir`; there is no built-in retention, so owner-managed cleanup must remove those nested session directories (a top-level `archive_dir/*.md` glob misses them) and allow active sessions to finish before removal. `orchestrator.compaction.enabled` affects orchestrator sessions only; `leaf_enabled` affects `delegate_task` leaves and scheduled `RunAsSubagent` runs only. Enabled scheduled subagents use cron's default working backend with their existing filtered tool scope, subagent guard, and run persistence for both isolated and fork context modes; summary cleanup runs inline on the active pool worker. Main-chat compaction (`models[].trigger_compaction_at`, `context_compaction_prompt`, `summarization_prompt`), Aletheia, Dreaming, Wiki compilation, and ordinary cron jobs are separate paths and do not change with these switches; adaptive session cleanup uses only `orchestrator.compaction.cleanup_prompt` or its built-in default.
+
+### Compaction configuration migration
+
+The retired keys `orchestrator.compaction.compact_ratio` and `orchestrator.compaction.char_fallback_ceiling` are no longer active. If an explicit value for either key is supplied by file or environment, loading logs one warning per retired key with upgrade guidance and ignores the value; defaults do not trigger warnings, and warning messages never include the configured value. Legacy-only configurations receive the new defaults; configurations that mix retired keys with new keys use the explicit new values; absent or partial sections, explicit `enabled: false`/`leaf_enabled` values, `archive_dir`, and `cleanup_prompt` are preserved.
+
+The removed keys are not translated because their units changed:
+
+- `compact_ratio` was a fraction of unpinned message history archived per compaction, whereas `target_ratio` is a soft fraction of the model's context window to retain after compaction. The former default `0.5` is not equivalent to `target_ratio: 0.50`. Do not copy an old `compact_ratio` value as `target_ratio`; choose `target_ratio` from the fraction of the context window you want kept (the new default is `0.50`) and verify the resulting behavior.
+- `char_fallback_ceiling` was a history-character heuristic. Adaptive compaction replaces it with a calibrated token estimator and the declared `models[].context_length`, so there is no direct token replacement for the former default `400000`. Configure accurate `context_length` values and remove the character ceiling key.
+
+The same key supplied by both file and environment warns once per load. Legacy keys are not accepted as compatibility aliases; remove them after migrating so startup is warning-free.
 
 ## Wiki
 

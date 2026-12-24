@@ -3,6 +3,7 @@ package agentpool_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -11,7 +12,12 @@ import (
 	"github.com/hornwind/tg-harness/pkg/agentpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
+
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/logging"
 )
 
 // =============================================================================
@@ -747,8 +753,8 @@ func TestStats(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				_ = pool.Submit(context.Background(), &agentpool.AgentTask{
-					Agent:   agent,
-					History: &history,
+					Agent:      agent,
+					History:    &history,
 					OnComplete: func(r *agentpool.AgentResult) {},
 				})
 			}()
@@ -900,27 +906,36 @@ func TestGracefulShutdown(t *testing.T) {
 	})
 
 	t.Run("callback panic is recovered", func(t *testing.T) {
-		pool := agentpool.New()
+		observedCore, logs := observer.New(zapcore.DebugLevel)
+		logger := &logging.Logger{SugaredLogger: zap.New(observedCore).Sugar()}
+		pool := agentpool.New(agentpool.WithLogger(logger))
 		defer pool.StopAndWait()
 
 		agent := NewMockAgent()
 		history := []llms.MessageContent{}
 
-		var wg sync.WaitGroup
-		wg.Add(1)
-
+		const panicCanary = "CALLBACK-PANIC-VALUE-CANARY"
 		err := pool.Submit(context.Background(), &agentpool.AgentTask{
 			Agent:   agent,
 			History: &history,
 			OnComplete: func(result *agentpool.AgentResult) {
-				defer wg.Done()
-				panic("callback panic!")
+				panic(panicCanary)
 			},
 		})
 		require.NoError(t, err)
 
-		// Should not hang - panic should be recovered
-		wg.Wait()
+		// StopAndWait waits for worker completion, including callback recovery.
+		pool.StopAndWait()
+
+		entries := logs.FilterMessage("callback panic recovered").All()
+		require.Len(t, entries, 1)
+		assert.Equal(t, "string", entries[0].ContextMap()["panic_type"])
+		for _, entry := range logs.All() {
+			assert.NotContains(t, entry.Message, panicCanary)
+			for field, value := range entry.ContextMap() {
+				assert.NotContains(t, fmt.Sprint(value), panicCanary, "field %q must not contain raw panic value", field)
+			}
+		}
 
 		// Task should still be counted as completed
 		stats := pool.Stats()
