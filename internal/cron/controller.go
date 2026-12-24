@@ -15,6 +15,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/ctxwiring"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/ai/skills"
+	"github.com/hornwind/tg-harness/internal/messagestorage"
 	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
@@ -77,6 +78,7 @@ type BackendRegistry interface {
 // LLMBackend provides access to an LLM instance.
 // This interface abstracts the core.Backend to avoid import cycles.
 type LLMBackend interface {
+	ChatOrigin() messagestorage.Origin
 	// GetLLM returns the underlying LLM instance.
 	GetLLM() LLM
 	// GetThinkingMode returns the backend's configured thinking mode.
@@ -683,7 +685,7 @@ func (c *Controller) processSubagentFlow(run *models.Run, runBucket models.RunBu
 	// Build history based on ForkContext setting
 	var history []llms.MessageContent
 	if run.ForkContext {
-		forked, err := c.buildForkedContext(c.ctx, run)
+		forked, err := c.buildForkedContext(c.ctx, run, ctxbuild.WithChatTarget(backend.ChatOrigin()))
 		if err != nil {
 			controllerLog.WithString("run_id", run.ID).
 				WithInt64("chat_id", run.ChatID).
@@ -868,8 +870,8 @@ func (c *Controller) observeSubagentDuration(run *models.Run, result *AgentResul
 //
 // A Build error or an unexpected non-Ready status fails the run: no fallback
 // context is built.
-func (c *Controller) buildForkedContext(ctx context.Context, run *models.Run) ([]llms.MessageContent, error) {
-	mgr := ctxwiring.NewManager(c.repo, false, requeststate.ScopeCron)
+func (c *Controller) buildForkedContext(ctx context.Context, run *models.Run, extraOpts ...ctxbuild.Option) ([]llms.MessageContent, error) {
+	mgr := ctxwiring.NewManager(c.repo, false, requeststate.ScopeCron, extraOpts...)
 
 	result, err := mgr.Build(ctx, run.ChatID)
 	if err != nil {

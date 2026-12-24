@@ -1,10 +1,14 @@
 package core
 
 import (
+	"crypto/sha256"
 	"fmt"
+	"net/url"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/hornwind/tg-harness/internal/messagestorage"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
@@ -38,6 +42,7 @@ type HealthStatus struct {
 }
 
 type Backend struct {
+	chatOrigin          messagestorage.Origin
 	name                string // registry key, set once at registration; read-only thereafter, safe to read without the mutex
 	available           bool
 	healthCheckEnabled  bool
@@ -69,6 +74,26 @@ type Backend struct {
 	// switch; set once at registration; read-only thereafter, safe to
 	// read without the mutex.
 	jsonSchemaResponseFormat bool
+}
+
+// ChatOrigin identifies the configured target independently of its registry alias.
+// Endpoint routing and credential changes behind the same endpoint/model are invisible.
+func (b *Backend) ChatOrigin() messagestorage.Origin { return b.chatOrigin }
+
+func configuredChatOrigin(model config.ModelConfig) messagestorage.Origin {
+	endpoint := strings.TrimSuffix(model.URL, "/")
+	if endpoint == "" {
+		endpoint = "https://api.openai.com/v1"
+	}
+	if parsed, err := url.Parse(endpoint); err == nil {
+		parsed.User = nil
+		parsed.Fragment = ""
+		parsed.Scheme = strings.ToLower(parsed.Scheme)
+		parsed.Host = strings.ToLower(parsed.Host)
+		endpoint = parsed.String()
+	}
+	fingerprint := sha256.Sum256([]byte(endpoint))
+	return messagestorage.Origin{API: "openai_chat", Backend: fmt.Sprintf("chat-%x", fingerprint), Model: model.Model}
 }
 
 // GetName returns the backend's registry key (e.g. "default").
@@ -362,6 +387,7 @@ func (r *BackendRegistry) RegisterBackend(name string, model config.ModelConfig,
 	}
 
 	r.backends[name] = &Backend{
+		chatOrigin:          configuredChatOrigin(model),
 		name:                name,
 		available:           available,
 		temperature:         model.Temperature,

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/hornwind/tg-harness/internal/messagestorage"
 	"os"
 	"path/filepath"
 	"slices"
@@ -205,6 +206,10 @@ func (m *mockBackendRegistry) GetBackend(name string) (LLMBackend, error) {
 type mockLLMBackend struct {
 	llm           LLM
 	contextLength int
+}
+
+func (m *mockLLMBackend) ChatOrigin() messagestorage.Origin {
+	return messagestorage.Origin{API: "openai_chat", Backend: "test", Model: "test-model"}
 }
 
 func (m *mockLLMBackend) GetLLM() LLM {
@@ -2274,4 +2279,36 @@ func TestController_ObserveSubagentDuration_FailurePathObservesOnce(t *testing.T
 
 	assert.Equal(t, uint64(1), after-before,
 		"failed runs with positive duration must be observed exactly once")
+}
+
+func (b *testContextBucket) ReadCompactionState(keys []string) ([]*models.Message, map[string][]byte, string, error) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	values := make(map[string][]byte, len(keys))
+	for _, key := range keys {
+		values[key] = append([]byte(nil), b.data[key]...)
+	}
+	return append([]*models.Message(nil), b.messages[""]...), values, "fixture", nil
+}
+
+func (b *testContextBucket) CommitCompactionState(_ []*models.Message, _ map[string][]byte, _ string, _ []*models.Message, _ map[string][]byte) error {
+	return fmt.Errorf("this context fixture supports read-only builds")
+}
+
+func (m *mockContextBucket) ReadCompactionState(keys []string) ([]*models.Message, map[string][]byte, string, error) {
+	if m.ctxErr != nil {
+		return nil, nil, "", m.ctxErr
+	}
+	if m.getErr != nil {
+		return nil, nil, "", m.getErr
+	}
+	values := make(map[string][]byte, len(keys))
+	for _, key := range keys {
+		values[key] = append([]byte(nil), m.data[key]...)
+	}
+	return append([]*models.Message(nil), m.messages...), values, "fixture", nil
+}
+
+func (m *mockContextBucket) CommitCompactionState(_ []*models.Message, _ map[string][]byte, _ string, _ []*models.Message, _ map[string][]byte) error {
+	return fmt.Errorf("this context fixture supports read-only builds")
 }

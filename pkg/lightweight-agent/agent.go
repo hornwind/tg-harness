@@ -34,6 +34,7 @@ func New(llm llms.Model, executor ToolExecutor, opts ...Option) *Agent {
 // Execute runs the agent with the given history, tools, and LLM options.
 // History is mutated in-place via pointer - tool call results are appended.
 // Returns the final LLM response after all tool calls are resolved.
+// WithSingleGeneration returns the first response without changing caller-owned history or context status.
 //
 // The agent will recursively call tools until:
 // 1. LLM returns a response with no tool calls
@@ -44,6 +45,10 @@ func (a *Agent) Execute(
 	history *[]llms.MessageContent,
 	llmOpts ...llms.CallOption,
 ) (*llms.ContentResponse, error) {
+	if a.options.singleGeneration {
+		return a.generate(ctx, *history, llmOpts...)
+	}
+
 	// One fresh context-status tracker per execution. Recursive tool-loop
 	// frames inherit this binding; rebinding inside a frame would reset the
 	// notification watermark every iteration and flood the conversation

@@ -1,22 +1,25 @@
 package msghandler
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/hornwind/tg-harness/internal/messagestorage"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/hornwind/tg-harness/pkg/config"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
 // MockContextBucket implements models.ContextBucket for testing
@@ -25,6 +28,7 @@ type MockContextBucket struct {
 	messages     map[string][]*models.Message // prefix -> messages
 	data         map[string][]byte            // key -> value
 	incarnations map[string]string            // prefix -> incarnation token
+	revision     uint64
 	errorOnGet   bool
 	errorOnStore bool
 	errorOnSet   bool
@@ -57,6 +61,11 @@ func (m *MockContextBucket) StoreMessages(prefix string, messages []models.Messa
 	if m.errorOnStore {
 		return fmt.Errorf("mock store error")
 	}
+	for _, message := range messages {
+		if _, err := messagestorage.Encode(message); err != nil {
+			return err
+		}
+	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -69,6 +78,131 @@ func (m *MockContextBucket) StoreMessages(prefix string, messages []models.Messa
 		msgCopy := msg
 		m.messages[prefix] = append(m.messages[prefix], &msgCopy)
 	}
+	m.revision++
+	return nil
+}
+
+func (m *MockContextBucket) ReadCompactionState(keys []string) ([]*models.Message, map[string][]byte, string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.errorOnGet {
+		return nil, nil, "", fmt.Errorf("mock compaction read error")
+	}
+	history := make([]*models.Message, 0, len(m.messages[""]))
+	for _, msg := range m.messages[""] {
+		if msg == nil {
+			history = append(history, nil)
+			continue
+		}
+		copied := *msg
+		if copied.StorageRecord != nil {
+			copied.StorageRecord = bytes.Clone(copied.StorageRecord)
+		}
+		history = append(history, &copied)
+	}
+	values := make(map[string][]byte, len(keys))
+	for _, key := range keys {
+		value, ok := m.data[key]
+		if !ok || value == nil {
+			values[key] = nil
+			continue
+		}
+		values[key] = bytes.Clone(value)
+	}
+	return history, values, fmt.Sprintf("%d", m.revision), nil
+}
+
+func (m *MockContextBucket) CommitCompactionState(expected []*models.Message, expectedValues map[string][]byte, revision string, tail []*models.Message, updates map[string][]byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.errorOnClear || m.errorOnSet {
+		return fmt.Errorf("mock compaction commit error")
+	}
+	if revision != fmt.Sprintf("%d", m.revision) {
+		return fmt.Errorf("stale compaction revision")
+	}
+	if !mockSameMessages(m.messages[""], expected) {
+		return fmt.Errorf("stale compaction history")
+	}
+	for key, expectedValue := range expectedValues {
+		current, ok := m.data[key]
+		if expectedValue == nil {
+			if ok && current != nil {
+				return fmt.Errorf("stale compaction value for %s", key)
+			}
+			continue
+		}
+		if !ok || !bytes.Equal(current, expectedValue) {
+			return fmt.Errorf("stale compaction value for %s", key)
+		}
+	}
+	newMessages := make([]*models.Message, len(tail))
+	for i, msg := range tail {
+		if msg == nil {
+			continue
+		}
+		copied := *msg
+		if copied.StorageRecord != nil {
+			copied.StorageRecord = bytes.Clone(copied.StorageRecord)
+		}
+		newMessages[i] = &copied
+	}
+	for key, value := range updates {
+		if value == nil {
+			m.data[key] = nil
+			continue
+		}
+		m.data[key] = bytes.Clone(value)
+	}
+	m.messages[""] = newMessages
+	m.revision++
+	return nil
+}
+
+func mockSameMessages(current, expected []*models.Message) bool {
+	if len(current) != len(expected) {
+		return false
+	}
+	for i := range current {
+		if current[i] == nil || expected[i] == nil {
+			if current[i] != expected[i] {
+				return false
+			}
+			continue
+		}
+		if !reflect.DeepEqual(*current[i], *expected[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *MockContextBucket) CommitAccumulationTurn(messages []models.Message, key string, expected, committed []byte) error {
+	if m.errorOnStore || m.errorOnSet {
+		return fmt.Errorf("mock accumulation commit error")
+	}
+	for _, message := range messages {
+		if _, err := messagestorage.Encode(message); err != nil {
+			return err
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if key == "" || len(expected) == 0 {
+		return fmt.Errorf("invalid accumulation turn commit")
+	}
+	if !bytes.Equal(m.data[key], expected) {
+		return fmt.Errorf("accumulation intent is stale or missing")
+	}
+	for i := range messages {
+		msgCopy := messages[i]
+		m.messages[""] = append(m.messages[""], &msgCopy)
+	}
+	if m.data == nil {
+		m.data = make(map[string][]byte)
+	}
+	m.data[key] = bytes.Clone(committed)
+	m.revision++
 	return nil
 }
 
@@ -103,6 +237,7 @@ func (m *MockContextBucket) StoreAndSwitchContext(prefix string, ctxMsgs []*mode
 	// Recreating the record set is a new incarnation: identities from the
 	// previous set must never match the fresh one.
 	m.incarnations[prefix] = fmt.Sprintf("mock-%d", mockIncarnationCounter.Add(1))
+	m.revision++
 	return nil
 }
 
@@ -185,6 +320,7 @@ func (m *MockContextBucket) RemoveRecordsByIdentities(prefix string, ids []bbolt
 		kept = append(kept, msg)
 	}
 	m.messages[prefix] = kept
+	m.revision++
 	return nil
 }
 
@@ -213,6 +349,7 @@ func (m *MockContextBucket) ShrinkTo(prefix string, keepLastN int) error {
 			m.messages[prefix] = msgs
 		}
 	}
+	m.revision++
 	return nil
 }
 
@@ -229,6 +366,7 @@ func (m *MockContextBucket) Set(key string, value []byte) error {
 	}
 
 	m.data[key] = value
+	m.revision++
 	return nil
 }
 
@@ -631,8 +769,8 @@ func TestHelperFunctions(t *testing.T) {
 		assert.Equal(t, originalMsg.Username, enhancedMsg.Username)
 		assert.Equal(t, originalMsg.Role, enhancedMsg.Role)
 		assert.Equal(t, originalMsg.Text, enhancedMsg.Text)
-		assert.Contains(t, enhancedMsg.Instructions, summary)
-		assert.Contains(t, enhancedMsg.Instructions, originalMsg.Text)
+		assert.Equal(t, summary, enhancedMsg.ReplyContext)
+		assert.Equal(t, originalMsg.Instructions, enhancedMsg.Instructions)
 
 		// Test empty summary case
 		emptySummary := ""

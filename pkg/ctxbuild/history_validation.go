@@ -3,8 +3,8 @@ package ctxbuild
 import (
 	"encoding/json"
 
-	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/logging"
 )
 
 type toolCallViolation struct {

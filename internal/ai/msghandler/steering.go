@@ -11,9 +11,8 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/steering"
 	"github.com/hornwind/tg-harness/internal/ai/tools/sendmessage"
 	"github.com/hornwind/tg-harness/internal/ai/tools/sendsticker"
+	"github.com/hornwind/tg-harness/internal/messagestorage"
 	"github.com/hornwind/tg-harness/internal/models"
-	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
-	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
@@ -23,11 +22,32 @@ type chatSteeringRun struct {
 	stickerSender     sendsticker.Sender
 	poll              steering.Poll
 	accumulationOwned bool
+	lastInjection     *steeringInjection
+}
+
+type steeringInjection struct {
+	call   messagestorage.SyntheticCall
+	output string
 }
 
 func (mh *MessageHandler) prepareIncoming(ctx context.Context, chatID int64, carriage *models.Carriage) (llms.ChatMessage, error) {
-	carriage.Msg.Instructions = fmt.Sprintf("%s\n%s", carriage.Msg.Instructions, config.GetConfig().ReplyAnswerPrompt)
-	msg, err := mh.withUserContext(ctx, chatID, carriage, bboltstor.ModelToLangchain(carriage.Msg))
+	if carriage == nil || carriage.Msg == nil {
+		return nil, fmt.Errorf("incoming message is missing")
+	}
+	instructions := incomingRequestInstructions(carriage)
+	content := renderIncomingText(carriage.Msg, instructions)
+	var message llms.ChatMessage
+	switch carriage.Msg.Role {
+	case "assistant":
+		message = llms.AIChatMessage{Content: content, ReasoningContent: carriage.Msg.ReasoningContent}
+	case "tool":
+		message = llms.ToolChatMessage{Content: content}
+	case "function":
+		message = llms.FunctionChatMessage{Content: content}
+	default:
+		message = llms.GenericChatMessage{Content: content, Role: carriage.Msg.Role, Name: carriage.Msg.Username}
+	}
+	msg, err := mh.withUserContext(ctx, chatID, carriage, message)
 	if err != nil {
 		return nil, fmt.Errorf("graph user context canceled: %w", err)
 	}
@@ -46,6 +66,7 @@ func (mh *MessageHandler) persistIncoming(chatID int64, msg *models.Message) err
 }
 
 func (mh *MessageHandler) injectSteering(ctx context.Context, chatID int64, run *chatSteeringRun, history *[]llms.MessageContent, assistantIndex int) error {
+	run.lastInjection = nil
 	var preparationErr error
 	carriages, err := run.poll(ctx, func(c *models.Carriage) bool {
 		if c.MsgType == models.MsgTypePrivate || run.accumulationOwned {
@@ -115,5 +136,14 @@ func (mh *MessageHandler) injectSteering(ctx context.Context, chatID int64, run 
 	call := llms.ToolCall{ID: id, Type: "function", FunctionCall: &llms.FunctionCall{Name: "incoming_message", Arguments: "{}"}}
 	(*history)[assistantIndex].Parts = append((*history)[assistantIndex].Parts, call)
 	*history = append(*history, llms.MessageContent{Role: llms.ChatMessageTypeTool, Parts: []llms.ContentPart{llms.ToolCallResponse{ToolCallID: id, Name: "incoming_message", Content: string(payload)}}})
+	run.lastInjection = &steeringInjection{
+		call: messagestorage.SyntheticCall{
+			CallID:    id,
+			Name:      "incoming_message",
+			Arguments: "{}",
+			Source:    "steering",
+		},
+		output: string(payload),
+	}
 	return nil
 }

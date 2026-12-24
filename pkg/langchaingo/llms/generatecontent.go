@@ -2,6 +2,7 @@ package llms
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 )
@@ -152,6 +153,10 @@ type ContentResponse struct {
 // ContentChoice is one of the response choices returned by GenerateContent
 // calls.
 type ContentChoice struct {
+	// NativeMessage is the captured provider message before application additions.
+	NativeMessage      json.RawMessage `json:"-"`
+	NativeCaptureError error           `json:"-"`
+
 	// Content is the textual content of a response
 	Content string
 

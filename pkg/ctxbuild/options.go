@@ -1,6 +1,7 @@
 package ctxbuild
 
 import (
+	"github.com/hornwind/tg-harness/internal/messagestorage"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/logging"
 )
@@ -49,6 +50,12 @@ type Options struct {
 	// fail the compaction commit. Nil (the default) leaves compaction
 	// behavior unchanged.
 	CompactionCapture CaptureFunc
+
+	// ChatTarget is the selected main/fork generation target. When set, an
+	// active Build rejects any captured record whose recorded origin does not
+	// match its api, backend and model. Legacy records without a recorded
+	// origin remain compatible Chat input.
+	ChatTarget *messagestorage.Origin
 }
 
 // Option is a functional setter that mutates Options in place.
@@ -255,6 +262,18 @@ func WithCompactionCapture(fn CaptureFunc) Option {
 	return func(o *Options) {
 		if fn != nil {
 			o.CompactionCapture = fn
+		}
+	}
+}
+
+// WithChatTarget sets the selected main/fork generation target used to
+// validate recorded origins before replaying provider-specific state. A zero
+// origin is ignored.
+func WithChatTarget(origin messagestorage.Origin) Option {
+	return func(o *Options) {
+		if origin.API != "" || origin.Backend != "" || origin.Model != "" {
+			copied := origin
+			o.ChatTarget = &copied
 		}
 	}
 }

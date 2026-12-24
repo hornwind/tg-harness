@@ -27,6 +27,7 @@ func (o *routerOptions) stickerIntakeHandler(ctx context.Context, c tele.Context
 		return err
 	}
 	msgType, text := o.classifyImageTurn(o.isReplyToBot(msg), msg.Caption, msg.CaptionEntities, selectMsgType(c.Chat().Type))
+	text = forwardedTag(msg).wrap(text)
 	sender := ""
 	if msg.Sender != nil {
 		sender = msg.Sender.Username

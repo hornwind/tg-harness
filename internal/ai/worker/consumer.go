@@ -458,6 +458,8 @@ func storeToolNotice(chatID int64, carriage *models.Carriage) {
 	// Copy before filling the timestamp: the caller's carriage message is
 	// shared and must never be mutated by the storage path.
 	msg := *carriage.Msg
+	// A local assistant notice has no request-time user instruction.
+	msg.Instructions = ""
 	if msg.Timestamp == "" {
 		msg.Timestamp = time.Now().Format(time.RFC1123Z)
 	}

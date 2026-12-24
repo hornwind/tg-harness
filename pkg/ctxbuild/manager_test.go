@@ -508,6 +508,18 @@ func (b *instrumentedBucket) Set(key string, value []byte) error {
 	return b.MockContextBucket.Set(key, value)
 }
 
+func (b *instrumentedBucket) ReadCompactionState(keys []string) ([]*models.Message, map[string][]byte, string, error) {
+	b.trackInFlight()
+	defer b.untrackInFlight()
+	return b.MockContextBucket.ReadCompactionState(keys)
+}
+
+func (b *instrumentedBucket) CommitCompactionState(expected []*models.Message, expectedValues map[string][]byte, revision string, tail []*models.Message, updates map[string][]byte) error {
+	b.trackInFlight()
+	defer b.untrackInFlight()
+	return b.MockContextBucket.CommitCompactionState(expected, expectedValues, revision, tail, updates)
+}
+
 type instrumentedRepository struct {
 	*MockRepository
 	bucketsMu sync.Mutex

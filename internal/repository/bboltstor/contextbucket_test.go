@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hornwind/tg-harness/internal/messagestorage"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"go.etcd.io/bbolt"
 )
 
@@ -1461,38 +1461,165 @@ func TestToolCallMessageStorageRoundTrip(t *testing.T) {
 	ctxBucket, err := GetContextBucket(repo, ctxBucketName)
 	require.NoError(t, err)
 
-	toolCallParts := []llms.ContentPart{
-		llms.ToolCall{
-			ID:   "call_123",
-			Type: "function",
-			FunctionCall: &llms.FunctionCall{
-				Name:      "web_search",
-				Arguments: `{"query":"test"}`,
-			},
-		},
-	}
-	partsJSON, err := json.Marshal(toolCallParts)
+	native := json.RawMessage(`{"role":"assistant","content":null,"reasoning_content":"I need to search","tool_calls":[{"id":"call_123","type":"function","function":{"name":"web_search","arguments":"{\"query\":\"test\"}"}}]}`)
+	originalMsg, err := messagestorage.NewGeneration(
+		models.Message{Username: "bot", Timestamp: time.Now().Format(time.RFC1123Z)},
+		messagestorage.Origin{API: "openai_chat", Backend: "backend", Model: "model"},
+		[]json.RawMessage{native},
+		nil,
+	)
+	require.NoError(t, err)
+	toolMsg, err := messagestorage.NewToolResult(
+		models.Message{Username: "bot", Timestamp: time.Now().Format(time.RFC1123Z)},
+		"call_123", "web_search", `{"hits":1}`, nil,
+	)
 	require.NoError(t, err)
 
-	originalMsg := models.Message{
-		Role:             "assistant",
-		Text:             "searching...",
-		Username:         "bot",
-		ToolCalls:        json.RawMessage(partsJSON),
-		ReasoningContent: "I need to search",
-		Timestamp:        time.Now().Format(time.RFC1123Z),
-	}
-
-	err = ctxBucket.StoreMessages("", []models.Message{originalMsg})
+	err = ctxBucket.StoreMessages("", []models.Message{originalMsg, toolMsg})
 	require.NoError(t, err)
 
 	retrieved, err := ctxBucket.GetCurrentContext("")
 	require.NoError(t, err)
-	require.Len(t, retrieved, 1)
+	require.Len(t, retrieved, 2)
 
 	assert.Equal(t, originalMsg.Role, retrieved[0].Role)
-	assert.Equal(t, originalMsg.Text, retrieved[0].Text)
 	assert.Equal(t, originalMsg.Username, retrieved[0].Username)
 	assert.Equal(t, originalMsg.ReasoningContent, retrieved[0].ReasoningContent)
+	assert.Equal(t, []byte(originalMsg.StorageRecord), []byte(retrieved[0].StorageRecord))
 	assert.NotEmpty(t, retrieved[0].ToolCalls)
+	assert.Equal(t, toolMsg.Role, retrieved[1].Role)
+	assert.Equal(t, []byte(toolMsg.StorageRecord), []byte(retrieved[1].StorageRecord))
+}
+
+func TestGet_ReturnedValueSurvivesWritesAndReopen(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "test.db")
+	repo, err := OpenOrCreateRepository(dbPath, "")
+	require.NoError(t, err)
+	defer repo.Close()
+
+	ctxBucket, err := GetContextBucket(repo, "test_contexts")
+	require.NoError(t, err)
+
+	original := make([]byte, 4096)
+	for i := range original {
+		original[i] = 'A'
+	}
+	require.NoError(t, ctxBucket.Set("retained", original))
+
+	retained, err := ctxBucket.Get("retained")
+	require.NoError(t, err)
+	require.Equal(t, original, retained)
+
+	replacement := make([]byte, 4096)
+	for i := range replacement {
+		replacement[i] = 'B'
+	}
+	for i := range 64 {
+		require.NoError(t, ctxBucket.Set("retained", replacement))
+		require.NoError(t, ctxBucket.Set(fmt.Sprintf("churn-%d", i), replacement))
+	}
+	assert.Equal(t, original, retained, "retained value must not track later writes")
+
+	require.NoError(t, repo.DB.Close())
+	reopened, err := OpenOrCreateRepository(dbPath, "")
+	require.NoError(t, err)
+	defer reopened.Close()
+
+	reopenedBucket, err := GetContextBucket(reopened, "test_contexts")
+	require.NoError(t, err)
+	require.NoError(t, reopenedBucket.Set("retained", []byte("C")))
+	assert.Equal(t, original, retained, "retained value must remain valid after reopen")
+}
+
+func openBucketWithCorruptMiddleAccumulationRow(t *testing.T) (*Repository, *ContextBucket) {
+	t.Helper()
+	dbPath := filepath.Join(t.TempDir(), "test.db")
+	repo, err := OpenOrCreateRepository(dbPath, "")
+	require.NoError(t, err)
+	t.Cleanup(repo.Close)
+
+	bucket, err := GetContextBucket(repo, "test_contexts")
+	require.NoError(t, err)
+
+	require.NoError(t, bucket.StoreMessages("accumulation", []models.Message{
+		{Role: "user", Username: "u", Text: "first"},
+		{Role: "user", Username: "u", Text: "middle", Timestamp: "Mon, 01 Jan 2024 00:00:00 +0000"},
+		{Role: "user", Username: "u", Text: "last", Timestamp: "Mon, 01 Jan 2024 00:00:00 +0000"},
+	}))
+	require.NoError(t, repo.DB.Update(func(tx *bbolt.Tx) error {
+		contexts := tx.Bucket([]byte(bucket.CtxBucketName))
+		if contexts == nil {
+			return fmt.Errorf("contexts bucket not found")
+		}
+		current := contexts.Get([]byte("accumulation_current"))
+		if current == nil {
+			return fmt.Errorf("accumulation current not found")
+		}
+		nested := contexts.Bucket(current)
+		if nested == nil {
+			return fmt.Errorf("accumulation nested bucket not found")
+		}
+		return nested.Put(u64tob(2), []byte("not json at all"))
+	}))
+	return repo, bucket
+}
+
+func TestContextReads_DiscardPartialResultsOnCorruptMiddleRow(t *testing.T) {
+	t.Run("GetCurrentContext", func(t *testing.T) {
+		_, bucket := openBucketWithCorruptMiddleAccumulationRow(t)
+		msgs, err := bucket.GetCurrentContext("accumulation")
+		require.Error(t, err)
+		assert.Nil(t, msgs, "partial results must be discarded on decode failure")
+	})
+
+	t.Run("GetMessages", func(t *testing.T) {
+		_, bucket := openBucketWithCorruptMiddleAccumulationRow(t)
+		msgs, err := bucket.GetMessages("accumulation", "ctxA")
+		require.Error(t, err)
+		assert.Nil(t, msgs, "partial results must be discarded on decode failure")
+	})
+
+	t.Run("GetCurrentContextWithKeys", func(t *testing.T) {
+		_, bucket := openBucketWithCorruptMiddleAccumulationRow(t)
+		keyed, err := bucket.GetCurrentContextWithKeys("accumulation")
+		require.Error(t, err)
+		assert.Nil(t, keyed, "partial keyed results must be discarded on decode failure")
+	})
+
+	t.Run("GetCurrentContextWithNormalizedTimestamps", func(t *testing.T) {
+		repo, bucket := openBucketWithCorruptMiddleAccumulationRow(t)
+		arrival := time.Date(2024, time.January, 2, 3, 4, 5, 0, time.UTC)
+
+		keyed, err := bucket.GetCurrentContextWithNormalizedTimestamps("accumulation", arrival)
+		require.Error(t, err)
+		assert.Nil(t, keyed, "partial normalization results must be discarded on decode failure")
+
+		var firstTimestamp string
+		require.NoError(t, repo.DB.View(func(tx *bbolt.Tx) error {
+			contexts := tx.Bucket([]byte(bucket.CtxBucketName))
+			if contexts == nil {
+				return fmt.Errorf("contexts bucket not found")
+			}
+			current := contexts.Get([]byte("accumulation_current"))
+			if current == nil {
+				return fmt.Errorf("accumulation current not found")
+			}
+			nested := contexts.Bucket(current)
+			if nested == nil {
+				return fmt.Errorf("accumulation nested bucket not found")
+			}
+			raw := nested.Get(u64tob(1))
+			if raw == nil {
+				return fmt.Errorf("first record not found")
+			}
+			msg, err := decodeStoredMessage(raw)
+			if err != nil {
+				return err
+			}
+			firstTimestamp = msg.Timestamp
+			return nil
+		}))
+		assert.Empty(t, firstTimestamp,
+			"earlier normalization must roll back with the failed transaction")
+	})
 }

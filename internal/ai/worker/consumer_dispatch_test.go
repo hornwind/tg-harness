@@ -419,7 +419,11 @@ func TestMsgRuler_ToolNotice_StoredAsAssistantHistoryWithoutDispatch(t *testing.
 
 	want := *original
 	want.Timestamp = stored.Timestamp
-	assert.Equal(t, &want, stored, "the stored notice must be unchanged apart from the timestamp")
+	want.Instructions = ""
+	require.NotEmpty(t, stored.StorageRecord)
+	require.JSONEq(t, `{"v":1,"role":"assistant","data":{"parts":[{"type":"text","text":"image_generation failed (rate-limited): wait before retrying"}]},"telegram":{"message_id":7,"username":"tester","related_message":"related text","timestamp":`+strconv.Quote(stored.Timestamp)+`}}`, string(stored.StorageRecord))
+	want.StorageRecord = stored.StorageRecord
+	assert.Equal(t, &want, stored, "the stored notice preserves local text and metadata")
 	assert.Empty(t, original.Timestamp, "the caller's carriage message must not be mutated")
 
 	accumulated, err := bucketAny.GetCurrentContext("accumulation")

@@ -14,6 +14,7 @@ import (
 
 	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/internal/ai/tools"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/hornwind/tg-harness/pkg/config"
@@ -111,7 +112,11 @@ func TestImmediateResponse_ReasoningEffort_FollowsBackendMode(t *testing.T) {
 	server, efforts := newWireCaptureServer(t, wireToolCallResponse, wirePlainResponse)
 	registerWireBackend(t, "default", models.ModelPurposeDefault, server.URL, "low")
 
-	mh := &MessageHandler{storage: NewMockRepository(), stateManager: requeststate.NewDefaultRequestStateManager()}
+	repo := NewMockRepository()
+	executor, err := tools.NewToolExecutor(repo)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, executor.Close()) })
+	mh := &MessageHandler{storage: repo, toolExecutor: executor, stateManager: requeststate.NewDefaultRequestStateManager()}
 	chatID := int64(990001)
 	carriage := &models.Carriage{
 		MsgType:   models.MsgTypePrivate,

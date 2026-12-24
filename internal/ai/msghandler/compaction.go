@@ -100,6 +100,9 @@ func (mh *MessageHandler) newCtxManager() ctxbuild.Manager {
 		ctxbuild.WithCharacterName(config.GetConfig().CharacterName),
 		ctxbuild.WithArchiveDir("./archive"),
 	}
+	if backend, err := core.GetBackendRegistry().GetBackend("default"); err == nil && backend != nil {
+		opts = append(opts, ctxbuild.WithChatTarget(backend.ChatOrigin()))
+	}
 	if capture := currentDreamingCapture(); capture != nil {
 		opts = append(opts, ctxbuild.WithCompactionCapture(capture))
 	}
@@ -646,7 +649,12 @@ func (mh *MessageHandler) summarizeMessagesWithInstructions(
 	// Efficiently concatenate message texts with usernames for context preservation
 	var builder strings.Builder
 	for _, msg := range messages {
-		fmt.Fprintf(&builder, "%s\n", msg.StringForSummarization())
+		text, err := attributedVisibleText(msg)
+		if err != nil {
+			return "", fmt.Errorf("failed to render message for summary: %w", err)
+		}
+		builder.WriteString(text)
+		builder.WriteByte('\n')
 	}
 	conversationText := builder.String()
 
@@ -683,8 +691,9 @@ func (mh *MessageHandler) summarizeMessagesWithInstructions(
 			Warn("backend name empty; falling back to unknown")
 	}
 	resp0, err := trackLLMCall(chatID, backendName, false, func() (*llms.ContentResponse, error) {
-		return llm.GenerateContent(
+		return generatePooled(
 			ctx,
+			backend,
 			msgs,
 			llms.WithTemperature(
 				float64(backend.GetTemperature())),
@@ -710,7 +719,7 @@ func (mh *MessageHandler) summarizeMessagesWithInstructions(
 		FrequencyPenalty: float64(backend.GetFrequencyPenalty()),
 		PresencePenalty:  float64(backend.GetPresencePenalty()),
 	}
-	resp, err := mh.toolCallHandler(ctx, chatID, backend, historyptr, &toolsList, resp0, summarizationParams, false, nil)
+	resp, err := mh.toolCallHandler(ctx, chatID, backend, historyptr, &toolsList, resp0, summarizationParams, false, nil, nil)
 	if err != nil {
 		log.WithInt64("chatID", chatID).
 			WithError(err).

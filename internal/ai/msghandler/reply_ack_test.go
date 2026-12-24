@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,6 +38,7 @@ import (
 type ackTestEnv struct {
 	t          *testing.T
 	repo       *bboltstor.Repository
+	dbPath     string
 	bucket     *bboltstor.ContextBucket
 	chatID     int64
 	mh         *MessageHandler
@@ -67,13 +69,17 @@ func newAckTestEnv(t *testing.T, chatID int64) *ackTestEnv {
 	dbPath := filepath.Join(t.TempDir(), "ack.db")
 	repo, err := bboltstor.OpenOrCreateRepository(dbPath, "contexts")
 	require.NoError(t, err)
-	t.Cleanup(repo.Close)
+	env := &ackTestEnv{t: t, repo: repo, dbPath: dbPath, chatID: chatID}
+	t.Cleanup(func() {
+		if env.repo != nil {
+			env.repo.Close()
+			env.repo = nil
+		}
+	})
 
 	bucketAny, err := repo.GetCtxBucket(strconv.FormatInt(chatID, 10))
 	require.NoError(t, err)
-	bucket := bucketAny.(*bboltstor.ContextBucket)
-
-	env := &ackTestEnv{t: t, repo: repo, bucket: bucket, chatID: chatID}
+	env.bucket = bucketAny.(*bboltstor.ContextBucket)
 	env.mh = &MessageHandler{storage: repo}
 
 	env.sumServer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -344,27 +350,32 @@ func TestAccumulationTurn_AckClearFailureRetriesIdempotently(t *testing.T) {
 	assert.Empty(t, raw, "the clear retry succeeds and empties the intent")
 }
 
-// A stage-advance failure that never recovers returns the error, keeps the
-// records, and leaves the generating intent - and the generation has run
-// exactly once.
-func TestAccumulationTurn_StageWriteFailure_LeavesRecordsAndGeneratingIntent(t *testing.T) {
+// An atomic commit failure never partially applies history or the committed
+// stage: the generating intent and records survive, and no history row lands.
+func TestAccumulationTurn_AtomicCommitFailure_LeavesRecordsAndGeneratingIntent(t *testing.T) {
 	env := newAckTestEnv(t, 600006)
 	ctrl := env.registerDefaultBackend()
 	env.seedAccumulation("m1")
 
-	flaky := &flakyAckBucket{ContextBucket: env.bucket, failStages: 1000}
+	flaky := &flakyAckBucket{ContextBucket: env.bucket, failCommits: 1000}
 	env.swapStorage(flaky)
 
 	_, err := env.mh.HandleAccumulationResponse(t.Context(), env.chatID)
 	require.Error(t, err)
+	require.ErrorContains(t, err, "commit accumulation turn")
 
-	assert.Equal(t, 1, ctrl.callCount(), "generation must never rerun after its history committed")
+	assert.Equal(t, 1, ctrl.callCount(), "a failed commit returned the error after one generation")
+
+	history, historyErr := env.bucket.GetCurrentContext("")
+	require.NoError(t, historyErr)
+	assert.Empty(t, history, "atomic commit failure must not append history")
 
 	assert.Equal(t, []string{"m1"}, env.accumulationTexts())
 	intent := env.readIntent()
 	require.NotNil(t, intent)
 	assert.Equal(t, ackStageGenerating, intent.Stage,
-		"a failed stage advance keeps the intent at generating")
+		"a failed atomic commit keeps the intent at generating")
+	assert.Equal(t, 0, flaky.removeCount(), "no acknowledgment removal may run before the atomic commit succeeds")
 }
 
 // An intent-write failure aborts the turn before any consumption work.
@@ -622,6 +633,262 @@ func TestReplyTurn_SuccessOrder_IntentBeforeWorkThenAck(t *testing.T) {
 	assert.Empty(t, raw)
 }
 
+func TestReplyTurn_ForwardedContentAtSummaryBoundary(t *testing.T) {
+	const forwarded = `<forwarded_message origin="channel" source="SpaceX" date="2026-12-01T12:00:00Z">Launch announcement.</forwarded_message>`
+	for _, count := range []int{4, 5} {
+		t.Run(strconv.Itoa(count), func(t *testing.T) {
+			env := newAckTestEnv(t, 600030)
+			texts := []string{forwarded, "m2", "m3", "m4", "m5"}
+			env.seedAccumulation(texts[:count]...)
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if calls.Add(1) == 1 {
+					var request struct {
+						Messages []wireMessage `json:"messages"`
+					}
+					if assert.NoError(t, json.NewDecoder(r.Body).Decode(&request)) {
+						var content string
+						for _, msg := range request.Messages {
+							content += wireText(msg.Content) + "\n"
+						}
+						assert.Contains(t, content, forwarded)
+						assert.Contains(t, content, "tester")
+					}
+				}
+				writeFakeCompletion(w, "Here is your answer.")
+			}))
+			t.Cleanup(server.Close)
+			env.registerPurposeBackend("default", models.ModelPurposeDefault, server.URL)
+			llm, err := openai.New(openai.WithModel("test-model"), openai.WithBaseURL(server.URL), openai.WithToken("test-key"))
+			require.NoError(t, err)
+			require.NoError(t, core.GetBackendRegistry().RegisterBackend("ack-test-summarization", config.ModelConfig{Name: "test-model", Model: "test-model", URL: server.URL}, true, models.ModelPurposeSummarization, llm))
+			carriage := &models.Carriage{MsgType: models.MsgTypeReply, ChatID: env.chatID, Recipient: "rcpt", Msg: &models.Message{Role: "user", Username: "u", Text: "What do you think?"}}
+			result, err := env.mh.HandleReplyResponse(t.Context(), env.chatID, carriage)
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			wantCalls := int32(1)
+			if count == 5 {
+				wantCalls = 2
+			}
+			assert.Equal(t, wantCalls, calls.Load())
+		})
+	}
+}
+
+// A failed atomic commit in the threshold flow leaves the generating intent,
+// records and empty history intact; after a restart the retry commits once.
+func TestAccumulationTurn_AtomicCommitFailure_ReopenRetryCommitsOnce(t *testing.T) {
+	env := newAckTestEnv(t, 600020)
+	ctrl := env.registerDefaultBackend()
+	env.seedAccumulation("m1")
+
+	flaky := &flakyAckBucket{ContextBucket: env.bucket, failCommits: 1000}
+	env.swapStorage(flaky)
+
+	_, err := env.mh.HandleAccumulationResponse(t.Context(), env.chatID)
+	require.Error(t, err)
+	require.ErrorContains(t, err, "commit accumulation turn")
+
+	assert.Equal(t, 1, ctrl.callCount())
+	assert.Empty(t, env.historyTexts())
+	assert.Equal(t, []string{"m1"}, env.accumulationTexts())
+	intent := env.readIntent()
+	require.NotNil(t, intent)
+	assert.Equal(t, ackStageGenerating, intent.Stage)
+	assert.Equal(t, 0, flaky.removeCount())
+
+	env.reopen()
+
+	carriage, err := env.mh.HandleAccumulationResponse(t.Context(), env.chatID)
+	require.NoError(t, err)
+	require.NotNil(t, carriage)
+	assert.Equal(t, 2, ctrl.callCount(), "the retry after a failed commit performs one new generation")
+	assert.Len(t, env.historyTexts(), 2)
+	assert.Empty(t, env.accumulationTexts())
+	assert.Nil(t, env.readIntent())
+}
+
+// A failed atomic commit in the reply flow behaves the same way across a
+// restart: the retry commits the enhanced turn once.
+func TestReplyTurn_AtomicCommitFailure_ReopenRetryCommitsOnce(t *testing.T) {
+	env := newAckTestEnv(t, 600021)
+	ctrl := env.registerDefaultBackend()
+	env.seedAccumulation("m1", "m2", "m3", "m4", "m5")
+	carriage := &models.Carriage{
+		MsgType:   models.MsgTypeReply,
+		ChatID:    env.chatID,
+		Recipient: "rcpt",
+		Msg:       &models.Message{Role: "user", Username: "u", Text: "reply text"},
+	}
+
+	flaky := &flakyAckBucket{ContextBucket: env.bucket, failCommits: 1000}
+	env.swapStorage(flaky)
+
+	result, err := env.mh.HandleReplyResponse(t.Context(), env.chatID, carriage)
+	require.Error(t, err)
+	require.ErrorContains(t, err, "commit accumulation turn")
+	assert.Nil(t, result)
+
+	assert.Equal(t, 1, ctrl.callCount())
+	assert.Empty(t, env.historyTexts())
+	assert.Len(t, env.accumulationTexts(), 5)
+	intent := env.readIntent()
+	require.NotNil(t, intent)
+	assert.Equal(t, ackStageGenerating, intent.Stage)
+	assert.Equal(t, 0, flaky.removeCount())
+
+	env.reopen()
+
+	result, err = env.mh.HandleReplyResponse(t.Context(), env.chatID, carriage)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.Equal(t, 2, ctrl.callCount(), "the retry after a failed commit performs one new generation")
+	assert.Len(t, env.historyTexts(), 2)
+	assert.Empty(t, env.accumulationTexts())
+	assert.Nil(t, env.readIntent())
+}
+
+// A committed threshold-flow intent whose acknowledgment failed is completed
+// after reopen without regenerating or appending history.
+func TestAccumulationTurn_CommittedIntentAckFailure_ReopenRecoversWithoutRegeneration(t *testing.T) {
+	env := newAckTestEnv(t, 600022)
+	ctrl := env.registerDefaultBackend()
+	env.seedAccumulation("m1")
+
+	flaky := &flakyAckBucket{ContextBucket: env.bucket, failRemovals: 1000}
+	env.swapStorage(flaky)
+
+	_, err := env.mh.HandleAccumulationResponse(t.Context(), env.chatID)
+	require.Error(t, err)
+	require.ErrorContains(t, err, "remove consumed records")
+	assert.Equal(t, 1, ctrl.callCount())
+	intent := env.readIntent()
+	require.NotNil(t, intent)
+	assert.Equal(t, ackStageCommitted, intent.Stage)
+	before := env.historyTexts()
+	require.Len(t, before, 2)
+
+	env.reopen()
+	require.NoError(t, RecoverAccumulationAck(t.Context(), env.repo, env.chatID))
+
+	assert.Equal(t, 1, ctrl.callCount(), "recovery of a committed intent never regenerates")
+	assert.Equal(t, before, env.historyTexts(), "recovery never appends history")
+	assert.Empty(t, env.accumulationTexts())
+	assert.Nil(t, env.readIntent())
+
+	carriage, err := env.mh.HandleAccumulationResponse(t.Context(), env.chatID)
+	require.NoError(t, err)
+	assert.Nil(t, carriage)
+	assert.Equal(t, 1, ctrl.callCount(), "an emptied accumulation requires no generation")
+}
+
+// The reply flow's committed intent is recovered after reopen without
+// regenerating, and its already committed history stays intact.
+func TestReplyTurn_CommittedIntentAckFailure_ReopenRecoversWithoutRegeneration(t *testing.T) {
+	env := newAckTestEnv(t, 600023)
+	ctrl := env.registerDefaultBackend()
+	env.seedAccumulation("m1", "m2", "m3", "m4", "m5")
+	carriage := &models.Carriage{
+		MsgType:   models.MsgTypeReply,
+		ChatID:    env.chatID,
+		Recipient: "rcpt",
+		Msg:       &models.Message{Role: "user", Username: "u", Text: "reply text"},
+	}
+
+	flaky := &flakyAckBucket{ContextBucket: env.bucket, failRemovals: 1000}
+	env.swapStorage(flaky)
+
+	result, err := env.mh.HandleReplyResponse(t.Context(), env.chatID, carriage)
+	require.Error(t, err)
+	require.ErrorContains(t, err, "remove consumed records")
+	assert.Nil(t, result)
+	assert.Equal(t, 1, ctrl.callCount())
+	intent := env.readIntent()
+	require.NotNil(t, intent)
+	assert.Equal(t, ackStageCommitted, intent.Stage)
+	before := env.historyTexts()
+	require.NotEmpty(t, before)
+
+	env.reopen()
+	require.NoError(t, RecoverAccumulationAck(t.Context(), env.repo, env.chatID))
+
+	assert.Equal(t, 1, ctrl.callCount(), "recovery of a committed reply intent never regenerates")
+	assert.Equal(t, before, env.historyTexts(), "recovery never appends history")
+	assert.Empty(t, env.accumulationTexts())
+	assert.Nil(t, env.readIntent())
+}
+
+// A bucket without the atomic turn-commit capability fails before any
+// consuming work, with no fallback generation and no intent written.
+func TestAccumulationTurn_MissingCapability_FailsBeforeConsumption(t *testing.T) {
+	env := newAckTestEnv(t, 600025)
+	ctrl := env.registerDefaultBackend()
+	env.seedAccumulation("m1")
+
+	env.mh.storage = &ackRepoWrapper{Repository: env.repo, bucket: &legacyAckBucket{ContextBucket: env.bucket}}
+
+	_, err := env.mh.HandleAccumulationResponse(t.Context(), env.chatID)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "atomic accumulation turn commit")
+
+	carriage := &models.Carriage{
+		MsgType:   models.MsgTypeReply,
+		ChatID:    env.chatID,
+		Recipient: "rcpt",
+		Msg:       &models.Message{Role: "user", Username: "u", Text: "reply text"},
+	}
+	result, err := env.mh.HandleReplyResponse(t.Context(), env.chatID, carriage)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "atomic accumulation turn commit")
+	assert.Nil(t, result)
+
+	assert.Equal(t, 0, ctrl.callCount(), "missing capability must not generate or consume")
+	assert.Equal(t, []string{"m1"}, env.accumulationTexts())
+	assert.Nil(t, env.readIntent())
+}
+
+// legacyAckBucket exposes only the base ContextBucket interface, hiding the
+// atomic commit and identity-bearing methods.
+type legacyAckBucket struct {
+	models.ContextBucket
+}
+
+// New accumulation arrivals during a reply turn survive its atomic commit and
+// later acknowledgment.
+func TestReplyTurn_ConcurrentArrivalSurvivesAck(t *testing.T) {
+	env := newAckTestEnv(t, 600024)
+	env.registerDefaultBackend()
+	env.seedAccumulation("m1", "m2", "m3", "m4", "m5")
+
+	env.sumRespond = func(w http.ResponseWriter) {
+		intent := env.readIntent()
+		if intent == nil {
+			t.Error("intent must be written before summarization")
+		} else if intent.Stage != ackStageGenerating {
+			t.Errorf("intent stage at summarization time = %q, want %q", intent.Stage, ackStageGenerating)
+		}
+		require.NoError(t, env.bucket.StoreMessages("accumulation", []models.Message{
+			{ID: 99, Role: "user", Username: "late", Text: "arrived-late"},
+		}))
+		writeFakeCompletion(w, "This is a summary.")
+	}
+
+	carriage := &models.Carriage{
+		MsgType:   models.MsgTypeReply,
+		ChatID:    env.chatID,
+		Recipient: "rcpt",
+		Msg:       &models.Message{Role: "user", Username: "u", Text: "reply text"},
+	}
+	result, err := env.mh.HandleReplyResponse(t.Context(), env.chatID, carriage)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+
+	assert.Equal(t, []string{"arrived-late"}, env.accumulationTexts(),
+		"acknowledgment removes only the reply snapshot's records")
+	assert.Nil(t, env.readIntent())
+	assert.Contains(t, env.historyTexts(), "Here is your answer.")
+}
+
 // bucketSet writes the intent bytes directly.
 func bucketSet(bucket *bboltstor.ContextBucket, data []byte) error {
 	return bucket.Set(ackIntentKey, data)
@@ -632,6 +899,34 @@ func bucketSet(bucket *bboltstor.ContextBucket, data []byte) error {
 func (e *ackTestEnv) swapStorage(flaky *flakyAckBucket) {
 	e.t.Helper()
 	e.mh.storage = &ackRepoWrapper{Repository: e.repo, bucket: flaky}
+}
+
+// reopen simulates a process restart on the same database file: the old
+// repository is closed, a fresh one opens the durable state, and the handler
+// is rebuilt on top of it.
+func (e *ackTestEnv) reopen() {
+	e.t.Helper()
+	old := e.repo
+	e.repo = nil
+	old.Close()
+	repo, err := bboltstor.OpenOrCreateRepository(e.dbPath, "contexts")
+	require.NoError(e.t, err)
+	e.repo = repo
+	bucketAny, err := repo.GetCtxBucket(strconv.FormatInt(e.chatID, 10))
+	require.NoError(e.t, err)
+	e.bucket = bucketAny.(*bboltstor.ContextBucket)
+	e.mh = &MessageHandler{storage: repo}
+}
+
+func (e *ackTestEnv) historyTexts() []string {
+	e.t.Helper()
+	msgs, err := e.bucket.GetCurrentContext("")
+	require.NoError(e.t, err)
+	texts := make([]string, 0, len(msgs))
+	for _, m := range msgs {
+		texts = append(texts, m.Text)
+	}
+	return texts
 }
 
 type ackRepoWrapper struct {
@@ -655,8 +950,27 @@ type flakyAckBucket struct {
 	failStages   int // fail the first N committed-stage writes
 	failClears   int // fail the first N clears
 	failRemovals int // fail the first N removals
+	failCommits  int // fail the first N atomic turn commits
 
 	removeCalls int
+	commitCalls int
+}
+
+func (f *flakyAckBucket) CommitAccumulationTurn(messages []models.Message, key string, expected, committed []byte) error {
+	f.mu.Lock()
+	f.commitCalls++
+	fail := f.commitCalls <= f.failCommits
+	f.mu.Unlock()
+	if fail {
+		return fmt.Errorf("injected atomic commit failure")
+	}
+	return f.ContextBucket.CommitAccumulationTurn(messages, key, expected, committed)
+}
+
+func (f *flakyAckBucket) removeCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.removeCalls
 }
 
 func (f *flakyAckBucket) RemoveRecordsByIdentities(prefix string, ids []bboltstor.RecordIdentity) error {

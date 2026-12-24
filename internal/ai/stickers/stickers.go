@@ -140,5 +140,8 @@ func appendBlock(text, block string) string {
 	if text == "" {
 		return block
 	}
+	if content, ok := strings.CutSuffix(text, "</forwarded_message>"); ok && (strings.HasPrefix(text, "<forwarded_message ") || strings.HasPrefix(text, "<forwarded_message>")) {
+		return fmt.Sprintf("%s\n%s\n</forwarded_message>", content, block)
+	}
 	return fmt.Sprintf("%s\n%s", text, block)
 }

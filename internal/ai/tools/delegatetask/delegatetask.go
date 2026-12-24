@@ -22,6 +22,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -32,6 +33,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/ai/skills"
 	"github.com/hornwind/tg-harness/internal/ai/tools/graphtools"
+	"github.com/hornwind/tg-harness/internal/messagestorage"
 	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/agentpool"
@@ -181,6 +183,7 @@ func leafExecutorFor(mode constructionMode, inner lightweight.ToolExecutor, excl
 // leafBackend is everything the leaf construction and its observability need
 // from a resolved backend, kept minimal so tests can supply their own.
 type leafBackend interface {
+	ChatOrigin() messagestorage.Origin
 	GetLLM() llms.Model
 	GetContextLength() int
 	GetName() string
@@ -197,6 +200,8 @@ type backendAccessor func() (leafBackend, error)
 type backendHandle struct {
 	backend *core.Backend
 }
+
+func (h backendHandle) ChatOrigin() messagestorage.Origin { return h.backend.ChatOrigin() }
 
 func (h backendHandle) GetLLM() llms.Model                 { return h.backend.GetLLM() }
 func (h backendHandle) GetContextLength() int              { return h.backend.GetContextLength() }
@@ -522,9 +527,16 @@ func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, erro
 	var history []llms.MessageContent
 	var mode constructionMode
 	repo := t.executor.GetRepository()
-	ctxManager := ctxwiring.NewManager(repo, false, requeststate.ScopeSubagentLeaf)
+	selectedBackend, err := agentPurposeBackend()
+	if err != nil {
+		return "", err
+	}
+	ctxManager := ctxwiring.NewManager(repo, false, requeststate.ScopeSubagentLeaf, ctxbuild.WithChatTarget(selectedBackend.ChatOrigin()))
 	if forkContext {
-		mode, history = t.buildForkContext(ctx, ctxManager, agentContent, skillsToLoad, prompt)
+		mode, history, err = t.buildForkContext(ctx, ctxManager, agentContent, skillsToLoad, prompt)
+		if err != nil {
+			return "", err
+		}
 		log.WithString("subagent_type", subagentType).
 			WithBool("fork_context", forkContext).
 			Info("using forked context for subagent")
@@ -545,7 +557,7 @@ func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, erro
 	// fork sends the full registry tools array so the rendered tools block
 	// matches the main conversation's; every isolated construction sends
 	// the filtered subset.
-	req, err := buildLeafRequest(mode, t.executor, agentPurposeBackend, excluded)
+	req, err := buildLeafRequest(mode, t.executor, func() (leafBackend, error) { return selectedBackend, nil }, excluded)
 	if err != nil {
 		log.WithError(err).Error("failed to get backend")
 		return "", err
@@ -684,41 +696,38 @@ func observeSubagentDuration(result *agentpool.AgentResult, backendName, agentNa
 // It reports which construction it produced alongside the messages, so
 // request-level selection can key on the effective mode.
 //
-// Fallback: when the repository is unavailable, when no chat ID is present
-// in the request state, or when Build fails or is not Ready, reports the
-// isolated mode and returns the isolated-mode construction. Call does not
-// fail because of context-building problems; a subagent run on minimal
-// context is always preferable to a failed tool call.
-func (t *delegateTaskTool) buildForkContext(ctx context.Context, mgr ctxbuild.Manager, agentContent string, skillsToLoad []string, prompt string) (constructionMode, []llms.MessageContent) {
+// Unavailable context falls back to isolated construction. Invalid or unsupported
+// stored history aborts the run before generation.
+func (t *delegateTaskTool) buildForkContext(ctx context.Context, mgr ctxbuild.Manager, agentContent string, skillsToLoad []string, prompt string) (constructionMode, []llms.MessageContent, error) {
 	log := logging.GetLogger().WithString("component", "delegatetask-fork")
 
-	// Every fork fallback reuses the isolated construction: a subagent run on
-	// minimal context is always preferable to a failed tool call, and the
-	// isolated constructor carries the same folded-skill + reminder layout the
-	// main isolated path uses.
+	// Fallbacks reuse the same skill and reminder layout as isolated runs.
 	if t.executor.GetRepository() == nil {
 		log.Warn("repository not available; subagent runs on isolated minimal context")
 		log.Info("subagent run starting on fallback context (isolated minimal)")
-		return constructionIsolated, buildIsolatedContext(mgr, fallbackSystemPrompt(agentContent), skillsToLoad, prompt)
+		return constructionIsolated, buildIsolatedContext(mgr, fallbackSystemPrompt(agentContent), skillsToLoad, prompt), nil
 	}
 
 	chatID, ok := requeststate.GetChatIDFromContext(ctx)
 	if !ok {
 		log.Warn("no chat ID in request state; subagent runs on isolated minimal context")
 		log.Info("subagent run starting on fallback context (isolated minimal)")
-		return constructionIsolated, buildIsolatedContext(mgr, fallbackSystemPrompt(agentContent), skillsToLoad, prompt)
+		return constructionIsolated, buildIsolatedContext(mgr, fallbackSystemPrompt(agentContent), skillsToLoad, prompt), nil
 	}
 
 	result, err := mgr.Build(ctx, chatID)
-	if err != nil || result.Status != ctxbuild.BuildStatusReady {
+	if errors.Is(err, messagestorage.ErrInvalidRecord) || errors.Is(err, messagestorage.ErrUnsupportedProjection) {
+		return constructionFork, nil, fmt.Errorf("invalid fork history: %w", err)
+	}
+	if err != nil || result == nil || result.Status != ctxbuild.BuildStatusReady {
 		log.WithError(err).
 			WithInt64("chatID", chatID).
 			Warn("failed to build forked context from chat history (bucket missing or unreadable); subagent proceeds on isolated minimal context without conversation history")
 		log.Info("subagent run starting on fallback context (isolated minimal)")
-		return constructionIsolated, buildIsolatedContext(mgr, fallbackSystemPrompt(agentContent), skillsToLoad, prompt)
+		return constructionIsolated, buildIsolatedContext(mgr, fallbackSystemPrompt(agentContent), skillsToLoad, prompt), nil
 	}
 
-	return constructionFork, appendSubagentSuffix(result.Messages, agentContent, skillsToLoad, prompt)
+	return constructionFork, appendSubagentSuffix(result.Messages, agentContent, skillsToLoad, prompt), nil
 }
 
 // appendSubagentSuffix appends the subagent-specific messages after the

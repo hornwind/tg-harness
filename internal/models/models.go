@@ -58,6 +58,8 @@ type RunBucket interface {
 type aliasMessage Message
 
 type Message struct {
+	StorageRecord    json.RawMessage `json:"-"`
+	ReplyContext     string          `json:"-"`
 	ID               int             `json:"id,omitempty"`
 	Username         string          `json:"username"`
 	Role             string          `json:"role"`

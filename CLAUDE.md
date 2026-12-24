@@ -2,7 +2,7 @@
 
 Enterprise-grade Telegram bot application with AI-powered conversation capabilities. Provides OpenAI/LangChain integration, MCP (Model Context Protocol) support, and multi-agent verification systems (Aletheia).
 
-Contributor code standards: [CODE_STANDARDS.md](CODE_STANDARDS.md).
+Always consult [CODE_STANDARDS.md](CODE_STANDARDS.md) when planning or implementing changes.
 
 ---
 
@@ -105,11 +105,7 @@ Telegram → tgrouter → queuepool (chat-isolated) → worker/consumer → msgh
 
 ---
 
-## Context Preservation Rules (CRITICAL)
-
-**Read implementation guides for understanding and orchestration, then delegate implementation to specialized agents via Agent tool.** Pass ALL necessary context AND link to implementation plan to the subagent.
-
-### Key Documentation Files (agents read when needed)
+## Key Documentation Files (read as needed)
 
 - `internal/models/README.md` - Core data structures
 - `internal/ai/msghandler/doc.go` - Message handler usage patterns

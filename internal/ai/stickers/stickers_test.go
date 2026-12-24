@@ -104,6 +104,32 @@ func TestServiceSharesCaptionsAcrossChatsAndResolvesQueuedQuotes(t *testing.T) {
 	require.Equal(t, "A smiling cat waves.", caption, "cached text must not contain chat metadata or wrappers")
 }
 
+func TestServiceEnrichKeepsForwardedStickersInsideWrapper(t *testing.T) {
+	service := NewService(&captionStore{captions: map[string]string{"shared-sticker": "A smiling cat waves."}})
+	sticker := &models.StickerMetadata{UniqueID: "shared-sticker"}
+	block := render(sticker, "A smiling cat waves.")
+	for _, tt := range []struct {
+		name, text, want string
+	}{
+		{"empty", "", block},
+		{"ordinary", "Sticker from alice.", "Sticker from alice.\n" + block},
+		{"forwarded empty", `<forwarded_message origin="channel"></forwarded_message>`, "<forwarded_message origin=\"channel\">\n" + block + "\n</forwarded_message>"},
+		{"forwarded caption", `<forwarded_message origin="user">Caption.</forwarded_message>`, "<forwarded_message origin=\"user\">Caption.\n" + block + "\n</forwarded_message>"},
+		{"forwarded without attributes", `<forwarded_message></forwarded_message>`, "<forwarded_message>\n" + block + "\n</forwarded_message>"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			carriage := &models.Carriage{
+				Msg:            models.NewMessage(false, 12, "alice", "user", tt.text, "", tt.text),
+				Sticker:        sticker,
+				RelatedSticker: sticker,
+			}
+			require.NoError(t, service.Enrich(t.Context(), carriage))
+			require.Equal(t, tt.want, carriage.Msg.Text)
+			require.Equal(t, tt.want, carriage.Msg.RelatedMsg)
+		})
+	}
+}
+
 func TestServiceFallbackAndCacheFailures(t *testing.T) {
 	for _, tt := range []struct {
 		name      string

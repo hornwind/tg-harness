@@ -305,67 +305,45 @@ func TestCommitCompaction_StoreAndSwitchContext(t *testing.T) {
 	}
 }
 
-// --- Cycle 7b: CommitCompaction trims leading orphan tool messages ---
+// --- Cycle 7b: CommitCompaction rejects malformed and unbound plans ---
 
-func TestCommitCompaction_TrimsLeadingToolMessages(t *testing.T) {
+func TestCommitCompaction_RejectsMalformedTail(t *testing.T) {
 	repo := NewMockRepository()
 	bktRaw, _ := repo.GetCtxBucket("1021")
 	bkt := bktRaw.(*MockContextBucket)
+	storeNHistory(t, bkt, 4)
 
 	m := newCompactionManager(repo)
-	// A caller that bypasses splitForCompaction could supply a Tail starting
-	// with an orphan tool-role message; the commit boundary must trim it.
-	plan := &CompactionPlan{
-		ChatID: 1021,
-		Tail: []*models.Message{
-			{Role: "tool", Text: "orphan tool response"},
-			{Role: "user", Text: "hello"},
-			{Role: "assistant", Text: "hi"},
-		},
+	plan, err := m.PrepareCompaction(t.Context(), 1021, 50)
+	if err != nil {
+		t.Fatalf("PrepareCompaction: %v", err)
 	}
+	// A caller-supplied tail starting with an orphan tool response is a
+	// malformed group and must be rejected, not silently trimmed.
+	plan.Tail = append([]*models.Message{{Role: "tool", Text: "orphan tool response"}}, plan.Tail...)
 
-	if err := m.CommitCompaction(t.Context(), 1021, "summary", plan); err != nil {
-		t.Fatalf("CommitCompaction: %v", err)
+	if err := m.CommitCompaction(t.Context(), 1021, "summary", plan); err == nil {
+		t.Fatal("expected malformed tail to be rejected")
 	}
 
 	stored, err := bkt.GetCurrentContext("")
 	if err != nil {
 		t.Fatalf("GetCurrentContext: %v", err)
 	}
-	if len(stored) != 2 {
-		t.Fatalf("stored length = %d, want 2 (leading tool message trimmed)", len(stored))
+	if len(stored) != 4 {
+		t.Fatalf("stored length = %d, want 4 (unchanged after rejected commit)", len(stored))
 	}
-	if stored[0].Role == "tool" {
-		t.Errorf("stored[0].Role = %q, must not start with a tool message", stored[0].Role)
-	}
-	if stored[0].Text != "hello" {
-		t.Errorf("stored[0].Text = %q, want %q", stored[0].Text, "hello")
+	if _, getErr := bkt.Get(KeyCompactedContext); getErr == nil {
+		t.Fatal("compacted_context must not be written for a rejected plan")
 	}
 
-	t.Run("all_tool_messages_trimmed_to_empty", func(t *testing.T) {
-		repo := NewMockRepository()
-		bktRaw, _ := repo.GetCtxBucket("1022")
-		bkt := bktRaw.(*MockContextBucket)
-		m := newCompactionManager(repo)
-		plan := &CompactionPlan{
-			ChatID: 1022,
-			Tail: []*models.Message{
-				{Role: "tool", Text: "orphan1"},
-				{Role: "tool", Text: "orphan2"},
-			},
-		}
-
-		if err := m.CommitCompaction(t.Context(), 1022, "summary", plan); err != nil {
-			t.Fatalf("CommitCompaction: %v", err)
-		}
-		stored, err := bkt.GetCurrentContext("")
-		if err != nil {
-			t.Fatalf("GetCurrentContext: %v", err)
-		}
-		if len(stored) != 0 {
-			t.Errorf("stored length = %d, want 0 (all leading tool messages trimmed)", len(stored))
-		}
-	})
+	unbound := &CompactionPlan{
+		ChatID: 1021,
+		Tail:   []*models.Message{{Role: "user", Text: "hello"}},
+	}
+	if err := m.CommitCompaction(t.Context(), 1021, "summary", unbound); err == nil {
+		t.Fatal("expected unbound plan to be rejected")
+	}
 }
 
 // --- Cycle 8: CommitCompaction must NOT persist the skills reminder ---
@@ -509,6 +487,15 @@ func (b *merkleFailBucket) Set(key string, value []byte) error {
 	return b.MockContextBucket.Set(key, value)
 }
 
+// commitFailBucket fails the coherent atomic commit, leaving all state intact.
+type commitFailBucket struct {
+	*MockContextBucket
+}
+
+func (b *commitFailBucket) CommitCompactionState(expected []*models.Message, expectedValues map[string][]byte, revision string, tail []*models.Message, updates map[string][]byte) error {
+	return fmt.Errorf("injected atomic commit failure")
+}
+
 // fixedCtxRepo returns a single pre-built bucket from every GetCtxBucket call.
 // It embeds MockRepository so the other Repository methods are inherited.
 type fixedCtxRepo struct {
@@ -587,12 +574,12 @@ func TestCommitCompaction_NilEnvelope_PreservesStored(t *testing.T) {
 	}
 }
 
-func TestCommitCompaction_EnvelopeWriteFailure_NonFatal(t *testing.T) {
+func TestCommitCompaction_AtomicWriteFailure_LeavesPreviousState(t *testing.T) {
 	inner := NewMockContextBucket()
 	storeNHistory(t, inner, 6)
 	repo := &fixedCtxRepo{
 		MockRepository: NewMockRepository(),
-		bucket:         &merkleFailBucket{MockContextBucket: inner},
+		bucket:         &commitFailBucket{MockContextBucket: inner},
 	}
 
 	logger, obs := newTestLogger()
@@ -601,7 +588,10 @@ func TestCommitCompaction_EnvelopeWriteFailure_NonFatal(t *testing.T) {
 		opts:   defaultOptions(),
 		logger: logger,
 	}
-
+	plan, err := m.PrepareCompaction(t.Context(), 1032, 50)
+	if err != nil {
+		t.Fatalf("PrepareCompaction: %v", err)
+	}
 	root, leaves, err := computeContextMerkle("SP", "", "", nil, "")
 	if err != nil {
 		t.Fatalf("computeContextMerkle: %v", err)
@@ -610,23 +600,27 @@ func TestCommitCompaction_EnvelopeWriteFailure_NonFatal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encodeMerkleEnvelope: %v", err)
 	}
-	plan := &CompactionPlan{
-		ChatID:         1032,
-		MerkleEnvelope: envelope,
+	plan.MerkleEnvelope = envelope
+
+	if err := m.CommitCompaction(t.Context(), 1032, "summary", plan); err == nil {
+		t.Fatal("expected atomic commit failure to propagate")
 	}
 
-	if err := m.CommitCompaction(t.Context(), 1032, "summary", plan); err != nil {
-		t.Fatalf("CommitCompaction must not fail on merkle write error: %v", err)
+	if _, getErr := inner.Get(KeyCompactedContext); getErr == nil {
+		t.Fatal("compacted_context must not be written when the atomic switch fails")
 	}
-
-	if !hasLogMessage(obs.All(), "failed to write merkle envelope") {
-		t.Errorf("expected Warn for merkle write failure; logs: %v", obs.All())
+	if _, getErr := inner.Get(KeyMerkleTree); getErr == nil {
+		t.Fatal("merkle baseline must not be written when the atomic switch fails")
 	}
-
-	// The compacted context must still have been stored despite the merkle failure.
-	got, getErr := inner.Get(KeyCompactedContext)
-	if getErr != nil || string(got) != "summary" {
-		t.Errorf("KeyCompactedContext = %q (err %v), want %q", string(got), getErr, "summary")
+	stored, err := inner.GetCurrentContext("")
+	if err != nil {
+		t.Fatalf("GetCurrentContext: %v", err)
+	}
+	if len(stored) != 6 {
+		t.Fatalf("history length = %d, want 6 (unchanged)", len(stored))
+	}
+	if hasLogMessage(obs.All(), "context archived after compaction") {
+		t.Fatal("archive must not run after a failed commit")
 	}
 }
 
@@ -678,9 +672,13 @@ func TestCommitCompaction_NoDoubleCompaction(t *testing.T) {
 			}
 			if result.Status == BuildStatusPendingCompaction {
 				// Simulate the caller path: summarize head, then commit.
+				// Plans built before an earlier concurrent commit are stale
+				// and must fail without writing; exactly one commit succeeds.
 				if err := m.CommitCompaction(ctx, 1018, "summary",
 					result.PendingCompaction); err != nil {
-					t.Errorf("CommitCompaction error: %v", err)
+					if !strings.Contains(err.Error(), "stale compaction") {
+						t.Errorf("CommitCompaction error: %v", err)
+					}
 					return
 				}
 				storeCount.Add(1)
@@ -711,7 +709,13 @@ func TestCompactContextWithPinnedMemory_Success(t *testing.T) {
 	if plan == nil {
 		t.Fatal("plan is nil")
 	}
+	if _, err := bkt.Get(KeyPinnedMemory); err == nil {
+		t.Fatal("pinned memory must not be written before the atomic commit")
+	}
 
+	if err := m.CommitCompaction(t.Context(), 1019, "summary", plan); err != nil {
+		t.Fatalf("CommitCompaction error: %v", err)
+	}
 	got, err := bkt.Get(KeyPinnedMemory)
 	if err != nil {
 		t.Fatalf("KeyPinnedMemory not stored: %v", err)
@@ -725,7 +729,7 @@ func TestCompactContextWithPinnedMemory_Success(t *testing.T) {
 		t.Errorf("plan.Percentage = %d, want 82 (PinnedCompactionPercentage default)", plan.Percentage)
 	}
 	if len(plan.Head) != 8 {
-		t.Errorf("len(Head) = %d, want 8", len(plan.Head))
+		t.Errorf("len(plan.Head) = %d, want 8", len(plan.Head))
 	}
 }
 
@@ -747,7 +751,10 @@ func TestCompactContextWithPinnedMemory_EmptyHistory(t *testing.T) {
 		t.Errorf("plan.Tail = %v, want nil for empty history", plan.Tail)
 	}
 
-	// pinned_memory must still be set even for empty history.
+	// pinned_memory is applied through the atomic commit, even for empty history.
+	if err := m.CommitCompaction(t.Context(), 1020, "summary", plan); err != nil {
+		t.Fatalf("CommitCompaction error: %v", err)
+	}
 	bktRaw, _ := repo.GetCtxBucket("1020")
 	bkt := bktRaw.(*MockContextBucket)
 	got, _ := bkt.Get(KeyPinnedMemory)

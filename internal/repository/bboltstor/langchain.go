@@ -374,7 +374,7 @@ func (ch *ChatHistory) Clear(ctx context.Context) error {
 	ch.logOperation("Clear_start")
 
 	// Clear the current context bucket
-	err := ch.ctxBucket.StoreMessages("accumulation", []models.Message{})
+	err := ch.ctxBucket.StoreAndSwitchContext("accumulation", []*models.Message{})
 	if err != nil {
 		ch.logOperation("Clear_error", zap.Error(err))
 		return fmt.Errorf("failed to clear chat history: %w", err)
@@ -400,14 +400,8 @@ func (ch *ChatHistory) SetMessages(ctx context.Context, messages []llms.ChatMess
 		return err
 	}
 
-	// First clear existing messages
-	if err := ch.Clear(ctx); err != nil {
-		ch.logOperation("SetMessages_error", zap.Error(err))
-		return fmt.Errorf("failed to clear existing messages: %w", err)
-	}
-
-	// Convert and add all new messages
-	internalMessages := make([]models.Message, 0, len(messages))
+	// Convert and validate all new messages before replacing stored history
+	internalMessages := make([]*models.Message, 0, len(messages))
 	for i, msg := range messages {
 		if msg == nil {
 			ch.logOperation("SetMessages_warning",
@@ -431,16 +425,14 @@ func (ch *ChatHistory) SetMessages(ctx context.Context, messages []llms.ChatMess
 		}
 		internalMsg.Text = content
 
-		internalMessages = append(internalMessages, *internalMsg)
+		internalMessages = append(internalMessages, internalMsg)
 	}
 
-	// Store all messages at once
-	if len(internalMessages) > 0 {
-		err := ch.ctxBucket.StoreMessages("accumulation", internalMessages)
-		if err != nil {
-			ch.logOperation("SetMessages_error", zap.Error(err))
-			return fmt.Errorf("failed to store messages: %w", err)
-		}
+	// Replace all messages atomically
+	err := ch.ctxBucket.StoreAndSwitchContext("accumulation", internalMessages)
+	if err != nil {
+		ch.logOperation("SetMessages_error", zap.Error(err))
+		return fmt.Errorf("failed to replace messages: %w", err)
 	}
 
 	// Log successful operation
