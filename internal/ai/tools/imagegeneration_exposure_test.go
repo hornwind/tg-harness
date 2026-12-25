@@ -14,7 +14,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const imageGenerationToolName = "image_generation"
+const (
+	imageGenerationToolName    = "image_generation"
+	imageGenerationRawToolName = "image_generation_tool"
+)
 
 // setImageExposureConfig installs a global config for one exposure test and
 // restores the previous one on cleanup.
@@ -33,24 +36,26 @@ func setImageExposureConfig(t *testing.T, enabled bool, imagesDir string) {
 	t.Cleanup(func() { config.SetConfig(prev) })
 }
 
-// clearImageGenerationRegistration removes a stale registration before the
-// test and restores the prior registry state on cleanup. The registry is
+// clearImageGenerationRegistration removes stale registrations before the test
+// and restores the prior registry state on cleanup. The registry is
 // process-global, so "disabled means absent" is only observable after
 // clearing a registration left by another fixture.
 func clearImageGenerationRegistration(t *testing.T) {
 	t.Helper()
 	registry := GetLangChainToolRegistry()
-	prior, priorErr := registry.GetTool(imageGenerationToolName)
-	if priorErr == nil {
-		require.NoError(t, registry.RemoveTool(imageGenerationToolName))
-	}
-	t.Cleanup(func() {
+	for _, name := range []string{imageGenerationToolName, imageGenerationRawToolName} {
+		prior, priorErr := registry.GetTool(name)
 		if priorErr == nil {
-			assert.NoError(t, registry.RegisterTool(prior))
-			return
+			require.NoError(t, registry.RemoveTool(name))
 		}
-		_ = registry.RemoveTool(imageGenerationToolName)
-	})
+		t.Cleanup(func() {
+			if priorErr == nil {
+				assert.NoError(t, registry.RegisterTool(prior))
+				return
+			}
+			_ = registry.RemoveTool(name)
+		})
+	}
 }
 
 // TestImageGenerationExposure_Disabled pins that a disabled nested section
@@ -67,11 +72,13 @@ func TestImageGenerationExposure_Disabled(t *testing.T) {
 	require.NoError(t, err, "disabled must not construct the image tool or touch the images path")
 	t.Cleanup(func() { _ = executor.Close() })
 
-	assert.NotContains(t, executor.ListTools(), imageGenerationToolName)
-	assert.NotContains(t, schemaNames(executor.GetToolSchemas()), imageGenerationToolName)
-
-	_, err = executor.registry.GetTool(imageGenerationToolName)
-	assert.ErrorIs(t, err, ErrToolNotFound)
+	for _, name := range []string{imageGenerationToolName, imageGenerationRawToolName} {
+		assert.NotContains(t, executor.ListTools(), name)
+		assert.NotContains(t, schemaNames(executor.GetToolSchemas()), name)
+		assert.NotContains(t, schemaNames(executor.GetFilteredToolSchemas()), name)
+		_, err = executor.registry.GetTool(name)
+		assert.ErrorIs(t, err, ErrToolNotFound)
+	}
 
 	aletheiaNames := make([]string, 0)
 	for _, tool := range executor.aletheiaTools() {
@@ -80,9 +87,10 @@ func TestImageGenerationExposure_Disabled(t *testing.T) {
 	assert.NotContains(t, aletheiaNames, imageGenerationToolName)
 }
 
-// TestImageGenerationExposure_Enabled pins registration, main-surface
-// discoverability, and the restricted surfaces importable from this package.
-// Wiki compiler and wiki query mirrors are pinned in their own packages.
+// TestImageGenerationExposure_Enabled pins registration, the agent-facing
+// schema, private raw-tool absence, and the restricted surfaces importable from
+// this package. Wiki compiler and wiki query mirrors are pinned in their own
+// packages.
 func TestImageGenerationExposure_Enabled(t *testing.T) {
 	clearImageGenerationRegistration(t)
 	setImageExposureConfig(t, true, t.TempDir())
@@ -96,10 +104,34 @@ func TestImageGenerationExposure_Enabled(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, imageGenerationToolName, registered.Name())
 
+	schema := registered.GetOpenAISchema()
+	require.NotNil(t, schema.Function)
+	assert.Equal(t, imageGenerationToolName, schema.Function.Name)
+	parameters, ok := schema.Function.Parameters.(map[string]any)
+	require.True(t, ok, "schema parameters must be an object")
+	properties, ok := parameters["properties"].(map[string]any)
+	require.True(t, ok, "schema properties must be an object")
+	require.Len(t, properties, 2, "only prompt and references are exposed")
+	assert.Contains(t, properties, "prompt")
+	refs, ok := properties["references"].(map[string]any)
+	require.True(t, ok)
+	assert.EqualValues(t, 4, refs["maxItems"])
+	for _, rawParam := range []string{"aspect_ratio", "n", "negative_prompt"} {
+		assert.NotContains(t, properties, rawParam)
+	}
+	assert.Equal(t, []string{"prompt"}, parameters["required"])
+
 	assert.Contains(t, schemaNames(executor.GetToolSchemas()), imageGenerationToolName,
 		"enabled must expose the tool on the main schema surface")
 	assert.Contains(t, schemaNames(executor.GetFilteredToolSchemas()), imageGenerationToolName,
 		"the full main tools array must include the tool")
+
+	assert.NotContains(t, executor.ListTools(), imageGenerationRawToolName,
+		"the raw generation tool must never be registered")
+	assert.NotContains(t, schemaNames(executor.GetToolSchemas()), imageGenerationRawToolName)
+	assert.NotContains(t, schemaNames(executor.GetFilteredToolSchemas()), imageGenerationRawToolName)
+	_, err = executor.registry.GetTool(imageGenerationRawToolName)
+	assert.ErrorIs(t, err, ErrToolNotFound)
 
 	probe := &mockLangChainTool{name: "image_exposure_probe", description: "provider fixture"}
 	require.NoError(t, executor.registry.RegisterTool(probe))

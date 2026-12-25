@@ -170,10 +170,19 @@ func newAsyncTestToolWithCapacity(t *testing.T, mock *mockImageGenClient, capaci
 func (t *ImageGenerationTool) gateHeld(chatID int64) bool {
 	t.gate.mu.Lock()
 	defer t.gate.mu.Unlock()
-	return t.gate.held[chatID]
+	_, held := t.gate.held[chatID]
+	return held
 }
 
-// gateEntryCount reports the number of gate entries, including stale entries.
+// gateToken returns the current owner token for a chat, if held.
+func (t *ImageGenerationTool) gateToken(chatID int64) (gateToken, bool) {
+	t.gate.mu.Lock()
+	defer t.gate.mu.Unlock()
+	token, held := t.gate.held[chatID]
+	return token, held
+}
+
+// gateEntryCount reports the number of active gate entries.
 func (t *ImageGenerationTool) gateEntryCount() int {
 	t.gate.mu.Lock()
 	defer t.gate.mu.Unlock()
@@ -524,9 +533,9 @@ func TestCall_FailureNoticeIsAssistantRoleToolNotice(t *testing.T) {
 	require.NotNil(t, notice.Msg)
 	assert.Equal(t, "assistant", notice.Msg.Role)
 	require.NotEqual(t, "system", notice.Msg.Role)
-	assert.Equal(t, imageGeneratorIdentity, notice.Msg.Username)
+	assert.Equal(t, ImageGeneratorIdentity, notice.Msg.Username)
 	assert.Contains(t, notice.Msg.Text, "rejected")
-	assert.Contains(t, notice.Msg.Text, imageGeneratorIdentity)
+	assert.Contains(t, notice.Msg.Text, ImageGeneratorIdentity)
 	assert.Contains(t, notice.Msg.Text, "retry")
 }
 

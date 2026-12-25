@@ -11,29 +11,29 @@ import (
 // log is the package-level logger; loggers are safe for concurrent use.
 var log = logging.GetLogger()
 
-// chatQueueSource resolves the input and output queues for one chat. The
+// ChatQueueSource resolves the input and output queues for one chat. The
 // production implementation is the queue pool singleton; tests inject a source
 // that returns real queues.
-type chatQueueSource interface {
+type ChatQueueSource interface {
 	GetChatQueue(chatID int64) *queuepool.ChatQueue
 }
 
 // defaultChatQueueSource returns the production queue source.
-func defaultChatQueueSource() chatQueueSource {
+func defaultChatQueueSource() ChatQueueSource {
 	return queuepool.GetQueuePool()
 }
 
 // enqueueImageDelivery offers one output carriage carrying every saved path,
 // then the mention-type success note. The success note is written only after
 // the output carriage was accepted by its queue.
-func enqueueImageDelivery(source chatQueueSource, chatID int64, imagePaths []string, prompt string) error {
+func enqueueImageDelivery(source ChatQueueSource, chatID int64, imagePaths []string, prompt string) error {
 	chatQueue, err := chatQueueFor(source, chatID)
 	if err != nil {
 		return err
 	}
 
 	message := &models.Message{
-		Username: imageGeneratorIdentity,
+		Username: ImageGeneratorIdentity,
 		Role:     "assistant",
 		Text:     successNoteText(len(imagePaths), prompt),
 	}
@@ -63,9 +63,12 @@ func enqueueImageDelivery(source chatQueueSource, chatID int64, imagePaths []str
 	return nil
 }
 
-// enqueueToolNotice offers an assistant-role failure notice to the input queue
-// using the dedicated tool-notice type, which stores history without dispatch.
-func enqueueToolNotice(source chatQueueSource, chatID int64, text string) error {
+// EnqueueToolNotice offers an assistant-role history-only notice to the chat's
+// input queue using the dedicated tool-notice type, which stores history
+// without dispatch. Callers composing failure notices bound detail text with
+// TruncateRunes and MaxNoticeDetailRunes and the whole notice with
+// TruncateRunes and MaxNoticeRunes.
+func EnqueueToolNotice(source ChatQueueSource, chatID int64, text string) error {
 	chatQueue, err := chatQueueFor(source, chatID)
 	if err != nil {
 		return err
@@ -75,7 +78,7 @@ func enqueueToolNotice(source chatQueueSource, chatID int64, text string) error 
 		ChatID:  chatID,
 		MsgType: models.MsgTypeToolNotice,
 		Msg: &models.Message{
-			Username: imageGeneratorIdentity,
+			Username: ImageGeneratorIdentity,
 			Role:     "assistant",
 			Text:     text,
 		},
@@ -87,7 +90,7 @@ func enqueueToolNotice(source chatQueueSource, chatID int64, text string) error 
 }
 
 // chatQueueFor resolves the chat's queues or returns an actionable error.
-func chatQueueFor(source chatQueueSource, chatID int64) (*queuepool.ChatQueue, error) {
+func chatQueueFor(source ChatQueueSource, chatID int64) (*queuepool.ChatQueue, error) {
 	if source == nil {
 		return nil, fmt.Errorf("image generation delivery is unavailable: no chat queue source is configured")
 	}

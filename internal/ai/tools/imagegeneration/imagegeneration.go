@@ -1,6 +1,8 @@
-// Package imagegeneration provides a LangChain-compatible tool for generating images
-// using an external image generation API. This tool integrates with the AI system
-// to allow conversational image generation with support for multiple aspect ratios.
+// Package imagegeneration provides the private raw image_generation_tool for
+// text-to-image generation through a configured provider. The tool is not
+// registered in the process-wide tool registry: only the image agent in
+// internal/ai/tools/imageagent invokes it through the gate-held path, while the
+// main conversation uses the agent-facing image_generation tool there.
 //
 // The tool implements the LangChainTool interface, enabling it to be used in
 // LangChain-based AI workflows with OpenAI function calling support.
@@ -29,6 +31,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -40,20 +43,24 @@ import (
 )
 
 const (
-	// imageGeneratorIdentity is the assistant identity attached to success and
+	// ImageGeneratorIdentity is the assistant identity attached to success and
 	// failure messages. It is repeated in notice text because context building
 	// drops stored username metadata.
-	imageGeneratorIdentity = "image_generator"
+	ImageGeneratorIdentity = "image_generator"
+
+	// rawToolName is the private raw tool identity exposed only to the image
+	// agent's executor.
+	rawToolName = "image_generation_tool"
 
 	// acceptanceMessage is returned before the detached generation starts.
 	acceptanceMessage = "Image generation request accepted. The requested images are being generated and will be delivered shortly."
 
-	// maxNoticeRunes bounds a failure notice before it enters chat history.
-	maxNoticeRunes = 1000
+	// MaxNoticeRunes bounds a failure notice before it enters chat history.
+	MaxNoticeRunes = 1000
 
-	// maxNoticeDetailRunes bounds provider detail inside a notice so the saved
+	// MaxNoticeDetailRunes bounds provider detail inside a notice so the saved
 	// paths and regeneration warning are never truncated away.
-	maxNoticeDetailRunes = 300
+	MaxNoticeDetailRunes = 300
 
 	// maxFilenameAttempts bounds exclusive-creation retries per image.
 	maxFilenameAttempts = 5
@@ -72,15 +79,15 @@ type ImageGenerationParams struct {
 // in LangChain-based AI workflows.
 //
 // The tool is stateless per request: it accepts the call immediately, runs the
-// generation in a detached background operation, and uses a per-chat gate to
-// allow at most one active generation per conversation.
+// generation in a detached background operation, and uses a token-guarded
+// per-chat gate lease to allow at most one active pipeline per conversation.
 type ImageGenerationTool struct {
 	client    ImageGenClientInterface
 	imagesDir string
 	model     string
 	schema    llms.Tool
 	gate      *chatGate
-	queues    chatQueueSource
+	queues    ChatQueueSource
 	log       *logging.Logger
 
 	// now returns the current time in Unix nanoseconds. It is a field so tests
@@ -129,9 +136,9 @@ func (t *ImageGenerationTool) Close() {
 	}
 }
 
-// Name returns the tool name for LangChain integration.
+// Name returns the private raw tool name for image-agent execution.
 func (t *ImageGenerationTool) Name() string {
-	return "image_generation"
+	return rawToolName
 }
 
 // Description returns the tool description built for the configured model.
@@ -177,7 +184,7 @@ func buildSchema(model string) llms.Tool {
 	return llms.Tool{
 		Type: "function",
 		Function: &llms.FunctionDefinition{
-			Name:        "image_generation",
+			Name:        rawToolName,
 			Description: buildDescription(model),
 			Parameters: map[string]any{
 				"type":       "object",
@@ -316,64 +323,202 @@ func parseImageCount(value any) (int, error) {
 	return int(count), nil
 }
 
-// chatGate tracks at most one active generation per chat. Entries exist only
-// while a generation holds the gate, so the map cannot grow with idle chats.
+// gateToken identifies the current owner of one chat's generation gate.
+type gateToken uint64
+
+// GateLease is an opaque ownership handle for one chat's generation gate.
+// Its fields are unexported; only the gate issues and rotates ownership. A
+// zero-value lease is never owned.
+type GateLease struct {
+	chatID int64
+	token  gateToken
+}
+
+// chatGate tracks at most one active pipeline per chat. Entries exist only
+// while a pipeline holds the gate, so the map cannot grow with idle chats.
 type chatGate struct {
-	mu   sync.Mutex
-	held map[int64]bool
+	mu       sync.Mutex
+	held     map[int64]gateToken
+	sequence atomic.Uint64
 }
 
 func newChatGate() *chatGate {
-	return &chatGate{held: make(map[int64]bool)}
+	return &chatGate{held: make(map[int64]gateToken)}
 }
 
-// tryAcquire marks the chat as generating without blocking.
-func (g *chatGate) tryAcquire(chatID int64) bool {
+// nextTokenLocked returns a fresh token unique for the gate's lifetime so a
+// stale lease can never match a later owner.
+func (g *chatGate) nextTokenLocked() gateToken {
+	return gateToken(g.sequence.Add(1))
+}
+
+// acquire installs a fresh owner token unless the chat is already held.
+func (g *chatGate) acquire(chatID int64) *GateLease {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.held[chatID] {
+	if _, held := g.held[chatID]; held {
+		return nil
+	}
+	lease := &GateLease{chatID: chatID, token: g.nextTokenLocked()}
+	g.held[chatID] = lease.token
+	return lease
+}
+
+// owns reports whether lease still matches the chat's current owner token.
+func (g *chatGate) owns(lease *GateLease) bool {
+	if lease == nil || lease.token == 0 {
 		return false
 	}
-	g.held[chatID] = true
-	return true
-}
-
-// release clears the chat's active generation and deletes the entry.
-func (g *chatGate) release(chatID int64) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	delete(g.held, chatID)
+	return g.held[lease.chatID] == lease.token
 }
 
-// Call implements the tools.LangChainTool interface. It validates the input,
-// acquires the per-chat gate, starts the detached generation, and returns the
-// acceptance text without waiting for the provider.
-func (t *ImageGenerationTool) Call(ctx context.Context, input string) (string, error) {
+// release deletes the chat's entry only when lease matches the current owner
+// token; stale, duplicate, and post-transfer releases are no-ops.
+func (g *chatGate) release(lease *GateLease) {
+	if lease == nil || lease.token == 0 {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.held[lease.chatID] == lease.token {
+		delete(g.held, lease.chatID)
+	}
+}
+
+// transferLocked rotates the owner token for chatID and returns the new lease
+// for the detached generation. The caller must hold g.mu.
+func (g *chatGate) transferLocked(chatID int64, lease *GateLease) (*GateLease, bool) {
+	if lease == nil || lease.token == 0 || lease.chatID != chatID || g.held[chatID] != lease.token {
+		return nil, false
+	}
+	next := &GateLease{chatID: chatID, token: g.nextTokenLocked()}
+	g.held[chatID] = next.token
+	return next, true
+}
+
+// AcquireGateLease reserves the chat's generation gate for a new pipeline and
+// returns an ownership lease with a fresh token. A busy chat returns an error
+// wrapping ErrGenerationInProgress without starting any work.
+func (t *ImageGenerationTool) AcquireGateLease(chatID int64) (*GateLease, error) {
+	lease := t.gate.acquire(chatID)
+	if lease == nil {
+		return nil, fmt.Errorf("%w: wait for the current image generation in this chat to finish, then retry", ErrGenerationInProgress)
+	}
+	return lease, nil
+}
+
+// ReleaseGateLease frees the chat's gate only when lease still holds the
+// current owner token. Stale, duplicate, non-owning, and post-transfer
+// releases are no-ops.
+func (t *ImageGenerationTool) ReleaseGateLease(lease *GateLease) {
+	t.gate.release(lease)
+}
+
+// leaseNotHeldError explains that the caller's lease no longer owns the gate.
+func leaseNotHeldError() error {
+	return fmt.Errorf("image generation failed: this request no longer owns the chat generation lease (it was transferred to an active generation or released); wait for the current image generation in this chat to finish before retrying")
+}
+
+// parseCallInput parses and validates the tool arguments, then derives the
+// request and chat identifiers from the context. Validation errors precede any
+// gate interaction.
+func (t *ImageGenerationTool) parseCallInput(ctx context.Context, input string) (ImageGenerationParams, string, int64, error) {
 	var params map[string]interface{}
 	if err := json.Unmarshal([]byte(input), &params); err != nil {
-		return "", fmt.Errorf("failed to parse image_generation arguments as JSON: %v; pass a JSON object with a non-empty prompt field", err)
+		return ImageGenerationParams{}, "", 0, fmt.Errorf("failed to parse image_generation_tool arguments as JSON: %v; pass a JSON object with a non-empty prompt field", err)
 	}
 
 	parsed, err := t.parseParameters(params)
 	if err != nil {
-		return "", err
+		return ImageGenerationParams{}, "", 0, err
 	}
 
 	requestID, ok := requeststate.GetRequestIDFromContext(ctx)
 	if !ok {
-		return "", fmt.Errorf("image generation failed: the request context has no request identifier; request an image from a normal chat turn instead of a background task")
+		return ImageGenerationParams{}, "", 0, fmt.Errorf("image generation failed: the request context has no request identifier; request an image from a normal chat turn instead of a background task")
 	}
 	chatID, ok := requeststate.GetChatIDFromRequestID(requestID)
 	if !ok {
-		return "", fmt.Errorf("image generation failed: the request context identifier %q does not contain a chat identifier; request an image from a normal chat turn", requestID)
+		return ImageGenerationParams{}, "", 0, fmt.Errorf("image generation failed: the request context identifier %q does not contain a chat identifier; request an image from a normal chat turn", requestID)
+	}
+	return parsed, requestID, chatID, nil
+}
+
+// Call implements the tools.LangChainTool interface. It validates the input,
+// derives the chat, acquires a fresh gate lease, hands ownership to the
+// detached generation, and returns the acceptance text without waiting for the
+// provider.
+func (t *ImageGenerationTool) Call(ctx context.Context, input string) (string, error) {
+	parsed, requestID, chatID, err := t.parseCallInput(ctx, input)
+	if err != nil {
+		return "", err
 	}
 
-	if !t.gate.tryAcquire(chatID) {
-		return "", fmt.Errorf("%w: wait for the current image generation in this chat to finish, then retry", ErrGenerationInProgress)
+	lease, err := t.AcquireGateLease(chatID)
+	if err != nil {
+		return "", err
 	}
 
+	message, err := t.transferAndStart(context.WithoutCancel(ctx), chatID, requestID, parsed, lease, nil)
+	if err != nil {
+		t.ReleaseGateLease(lease)
+		return "", err
+	}
+	return message, nil
+}
+
+// CallWithGateLease validates input and starts a generation under a gate lease
+// the caller already holds. Argument, context, and lease errors return without
+// touching the lease or starting generation.
+//
+// On acceptance, one gate-lock critical section verifies ownership, rotates
+// the owner token to a fresh generation token, invokes onAccepted, and starts
+// the detached generation, which releases the rotated token on every exit
+// path. onAccepted runs while the gate lock is held and must not re-enter the
+// gate or block; it may be nil.
+func (t *ImageGenerationTool) CallWithGateLease(ctx context.Context, lease *GateLease, input string, onAccepted func()) (string, error) {
+	parsed, requestID, chatID, err := t.parseCallInput(ctx, input)
+	if err != nil {
+		return "", err
+	}
+	if lease == nil {
+		return "", fmt.Errorf("image generation failed: no chat generation lease was provided; request the image through the image run instead of calling the generation tool directly")
+	}
+	if lease.token == 0 {
+		return "", leaseNotHeldError()
+	}
+	if chatID != lease.chatID {
+		return "", fmt.Errorf("image generation failed: the request chat %d does not match the chat %d of the held generation lease; request the image from the image run for this chat", chatID, lease.chatID)
+	}
+	if !t.gate.owns(lease) {
+		return "", leaseNotHeldError()
+	}
+
+	return t.transferAndStart(ctx, chatID, requestID, parsed, lease, onAccepted)
+}
+
+// transferAndStart atomically verifies lease ownership, rotates the owner
+// token to a fresh generation token, records acceptance through onAccepted,
+// and starts the detached generation in one gate-lock critical section.
+func (t *ImageGenerationTool) transferAndStart(ctx context.Context, chatID int64, requestID string, parsed ImageGenerationParams, lease *GateLease, onAccepted func()) (string, error) {
 	req := GenerationRequest(parsed)
 	started := time.Now()
+
+	t.gate.mu.Lock()
+	defer t.gate.mu.Unlock()
+
+	if err := ctx.Err(); err != nil {
+		return "", fmt.Errorf("image generation could not start because the request ended: %w. Ask the user to retry from a new chat turn", err)
+	}
+	generationLease, ok := t.gate.transferLocked(chatID, lease)
+	if !ok {
+		return "", leaseNotHeldError()
+	}
+	if onAccepted != nil {
+		onAccepted()
+	}
 
 	t.log.WithInt64("chat_id", chatID).
 		WithString("request_id", requestID).
@@ -383,7 +528,7 @@ func (t *ImageGenerationTool) Call(ctx context.Context, input string) (string, e
 		WithInt("prompt_length", utf8.RuneCountInString(req.Prompt)).
 		Info("Image generation accepted")
 
-	go t.generate(chatID, requestID, req, started)
+	go t.generate(chatID, requestID, req, started, generationLease)
 
 	return acceptanceMessage, nil
 }
@@ -398,10 +543,10 @@ type failureReport struct {
 	savedPaths        []string
 }
 
-// generate runs one detached generation attempt and releases the per-chat
-// gate on every exit path.
-func (t *ImageGenerationTool) generate(chatID int64, requestID string, req GenerationRequest, started time.Time) {
-	defer t.gate.release(chatID)
+// generate runs one detached generation attempt and releases the per-chat gate
+// with its rotated generation token on every exit path.
+func (t *ImageGenerationTool) generate(chatID int64, requestID string, req GenerationRequest, started time.Time, lease *GateLease) {
+	defer t.ReleaseGateLease(lease)
 
 	ctx, cancel := context.WithTimeout(context.Background(), DefaultGenerateTimeout)
 	defer cancel()
@@ -507,7 +652,7 @@ func (t *ImageGenerationTool) fail(chatID int64, requestID string, req Generatio
 	}
 	log.Error("Image generation failed")
 
-	if err := enqueueToolNotice(t.queues, chatID, buildNoticeText(report)); err != nil {
+	if err := EnqueueToolNotice(t.queues, chatID, buildNoticeText(report)); err != nil {
 		t.log.WithInt64("chat_id", chatID).
 			WithString("request_id", requestID).
 			WithError(err).
@@ -519,7 +664,7 @@ func (t *ImageGenerationTool) fail(chatID int64, requestID string, req Generatio
 // identity, outcome class, retry guidance, provider detail, and saved paths.
 func buildNoticeText(report failureReport) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s: image generation failed (%s). ", imageGeneratorIdentity, report.outcome)
+	fmt.Fprintf(&b, "%s: image generation failed (%s). ", ImageGeneratorIdentity, report.outcome)
 	switch report.outcome {
 	case OutcomeRejected:
 		b.WriteString("The provider rejected the request before generation; adjust the prompt, model, or settings and retry.")
@@ -534,13 +679,14 @@ func buildNoticeText(report failureReport) string {
 		fmt.Fprintf(&b, " Saved files: %s. Regenerating may duplicate a billed request.", strings.Join(report.savedPaths, ", "))
 	}
 	if report.detail != "" {
-		fmt.Fprintf(&b, " Detail: %s", truncateRunes(report.detail, maxNoticeDetailRunes))
+		fmt.Fprintf(&b, " Detail: %s", TruncateRunes(report.detail, MaxNoticeDetailRunes))
 	}
-	return truncateRunes(b.String(), maxNoticeRunes)
+	return TruncateRunes(b.String(), MaxNoticeRunes)
 }
 
-// truncateRunes bounds text to a number of Unicode code points.
-func truncateRunes(text string, limit int) string {
+// TruncateRunes bounds text to a number of Unicode code points, appending
+// "..." when the text is longer than limit.
+func TruncateRunes(text string, limit int) string {
 	runes := []rune(text)
 	if len(runes) <= limit {
 		return text

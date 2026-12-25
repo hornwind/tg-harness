@@ -260,7 +260,7 @@ func TestIntegration_ProviderErrorWritesToolNotice(t *testing.T) {
 	assert.Equal(t, "tool_notice", string(notice.MsgType))
 	require.NotNil(t, notice.Msg)
 	assert.Equal(t, "assistant", notice.Msg.Role)
-	assert.Contains(t, notice.Msg.Text, imageGeneratorIdentity)
+	assert.Contains(t, notice.Msg.Text, ImageGeneratorIdentity)
 	assert.Contains(t, notice.Msg.Text, string(OutcomeRejected))
 	assert.Contains(t, notice.Msg.Text, "retry")
 }
