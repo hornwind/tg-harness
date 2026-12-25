@@ -31,12 +31,12 @@ func Analyze(ctx context.Context, imgBytes []byte, prompt string) (string, error
 		return "", fmt.Errorf("image analysis canceled before starting: %w", err)
 	}
 	log := logging.GetLogger().WithString("component", "vision")
-	mime, err := validateImage(imgBytes)
+	mime, err := ValidateImage(imgBytes)
 	if err != nil {
 		return "", &InvalidImageError{err: err}
 	}
 	log.WithString("mime", mime).WithInt("bytes", len(imgBytes)).Debug("image validated")
-	payloadBytes, mime, err := prepareImage(ctx, imgBytes)
+	payloadBytes, mime, err := PrepareImage(ctx, imgBytes)
 	if err != nil {
 		return "", err
 	}
@@ -125,7 +125,10 @@ func Analyze(ctx context.Context, imgBytes []byte, prompt string) (string, error
 	return answer, nil
 }
 
-// supportedImageMIME reports the formats supported by the resize/re-encode path.
+// supportedImageMIME reports the MIME type for a supported format name and
+// rejects everything outside the JPEG, PNG, and WebP allowlist; this is distinct
+// from the lenient resize mapping in resize.go, which maps unknown types to a
+// generic MIME type. It returns ok=false for unsupported formats.
 func supportedImageMIME(bimgType string) (mime string, ok bool) {
 	switch bimgType {
 	case "jpeg", "jpg":
@@ -139,8 +142,8 @@ func supportedImageMIME(bimgType string) (mime string, ok bool) {
 	}
 }
 
-// validateImage checks that bimg can read the image dimensions and format.
-func validateImage(imgBytes []byte) (mime string, err error) {
+// ValidateImage checks that bimg can read the image dimensions and format.
+func ValidateImage(imgBytes []byte) (mime string, err error) {
 	img := bimg.NewImage(imgBytes)
 
 	// Force a decode to confirm the bytes are a real image. Size() reads

@@ -313,7 +313,7 @@ func TestFetchImageFromURL_StatusClasses(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 
-			body, ct, err := fetchImageFromURL(srv.URL, "VisionTool/1.0", tt.timeout)
+			body, ct, err := FetchImageFromURL(srv.URL, "VisionTool/1.0", tt.timeout)
 
 			assert.Equal(t, tt.wantHits, hits.Load(), "server hit count mismatch")
 			if tt.wantErr {
@@ -344,7 +344,7 @@ func TestFetchImageFromURL_ContentLengthAbort(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	_, _, err := fetchImageFromURL(srv.URL, "VisionTool/1.0", 5*time.Second)
+	_, _, err := FetchImageFromURL(srv.URL, "VisionTool/1.0", 5*time.Second)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "cap")
 	assert.Contains(t, err.Error(), "aborted")
@@ -372,7 +372,7 @@ func TestFetchImageFromURL_BodyTruncation(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	_, _, err := fetchImageFromURL(srv.URL, "VisionTool/1.0", 5*time.Second)
+	_, _, err := FetchImageFromURL(srv.URL, "VisionTool/1.0", 5*time.Second)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "truncated")
 	assert.Equal(t, int32(1), hits.Load(), "truncation must not be retried")
@@ -414,7 +414,7 @@ func TestFetchImageFromURL_RedirectRevalidation(t *testing.T) {
 	require.NoError(t, err)
 	srvBHost := srvBURL.Hostname()
 
-	_, _, err = fetchImageFromURL(srvA.URL, "VisionTool/1.0", 5*time.Second)
+	_, _, err = FetchImageFromURL(srvA.URL, "VisionTool/1.0", 5*time.Second)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "redirected to")
 	assert.Contains(t, err.Error(), "blocked")
@@ -432,7 +432,7 @@ func TestFetchImageFromURL_HopCap(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	_, _, err := fetchImageFromURL(srv.URL, "VisionTool/1.0", 5*time.Second)
+	_, _, err := FetchImageFromURL(srv.URL, "VisionTool/1.0", 5*time.Second)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "redirect")
 	assert.Contains(t, err.Error(), "maximum of 10 redirects",
@@ -454,7 +454,7 @@ func TestFetchImageFromURL_RequestInspection(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	_, _, err := fetchImageFromURL(srv.URL, "VisionTool/1.0", 5*time.Second)
+	_, _, err := FetchImageFromURL(srv.URL, "VisionTool/1.0", 5*time.Second)
 	require.NoError(t, err)
 	assert.Equal(t, "identity", gotAE, "Accept-Encoding must be identity")
 	assert.Equal(t, "VisionTool/1.0", gotUA, "configured user-agent must be sent")
@@ -475,7 +475,7 @@ func TestFetchImageFromURL_RealGuardPreFlight(t *testing.T) {
 	}
 	t.Cleanup(func() { newFetchTransport = orig })
 
-	_, _, err := fetchImageFromURL("http://8.8.8.8/", "VisionTool/1.0", 5*time.Second)
+	_, _, err := FetchImageFromURL("http://8.8.8.8/", "VisionTool/1.0", 5*time.Second)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "8.8.8.8", "error must name the host")
 	assert.Contains(t, err.Error(), "sentinel-transport-error",
