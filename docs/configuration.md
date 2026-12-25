@@ -135,17 +135,17 @@ Positive capacities/token limits and a parseable operation timeout are the dedic
 
 ## Media and skills
 
-Source: [tool initialization](../internal/ai/tools/langchain_integration.go), [root fields](../pkg/config/config.go), and [image-generation configuration](../pkg/config/imagegeneration.go).
+Source: [tool initialization](../internal/ai/tools/langchain_integration.go), [root fields](../pkg/config/config.go), [image-generation configuration](../pkg/config/imagegeneration.go), and [image-agent tool](../internal/ai/tools/imageagent/tool.go).
 
 | Key | Default | Meaning and constraints |
 | --- | --- | --- |
-| `image_generation.enabled` | `false` | Explicit opt-in; when false the tool is not registered and the provider fields are not required. |
+| `image_generation.enabled` | `false` | Explicit opt-in; when false the tool is not registered and the provider fields are not required. When true, the registered main-facing `image_generation` tool is backed by the image agent. |
 | `image_generation.type` | `"openai"` | Backend selector: `openai` or `dashscope`. Empty is treated as `openai`. Unknown values fail startup validation when enabled. |
 | `image_generation.endpoint` | `""` | For `openai`, the API base URL; the SDK appends `/images/generations`. For `dashscope`, the full generation URL used verbatim, for example `https://ap-southeast-1.maas.qwencloudapi.com/api/v1/services/aigc/multimodal-generation/generation`. Required when enabled and must be an absolute HTTP(S) URL with a host; `dashscope` requires `https`. |
 | `image_generation.api_key` | `""` | Bearer credential; never logged or rendered. Optional for `openai` local providers; required non-empty for `dashscope`. The OpenAI SDK rejects a non-empty key over `http`; DashScope validation requires `https`. |
 | `image_generation.model` | `""` | Provider image model. Required when enabled. |
 | `image_generation.prompt_extend` | `false` | Prompt-extension flag, always sent from this value. |
-| `images_dir` | `/tmp/generated_images` in tool initialization | Generated-image directory. Template uses `./images`; the lower-level image constructor has its own `./images` fallback, but application tool initialization supplies `/tmp/generated_images` when unset. |
+| `images_dir` | `/tmp/generated_images` in tool initialization | Generated-image output directory. Template uses `./images`; the lower-level image constructor has its own `./images` fallback, but application tool initialization supplies `/tmp/generated_images` when unset. Reference `image_path` inputs to `image_generation` are always scoped to `./images`, independent of this setting. |
 | `attach_files_allowed_dirs` | `[./images]` consumer fallback | Directories the attach-files tool may upload from. Relative paths resolve once at startup. Expanding this list exposes more host files to model-requested uploads. |
 | `vision_fetch_user_agent` | `Mozilla/5.0 (compatible; VisionTool/1.0)` | HTTP image-fetch User-Agent; blank/whitespace selects fallback. |
 | `vision_fetch_timeout_seconds` | `30` consumer fallback | Per-attempt image download timeout in seconds; zero or negative uses 30. |
@@ -153,6 +153,8 @@ Source: [tool initialization](../internal/ai/tools/langchain_integration.go), [r
 | `always_loaded_skills` | `[]` | Skill names whose bodies enter every built context. Unknown names warn and are skipped; read when the manager is constructed, so restart after changes. |
 
 When `image_generation.enabled` is true, startup configuration validation rejects an unknown `image_generation.type`; `openai` and an empty value keep the existing endpoint/model rules. `dashscope` requires an `https` endpoint with a host, a non-empty `api_key`, and a non-empty `model`; failures name the offending key. A disabled section requires no provider fields and skips these checks.
+
+Enabling the flag now exposes the main-facing `image_generation` tool (prompt plus up to four optional reference images) backed by the image agent. The image agent requires a configured backend with purpose `vision` and runs through the shared agent pool; calls fail synchronously with configuration guidance when no vision-purpose backend is available. Reference URL fetching reuses `vision_fetch_user_agent` and `vision_fetch_timeout_seconds`, and local reference paths are scoped to `./images`. No new configuration keys are introduced. An optional operator-created `agents/image-generation.md` overrides the image agent's built-in system prompt; the repository does not ship the file and the default works without it.
 
 DashScope requests `response_format=b64_json`. The provider documents that response for `qwen-image-3.0`, `qwen-image-3.0-pro`, `qwen-image-2.1-pro`, and `qwen-image-2.1-turbo`. If a configured model returns only image URLs instead, the tool reports a `billed-undelivered` failure with guidance and does not download the URLs.
 

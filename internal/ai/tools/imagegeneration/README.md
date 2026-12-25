@@ -1,9 +1,17 @@
-# Image Generation Tool
+# Private Image Generation Tool (`image_generation_tool`)
 
-`image_generation` creates images from text prompts through a configured image
-provider (OpenAI-compatible or DashScope) and delivers them as files through the
-existing queue and router pipeline. The tool accepts a request immediately and
-generates in the background.
+`image_generation_tool` is the private raw generation tool that creates images
+from text prompts through a configured image provider (OpenAI-compatible or
+DashScope) and delivers them as files through the existing queue and router
+pipeline. It is not registered in the process-wide tool registry; only the image
+agent's executor in `internal/ai/tools/imageagent` invokes it under its held
+token-guarded per-chat gate lease.
+
+The main conversation sees the separate agent-facing `image_generation` tool in
+`internal/ai/tools/imageagent`, which accepts a prompt plus optional reference
+images, prepares references in the background, runs the image agent, and invokes
+this raw tool once accepted. See that package and the [tools README](../README.md)
+for the user-facing flow, schema, attempt budget, and exposure boundary.
 
 ## Policy exception: provider transports
 
@@ -21,7 +29,7 @@ Provider settings live in the nested `image_generation` section:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `enabled` | `false` | Registers the tool when true. |
+| `enabled` | `false` | Registers the main-facing `image_generation` tool backed by the image agent when true; constructs the raw tool for the agent without registering it. |
 | `type` | `openai` | Backend: `openai` (default) or `dashscope`. Empty is treated as `openai`. |
 | `endpoint` | empty | For OpenAI, the API base URL, for example `https://provider.example.com/v1`; the SDK appends `/images/generations`. For DashScope, the full generation URL used verbatim, for example `https://ap-southeast-1.maas.qwencloudapi.com/api/v1/services/aigc/multimodal-generation/generation`. |
 | `api_key` | empty | Bearer credential. Never logged or rendered. Optional for OpenAI local providers; required for DashScope. |
@@ -46,27 +54,30 @@ send credentials to a plain HTTP endpoint: an authenticated OpenAI request requi
 HTTPS. DashScope validation requires both an HTTPS endpoint and a non-empty key. Do
 not enable the SDK's unsafe plain-HTTP option.
 
-## Registration and exposure
+## Exposure
 
-The tool is registered only when `image_generation.enabled` is true. Registration
-is controlled by configuration, not by runtime health probing.
+The raw tool is never registered and cannot be resolved by any LLM surface,
+including the main conversation, delegate-task leaves or fork mode, orchestrator
+sessions, cron, wiki compiler/query, Aletheia, and summarization helpers. Its
+only caller is the image agent's executor, which exposes it to the agent as
+`image_generation_tool` alongside `sequentialthinking` and `context_status`.
 
-The exposure boundary is:
-
-- available to the main conversation and to delegate-task fork mode;
-- excluded from orchestrator sessions, isolated delegate-task leaf schemas, cron,
-  wiki compiler, wiki query, wiki deferred scope, Aletheia agents, and reply or
-  compaction summarization helpers.
-
-Fork-mode execution is intentional and bounded only by the per-chat gate, so a
-fork can spend provider credits. Isolated leaves have no schema entry and no
-execution guard; a hallucinated direct call can still start one billed generation.
+The main-facing `image_generation` tool is registered when
+`image_generation.enabled` is true and is available to the main conversation and
+delegate-task fork mode. Orchestrator sessions, isolated delegate-task leaves,
+cron, wiki compiler/query and deferred scope, Aletheia, and reply or compaction
+summarization helpers exclude it. Fork-mode execution is intentional and bounded
+only by the per-chat gate, so a fork can spend provider credits; isolated leaves
+have no schema entry and cannot reach the private raw tool. Registration is
+controlled by configuration, not by runtime health probing.
 
 ## Schema
 
-The schema is built once at construction from the configured model; changing the
-model requires a restart. The schema, allowed ratios, and `n` bounds are the same for
-both backends.
+This package exposes the raw agent-facing schema to the image agent; the main
+conversation sees the separate `prompt` plus `references` schema in
+`internal/ai/tools/imageagent`. The raw schema is built once at construction from
+the configured model; changing the model requires a restart. The schema, allowed
+ratios, and `n` bounds are the same for both backends.
 
 | Parameter | Type | Rules |
 |---|---|---|
@@ -95,16 +106,26 @@ provider rejection is reported through the failure notice.
 
 ## Asynchronous behavior
 
-A valid call acquires the chat's gate, starts a generation on a fresh detached
-30-minute context, and returns acceptance text immediately. The tool-call loop never
-waits for the provider.
+The image agent calls `CallWithGateLease` under the chat gate lease acquired by
+the main-facing `image_generation` tool. On acceptance, one gate critical section
+verifies ownership, rotates the owner token to a fresh generation token, records
+acceptance, and starts the generation on a detached 30-minute context; the
+generation releases the rotated token on every exit path. The agent receives
+acceptance text immediately and never waits for the provider.
 
-- At most one generation runs per chat. A second same-chat request fails fast with
-  a "generation already in progress" error and recovery guidance.
+The tool also retains the standalone `Call` path for its interface contract and
+tests: it validates arguments before acquiring a fresh lease token, then transfers
+and starts the generation. No production surface invokes the raw tool directly.
+
+- At most one image pipeline runs per chat from the main `image_generation`
+  acceptance through the detached generation's completion. A second same-chat
+  main call fails fast with a "generation already in progress" error and recovery
+  guidance.
+- Gate leases are owner-token-guarded: stale, duplicate, non-owning, and
+  post-transfer releases are no-ops, so a supervisor release cannot free another
+  pipeline's or the generation's lease.
 - Different chats are independent; total concurrent spend across chats is not
   capped. Provider-side quotas can bound overall spend.
-- The gate is released on every exit path, including provider, save, and enqueue
-  failures, and its map entry is deleted so idle chats leave no state behind.
 - Caller cancellation after acceptance does not cancel the background generation.
 
 ## Delivery
@@ -239,5 +260,6 @@ Generated files remain in the flat images directory. Images saved before a queue
 capacity failure, a partial save failure, a notice failure, a rollback, or process
 shutdown stay on disk; they are not deleted automatically. Recover them manually
 from the logged paths, then remove any orphaned files. Disabling
-`image_generation.enabled` and restarting removes the tool without a database
-migration; existing image files remain until deleted manually.
+`image_generation.enabled` and restarting removes the main-facing tool and its
+agent run without a database migration; existing image files remain until deleted
+manually.
