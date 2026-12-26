@@ -135,7 +135,7 @@ Positive capacities/token limits and a parseable operation timeout are the dedic
 
 ## Media and skills
 
-Source: [tool initialization](../internal/ai/tools/langchain_integration.go), [root fields](../pkg/config/config.go), [image-generation configuration](../pkg/config/imagegeneration.go), and [image-agent tool](../internal/ai/tools/imageagent/tool.go).
+Source: [tool initialization](../internal/ai/tools/langchain_integration.go), [root fields](../pkg/config/config.go), [filesystem configuration](../pkg/config/filesystem.go), [image-generation configuration](../pkg/config/imagegeneration.go), and [image-agent tool](../internal/ai/tools/imageagent/tool.go).
 
 | Key | Default | Meaning and constraints |
 | --- | --- | --- |
@@ -146,7 +146,7 @@ Source: [tool initialization](../internal/ai/tools/langchain_integration.go), [r
 | `image_generation.model` | `""` | Provider image model. Required when enabled. |
 | `image_generation.prompt_extend` | `false` | Prompt-extension flag, always sent from this value. |
 | `images_dir` | `/tmp/generated_images` in tool initialization | Generated-image output directory. Template uses `./images`; the lower-level image constructor has its own `./images` fallback, but application tool initialization supplies `/tmp/generated_images` when unset. Reference `image_path` inputs to `image_generation` are always scoped to `./images`, independent of this setting. |
-| `attach_files_allowed_dirs` | `[./images]` consumer fallback | Directories the attach-files tool may upload from. Relative paths resolve once at startup. Expanding this list exposes more host files to model-requested uploads. |
+| `attach_files_allowed_dirs` | `[./images]` consumer fallback | Directories the attach-files tool may upload from. Relative paths resolve once at startup. Expanding this list exposes more host files to model-requested uploads. Validation resolves the pathname, but Telegram reopens it when sending; keep this list disjoint from writable `filesystem.allowed_directories` (or restrict write exposure) when attachments matter, since writes, moves, renames, or existing symlink targets in overlapping roots can change what a queued pathname resolves to between validation and delivery. |
 | `vision_fetch_user_agent` | `Mozilla/5.0 (compatible; VisionTool/1.0)` | HTTP image-fetch User-Agent; blank/whitespace selects fallback. |
 | `vision_fetch_timeout_seconds` | `30` consumer fallback | Per-attempt image download timeout in seconds; zero or negative uses 30. |
 | `agents_dir` | `./agents` | Directory of Markdown agent definitions with YAML frontmatter. |
@@ -157,6 +157,47 @@ When `image_generation.enabled` is true, startup configuration validation reject
 Enabling the flag now exposes the main-facing `image_generation` tool (prompt plus up to four optional reference images) backed by the image agent. The image agent requires a configured backend with purpose `vision` and runs through the shared agent pool; calls fail synchronously with configuration guidance when no vision-purpose backend is available. Reference URL fetching reuses `vision_fetch_user_agent` and `vision_fetch_timeout_seconds`, and local reference paths are scoped to `./images`. No new configuration keys are introduced. An optional operator-created `agents/image-generation.md` overrides the image agent's built-in system prompt; the repository does not ship the file and the default works without it.
 
 DashScope requests `response_format=b64_json`. The provider documents that response for `qwen-image-3.0`, `qwen-image-3.0-pro`, `qwen-image-2.1-pro`, and `qwen-image-2.1-turbo`. If a configured model returns only image URLs instead, the tool reports a `billed-undelivered` failure with guidance and does not download the URLs.
+
+## Filesystem
+
+Source: [filesystem configuration](../pkg/config/filesystem.go), [root configuration](../pkg/config/config.go), [tool initialization](../internal/ai/tools/langchain_integration.go), [filesystem service](../internal/ai/tools/filesystem/service.go), and [path scope](../internal/ai/tools/pathscope/pathscope.go).
+
+| Key | Default | Meaning and constraints |
+| --- | --- | --- |
+| `filesystem.enabled` | `false` | Explicit opt-in for the 17 native filesystem tools. When false, none is constructed or registered. The single switch enables both read-only and write tools for every LLM surface; there is no separate read-only mode or per-tool switch. |
+| `filesystem.allowed_directories` | `[]` | Directories the native filesystem tools may access. Entries are exact literal directory paths, not patterns, globs, or wildcard expansions; each accepted directory covers that directory and everything beneath it (component-wise containment). No default directory is supplied; an empty resolved list is fail-closed and denies every path. Relative entries resolve at tool construction against the process working directory, and a leading `~` path component expands to the user home directory; `~x` remains relative. Widen only to directories whose contents the model may read, write, move, and edit. |
+
+Environment aliases are explicit underscore bindings: `TG_BOT_FILESYSTEM_ENABLED` (boolean) and `TG_BOT_FILESYSTEM_ALLOWED_DIRECTORIES` (comma-separated list). A non-empty environment value overrides the YAML value. An explicitly empty environment value is treated as unset because viper's `AllowEmptyEnv` is not enabled, so it falls back to the YAML value or the default; clear a YAML-configured list in YAML or supply a non-empty environment value. Environment entries have the same literal semantics with no wildcard expansion, for example `TG_BOT_FILESYSTEM_ALLOWED_DIRECTORIES=/srv/bot/workspace,/srv/bot/reports`.
+
+Wildcard characters are literal pathname characters, not patterns: `*` resolves as a relative directory literally named `*` under the process working directory, and `/srv/*` or `~/*` names literal directories named `*` under `/srv` or the user home directory; none matches arbitrary children. Entries that do not exist or are not directories are dropped at construction with warnings (the literal `*` directories must exist to be accepted).
+
+Correct YAML example:
+
+```yaml
+filesystem:
+  enabled: true
+  allowed_directories:
+    - "/srv/bot/workspace"  # exact directory and its subtree
+    - "./reports"           # relative to the process working directory
+    - "~/shared"            # leading ~ expands to the user home directory
+```
+
+Incorrect wildcard example (literal names, not wildcards; dropped with warnings unless those exact directories exist):
+
+```yaml
+filesystem:
+  enabled: true
+  allowed_directories:
+    - "*"            # literal directory named * under the working directory
+    - "/srv/bot/*"   # literal directory named * under /srv/bot; does not match children
+    - "~/*"          # literal directory named * under the home directory
+```
+
+To allow all possible paths, configure an existing ancestor such as `/` (the filesystem root); `*` does not do that. Configuring `/` makes the entire host filesystem readable and writable across every filesystem-enabled surface and session and removes confinement, so it is not recommended.
+
+Startup configuration validation does not reject invalid directory entries. When the tools are constructed, blank or whitespace-only entries (including empty elements from a trailing or duplicate comma in the environment list) and entries that do not exist, are not directories, or cannot be opened are dropped with a structured warning naming the entry and reason, and the remaining entries are used; duplicate canonical roots keep the first occurrence. An operator typo therefore narrows access with a warning. When at least one root is accepted, construction logs one Info record `filesystem allowed directories accepted` with `count` and the canonical `paths` in configuration order; an empty accepted set logs no accepted-roots record. When the resolved list is empty, the tools still register if enabled, every path operation is denied, and `list_allowed_directories` reports the empty-list message; otherwise that tool returns the canonical effective roots so operators can verify configuration.
+
+Enabling `filesystem` registers all 17 native tools (`directory_size`, `create_directory`, `directory_tree`, `list_allowed_directories`, `list_directory`, `list_directory_with_sizes`, `get_file_info`, `head_file`, `tail_file`, `read_file_lines`, `read_multiple_files`, `read_file`, `edit_file`, `move_file`, `write_file`, `search_files`, and `search_files_content`) and exposes read and write operations to every LLM surface: main chat, leaf and fork subagents, orchestrator sessions, cron, wiki, and Aletheia. Their schemas are eager by default, though when tool search is enabled an explicit `tool_search.extra_deferred` entry can still defer them through the existing override; no exclusion list was changed. Keep allowed directories narrow; access is confined through `os.Root` handles, and operators should not place bind mounts, `/proc` entries, device nodes, or hard-linked files under an allowed directory; `os.Root` confines pathname resolution, not inodes, so an existing hard-linked file inside an allowed directory can affect its outside name. Writes are direct and non-atomic, with no locking or serialization between writers: concurrent writes or edits to the same file from different chats, sessions, agents, or processes can overwrite each other's changes (lost updates), and a failed write after truncation may leave empty or partial content; coordinate or avoid sharing write targets, keep backups, and use `edit_file` `dryRun` preview where appropriate. `edit_file` holds sequential edits in memory with no content-size or expansion cap for `dryRun` preview or actual writes, so compact `replaceAll` edits can grow content dramatically from a small input file; keep edit requests bounded and scope allowed directories narrowly. Registration happens at executor initialization, so changing `filesystem.enabled` or `filesystem.allowed_directories` requires a restart. See [tools and agents](tools-and-agents.md#native-filesystem-tools) for tool behavior and caveats.
 
 ## MCP
 
@@ -227,7 +268,7 @@ Source: [orchestrator defaults](../pkg/config/orchestrator.go).
 
 Compaction planning uses the backend's declared `models[].context_length`; configure it accurately for every eligible role. The capacity inequalities and automatic-reserve correction are described under [Models](#models). Policy errors reject nonfinite ratios, values outside `0 < target_ratio < trigger_ratio < 1`, negative or nonintegral reserves, and unusable rounded windows. Explicit invalid values are never silently clamped.
 
-Summary cleanup resolves candidates per compaction instead of sticking to one fallback: the first available configured `summarization` backend, then the running session backend, then the `default` backend. Provider failures advance to the next candidate. **Privacy:** fallback routing may send removed conversation text, tool arguments, and tool outputs to another configured endpoint or account; configure summarization and default backends accordingly. The local archive remains on disk and is referenced in the replacement summary; reading it back requires a file-read tool available on that session surface (for example an MCP filesystem tool whose allowed directories include `archive_dir`). Archive files are published into a private per-session subdirectory (mode `0700`, files `0600`) under `archive_dir`; there is no built-in retention, so owner-managed cleanup must remove those nested session directories (a top-level `archive_dir/*.md` glob misses them) and allow active sessions to finish before removal. `orchestrator.compaction.enabled` affects orchestrator sessions only; `leaf_enabled` affects `delegate_task` leaves and scheduled `RunAsSubagent` runs only. Enabled scheduled subagents use cron's default working backend with their existing filtered tool scope, subagent guard, and run persistence for both isolated and fork context modes; summary cleanup runs inline on the active pool worker. Main-chat compaction (`models[].trigger_compaction_at`, `context_compaction_prompt`, `summarization_prompt`), Aletheia, Dreaming, Wiki compilation, and ordinary cron jobs are separate paths and do not change with these switches; adaptive session cleanup uses only `orchestrator.compaction.cleanup_prompt` or its built-in default.
+Summary cleanup resolves candidates per compaction instead of sticking to one fallback: the first available configured `summarization` backend, then the running session backend, then the `default` backend. Provider failures advance to the next candidate. **Privacy:** fallback routing may send removed conversation text, tool arguments, and tool outputs to another configured endpoint or account; configure summarization and default backends accordingly. The local archive remains on disk and is referenced in the replacement summary; reading it back requires a file-read tool available on that session surface with `orchestrator.compaction.archive_dir` in its allowed directories (for native tools, `filesystem.allowed_directories`; for MCP, the server's allowed directories). The read-back heuristic recognizes native `read_file`, `read_multiple_files`, `head_file`, `tail_file`, and `read_file_lines`, matching by substring so MCP-prefixed names containing one of those also qualify. For native read-back, `orchestrator.compaction.archive_dir` must exist when the executor initializes to be accepted by `filesystem.allowed_directories` (a missing entry is dropped with a warning); because that list is global, adding the archive directory exposes archive contents to every filesystem-enabled surface and session, including other chats and agents, with write access, so scope it deliberately. Archive files are published into a private per-session subdirectory (mode `0700`, files `0600`) under `archive_dir`; there is no built-in retention, so owner-managed cleanup must remove those nested session directories (a top-level `archive_dir/*.md` glob misses them) and allow active sessions to finish before removal. `orchestrator.compaction.enabled` affects orchestrator sessions only; `leaf_enabled` affects `delegate_task` leaves and scheduled `RunAsSubagent` runs only. Enabled scheduled subagents use cron's default working backend with their existing filtered tool scope, subagent guard, and run persistence for both isolated and fork context modes; summary cleanup runs inline on the active pool worker. Main-chat compaction (`models[].trigger_compaction_at`, `context_compaction_prompt`, `summarization_prompt`), Aletheia, Dreaming, Wiki compilation, and ordinary cron jobs are separate paths and do not change with these switches; adaptive session cleanup uses only `orchestrator.compaction.cleanup_prompt` or its built-in default.
 
 ### Compaction configuration migration
 

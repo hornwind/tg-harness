@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -164,6 +165,36 @@ func TestCall_SymlinkEscapeRejected(t *testing.T) {
 	assert.Contains(t, out, link)
 	assert.Contains(t, out, resolved(t, dir))
 	assert.Nil(t, snapshotOf(t, manager))
+}
+
+func TestCall_AllowlistSymlinkParentKeepsLegacyLexicalScope(t *testing.T) {
+	root := t.TempDir()
+	allow := filepath.Join(root, "allow")
+	target := filepath.Join(root, "target")
+	require.NoError(t, os.Mkdir(allow, 0o755))
+	require.NoError(t, os.Mkdir(target, 0o755))
+	if err := os.Symlink(target, filepath.Join(allow, "link")); err != nil {
+		t.Skipf("symlinks are not supported on this filesystem: %v", err)
+	}
+	allowedFile := filepath.Join(allow, "allowed.png")
+	targetFile := filepath.Join(target, "secret.txt")
+	writeFile(t, allowedFile, "png")
+	writeFile(t, targetFile, "secret")
+
+	entry := fmt.Sprintf("%s%clink%c..", allow, os.PathSeparator, os.PathSeparator)
+	manager := requeststate.NewDefaultRequestStateManager()
+	tool := NewAttachFilesTool([]string{entry}, manager)
+	require.Len(t, tool.allowedDirs, 1)
+	assert.Equal(t, resolved(t, allow), tool.allowedDirs[0])
+
+	out, err := tool.Call(testCtx(t), filesInput(allowedFile, targetFile))
+	require.NoError(t, err)
+	assert.Contains(t, out, resolved(t, allowedFile))
+	assert.Contains(t, out, "Rejected")
+	assert.Contains(t, out, targetFile)
+	assert.Contains(t, out, "outside the allowed directories")
+	assert.Contains(t, out, resolved(t, allow))
+	assert.Equal(t, []string{resolved(t, allowedFile)}, snapshotOf(t, manager))
 }
 
 func TestCall_SiblingPrefixDirectoryRejected(t *testing.T) {
@@ -409,6 +440,58 @@ func TestNewAttachFilesTool_DeduplicatesResolvedDirs(t *testing.T) {
 		requeststate.NewDefaultRequestStateManager())
 	require.Len(t, tool.allowedDirs, 1)
 	assert.Equal(t, resolved(t, dir), tool.allowedDirs[0])
+}
+
+func countOpenDescriptorsForPath(t *testing.T, target string) int {
+	t.Helper()
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Skipf("open descriptor inspection unavailable: %v", err)
+	}
+	count := 0
+	for _, entry := range entries {
+		link, linkErr := os.Readlink(filepath.Join("/proc/self/fd", entry.Name()))
+		if linkErr != nil {
+			continue
+		}
+		if link == target {
+			count++
+		}
+	}
+	return count
+}
+
+func TestNewAttachFilesTool_ExecuteOnlyAllowedDirectoryAcceptedWithoutOpenHandles(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("execute-only directory permissions are not enforced on Windows")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("running as root bypasses execute-only directory permissions")
+	}
+	root := t.TempDir()
+	dir := filepath.Join(root, "exec-only")
+	require.NoError(t, os.Mkdir(dir, 0o755))
+	file := filepath.Join(dir, "image.png")
+	writeFile(t, file, "png")
+	require.NoError(t, os.Chmod(dir, 0o111))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+
+	canonicalDir := resolved(t, dir)
+	before := 0
+	if runtime.GOOS == "linux" {
+		before = countOpenDescriptorsForPath(t, canonicalDir)
+	}
+	tool := NewAttachFilesTool([]string{dir}, requeststate.NewDefaultRequestStateManager())
+	require.NotNil(t, tool)
+	assert.Equal(t, []string{canonicalDir}, tool.allowedDirs)
+	if runtime.GOOS == "linux" {
+		assert.Equal(t, before, countOpenDescriptorsForPath(t, canonicalDir),
+			"attach_files must not retain confined root handles")
+	}
+
+	out, err := tool.Call(testCtx(t), filesInput(file))
+	require.NoError(t, err)
+	assert.Contains(t, out, resolved(t, file))
 }
 
 func TestFileList_ClearAndSnapshotIsolation(t *testing.T) {

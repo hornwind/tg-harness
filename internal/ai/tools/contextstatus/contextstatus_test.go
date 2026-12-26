@@ -148,7 +148,7 @@ func TestForkMainSchemaParity(t *testing.T) {
 // inline (never added to the parallel substrings) and stays visible to
 // subagents and wiki sessions.
 func TestToolNotExcludedAnywhere(t *testing.T) {
-	assert.Len(t, parallel.Substrings, 29, "the parallel substring list must stay at 29 entries")
+	assert.Len(t, parallel.Substrings, 31, "the parallel substring list must stay at 31 entries")
 	assert.False(t, parallel.Matches(contextstatus.ToolName),
 		"the status tool runs inline and must not match any parallel substring")
 	assert.NotContains(t, lightweight.SubagentExcludedTools, contextstatus.ToolName)

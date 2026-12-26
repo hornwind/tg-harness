@@ -358,11 +358,11 @@ const fallbackTimeout = 70 * time.Minute
 // exported across packages: it backs a heuristic warning, not a gate, and
 // keeping the copy local avoids a new shared dependency for five strings.
 var knownFileReadTools = []string{
-	"read_text_file",
-	"read_multiple_text_files",
 	"head_file",
 	"tail_file",
 	"read_file_lines",
+	"read_file",
+	"read_multiple_files",
 }
 
 // Package-level configuration variables for the delegate_task tool.

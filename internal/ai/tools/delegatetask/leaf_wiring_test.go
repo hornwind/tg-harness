@@ -157,7 +157,7 @@ func TestLeafCompactionSession_Enabled(t *testing.T) {
 	}
 
 	tools := []llms.Tool{
-		{Type: "function", Function: &llms.FunctionDefinition{Name: "read_text_file"}},
+		{Type: "function", Function: &llms.FunctionDefinition{Name: "read_file"}},
 	}
 	session, err := leafCompactionSession(ctx, backend, 7, tools, appLogger, sessioncompact.NewMinimalLayout(0))
 	require.NoError(t, err)
@@ -224,7 +224,7 @@ func TestLeafCompactionSession_FileReadWarning(t *testing.T) {
 		obs := captureLeafLogs(t)
 
 		tools := []llms.Tool{
-			{Type: "function", Function: &llms.FunctionDefinition{Name: "mcp_filesystem_read_text_file"}},
+			{Type: "function", Function: &llms.FunctionDefinition{Name: "mcp_filesystem_read_file"}},
 		}
 		appCfg := config.GetConfig()
 		appCfg.AgentPool = config.DefaultAgentPoolConfig()
