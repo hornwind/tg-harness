@@ -84,6 +84,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/tools/attachfiles"
 	"github.com/hornwind/tg-harness/internal/ai/tools/contextstatus"
 	"github.com/hornwind/tg-harness/internal/ai/tools/delegatetask"
+	"github.com/hornwind/tg-harness/internal/ai/tools/imageagent"
 	"github.com/hornwind/tg-harness/internal/ai/tools/imagegeneration"
 	"github.com/hornwind/tg-harness/internal/ai/tools/mcpintegration"
 	"github.com/hornwind/tg-harness/internal/ai/tools/memorygraph"
@@ -97,9 +98,11 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/tools/websearch"
 	"github.com/hornwind/tg-harness/internal/cron"
 	"github.com/hornwind/tg-harness/internal/models"
+	"github.com/hornwind/tg-harness/internal/queuepool"
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/hornwind/tg-harness/internal/wiki/linter"
 	"github.com/hornwind/tg-harness/internal/wiki/query"
+	"github.com/hornwind/tg-harness/pkg/agentpool"
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	toolstmc "github.com/hornwind/tg-harness/pkg/langchaingo/tools"
@@ -823,7 +826,16 @@ func (te *ToolExecutor) initializeTools() error {
 		if imagesDir == "" {
 			imagesDir = "/tmp/generated_images"
 		}
-		entityTools = append(entityTools, imagegeneration.NewImageGenerationTool(*imageGenConfig, imagesDir))
+		// The raw image_generation_tool is private to the image agent; only
+		// the main-facing image_generation tool is registered.
+		rawTool := imagegeneration.NewImageGenerationTool(*imageGenConfig, imagesDir)
+		entityTools = append(entityTools, imageagent.NewImageGenerationTool(imageagent.Config{
+			RawTool:        rawTool,
+			FetchUserAgent: visionFetchUserAgent,
+			FetchTimeout:   visionFetchTimeout,
+			Pool:           agentpool.GetManager().Pool(),
+			QueueSource:    queuepool.GetQueuePool(),
+		}))
 	}
 
 	// Register all tools in LangChainToolRegistry

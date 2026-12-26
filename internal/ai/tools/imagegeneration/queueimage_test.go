@@ -73,7 +73,7 @@ func TestEnqueueImageDelivery_Success(t *testing.T) {
 	chatID := int64(42)
 	paths := []string{"/images/a.png", "/images/b.png", "/images/c.webp"}
 
-	err := enqueueImageDelivery(source, chatID, paths, "a lighthouse at dusk")
+	err := enqueueImageDelivery(source, chatID, paths)
 	require.NoError(t, err)
 
 	chatQueue := source.GetChatQueue(chatID)
@@ -88,8 +88,8 @@ func TestEnqueueImageDelivery_Success(t *testing.T) {
 	assert.Equal(t, paths, output.Images)
 	require.NotNil(t, output.Msg)
 	assert.Equal(t, "assistant", output.Msg.Role)
-	assert.Equal(t, imageGeneratorIdentity, output.Msg.Username)
-	assert.Contains(t, output.Msg.Text, "3 images delivered")
+	assert.Equal(t, ImageGeneratorIdentity, output.Msg.Username)
+	assert.Equal(t, "Image generation successful: 3 images delivered. Saved files: /images/a.png, /images/b.png, /images/c.webp.", output.Msg.Text)
 	assert.Empty(t, output.Files)
 
 	inputs := drainQueue(t, chatQueue.Inputs)
@@ -100,18 +100,22 @@ func TestEnqueueImageDelivery_Success(t *testing.T) {
 	require.NotNil(t, note.Msg)
 	assert.Equal(t, "assistant", note.Msg.Role)
 	assert.Equal(t, output.Msg.Text, note.Msg.Text)
+	for _, path := range paths {
+		assert.Contains(t, output.Msg.Text, path)
+		assert.Contains(t, note.Msg.Text, path)
+	}
 	assert.Empty(t, note.Images)
 }
 
 func TestEnqueueImageDelivery_SingleImageUsesSingularText(t *testing.T) {
 	source := newTestQueueSource(8)
 
-	err := enqueueImageDelivery(source, 43, []string{"/images/a.png"}, "one lighthouse")
+	err := enqueueImageDelivery(source, 43, []string{"/images/a.png"})
 	require.NoError(t, err)
 
 	outputs := drainQueue(t, source.GetChatQueue(43).Outputs)
 	require.Len(t, outputs, 1)
-	assert.Contains(t, outputs[0].Msg.Text, "1 image delivered")
+	assert.Equal(t, "Image generation successful: 1 image delivered. Saved files: /images/a.png.", outputs[0].Msg.Text)
 	assert.NotContains(t, outputs[0].Msg.Text, "1 images")
 }
 
@@ -123,14 +127,14 @@ func TestEnqueueImageDelivery_OutputBeforeSuccessNote(t *testing.T) {
 	chatQueue := source.GetChatQueue(chatID)
 	require.NoError(t, chatQueue.Outputs.Offer(&models.Carriage{ChatID: chatID}))
 
-	err := enqueueImageDelivery(source, chatID, []string{"/images/a.png"}, "ordering")
+	err := enqueueImageDelivery(source, chatID, []string{"/images/a.png"})
 	require.Error(t, err)
 	assert.ErrorIs(t, err, queue.ErrQueueIsFull)
 	assert.Equal(t, 0, chatQueue.Inputs.Size(), "success note must not be written before output delivery succeeds")
 	assert.Equal(t, 1, chatQueue.Outputs.Size())
 
 	chatQueue.Outputs.Reset()
-	err = enqueueImageDelivery(source, chatID, []string{"/images/a.png"}, "ordering")
+	err = enqueueImageDelivery(source, chatID, []string{"/images/a.png"})
 	require.NoError(t, err)
 	assert.Equal(t, 1, chatQueue.Outputs.Size())
 	assert.Equal(t, 1, chatQueue.Inputs.Size())
@@ -139,7 +143,7 @@ func TestEnqueueImageDelivery_OutputBeforeSuccessNote(t *testing.T) {
 func TestEnqueueImageDelivery_RoutesByExactChatID(t *testing.T) {
 	source := newTestQueueSource(8)
 
-	require.NoError(t, enqueueImageDelivery(source, 45, []string{"/images/a.png"}, "chat 45"))
+	require.NoError(t, enqueueImageDelivery(source, 45, []string{"/images/a.png"}))
 
 	assert.Equal(t, 1, source.GetChatQueue(45).Outputs.Size())
 	assert.Equal(t, 1, source.GetChatQueue(45).Inputs.Size())
@@ -151,7 +155,7 @@ func TestEnqueueToolNotice_WireContract(t *testing.T) {
 	source := newTestQueueSource(8)
 	chatID := int64(47)
 
-	err := enqueueToolNotice(source, chatID, "image_generator: image generation failed (unknown).")
+	err := EnqueueToolNotice(source, chatID, "image_generator: image generation failed (unknown).")
 	require.NoError(t, err)
 
 	chatQueue := source.GetChatQueue(chatID)
@@ -165,7 +169,7 @@ func TestEnqueueToolNotice_WireContract(t *testing.T) {
 	assert.Equal(t, chatID, notice.ChatID)
 	require.NotNil(t, notice.Msg)
 	assert.Equal(t, "assistant", notice.Msg.Role)
-	assert.Equal(t, imageGeneratorIdentity, notice.Msg.Username)
+	assert.Equal(t, ImageGeneratorIdentity, notice.Msg.Username)
 	assert.Contains(t, notice.Msg.Text, "image_generator")
 	assert.Empty(t, notice.Images)
 }
@@ -176,20 +180,38 @@ func TestEnqueueToolNotice_InputFullReturnsSentinel(t *testing.T) {
 	chatQueue := source.GetChatQueue(chatID)
 	require.NoError(t, chatQueue.Inputs.Offer(&models.Carriage{ChatID: chatID}))
 
-	err := enqueueToolNotice(source, chatID, "notice")
+	err := EnqueueToolNotice(source, chatID, "notice")
 	require.Error(t, err)
 	assert.ErrorIs(t, err, queue.ErrQueueIsFull)
 }
 
+func TestNoticeHelpers_LimitsAndTruncation(t *testing.T) {
+	assert.Equal(t, "image_generator", ImageGeneratorIdentity)
+	assert.Equal(t, 1000, MaxNoticeRunes)
+	assert.Equal(t, 300, MaxNoticeDetailRunes)
+
+	assert.Equal(t, "abc", TruncateRunes("abc", 3))
+	assert.Equal(t, "abc...", TruncateRunes("abcdef", 3))
+	assert.Equal(t, "éé...", TruncateRunes("éééé", 2), "truncation must count runes, not bytes")
+
+	detail := TruncateRunes(longString(MaxNoticeDetailRunes+200), MaxNoticeDetailRunes)
+	assert.Equal(t, MaxNoticeDetailRunes+3, utf8.RuneCountInString(detail))
+	assert.True(t, strings.HasSuffix(detail, "..."))
+
+	notice := TruncateRunes(longString(MaxNoticeRunes+200), MaxNoticeRunes)
+	assert.Equal(t, MaxNoticeRunes+3, utf8.RuneCountInString(notice))
+	assert.True(t, strings.HasSuffix(notice, "..."))
+}
+
 func TestChatQueueSourceUnavailable(t *testing.T) {
 	t.Run("nil source", func(t *testing.T) {
-		err := enqueueToolNotice(nil, 49, "notice")
+		err := EnqueueToolNotice(nil, 49, "notice")
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "no chat queue source")
 	})
 
 	t.Run("nil chat queue", func(t *testing.T) {
-		err := enqueueImageDelivery(nilChatQueueSource{}, 49, []string{"/images/a.png"}, "prompt")
+		err := enqueueImageDelivery(nilChatQueueSource{}, 49, []string{"/images/a.png"})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "no queue exists for chat 49")
 	})
@@ -226,7 +248,7 @@ func TestBuildNoticeText_OutcomeClasses(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			text := buildNoticeText(tt.report)
-			assert.Contains(t, text, imageGeneratorIdentity)
+			assert.Contains(t, text, ImageGeneratorIdentity)
 			assert.Contains(t, text, string(tt.report.outcome))
 			for _, phrase := range tt.wantPhrase {
 				assert.Contains(t, text, phrase)
@@ -256,7 +278,7 @@ func TestBuildNoticeText_LengthBounded(t *testing.T) {
 		savedPaths: []string{"/images/a.png"},
 	})
 
-	assert.LessOrEqual(t, utf8.RuneCountInString(text), maxNoticeRunes+3)
+	assert.LessOrEqual(t, utf8.RuneCountInString(text), MaxNoticeRunes+3)
 	assert.Contains(t, text, "...")
 	assert.Contains(t, text, "/images/a.png", "saved path must survive provider-detail truncation")
 	assert.Contains(t, text, "Regenerating may duplicate a billed request")

@@ -266,34 +266,46 @@ registry.RegisterTool(tool)
 - `branchFromThought` (int, optional): Branching point thought number
 - `branchId` (string, optional): Branch identifier
 
-### 2. Image Generation Tool (`image_generation`)
+### 2. Image Generation Tools (`image_generation` and `image_generation_tool`)
 
-Asynchronous text-to-image generation through the configured provider backend, selected by `image_generation.type`: `openai` (default) or `dashscope`.
+Asynchronous text-to-image generation through the configured provider backend, selected by `image_generation.type`: `openai` (default) or `dashscope`. The feature has two layers with distinct names:
+
+- **`image_generation`** is the main-facing tool registered for the main conversation. Its schema has a required `prompt` and an optional `references` array of up to four items, each supplying exactly one of `image_path` (a local path under `./images` from `<list_of_images>`) or `image_url` (an absolute http/https URL). Raw generation parameters (`aspect_ratio`, `n`, `negative_prompt`) are not exposed; passing them returns an actionable error asking for those details in `prompt`.
+- **`image_generation_tool`** is the private raw generation tool in `internal/ai/tools/imagegeneration`. It is never registered in the process tool registry and is invoked only by the image agent's executor. Its raw schema (`prompt`, `negative_prompt` for supporting models, `aspect_ratio`, `n`) is documented in that package's README.
 
 **Registration and configuration:**
 
-- Registered only when the nested `image_generation.enabled` setting is true; when disabled, the tool and its provider adapter are absent from every surface.
-- The nested section supplies `type`, `endpoint`, `api_key`, `model`, and `prompt_extend`. The flat `images_dir` setting remains the output directory, with the existing `./images` behavior and the `/tmp/generated_images` executor fallback.
+- Registered only when the nested `image_generation.enabled` setting is true; when disabled, neither tool, the image agent, nor the provider adapter is constructed and no images directory is touched.
+- Enabling registers only the main-facing `image_generation` tool. It requires a configured backend with purpose `vision` for the image agent; without one, calls return an actionable error synchronously before starting a run.
+- The nested section supplies `type`, `endpoint`, `api_key`, `model`, and `prompt_extend`. The flat `images_dir` setting remains the generated-image output directory, with the `/tmp/generated_images` executor fallback; reference local paths always scope to `./images`.
 - For `openai`, the endpoint is the API base URL and the SDK appends `/images/generations`. For `dashscope`, the endpoint is the full generation URL used verbatim, for example `https://ap-southeast-1.maas.qwencloudapi.com/api/v1/services/aigc/multimodal-generation/generation`. DashScope requires an HTTPS endpoint and a non-empty API key.
 - Startup configuration validation owns enabled-and-incomplete failures. The executor does not duplicate or weaken it.
-- Both transports live inside `internal/ai/tools/imagegeneration` behind the tool interface: the OpenAI SDK and the hand-written DashScope `net/http` adapter do not spread outside the package. The executor depends on the tool interface, and the package README records the policy exception.
+- Both provider transports live inside `internal/ai/tools/imagegeneration` behind the tool interface: the OpenAI SDK and the hand-written DashScope `net/http` adapter do not spread outside the package. The package README records the policy exception.
+- Reference URL fetching reuses `vision_fetch_user_agent` and `vision_fetch_timeout_seconds`; no new configuration keys are introduced.
 
-**Schema:** `prompt` (required), `negative_prompt` (only for models that support it), `aspect_ratio` (default `auto`), and `n` (1 through 4, default 1). The schema is built once for the configured model; changing the model requires a restart.
+**Behavior:** A main `image_generation` call performs structural validation, resolves the strict `vision`-purpose backend, acquires the per-chat gate lease, starts a detached background run, and returns acceptance immediately without file, network, or decode I/O. The run prepares references asynchronously (symlink-evaluated `./images` containment, SSRF-guarded fetch with the vision settings, JPEG/PNG/WebP validation, two-megapixel resize, no byte cap), then runs the image agent as a concrete `pkg/lightweight-agent` agent through `pkg/agentpool`. The agent's tool surface is exactly `image_generation_tool`, `sequentialthinking`, and `context_status`; any other name is rejected. A shared budget allows three total attempts (initial pass plus at most two nudges after non-accepting text answers, with immediate generation errors also consuming attempts). The system prompt comes from an operator-provided `agents/image-generation.md` resolved through the standard loader when present, with a built-in default fallback; the repository does not ship that file. After acceptance, the raw tool runs the provider request on a detached 30-minute context, saves images under chat-unique names, and delivers one output carriage before the success history note. Failures after acceptance (reference preparation, attempt budget, agent runtime, or provider delivery) are logged and stored only as assistant-role tool-notice history entries; the user receives no separate error message. There is no health check and no automatic retry.
 
-**Behavior:** The tool returns acceptance immediately, generates on a detached background context, and allows one active generation per chat. Successful images are format-detected, saved under a chat-unique name, and delivered in one output carriage before the success history note. Background failures are logged and stored only as assistant-role tool-notice history entries, never as user-facing error messages. There is no health check and no automatic retry.
-
-**Exposure:** Available only to the main conversation and delegate-task fork mode. Orchestrator sessions, isolated delegate-task leaves, cron, wiki compiler/query tools and deferred scope, Aletheia, and reply/compaction summarization helpers exclude it. Fork mode keeps the full schema array for prompt-prefix parity and may execute the tool directly under the per-chat gate.
+**Exposure:** `image_generation` is available only to the main conversation and delegate-task fork mode. Orchestrator sessions, isolated delegate-task leaves, cron, wiki compiler/query tools and deferred scope, Aletheia, and reply/compaction summarization helpers exclude it. Fork mode keeps the full schema array for prompt-prefix parity and may execute the main-facing `image_generation` tool directly (asynchronous acceptance into the image-agent run, bounded by the per-chat gate). Leaves cannot call `image_generation` and cannot reach the private raw `image_generation_tool`, which is absent from the registry.
 
 **Usage (production construction is conditional):**
 
 ```go
 cfg := config.GetConfig()
-if cfg.GetImageGenerationConfig().Enabled {
-    tool := imagegeneration.NewImageGenerationTool(
-        *cfg.GetImageGenerationConfig(),
-        cfg.ImagesDir,
-    )
-    registry.RegisterTool(tool)
+if imageCfg := cfg.GetImageGenerationConfig(); imageCfg.Enabled {
+    imagesDir := cfg.ImagesDir
+    if imagesDir == "" {
+        imagesDir = "/tmp/generated_images"
+    }
+    rawTool := imagegeneration.NewImageGenerationTool(*imageCfg, imagesDir)
+    userAgent, fetchTimeout := resolveVisionFetchConfig(cfg)
+    mainTool := imageagent.NewImageGenerationTool(imageagent.Config{
+        RawTool:        rawTool,
+        FetchUserAgent: userAgent,
+        FetchTimeout:   fetchTimeout,
+        Pool:           agentpool.GetManager().Pool(),
+        QueueSource:    queuepool.GetQueuePool(),
+    })
+    registry.RegisterTool(mainTool)
 }
 ```
 

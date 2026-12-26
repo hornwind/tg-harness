@@ -221,6 +221,18 @@ const (
 	maxRedirectHops = 10
 )
 
+// FetchImageFromURL downloads an http(s) image into memory and returns the raw
+// body plus the observed Content-Type. It enforces the SSRF policy: an
+// http/https scheme allowlist, rejection of userinfo-bearing URLs, blocking of
+// metadata hosts and blocked IP ranges, fail-closed DNS resolution, and
+// per-redirect revalidation. It applies a 50 MiB download cap, uses timeout for
+// each attempt, and retries retryable failures (HTTP 429, 5xx, and transport
+// errors) up to three attempts. Errors name the host, never the full URL, and
+// are self-contained and actionable.
+func FetchImageFromURL(rawURL, userAgent string, timeout time.Duration) ([]byte, string, error) {
+	return fetchImageFromURL(rawURL, userAgent, timeout)
+}
+
 // fetchImageFromURL downloads an http(s) image into memory and returns the
 // raw body plus the observed Content-Type. It is a package-level function
 // var so pipeline tests (the Call branch) never perform network calls.

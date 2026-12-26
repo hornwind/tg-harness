@@ -138,21 +138,21 @@ func TestValidateParameters_Valid(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-// --- scopeImagePath (SEC-1 security boundary) ------------------------------
+// --- ScopeImagePath (path-containment security boundary) --------------------
 //
 // imagesDir is a package var; the scoping tests override it with a t.TempDir()
 // fixture so the security control can be unit-tested without a real ./images
 // under the test CWD. Each test saves and restores the original value.
 
 func TestScopeImagePath_OutsideAbsolute_Rejected(t *testing.T) {
-	_, err := scopeImagePath("/etc/passwd")
+	_, err := ScopeImagePath("/etc/passwd")
 	require.Error(t, err)
 	// Must name the directory constraint so the model knows what IS allowed.
 	assert.Contains(t, err.Error(), imagesDir)
 }
 
 func TestScopeImagePath_Traversal_Rejected(t *testing.T) {
-	_, err := scopeImagePath("./images/../../etc/passwd")
+	_, err := ScopeImagePath("./images/../../etc/passwd")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), imagesDir)
 }
@@ -169,7 +169,7 @@ func TestScopeImagePath_SymlinkEscape_Rejected(t *testing.T) {
 	link := filepath.Join(tmp, "escape.png")
 	require.NoError(t, os.Symlink(outside, link))
 
-	_, err := scopeImagePath(link)
+	_, err := ScopeImagePath(link)
 	require.Error(t, err)
 	// The error must surface the directory constraint (actionable for the LLM).
 	assert.Contains(t, err.Error(), imagesDir)
@@ -185,7 +185,7 @@ func TestScopeImagePath_ValidPath_Accepted(t *testing.T) {
 	inside := filepath.Join(tmp, "ok.jpg")
 	require.NoError(t, os.WriteFile(inside, []byte("x"), 0o600))
 
-	resolved, err := scopeImagePath(inside)
+	resolved, err := ScopeImagePath(inside)
 	require.NoError(t, err)
 	// EvalSymlinks on an existing non-symlink returns the same absolute path.
 	assert.Equal(t, inside, resolved)
@@ -203,7 +203,7 @@ func TestScopeImagePath_RelativePathInside_Accepted(t *testing.T) {
 
 	// Pass a path relative to tmp by chdir-ing there.
 	chdir(t, tmp)
-	resolved, err := scopeImagePath("ok.jpg")
+	resolved, err := ScopeImagePath("ok.jpg")
 	require.NoError(t, err)
 	assert.Equal(t, inside, resolved)
 }
@@ -362,7 +362,7 @@ func TestGetOpenAISchema_ImageURL(t *testing.T) {
 // --- URL-branch Call tests (image_url source) ------------------------------
 //
 // These tests exercise the URL branch of Call via three package-level seams:
-// fetchImageFromURL (the download), resolveVisionBackend (the LLM backend),
+// FetchImageFromURL (the download), resolveVisionBackend (the LLM backend),
 // and submitVisionTask (the agent submission). No network calls, no real LLM,
 // no filesystem access. Each test swaps the seams it needs and restores them
 // on cleanup.

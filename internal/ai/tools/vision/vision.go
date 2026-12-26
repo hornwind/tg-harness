@@ -183,9 +183,10 @@ func optionalString(params map[string]any, key string) (string, error) {
 	return s, nil
 }
 
-// scopeImagePath resolves imagePath and the images directory to absolute paths,
-// resolves symlinks on both, and confirms the resolved imagePath is inside the
-// resolved images directory (FR-5/SEC-1). Returns the resolved
+// ScopeImagePath resolves imagePath and the fixed ./images containment base
+// directory to absolute paths, resolves symlinks on both, and confirms the
+// resolved imagePath stays inside the resolved base. The base directory is
+// fixed at ./images and is not configurable. Returns the resolved
 // (symlink-evaluated) absolute path on success, or an actionable error if the
 // path escapes the allowed directory.
 //
@@ -195,8 +196,8 @@ func optionalString(params map[string]any, key string) (string, error) {
 // read using the returned resolvedPath (not the original input) to close the
 // check-to-read race as tightly as possible. A residual TOCTOU is accepted by
 // the v1 threat model (the model controls the path, not an external attacker
-// with filesystem access); see spec "Security Considerations".
-func scopeImagePath(imagePath string) (string, error) {
+// with filesystem access).
+func ScopeImagePath(imagePath string) (string, error) {
 	// Resolve the images directory to an absolute, symlink-evaluated path.
 	absDir, err := filepath.Abs(imagesDir)
 	if err != nil {
@@ -277,14 +278,14 @@ func (t *visionTool) Call(ctx context.Context, input string) (string, error) {
 	if strings.TrimSpace(in.ImageURL) != "" {
 		imageURL := strings.TrimSpace(in.ImageURL)
 		var ferr error
-		imgBytes, fetchedContentType, ferr = fetchImageFromURL(imageURL, t.fetchUserAgent, t.fetchTimeout)
+		imgBytes, fetchedContentType, ferr = FetchImageFromURL(imageURL, t.fetchUserAgent, t.fetchTimeout)
 		if ferr != nil {
 			return "", ferr
 		}
 		log.WithString("host", fetchURLHost(imageURL)).WithInt("bytes", len(imgBytes)).Debug("image fetched from URL")
 	} else {
-		// Scope the path (SEC-1 security boundary).
-		resolvedPath, err := scopeImagePath(in.ImagePath)
+		// Scope the path (security boundary).
+		resolvedPath, err := ScopeImagePath(in.ImagePath)
 		if err != nil {
 			return "", err
 		}

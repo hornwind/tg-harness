@@ -26,11 +26,11 @@ func TestSchemaName(t *testing.T) {
 	tool := NewImageGenerationTool(testProviderConfig(), t.TempDir())
 	t.Cleanup(tool.Close)
 
-	assert.Equal(t, "image_generation", tool.Name())
+	assert.Equal(t, "image_generation_tool", tool.Name())
 	schema := tool.GetOpenAISchema()
 	require.NotNil(t, schema.Function)
 	assert.Equal(t, "function", schema.Type)
-	assert.Equal(t, "image_generation", schema.Function.Name)
+	assert.Equal(t, "image_generation_tool", schema.Function.Name)
 }
 
 // schemaProperties returns the parameter properties map for the tool schema.

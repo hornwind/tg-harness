@@ -36,7 +36,7 @@ func generateGIF(t *testing.T, w, h int) []byte {
 }
 
 func TestValidateImage_NonImage_Rejected(t *testing.T) {
-	_, err := validateImage([]byte("this is not an image, just plain text bytes"))
+	_, err := ValidateImage([]byte("this is not an image, just plain text bytes"))
 	require.Error(t, err)
 	// Actionable: names the supported formats.
 	assert.Contains(t, err.Error(), "not a valid")
@@ -46,14 +46,14 @@ func TestValidateImage_NonImage_Rejected(t *testing.T) {
 }
 
 func TestValidateImage_Empty_Rejected(t *testing.T) {
-	_, err := validateImage(nil)
+	_, err := ValidateImage(nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not a valid")
 }
 
 func TestValidateImage_UnsupportedFormatGIF_Rejected(t *testing.T) {
 	gifBytes := generateGIF(t, 50, 50)
-	_, err := validateImage(gifBytes)
+	_, err := ValidateImage(gifBytes)
 	require.Error(t, err)
 	// Must name the unsupported format and the allowed set.
 	assert.Contains(t, err.Error(), "not supported")
@@ -64,7 +64,7 @@ func TestValidateImage_UnsupportedFormatGIF_Rejected(t *testing.T) {
 
 func TestValidateImage_JPEG_Accepted(t *testing.T) {
 	jpg := generateJPEG(t, 50, 50) // helper in resize_test.go (same package)
-	mime, err := validateImage(jpg)
+	mime, err := ValidateImage(jpg)
 	require.NoError(t, err)
 	assert.Equal(t, "image/jpeg", mime)
 }

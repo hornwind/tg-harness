@@ -15,11 +15,13 @@ const maxPixels = 2_000_000
 // resizeQuality is the re-encode quality for resized images.
 const resizeQuality = 85
 
-// prepareImage caps the image pixel count at maxPixels (2 megapixels).
+// PrepareImage caps the image pixel count at maxPixels (2 megapixels).
 // If the image is at or under the cap, the original bytes are returned unchanged.
 // If it exceeds the cap, it is resized aspect-preserving (no cropping) to <= maxPixels,
 // re-encoded in the detected format at quality 85, and the resized bytes are returned.
 // The on-disk file is NEVER modified - resize is purely in-memory.
+// Callers must validate the image with ValidateImage first: only ValidateImage
+// enforces the JPEG, PNG, and WebP allowlist.
 //
 // Context handling: bimg/libvips is not context-aware, so a resize already in flight
 // cannot be interrupted. ctx.Err() is checked BEFORE entering the resize; if the
@@ -35,7 +37,7 @@ const resizeQuality = 85
 //   - bytes: the (possibly resized) image bytes
 //   - mime: the detected MIME type (e.g. "image/jpeg")
 //   - error: actionable error if decode fails, resize fails, or context is canceled
-func prepareImage(ctx context.Context, imgBytes []byte) (bytes []byte, mime string, err error) {
+func PrepareImage(ctx context.Context, imgBytes []byte) (bytes []byte, mime string, err error) {
 	log := logging.GetLogger().WithString("component", "vision-resize")
 
 	img := bimg.NewImage(imgBytes)
@@ -124,7 +126,7 @@ func prepareImage(ctx context.Context, imgBytes []byte) (bytes []byte, mime stri
 // bimgTypeToMIME maps a bimg image type name string (e.g. "jpeg", "png", "webp",
 // as returned by bimg.Image.Type()) to its MIME type. Unknown types map to a
 // generic "application/octet-stream"; validation rejects unsupported formats
-// before calling prepareImage.
+// before calling PrepareImage.
 func bimgTypeToMIME(t string) string {
 	switch t {
 	case "jpeg", "jpg":

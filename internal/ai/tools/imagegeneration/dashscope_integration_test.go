@@ -182,7 +182,7 @@ func TestDashScopeIntegration_ProviderErrorWritesToolNotice(t *testing.T) {
 	notice := notices[0]
 	assert.Equal(t, models.MsgType("tool_notice"), notice.MsgType)
 	require.NotNil(t, notice.Msg)
-	assert.Contains(t, notice.Msg.Text, imageGeneratorIdentity)
+	assert.Contains(t, notice.Msg.Text, ImageGeneratorIdentity)
 	assert.Contains(t, notice.Msg.Text, string(OutcomeRejected))
 	assert.Contains(t, notice.Msg.Text, "InvalidParameter: bad size")
 	assert.NotContains(t, notice.Msg.Text, "test-key")
