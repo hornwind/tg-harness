@@ -20,8 +20,6 @@ func filesystemReadbackTestTools(names ...string) []llms.Tool {
 
 func TestFilesystemReadbackListMembership(t *testing.T) {
 	expected := []string{
-		"read_text_file",
-		"read_multiple_text_files",
 		"head_file",
 		"tail_file",
 		"read_file_lines",
@@ -33,8 +31,6 @@ func TestFilesystemReadbackListMembership(t *testing.T) {
 
 func TestFilesystemReadbackPredicate(t *testing.T) {
 	for _, name := range []string{
-		"read_text_file",
-		"read_multiple_text_files",
 		"head_file",
 		"tail_file",
 		"read_file_lines",
@@ -58,6 +54,9 @@ func TestFilesystemReadbackPredicate(t *testing.T) {
 		"edit_file",
 		"create_directory",
 		"move_file",
+		"read_text_file",
+		"read_multiple_text_files",
+		"mcp_filesystem_read_text_file",
 		"get_weather",
 		"websearch",
 	} {

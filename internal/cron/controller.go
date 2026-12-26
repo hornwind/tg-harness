@@ -989,8 +989,6 @@ func newScheduledCompactionIdentity(run *models.Run) string {
 // read-back access to a compaction archive. This backs a warning heuristic,
 // not a gate.
 var scheduledFileReadTools = []string{
-	"read_text_file",
-	"read_multiple_text_files",
 	"head_file",
 	"tail_file",
 	"read_file_lines",

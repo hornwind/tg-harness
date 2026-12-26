@@ -87,8 +87,6 @@ func ExcludedTools() []string {
 // concurrency-safety parallel list: that list answers "safe to run in
 // parallel", a different question from "can read files".
 var orchestratorFileReadTools = []string{
-	"read_text_file",
-	"read_multiple_text_files",
 	"head_file",
 	"tail_file",
 	"read_file_lines",

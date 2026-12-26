@@ -46,9 +46,9 @@ func TestDeliberatelyAbsentTools(t *testing.T) {
 }
 
 // TestSubstringsEntryCount guards against accidental list shrinkage during
-// edits; the count is 33 (delegate_task plus 32 others).
+// edits; the count is 31 (delegate_task plus 30 others).
 func TestSubstringsEntryCount(t *testing.T) {
-	assert.Len(t, Substrings, 33)
+	assert.Len(t, Substrings, 31)
 }
 
 // TestFilesystemReadOnlySubstrings pins the filesystem read-only entries,
@@ -83,6 +83,9 @@ func TestFilesystemReadOnlySubstrings(t *testing.T) {
 		"write_file",
 		"move_file",
 		"edit_file",
+		"read_text_file",
+		"read_multiple_text_files",
+		"mcp_filesystem_read_text_file",
 		"get_weather",
 		"unrelated_tool",
 	} {

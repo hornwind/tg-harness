@@ -1793,10 +1793,10 @@ func TestScheduledToolsetCanReadFiles(t *testing.T) {
 		{Type: "function", Function: nil},
 	}))
 	assert.True(t, scheduledToolsetCanReadFiles([]llms.Tool{
-		{Type: "function", Function: &llms.FunctionDefinition{Name: "read_text_file"}},
+		{Type: "function", Function: &llms.FunctionDefinition{Name: "read_file"}},
 	}))
 	assert.True(t, scheduledToolsetCanReadFiles([]llms.Tool{
-		{Type: "function", Function: &llms.FunctionDefinition{Name: "mcp_filesystem_read_text_file"}},
+		{Type: "function", Function: &llms.FunctionDefinition{Name: "mcp_filesystem_read_file"}},
 	}))
 }
 
