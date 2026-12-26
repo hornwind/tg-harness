@@ -15,6 +15,7 @@ import (
 	"sync"
 
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/internal/ai/tools/pathscope"
 	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/pkg/logging"
 
@@ -89,54 +90,26 @@ type AttachFilesTool struct {
 
 // NewAttachFilesTool resolves rawAllowedDirs (config values, possibly
 // relative to the process working directory, possibly empty for the
-// default) into validated absolute directories. Invalid entries are
-// dropped with a warning naming the entry and the reason. An empty
-// resolved list never re-triggers the default: every path is then
-// rejected, because the allowlist is the single source of truth.
+// default) into validated canonical directory paths through pathscope
+// without holding confined root handles. Invalid entries are dropped with a
+// warning naming the entry and the reason. An empty resolved list never
+// re-triggers the default: every path is then rejected, because the
+// allowlist is the single source of truth.
 func NewAttachFilesTool(rawAllowedDirs []string, manager requeststate.RequestStateManager) *AttachFilesTool {
 	raw := rawAllowedDirs
 	if len(raw) == 0 {
 		raw = defaultAllowedDirs
 	}
 	log := logging.GetLogger().WithString("component", "attach_files")
-	resolvedDirs := make([]string, 0, len(raw))
-	for _, entry := range raw {
-		resolved, reason := resolveAllowedDir(entry)
-		if reason != "" {
-			log.WithString("dir", entry).WithString("reason", reason).Warn("attach_files allowed directory entry dropped")
-			continue
-		}
-		if !slices.Contains(resolvedDirs, resolved) {
-			resolvedDirs = append(resolvedDirs, resolved)
-		}
+	allowedDirs, invalid := pathscope.CanonicalRootPaths(raw)
+	for _, entry := range invalid {
+		log.WithString("dir", entry.Entry).WithString("reason", entry.Reason).Warn("attach_files allowed directory entry dropped")
 	}
 	return &AttachFilesTool{
-		allowedDirs: resolvedDirs,
+		allowedDirs: allowedDirs,
 		manager:     manager,
 		log:         log,
 	}
-}
-
-// resolveAllowedDir resolves one allowlist entry to an absolute,
-// symlink-evaluated, existing directory. A non-empty reason means the
-// entry is invalid and must be dropped.
-func resolveAllowedDir(entry string) (resolved, reason string) {
-	abs, err := filepath.Abs(entry)
-	if err != nil {
-		return "", fmt.Sprintf("cannot be resolved to an absolute path (%v)", err)
-	}
-	eval, err := filepath.EvalSymlinks(abs)
-	if err != nil {
-		return "", "does not exist or is inaccessible"
-	}
-	info, err := os.Stat(eval)
-	if err != nil {
-		return "", fmt.Sprintf("cannot be inspected (%v)", err)
-	}
-	if !info.IsDir() {
-		return "", "is not a directory"
-	}
-	return eval, ""
 }
 
 // Name returns the tool name for LangChain integration.
@@ -314,7 +287,7 @@ func (t *AttachFilesTool) validatePath(rawPath string) (resolved, reason string,
 // directory on a path-element boundary.
 func (t *AttachFilesTool) isAllowed(resolved string) bool {
 	for _, dir := range t.allowedDirs {
-		if isUnder(resolved, dir) {
+		if pathscope.Contains(dir, resolved) {
 			return true
 		}
 	}
@@ -375,16 +348,4 @@ func (t *AttachFilesTool) allowedDirsLabel() string {
 		return "(none configured)"
 	}
 	return strings.Join(t.allowedDirs, ", ")
-}
-
-// isUnder reports whether resolved lies at or beneath root on a
-// path-element boundary. A textual-prefix sibling (root "/a", path "/ab")
-// must be rejected, so containment is computed with filepath.Rel, never
-// with strings.HasPrefix.
-func isUnder(resolved, root string) bool {
-	rel, err := filepath.Rel(root, resolved)
-	if err != nil {
-		return false
-	}
-	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, fmt.Sprintf("..%s", string(os.PathSeparator))))
 }
