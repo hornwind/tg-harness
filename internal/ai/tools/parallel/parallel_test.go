@@ -46,7 +46,46 @@ func TestDeliberatelyAbsentTools(t *testing.T) {
 }
 
 // TestSubstringsEntryCount guards against accidental list shrinkage during
-// edits; the count is 29 (delegate_task plus 28 others).
+// edits; the count is 33 (delegate_task plus 32 others).
 func TestSubstringsEntryCount(t *testing.T) {
-	assert.Len(t, Substrings, 29)
+	assert.Len(t, Substrings, 33)
+}
+
+// TestFilesystemReadOnlySubstrings pins the filesystem read-only entries,
+// their substring side effects, and the deliberate exclusion of write tools.
+func TestFilesystemReadOnlySubstrings(t *testing.T) {
+	for _, name := range []string{
+		"directory_size",
+		"read_file",
+		"read_multiple_files",
+		"search_files",
+		"search_files_content",
+		"read_file_lines",
+	} {
+		assert.Contains(t, Substrings, name)
+	}
+
+	for _, name := range []string{
+		"directory_size",
+		"read_file",
+		"read_multiple_files",
+		"search_files",
+		"search_files_content",
+		"read_file_lines",
+		"calculate_directory_size",
+		"mcp_rust-mcp-filesystem_search_files",
+	} {
+		assert.True(t, Matches(name), "tool %q must match a read-only filesystem substring", name)
+	}
+
+	for _, name := range []string{
+		"create_directory",
+		"write_file",
+		"move_file",
+		"edit_file",
+		"get_weather",
+		"unrelated_tool",
+	} {
+		assert.False(t, Matches(name), "tool %q must stay sequential", name)
+	}
 }

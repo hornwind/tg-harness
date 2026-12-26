@@ -84,6 +84,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/tools/attachfiles"
 	"github.com/hornwind/tg-harness/internal/ai/tools/contextstatus"
 	"github.com/hornwind/tg-harness/internal/ai/tools/delegatetask"
+	"github.com/hornwind/tg-harness/internal/ai/tools/filesystem"
 	"github.com/hornwind/tg-harness/internal/ai/tools/imageagent"
 	"github.com/hornwind/tg-harness/internal/ai/tools/imagegeneration"
 	"github.com/hornwind/tg-harness/internal/ai/tools/mcpintegration"
@@ -790,6 +791,7 @@ func (te *ToolExecutor) initializeTools() error {
 	// when the nested section is enabled; otherwise neither the adapter nor
 	// the tool is constructed.
 	imageGenConfig := te.config.GetImageGenerationConfig()
+	filesystemConfig := te.config.GetFilesystemConfig()
 
 	// Vision URL-fetch configuration: read the two flat config fields with
 	// hardcoded fallbacks, then pass them to the vision tool constructor.
@@ -836,6 +838,20 @@ func (te *ToolExecutor) initializeTools() error {
 			Pool:           agentpool.GetManager().Pool(),
 			QueueSource:    queuepool.GetQueuePool(),
 		}))
+	}
+
+	if filesystemConfig.Enabled {
+		filesystemService := filesystem.NewService(filesystemConfig.AllowedDirectories)
+		groups := [][]filesystem.Tool{
+			filesystem.NewReadTools(filesystemService),
+			filesystem.NewSearchTools(filesystemService),
+			filesystem.NewWriteTools(filesystemService),
+		}
+		for _, group := range groups {
+			for _, tool := range group {
+				entityTools = append(entityTools, tool)
+			}
+		}
 	}
 
 	// Register all tools in LangChainToolRegistry

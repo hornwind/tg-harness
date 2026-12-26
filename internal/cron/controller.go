@@ -994,6 +994,8 @@ var scheduledFileReadTools = []string{
 	"head_file",
 	"tail_file",
 	"read_file_lines",
+	"read_file",
+	"read_multiple_files",
 }
 
 // scheduledToolsetCanReadFiles reports whether any tool name matches a known

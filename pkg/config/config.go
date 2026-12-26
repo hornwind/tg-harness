@@ -305,6 +305,11 @@ type Config struct {
 	// image_generation tool. Disabled unless enabled explicitly.
 	ImageGeneration ImageGenerationConfig `yaml:"image_generation" mapstructure:"image_generation"`
 
+	// Filesystem configuration: nested settings for the native filesystem
+	// tools. Disabled unless enabled explicitly; no default allowed
+	// directories.
+	Filesystem FilesystemConfig `yaml:"filesystem" mapstructure:"filesystem"`
+
 	ImagesDir string `yaml:"images_dir" mapstructure:"images_dir"`
 
 	// AttachFilesAllowedDirs lists directories whose files the attach_files
@@ -441,6 +446,7 @@ var (
 		Metrics:         DefaultMetricsConfig(),
 		ToolSearch:      DefaultToolSearchConfig(),
 		ImageGeneration: DefaultImageGenerationConfig(),
+		Filesystem:      DefaultFilesystemConfig(),
 	}
 
 	// Global config instance with thread-safe access
@@ -739,6 +745,11 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("image_generation.api_key", defaultConfig.ImageGeneration.APIKey)
 	v.SetDefault("image_generation.model", defaultConfig.ImageGeneration.Model)
 	v.SetDefault("image_generation.prompt_extend", defaultConfig.ImageGeneration.PromptExtend)
+
+	// filesystem defaults. Every leaf gets a default so an environment-only
+	// configuration resolves through the whole-struct decode.
+	v.SetDefault("filesystem.enabled", defaultConfig.Filesystem.Enabled)
+	v.SetDefault("filesystem.allowed_directories", defaultConfig.Filesystem.AllowedDirectories)
 }
 
 func SetFlags(cmd *cobra.Command) {
@@ -817,11 +828,14 @@ func bindEnvironment(v *viper.Viper) error {
 
 	// Enable automatic environment variable binding
 	v.AutomaticEnv()
-	// Bind the search floors to shell-friendly names, including optional keys.
+	// Bind the nested keys to shell-friendly underscore names, including
+	// optional keys.
 	for _, binding := range []struct {
 		key string
 		env string
 	}{
+		{"filesystem.enabled", "TG_BOT_FILESYSTEM_ENABLED"},
+		{"filesystem.allowed_directories", "TG_BOT_FILESYSTEM_ALLOWED_DIRECTORIES"},
 		{"graph_memory.user_context.enabled", "TG_BOT_GRAPHMEMORY_USER_CONTEXT_ENABLED"},
 		{"graph_memory.user_context.use_message_embedding", "TG_BOT_GRAPHMEMORY_USER_CONTEXT_USE_MESSAGE_EMBEDDING"},
 		{"graph_memory.user_context.top_n", "TG_BOT_GRAPHMEMORY_USER_CONTEXT_TOP_N"},
@@ -1003,6 +1017,12 @@ func loadFromViper(v *viper.Viper, cfg *Config) error {
 		return fmt.Errorf("failed to unmarshal image_generation: %w", err)
 	}
 
+	// Filesystem configuration. Explicit bindings cover the underscore
+	// environment names; the whole-struct decode resolves their values.
+	if err := v.UnmarshalKey("filesystem", &cfg.Filesystem); err != nil {
+		return fmt.Errorf("failed to unmarshal filesystem: %w", err)
+	}
+
 	return nil
 }
 
@@ -1123,6 +1143,12 @@ func (c *Config) validate() error {
 	// subsystem starts. Executor construction logs and degrades instead,
 	// so this must stay in configuration validation.
 	if err := c.ImageGeneration.validate(); err != nil {
+		return err
+	}
+
+	// Filesystem validation is a disabled no-op; invalid allowed-directory
+	// entries are handled at tool construction.
+	if err := c.Filesystem.validate(); err != nil {
 		return err
 	}
 

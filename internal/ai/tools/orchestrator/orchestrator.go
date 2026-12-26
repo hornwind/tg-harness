@@ -92,6 +92,8 @@ var orchestratorFileReadTools = []string{
 	"head_file",
 	"tail_file",
 	"read_file_lines",
+	"read_file",
+	"read_multiple_files",
 }
 
 // Tool is the orchestrator: per-chat semaphores, the in-flight session
