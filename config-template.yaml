@@ -266,6 +266,41 @@ vision_fetch_timeout_seconds: 30                                      # Per-atte
 attach_files_allowed_dirs:
   - "./images"
 
+# Native filesystem tools (optional - disabled by default)
+# Explicit opt-in: when enabled is false, no filesystem tools are registered.
+# Env aliases (explicit bindings):
+#   TG_BOT_FILESYSTEM_ENABLED - boolean value
+#   TG_BOT_FILESYSTEM_ALLOWED_DIRECTORIES - comma-separated list of directories
+# A non-empty environment value overrides the file value; an empty environment
+# value is treated as unset and falls back to the file value or default.
+# There are no default allowed directories: an empty list denies all paths.
+# Entries are exact literal directory paths, not patterns or globs; each
+# accepted directory covers that directory and everything beneath it.
+# Wildcards are literal names: "*", "/srv/*", and "~/*" refer to directories
+# literally named "*", not arbitrary children, and are dropped with warnings
+# unless those exact directories exist.
+# Configure "/" to allow every path; this removes confinement and exposes the
+# entire host filesystem read/write to every filesystem-enabled surface and
+# session, so it is not recommended.
+# Example:
+#   filesystem:
+#     enabled: true
+#     allowed_directories:
+#       - "/srv/bot/workspace"  # exact directory and its subtree
+#       - "./reports"           # relative to the process working directory
+#       - "~/shared"            # leading ~ expands to the user home directory
+# Incorrect (literal names, not wildcards; dropped unless those exact
+# directories exist):
+#   allowed_directories: ["*", "/srv/bot/*", "~/*"]
+# Env example (comma-separated, no wildcard expansion):
+#   TG_BOT_FILESYSTEM_ALLOWED_DIRECTORIES=/srv/bot/workspace,/srv/bot/reports
+# Entries are resolved at tool construction; blank or invalid entries are
+# dropped with warnings. Widening this list widens what the model can read,
+# write, move, and edit.
+filesystem:
+  enabled: false
+  allowed_directories: []
+
 # Always-loaded skills (optional - default: empty list)
 # Skill names whose full body is injected into every conversation as a
 # <loaded_skill> system message. Unknown names are skipped with a warning.
