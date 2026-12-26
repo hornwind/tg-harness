@@ -147,12 +147,12 @@ When at least one file is saved:
 
 1. One output carriage carrying every saved path is enqueued.
 2. The success history note is enqueued with mention-type behavior, after the
-   output carriage. The note states the delivered count.
+   output carriage. The note states the delivered count and the saved file paths.
 
 The mention-type success note may dispatch a reply turn; this is existing,
 intentionally retained behavior. Partial save failures or rejected payloads still
 count as success when at least one image remains: the success note reports the
-delivered count, failures are logged, and no second notice is written. A response
+delivered count and saved file paths, failures are logged, and no second notice is written. A response
 with fewer images than requested delivers the valid images and logs the mismatch.
 
 ## Failure reporting

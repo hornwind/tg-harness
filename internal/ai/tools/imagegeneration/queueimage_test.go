@@ -73,7 +73,7 @@ func TestEnqueueImageDelivery_Success(t *testing.T) {
 	chatID := int64(42)
 	paths := []string{"/images/a.png", "/images/b.png", "/images/c.webp"}
 
-	err := enqueueImageDelivery(source, chatID, paths, "a lighthouse at dusk")
+	err := enqueueImageDelivery(source, chatID, paths)
 	require.NoError(t, err)
 
 	chatQueue := source.GetChatQueue(chatID)
@@ -89,7 +89,7 @@ func TestEnqueueImageDelivery_Success(t *testing.T) {
 	require.NotNil(t, output.Msg)
 	assert.Equal(t, "assistant", output.Msg.Role)
 	assert.Equal(t, ImageGeneratorIdentity, output.Msg.Username)
-	assert.Contains(t, output.Msg.Text, "3 images delivered")
+	assert.Equal(t, "Image generation successful: 3 images delivered. Saved files: /images/a.png, /images/b.png, /images/c.webp.", output.Msg.Text)
 	assert.Empty(t, output.Files)
 
 	inputs := drainQueue(t, chatQueue.Inputs)
@@ -100,18 +100,22 @@ func TestEnqueueImageDelivery_Success(t *testing.T) {
 	require.NotNil(t, note.Msg)
 	assert.Equal(t, "assistant", note.Msg.Role)
 	assert.Equal(t, output.Msg.Text, note.Msg.Text)
+	for _, path := range paths {
+		assert.Contains(t, output.Msg.Text, path)
+		assert.Contains(t, note.Msg.Text, path)
+	}
 	assert.Empty(t, note.Images)
 }
 
 func TestEnqueueImageDelivery_SingleImageUsesSingularText(t *testing.T) {
 	source := newTestQueueSource(8)
 
-	err := enqueueImageDelivery(source, 43, []string{"/images/a.png"}, "one lighthouse")
+	err := enqueueImageDelivery(source, 43, []string{"/images/a.png"})
 	require.NoError(t, err)
 
 	outputs := drainQueue(t, source.GetChatQueue(43).Outputs)
 	require.Len(t, outputs, 1)
-	assert.Contains(t, outputs[0].Msg.Text, "1 image delivered")
+	assert.Equal(t, "Image generation successful: 1 image delivered. Saved files: /images/a.png.", outputs[0].Msg.Text)
 	assert.NotContains(t, outputs[0].Msg.Text, "1 images")
 }
 
@@ -123,14 +127,14 @@ func TestEnqueueImageDelivery_OutputBeforeSuccessNote(t *testing.T) {
 	chatQueue := source.GetChatQueue(chatID)
 	require.NoError(t, chatQueue.Outputs.Offer(&models.Carriage{ChatID: chatID}))
 
-	err := enqueueImageDelivery(source, chatID, []string{"/images/a.png"}, "ordering")
+	err := enqueueImageDelivery(source, chatID, []string{"/images/a.png"})
 	require.Error(t, err)
 	assert.ErrorIs(t, err, queue.ErrQueueIsFull)
 	assert.Equal(t, 0, chatQueue.Inputs.Size(), "success note must not be written before output delivery succeeds")
 	assert.Equal(t, 1, chatQueue.Outputs.Size())
 
 	chatQueue.Outputs.Reset()
-	err = enqueueImageDelivery(source, chatID, []string{"/images/a.png"}, "ordering")
+	err = enqueueImageDelivery(source, chatID, []string{"/images/a.png"})
 	require.NoError(t, err)
 	assert.Equal(t, 1, chatQueue.Outputs.Size())
 	assert.Equal(t, 1, chatQueue.Inputs.Size())
@@ -139,7 +143,7 @@ func TestEnqueueImageDelivery_OutputBeforeSuccessNote(t *testing.T) {
 func TestEnqueueImageDelivery_RoutesByExactChatID(t *testing.T) {
 	source := newTestQueueSource(8)
 
-	require.NoError(t, enqueueImageDelivery(source, 45, []string{"/images/a.png"}, "chat 45"))
+	require.NoError(t, enqueueImageDelivery(source, 45, []string{"/images/a.png"}))
 
 	assert.Equal(t, 1, source.GetChatQueue(45).Outputs.Size())
 	assert.Equal(t, 1, source.GetChatQueue(45).Inputs.Size())
@@ -207,7 +211,7 @@ func TestChatQueueSourceUnavailable(t *testing.T) {
 	})
 
 	t.Run("nil chat queue", func(t *testing.T) {
-		err := enqueueImageDelivery(nilChatQueueSource{}, 49, []string{"/images/a.png"}, "prompt")
+		err := enqueueImageDelivery(nilChatQueueSource{}, 49, []string{"/images/a.png"})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "no queue exists for chat 49")
 	})

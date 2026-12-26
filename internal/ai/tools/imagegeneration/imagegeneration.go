@@ -588,7 +588,7 @@ func (t *ImageGenerationTool) generate(chatID int64, requestID string, req Gener
 			Warn("Image generation provider returned fewer images than requested")
 	}
 
-	if err := enqueueImageDelivery(t.queues, chatID, savedPaths, req.Prompt); err != nil {
+	if err := enqueueImageDelivery(t.queues, chatID, savedPaths); err != nil {
 		detail := "the generated images were saved but could not be queued for delivery"
 		if errors.Is(err, queue.ErrQueueIsFull) {
 			detail = "the chat output queue is full; the images were saved but not delivered and remain on disk for manual recovery"

@@ -2,6 +2,7 @@ package imagegeneration
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/queuepool"
@@ -26,7 +27,7 @@ func defaultChatQueueSource() ChatQueueSource {
 // enqueueImageDelivery offers one output carriage carrying every saved path,
 // then the mention-type success note. The success note is written only after
 // the output carriage was accepted by its queue.
-func enqueueImageDelivery(source ChatQueueSource, chatID int64, imagePaths []string, prompt string) error {
+func enqueueImageDelivery(source ChatQueueSource, chatID int64, imagePaths []string) error {
 	chatQueue, err := chatQueueFor(source, chatID)
 	if err != nil {
 		return err
@@ -35,7 +36,7 @@ func enqueueImageDelivery(source ChatQueueSource, chatID int64, imagePaths []str
 	message := &models.Message{
 		Username: ImageGeneratorIdentity,
 		Role:     "assistant",
-		Text:     successNoteText(len(imagePaths), prompt),
+		Text:     successNoteText(imagePaths),
 	}
 
 	output := &models.Carriage{
@@ -101,12 +102,11 @@ func chatQueueFor(source ChatQueueSource, chatID int64) (*queuepool.ChatQueue, e
 	return chatQueue, nil
 }
 
-// successNoteText states the delivered count. The prompt argument is kept for
-// call-site compatibility and is intentionally not rendered.
-func successNoteText(count int, _ string) string {
+// successNoteText states the delivered count and the saved file paths.
+func successNoteText(imagePaths []string) string {
 	noun := "images"
-	if count == 1 {
+	if len(imagePaths) == 1 {
 		noun = "image"
 	}
-	return fmt.Sprintf("Image generation successful: %d %s delivered.", count, noun)
+	return fmt.Sprintf("Image generation successful: %d %s delivered. Saved files: %s.", len(imagePaths), noun, strings.Join(imagePaths, ", "))
 }
