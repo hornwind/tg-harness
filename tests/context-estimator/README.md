@@ -29,8 +29,6 @@ files.
 - `benchmark_test.go` — trace-run benchmarks for all candidates, per-update
   benchmarks for the test-only alternatives, and a production estimator
   update benchmark.
-- `../../.thoughts/features/adaptive-session-compaction/experiments/comparison.md`
-  — approved comparison report with parameters, results, and recommendation.
 
 ## Seeds
 
