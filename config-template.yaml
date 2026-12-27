@@ -301,6 +301,95 @@ filesystem:
   enabled: false
   allowed_directories: []
 
+# Embedded shell tools (optional - disabled by default)
+# Explicit opt-in for the native execute_command and shell_info tools, running
+# either on the host or in one long-lived CRI v1 workload container. A disabled
+# section is a complete no-op: no validation, CRI connection, probe, or tool
+# registration. Changing enabled or runtime requires a restart.
+#
+# Shell configuration is YAML-only. There are no supported environment-variable
+# aliases: underscore names (TG_BOT_SHELL_*) never resolve, and dotted
+# TG_BOT_SHELL.* names that viper's pre-existing AutomaticEnv handling may
+# incidentally resolve are unsupported and unstable. Config.String() does not
+# render this section.
+#
+# Runtime selection: runtime defaults to "cri"; host requires explicit
+# runtime: host, grants commands the bot process's OS access (including
+# reachable sockets), and is never an automatic fallback from cri. The selected
+# runtime block is validated; the unselected block is ignored even if malformed.
+# Runtime, shell, image, mounts, identity, environment, and resources are
+# operator-only and cannot be selected by the model.
+#
+# Shared workload and security warnings: one workload serves all admitted chats
+# and groups, so files, processes, logs, network access, and capacity are
+# shared. Each call starts a fresh shell. The container shares the kernel, may
+# run as root under image defaults, and can modify any writable bind mount.
+# Keep the CRI management socket outside all workload mounts. Filesystem tool
+# roots and shell mounts are independent grants.
+#
+# Docker deployments require Docker Engine with cri-dockerd v0.4.11 configured
+# with --streaming-bind-addr=127.0.0.1 (or another loopback address reachable
+# from the bot). The adapter's default binds all addresses and is rejected by
+# the bot's loopback-only stream URL check.
+#
+# Legacy migration: retire the external MCP shell server; it is not aliased.
+# A still-configured external MCP shell server can expose its own tools
+# independently; startup logs a structured warning when legacy shell tool names
+# remain registered. Review and remove stale tool_search overrides as well.
+#
+# The shape below matches the Combined configuration example documented in
+# docs/configuration.md. Values are illustrative; enabling requires uncommenting
+# with your own image, mount, and security choices.
+#
+# shell:
+#   enabled: false              # Disabled default; explicit opt-in
+#   runtime: "cri"              # "cri" (default) or "host"; no host fallback
+#   shell: "bash"               # "sh", "bash" (default); "zsh" parsing is experimental
+#   timeout: "60s"              # Positive Go duration; foreground default and per-call maximum
+#   max_output_bytes: 32768     # Positive shared stdout/stderr capture budget
+#   host:
+#     inheritEnv: [PATH, HOME, LANG, USER, TZ]  # Omit for these defaults; [] inherits nothing
+#     env: []                   # Static {name, value} entries; no expansion
+#     workingDir: ""            # Relative to bot cwd; empty uses bot cwd
+#   cri:
+#     runtimeEndpoint: "unix:///run/cri-dockerd.sock"  # unix:// URL, empty host, absolute path
+#     instanceName: ""          # Valid Kubernetes label value; empty uses bot-<telegram_bot_id>
+#     lifetime: "0"             # Non-negative Go duration; "0" unlimited; absolute age from start
+#     conflictPolicy: "Error"   # "Error" (default) or "Recreate" (removes conflicts incl. foreign members)
+#     image: ""                 # Required when enabled; e.g. "python:3.13-slim"; must provide shell and live startup
+#     imagePullPolicy: "IfNotPresent"  # "IfNotPresent", "Always", or "Never"; applied at creation/recovery
+#     command: []               # Kubernetes override semantics; empty keeps image entrypoint
+#     args: []                  # Empty keeps image args; no keepalive is injected
+#     workingDir: ""            # Absolute container path; empty uses image WORKDIR
+#     env: []                   # Static {name, value}; overrides image env; no bot env copy/expansion
+#     resources:
+#       limits:
+#         cpu: "1000m"          # Kubernetes quantity; positive minimum 1m; "0" disables the limit
+#         memory: "1Gi"         # Kubernetes quantity; positive minimum 1B; "0" disables; positive disables extra swap
+#     securityContext:
+#       # runAsUser: 1000        # Optional non-negative ID; 0 is root; absent uses image identity
+#       # runAsGroup: 1000       # Optional non-negative ID; requires runAsUser
+#       allowPrivilegeEscalation: false  # false (default) maps to no-new-privileges
+#       readOnlyRootFilesystem: false    # Read-only root; background logs use a fixed path under /tmp, so mount writable storage at /tmp
+#       capabilities:
+#         drop: ["ALL"]         # Omit for ALL; [] drops none; capabilities.add and privileged are unsupported
+#     volumes:
+#       - name: workspace
+#         hostPath:
+#           path: "/srv/bot/workspace"  # Absolute host path
+#           type: Directory            # "Directory" or "DirectoryOrCreate" only
+#       - name: scratch
+#         hostPath:
+#           path: "/srv/bot/scratch"    # May differ from the container mountPath
+#           type: DirectoryOrCreate     # Creates missing directory and parents with mode 0755
+#     volumeMounts:
+#       - name: workspace
+#         mountPath: /workspace         # Absolute container path
+#         readOnly: false               # Default false; host and container paths may differ
+#       - name: scratch
+#         mountPath: /scratch
+#         readOnly: true                # Duplicate mountPaths are rejected; nested/overlapping paths are runtime-dependent
+
 # Always-loaded skills (optional - default: empty list)
 # Skill names whose full body is injected into every conversation as a
 # <loaded_skill> system message. Unknown names are skipped with a warning.
