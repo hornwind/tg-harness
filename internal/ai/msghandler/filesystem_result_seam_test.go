@@ -52,7 +52,7 @@ func TestFilesystemMainResultSeamDecodingExecutor(t *testing.T) {
 		{name: "raw_hello", raw: "hello", wantContent: "hello"},
 		{name: "quoted_hello", raw: `"hello"`, wantContent: "hello"},
 		{name: "null", raw: "null", wantContent: "{}"},
-		{name: "large_integer", raw: "9007199254740993", wantContent: "9007199254740992"},
+		{name: "large_integer", raw: "9007199254740993", wantContent: "9007199254740993"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			toolCall := llms.ToolCall{

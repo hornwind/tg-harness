@@ -276,6 +276,10 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 	o.botUserID = bot.Me.ID
 	o.mu.Unlock()
 
+	// Publish the bot identity before the message handler constructs the tool
+	// executor; tool initialization reads the provider during construction.
+	registerBotIdentity(bot.Me.ID)
+
 	// Initialize queue integration
 	o.queueIntegration = NewQueueIntegration()
 	// Default downloader wraps the bot; tests inject a fake before calling

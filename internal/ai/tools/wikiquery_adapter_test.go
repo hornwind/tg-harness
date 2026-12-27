@@ -32,13 +32,19 @@ func wikiExclusionBasis() []string {
 // no-pair assertions below.
 func newWikiAdapterRig(t *testing.T) *ToolExecutor {
 	t.Helper()
-	te := newStartupExecutor(t, "alpha_builtin", "mcp_fake__reader", "mcp_shell_execute_command")
+	te := newStartupExecutor(t,
+		"alpha_builtin",
+		"mcp_fake__reader",
+		"mcp_lightpanda_goto",
+		"execute_command",
+		"shell_info",
+	)
 
 	cfg := config.ToolSearchConfig{Enabled: true}
 	set := toolsearch.Finalize(cfg, toolsearch.DeriveCandidates(te, cfg), toolsearch.ResolvedSummaries{}, nil)
 	require.NotNil(t, set)
 	require.True(t, set.IsDeferred("mcp_fake__reader"))
-	require.True(t, set.IsDeferred("mcp_shell_execute_command"))
+	require.True(t, set.IsDeferred("mcp_lightpanda_goto"))
 	toolsearch.SetActive(set)
 
 	require.NoError(t, te.registry.RegisterTool(pairTool{inner: toolsearch.NewSearchTool(set, toolsearch.NewLexicalSearcher(), cfg, set.EffectiveResultBudget())}))
@@ -76,8 +82,12 @@ func TestWikiQueryAdapter_SchemaViewIsLiveRegistryMinusExclusions(t *testing.T) 
 		names := schemaNames(got)
 		assert.Contains(t, names, "mcp_fake__reader",
 			"a FINAL member outside the wiki exclusions must stay visible as an eager native declaration")
-		assert.NotContains(t, names, "mcp_shell_execute_command",
+		assert.NotContains(t, names, "mcp_lightpanda_goto",
 			"a FINAL member named in the wiki exclusions must be absent")
+		assert.NotContains(t, names, "execute_command",
+			"the native shell tool is registered but must be absent from the wiki schema view")
+		assert.NotContains(t, names, "shell_info",
+			"the native shell tool is registered but must be absent from the wiki schema view")
 		assert.NotContains(t, names, "search_tools",
 			"the adapter must not append the discovery pair even though the set is active and the pair is registered")
 		assert.NotContains(t, names, "call_tool",
@@ -89,10 +99,14 @@ func TestWikiQueryAdapter_SchemaViewIsLiveRegistryMinusExclusions(t *testing.T) 
 	})
 
 	t.Run("disabled feature: view equals the bare registry minus exclusions", func(t *testing.T) {
-		te := newStartupExecutor(t, "alpha_builtin", "mcp_fake__reader")
+		te := newStartupExecutor(t, "alpha_builtin", "mcp_fake__reader", "execute_command", "shell_info")
 		toolsearch.SetActive(nil)
 
 		got := NewWikiQueryProvider(te).GetFilteredToolSchemas(wikiExclusionBasis()...)
+		names := schemaNames(got)
+		assert.Contains(t, names, "mcp_fake__reader")
+		assert.NotContains(t, names, "execute_command")
+		assert.NotContains(t, names, "shell_info")
 
 		want := filterSchemas(te.registry.GetOpenAITools(), exclusionSet(wikiExclusionBasis()))
 		assert.Equal(t, want, got,

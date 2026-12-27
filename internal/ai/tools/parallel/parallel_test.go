@@ -26,6 +26,8 @@ func TestMatches(t *testing.T) {
 		{label: "SequentialThinking", input: "sequentialthinking", want: false},
 		{label: "ScheduleReminder", input: "schedule_reminder", want: false},
 		{label: "LoadSkill", input: "load_skill", want: false},
+		{label: "ExecuteCommandSequential", input: "execute_command", want: false},
+		{label: "ShellInfoSequential", input: "shell_info", want: false},
 		{label: "EmptyName", input: "", want: false},
 	}
 
@@ -42,6 +44,15 @@ func TestMatches(t *testing.T) {
 func TestDeliberatelyAbsentTools(t *testing.T) {
 	for _, name := range []string{"agent", "orchestrator_status", "orchestrator_stop"} {
 		assert.False(t, Matches(name), "tool %q must stay sequential", name)
+	}
+}
+
+// TestShellToolsStaySequential pins that neither native shell tool matches
+// the parallel dispatch list, directly or through a listed substring.
+func TestShellToolsStaySequential(t *testing.T) {
+	for _, name := range []string{"execute_command", "shell_info"} {
+		assert.False(t, Matches(name), "tool %q must stay sequential", name)
+		assert.NotContains(t, Substrings, name)
 	}
 }
 

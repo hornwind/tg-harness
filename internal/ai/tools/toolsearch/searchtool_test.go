@@ -1,6 +1,7 @@
 package toolsearch
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -956,40 +958,40 @@ func TestSearchTools_KeptZeroEmptyEnvelopeFitsIsInternalError(t *testing.T) {
 
 func TestSearchTools_ScopeFiltersCorpus(t *testing.T) {
 	view := newFakeRegistryView(
-		ftool("mcp_shell_execute_command", "Shell execution description.", simpleSchema),
+		ftool("mcp_lightpanda_goto", "Browser navigation description.", simpleSchema),
 		ftool("mcp_fixture_lookup", "Fixture lookup description.", simpleSchema),
 	)
 	cfg := enabledCfg()
 	cfg.SearchResultBudgetBytes = ampleResultBudget
 	set := Finalize(cfg, DeriveCandidates(view, cfg), ResolvedSummaries{}, nil)
 	require.NotNil(t, set)
-	require.True(t, set.IsDeferred("mcp_shell_execute_command"))
+	require.True(t, set.IsDeferred("mcp_lightpanda_goto"))
 	require.True(t, set.IsDeferred("mcp_fixture_lookup"))
 	tool := NewSearchTool(set, NewLexicalSearcher(), cfg, cfg.GetSearchResultBudgetBytes())
 
-	// Main sees both names: the shell tool is a current wiki exclusion but
-	// is not protected, so it stays deferrable.
-	require.True(t, set.IsEligible("mcp_shell_execute_command", requeststate.ScopeMain))
-	out, err := tool.Call(t.Context(), `{"query":"mcp_shell_execute_command"}`)
+	// Main sees both names: the lightpanda fixture is a current wiki
+	// exclusion but is not protected, so it stays deferrable.
+	require.True(t, set.IsEligible("mcp_lightpanda_goto", requeststate.ScopeMain))
+	out, err := tool.Call(t.Context(), `{"query":"mcp_lightpanda_goto"}`)
 	require.NoError(t, err)
 	payload := decodeSearchOut(t, out)
 	require.True(t, payload.OK)
-	assert.Equal(t, []string{"mcp_shell_execute_command"}, toolNames(payload))
+	assert.Equal(t, []string{"mcp_lightpanda_goto"}, toolNames(payload))
 
-	// Wiki scope excludes the shell name from eligibility and corpus. The
+	// Wiki scope excludes the name from eligibility and corpus. The
 	// exact-name query is therefore not an exact-name hit; lexical search
 	// may still surface a neighbor through a shared name token, but never
 	// the excluded name.
 	wikiCtx := requeststate.WithToolScope(t.Context(), requeststate.ScopeWiki)
-	require.False(t, set.IsEligible("mcp_shell_execute_command", requeststate.ScopeWiki))
-	out, err = tool.Call(wikiCtx, `{"query":"mcp_shell_execute_command"}`)
+	require.False(t, set.IsEligible("mcp_lightpanda_goto", requeststate.ScopeWiki))
+	out, err = tool.Call(wikiCtx, `{"query":"mcp_lightpanda_goto"}`)
 	require.NoError(t, err)
 	payload = decodeSearchOut(t, out)
 	require.True(t, payload.OK)
-	assert.NotContains(t, toolNames(payload), "mcp_shell_execute_command")
+	assert.NotContains(t, toolNames(payload), "mcp_lightpanda_goto")
 
-	// A shell-only query finds nothing on the wiki corpus.
-	out, err = tool.Call(wikiCtx, `{"query":"shell execute"}`)
+	// A browser-only query finds nothing on the wiki corpus.
+	out, err = tool.Call(wikiCtx, `{"query":"browser navigation"}`)
 	require.NoError(t, err)
 	payload = decodeSearchOut(t, out)
 	require.True(t, payload.OK)
@@ -1002,6 +1004,168 @@ func TestSearchTools_ScopeFiltersCorpus(t *testing.T) {
 	payload = decodeSearchOut(t, out)
 	require.True(t, payload.OK)
 	assert.Equal(t, []string{"mcp_fixture_lookup"}, toolNames(payload))
+}
+
+// TestSearchTools_NativeShellDeferralAndScopeExclusion pins the native shell
+// discovery contract: the tools stay eager unless explicitly listed in
+// extra_deferred, are searchable on Main when deferred, and are absent from
+// Wiki and Summarization eligibility and corpus.
+func TestSearchTools_NativeShellDeferralAndScopeExclusion(t *testing.T) {
+	native := []string{"execute_command", "shell_info"}
+	viewTools := []fakeTool{
+		ftool("execute_command", "Run a shell command.", simpleSchema),
+		ftool("shell_info", "Report shell runtime status.", simpleSchema),
+		ftool("mcp_fixture_lookup", "Fixture lookup description.", simpleSchema),
+	}
+
+	t.Run("eager by default", func(t *testing.T) {
+		cfg := enabledCfg()
+		cfg.SearchResultBudgetBytes = ampleResultBudget
+		set := Finalize(cfg, DeriveCandidates(newFakeRegistryView(viewTools...), cfg), ResolvedSummaries{}, nil)
+		require.NotNil(t, set)
+		tool := NewSearchTool(set, NewLexicalSearcher(), cfg, cfg.GetSearchResultBudgetBytes())
+		for _, name := range native {
+			assert.False(t, set.IsDeferred(name), "%s must stay eager without extra_deferred", name)
+			out, err := tool.Call(t.Context(), fmt.Sprintf(`{"query":%q}`, name))
+			require.NoError(t, err)
+			payload := decodeSearchOut(t, out)
+			require.True(t, payload.OK)
+			assert.NotContains(t, toolNames(payload), name)
+		}
+	})
+
+	t.Run("extra_deferred exposes on Main and restricted scopes deny", func(t *testing.T) {
+		cfg := enabledCfg()
+		cfg.SearchResultBudgetBytes = ampleResultBudget
+		cfg.ExtraDeferred = append([]string(nil), native...)
+		set := Finalize(cfg, DeriveCandidates(newFakeRegistryView(viewTools...), cfg), ResolvedSummaries{}, nil)
+		require.NotNil(t, set)
+		tool := NewSearchTool(set, NewLexicalSearcher(), cfg, cfg.GetSearchResultBudgetBytes())
+		for _, name := range native {
+			require.True(t, set.IsDeferred(name))
+			require.True(t, set.IsEligible(name, requeststate.ScopeMain))
+		}
+
+		out, err := tool.Call(t.Context(), `{"query":"execute_command"}`)
+		require.NoError(t, err)
+		payload := decodeSearchOut(t, out)
+		require.True(t, payload.OK)
+		assert.Equal(t, []string{"execute_command"}, toolNames(payload))
+
+		out, err = tool.Call(t.Context(), `{"query":"shell_info"}`)
+		require.NoError(t, err)
+		payload = decodeSearchOut(t, out)
+		require.True(t, payload.OK)
+		assert.Equal(t, []string{"shell_info"}, toolNames(payload))
+
+		for _, tc := range []struct {
+			name  string
+			scope requeststate.ToolScope
+		}{
+			{name: "wiki", scope: requeststate.ScopeWiki},
+			{name: "summarization", scope: requeststate.ScopeSummarization},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ctx := requeststate.WithToolScope(t.Context(), tc.scope)
+				for _, name := range native {
+					assert.False(t, set.IsEligible(name, tc.scope))
+					out, err := tool.Call(ctx, fmt.Sprintf(`{"query":%q}`, name))
+					require.NoError(t, err)
+					payload := decodeSearchOut(t, out)
+					require.True(t, payload.OK)
+					assert.NotContains(t, toolNames(payload), name)
+				}
+				out, err := tool.Call(ctx, `{"query":"fixture lookup"}`)
+				require.NoError(t, err)
+				payload := decodeSearchOut(t, out)
+				require.True(t, payload.OK)
+				assert.Equal(t, []string{"mcp_fixture_lookup"}, toolNames(payload))
+			})
+		}
+	})
+}
+
+// nativeBridgeExecSpy records call_tool dispatches; guarded scenarios must
+// leave it empty.
+type nativeBridgeExecSpy struct {
+	calls []string
+}
+
+func (s *nativeBridgeExecSpy) ProcessToolCall(_ context.Context, tc llms.ToolCall) (any, error) {
+	s.calls = append(s.calls, tc.FunctionCall.Name)
+	return "{}", nil
+}
+
+// nativeBridgeResolver marks the fixture registry names as resolvable.
+type nativeBridgeResolver map[string]bool
+
+func (r nativeBridgeResolver) Resolve(name string) bool { return r[name] }
+
+func nativeCallToolArgs(t *testing.T, name string) string {
+	t.Helper()
+	data, err := json.Marshal(map[string]string{
+		"name":           name,
+		"arguments_json": "{}",
+	})
+	require.NoError(t, err)
+	return string(data)
+}
+
+// TestCallToolNativeShellDenialPrecedesDispatch pins the call_tool boundary
+// for native shell tools: restricted scopes return EXCLUDED_ON_SURFACE
+// before dispatch with zero executor invocations, while Main dispatches a
+// deferred native tool normally.
+func TestCallToolNativeShellDenialPrecedesDispatch(t *testing.T) {
+	cfg := enabledCfg()
+	cfg.ExtraDeferred = []string{"execute_command", "shell_info"}
+	view := newFakeRegistryView(
+		ftool("execute_command", "Run a shell command.", simpleSchema),
+		ftool("shell_info", "Report shell runtime status.", simpleSchema),
+	)
+	set := Finalize(cfg, DeriveCandidates(view, cfg), ResolvedSummaries{}, nil)
+	require.NotNil(t, set)
+	spy := &nativeBridgeExecSpy{}
+	bridge := NewCallTool(set, spy, nativeBridgeResolver{
+		"execute_command": true,
+		"shell_info":      true,
+	})
+
+	for _, tc := range []struct {
+		name  string
+		scope requeststate.ToolScope
+	}{
+		{name: "wiki", scope: requeststate.ScopeWiki},
+		{name: "summarization", scope: requeststate.ScopeSummarization},
+	} {
+		for _, target := range []string{"execute_command", "shell_info"} {
+			t.Run(fmt.Sprintf("%s/%s", tc.name, target), func(t *testing.T) {
+				ctx := requeststate.WithToolScope(t.Context(), tc.scope)
+				out, err := bridge.Call(ctx, nativeCallToolArgs(t, target))
+				require.NoError(t, err)
+				var env struct {
+					OK    bool   `json:"ok"`
+					Tool  string `json:"tool"`
+					Error struct {
+						Code string `json:"code"`
+					} `json:"error"`
+				}
+				require.NoError(t, json.Unmarshal([]byte(out), &env))
+				assert.False(t, env.OK)
+				assert.Equal(t, target, env.Tool)
+				assert.Equal(t, callErrorCodeExcluded, env.Error.Code)
+				require.Empty(t, spy.calls, "the excluded native target must never dispatch")
+			})
+		}
+	}
+
+	out, err := bridge.Call(t.Context(), nativeCallToolArgs(t, "execute_command"))
+	require.NoError(t, err)
+	var env struct {
+		OK bool `json:"ok"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &env))
+	assert.True(t, env.OK, "Main keeps access to a deferred native shell tool")
+	require.Equal(t, []string{"execute_command"}, spy.calls)
 }
 
 // scopeMissDebugMessage is the exact Debug text both toolsearch

@@ -36,6 +36,24 @@ func TestScopeExclusionsPerScope(t *testing.T) {
 	assert.Equal(t, lightweight.SubagentExcludedTools, ScopeExclusions(requeststate.ScopeCron, orch))
 	assert.Equal(t, orch, ScopeExclusions(requeststate.ScopeOrchestrator, orch))
 	assert.Equal(t, wikiScopeExclusions, ScopeExclusions(requeststate.ScopeWiki, orch))
+	assert.Equal(t, []string{"execute_command", "shell_info"},
+		ScopeExclusions(requeststate.ScopeSummarization, orch))
+
+	assert.Nil(t, ScopeExclusions(requeststate.ToolScope(999), orch),
+		"unknown scopes keep the nil exclusions default")
+
+	for _, scope := range []requeststate.ToolScope{
+		requeststate.ScopeMain,
+		requeststate.ScopeSubagentLeaf,
+		requeststate.ScopeOrchestrator,
+		requeststate.ScopeCron,
+	} {
+		excluded := ScopeExclusions(scope, orch)
+		assert.NotContains(t, excluded, "execute_command",
+			"scope %d must keep native shell access", scope)
+		assert.NotContains(t, excluded, "shell_info",
+			"scope %d must keep native shell access", scope)
+	}
 }
 
 // TestNeverDeferrableMatchesSpecList pins the exact 25-name guard set so any

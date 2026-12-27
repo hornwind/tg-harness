@@ -101,7 +101,7 @@ func TestCatalogGuardTextExact(t *testing.T) {
 func TestCatalogSortedEligibleOnly(t *testing.T) {
 	set := setWith(t,
 		cand{Name: "zeta_x", Summary: "z"},
-		cand{Name: "mcp_shell_execute_command", Summary: "wiki-excluded surface"},
+		cand{Name: "mcp_lightpanda_goto", Summary: "wiki-excluded surface"},
 		cand{Name: "mcp_alpha", Summary: "a"},
 	)
 
@@ -109,7 +109,7 @@ func TestCatalogSortedEligibleOnly(t *testing.T) {
 	lines := catalogEntryLines(out)
 	require.Len(t, lines, 3)
 	assert.Equal(t, "- mcp_alpha: a", lines[0])
-	assert.Equal(t, "- mcp_shell_execute_command: wiki-excluded surface", lines[1])
+	assert.Equal(t, "- mcp_lightpanda_goto: wiki-excluded surface", lines[1])
 	assert.Equal(t, "- zeta_x: z", lines[2])
 
 	// Wiki-scope eligibility drops the excluded name; the remaining lines
@@ -199,5 +199,58 @@ func TestCatalogGeneratedSummaryVerbatimNoTruncation(t *testing.T) {
 func TestCatalogEmptySkipsMessage(t *testing.T) {
 	assert.Empty(t, RenderCatalog(nil, requeststate.ScopeMain))
 	assert.Empty(t, RenderCatalog(setWith(t), requeststate.ScopeMain))
-	assert.Empty(t, RenderCatalog(setWith(t, cand{Name: "mcp_shell_execute_command", Summary: "x"}), requeststate.ScopeWiki))
+	assert.Empty(t, RenderCatalog(setWith(t, cand{Name: "mcp_lightpanda_goto", Summary: "x"}), requeststate.ScopeWiki))
+}
+
+// TestCatalogNativeShellScopeVisibility pins the native shell catalog rules:
+// the names render on Main, disappear on Wiki and Summarization, remain
+// deferrable (not protected), and stay eager unless explicitly configured as
+// extra_deferred.
+func TestCatalogNativeShellScopeVisibility(t *testing.T) {
+	native := []string{"execute_command", "shell_info"}
+
+	t.Run("eager by default", func(t *testing.T) {
+		view := newFakeRegistryView(
+			ftool("execute_command", "Run a shell command.", simpleSchema),
+			ftool("shell_info", "Report shell runtime status.", simpleSchema),
+			ftool("mcp_alpha", "Alpha fixture.", simpleSchema),
+		)
+		cfg := enabledCfg()
+		set := Finalize(cfg, DeriveCandidates(view, cfg), ResolvedSummaries{}, nil)
+		require.NotNil(t, set)
+		assert.True(t, set.IsDeferred("mcp_alpha"))
+		for _, name := range native {
+			assert.False(t, set.IsDeferred(name), "%s must stay eager by default", name)
+			assert.NotContains(t, set.Eligible(requeststate.ScopeMain), name)
+		}
+	})
+
+	t.Run("extra_deferred exposes native shell tools with scope filtering", func(t *testing.T) {
+		view := newFakeRegistryView(
+			ftool("execute_command", "Run a shell command.", simpleSchema),
+			ftool("shell_info", "Report shell runtime status.", simpleSchema),
+			ftool("mcp_alpha", "Alpha fixture.", simpleSchema),
+		)
+		cfg := enabledCfg()
+		cfg.ExtraDeferred = append([]string(nil), native...)
+		set := Finalize(cfg, DeriveCandidates(view, cfg), ResolvedSummaries{}, nil)
+		require.NotNil(t, set)
+		for _, name := range native {
+			require.True(t, set.IsDeferred(name))
+			require.True(t, set.IsEligible(name, requeststate.ScopeMain))
+			assert.False(t, set.IsEligible(name, requeststate.ScopeWiki))
+			assert.False(t, set.IsEligible(name, requeststate.ScopeSummarization))
+		}
+
+		mainEntries := strings.Join(catalogEntryLines(RenderCatalog(set, requeststate.ScopeMain)), "\n")
+		assert.Contains(t, mainEntries, "- execute_command: Run a shell command.")
+		assert.Contains(t, mainEntries, "- shell_info: Report shell runtime status.")
+
+		for _, scope := range []requeststate.ToolScope{requeststate.ScopeWiki, requeststate.ScopeSummarization} {
+			out := RenderCatalog(set, scope)
+			assert.Contains(t, out, "- mcp_alpha: Alpha fixture.")
+			assert.NotContains(t, out, "- execute_command:")
+			assert.NotContains(t, out, "- shell_info:")
+		}
+	})
 }

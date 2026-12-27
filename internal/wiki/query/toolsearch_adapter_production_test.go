@@ -176,15 +176,38 @@ func declaredToolNames(t *testing.T, body string) []string {
 	return names
 }
 
+// isolateRegistryTool snapshots one global registry entry, removes it for the
+// duration of the test, and restores the prior state on cleanup.
+func isolateRegistryTool(t *testing.T, registry *tools.LangChainToolRegistry, name string) {
+	t.Helper()
+	prior, priorErr := registry.GetTool(name)
+	if priorErr == nil {
+		require.NoError(t, registry.RemoveTool(name))
+	}
+	t.Cleanup(func() {
+		if priorErr == nil {
+			assert.NoError(t, registry.RegisterTool(prior))
+			return
+		}
+		_ = registry.RemoveTool(name)
+	})
+}
+
 // newWikiAdapterWorld builds the production shape around a real tool
 // executor: a readable chat wiki on disk, the executor constructed with the
-// deferred-tool feature disabled (a no-op startup), two MCP-shaped fixtures
-// registered, a nonempty deferred set activated holding both fixtures, and
-// the discovery pair registered after finalization exactly like production
-// startup wiring. The wiki tool provider global is left at whatever the
-// executor construction installed, so a round observes the production wiring.
+// deferred-tool feature disabled (a no-op startup) and host shell enabled so
+// the native shell tools register, two MCP-shaped fixtures registered, a
+// nonempty deferred set activated holding both fixtures, and the discovery
+// pair registered after finalization exactly like production startup wiring.
+// The wiki tool provider global is left at whatever the executor construction
+// installed, so a round observes the production wiring.
 func newWikiAdapterWorld(t *testing.T) *tools.ToolExecutor {
 	t.Helper()
+
+	registry := tools.GetLangChainToolRegistry()
+	for _, name := range []string{"execute_command", "shell_info"} {
+		isolateRegistryTool(t, registry, name)
+	}
 
 	wikiRoot := t.TempDir()
 	chatDir := filepath.Join(wikiRoot, fmt.Sprintf("%d", wikiChatID))
@@ -193,24 +216,34 @@ func newWikiAdapterWorld(t *testing.T) *tools.ToolExecutor {
 	require.NoError(t, os.WriteFile(filepath.Join(chatDir, "index.md"), []byte(index), 0644))
 	require.NoError(t, os.WriteFile(filepath.Join(chatDir, "concepts", "sample.md"), []byte("Sample content."), 0644))
 
+	shellConfig := config.DefaultShellConfig()
+	shellConfig.Enabled = true
+	shellConfig.Runtime = "host"
+	shellConfig.Shell = "sh"
+	shellConfig.Host.WorkingDir = t.TempDir()
+
 	prevCfg := config.GetConfig()
 	config.SetConfig(&config.Config{
 		ChatWiki: config.ChatWikiConfig{
 			WikiDir:         wikiRoot,
 			SparseThreshold: 50,
 		},
+		Shell: shellConfig,
 	})
 	t.Cleanup(func() { config.SetConfig(prevCfg) })
 
 	executor, err := tools.NewToolExecutor(wikiRepoStub{})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = executor.Close() })
+	require.Contains(t, executor.ListTools(), "execute_command",
+		"the enabled host shell fixture must register the native shell tools")
+	require.Contains(t, executor.ListTools(), "shell_info",
+		"the enabled host shell fixture must register the native shell tools")
 
-	fixtures := []string{"mcp_fake__reader", "mcp_shell_execute_command"}
+	fixtures := []string{"mcp_fake__reader", "mcp_lightpanda_goto"}
 	for _, name := range fixtures {
 		require.NoError(t, executor.RegisterTool(&mcpFixtureTool{name: name}))
 	}
-	registry := tools.GetLangChainToolRegistry()
 	t.Cleanup(func() {
 		for _, name := range slices.Concat([]string{"search_tools", "call_tool"}, fixtures) {
 			_ = registry.RemoveTool(name)
@@ -222,7 +255,7 @@ func newWikiAdapterWorld(t *testing.T) *tools.ToolExecutor {
 	set := toolsearch.Finalize(cfg, toolsearch.DeriveCandidates(executor, cfg), toolsearch.ResolvedSummaries{}, nil)
 	require.NotNil(t, set)
 	require.True(t, set.IsDeferred("mcp_fake__reader"))
-	require.True(t, set.IsDeferred("mcp_shell_execute_command"))
+	require.True(t, set.IsDeferred("mcp_lightpanda_goto"))
 	toolsearch.SetActive(set)
 
 	require.NoError(t, executor.RegisterTool(&wikiPairTool{inner: toolsearch.NewSearchTool(set, toolsearch.NewLexicalSearcher(), cfg, set.EffectiveResultBudget())}))
@@ -250,8 +283,12 @@ func runEagerVisibilityRound(t *testing.T, backendName string) {
 
 	assert.Contains(t, names, "mcp_fake__reader",
 		"a deferred member outside the wiki exclusions must reach the model's tools block as an eager declaration")
-	assert.NotContains(t, names, "mcp_shell_execute_command",
+	assert.NotContains(t, names, "mcp_lightpanda_goto",
 		"a name in the wiki exclusions must never reach the tools block")
+	assert.NotContains(t, names, "execute_command",
+		"the native shell tool must never reach the wiki tools block")
+	assert.NotContains(t, names, "shell_info",
+		"the native shell tool must never reach the wiki tools block")
 	assert.NotContains(t, names, "search_tools",
 		"the discovery pair must never reach the wiki tools block")
 	assert.NotContains(t, names, "call_tool",

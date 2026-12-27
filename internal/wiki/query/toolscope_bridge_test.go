@@ -135,7 +135,7 @@ func (p *bridgeProvider) lastEnvelope(t *testing.T) callEnvelope {
 // against a FINAL target that the wiki surface excludes is rejected before
 // dispatch, whatever scope the parent carried.
 func TestSpawnQueryAgent_BridgeRejectsWikiExcludedFinalTarget(t *testing.T) {
-	const target = "mcp_shell_execute_command"
+	const target = "execute_command"
 	bridge, targetExec := newBridgeFixture(t, target)
 
 	model := &scriptedLLM{responses: []*llms.ContentResponse{
@@ -167,8 +167,8 @@ func TestSpawnQueryAgent_BridgeRejectsWikiExcludedFinalTarget(t *testing.T) {
 // the order itself and stay green regardless of which spawn path bound the
 // scope.
 func TestSpawnQueryAgent_BridgePrecedenceUnchanged(t *testing.T) {
-	bridge, targetExec := newBridgeFixture(t, "mcp_shell_execute_command",
-		"mcp_eager_fixture", "mcp_shell_list_allowed_commands")
+	bridge, targetExec := newBridgeFixture(t, "execute_command",
+		"mcp_eager_fixture", "shell_info")
 
 	call := func(t *testing.T, target string) callEnvelope {
 		t.Helper()
@@ -199,9 +199,17 @@ func TestSpawnQueryAgent_BridgePrecedenceUnchanged(t *testing.T) {
 	})
 
 	t.Run("exclusion precedes FINAL-membership reporting", func(t *testing.T) {
-		// mcp_shell_list_allowed_commands resolves and is eager: only the
-		// exclusion check running first can report the surface exclusion.
-		env := call(t, "mcp_shell_list_allowed_commands")
+		env := call(t, "execute_command")
+
+		assert.False(t, env.OK)
+		assert.Equal(t, bridgeCodeExcluded, env.Error.Code)
+		assert.Empty(t, targetExec.invocations())
+	})
+
+	t.Run("exclusion precedes eager non-deferred reporting", func(t *testing.T) {
+		// shell_info resolves and is eager: only the exclusion check running
+		// first can report the surface exclusion instead of not-deferred.
+		env := call(t, "shell_info")
 
 		assert.False(t, env.OK)
 		assert.Equal(t, bridgeCodeExcluded, env.Error.Code)

@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/hornwind/tg-harness/pkg/config"
@@ -135,8 +136,29 @@ func TestFilesystemResultSeamDecodingExecutorLightweightWikiProvider(t *testing.
 		{
 			name:        "large_integer",
 			raw:         "9007199254740993",
-			wantDecoded: float64(9007199254740992),
-			wantContent: "9007199254740992",
+			wantDecoded: json.Number("9007199254740993"),
+			wantContent: "9007199254740993",
+		},
+		{
+			name: "large_integer_object",
+			raw:  `{"max_output_bytes":9007199254740993,"nested":{"n":9007199254740993}}`,
+			wantDecoded: map[string]any{
+				"max_output_bytes": json.Number("9007199254740993"),
+				"nested":           map[string]any{"n": json.Number("9007199254740993")},
+			},
+			wantContent: `{"max_output_bytes":9007199254740993,"nested":{"n":9007199254740993}}`,
+		},
+		{
+			name:        "trailing_text",
+			raw:         `{"n":1} trailing`,
+			wantDecoded: `{"n":1} trailing`,
+			wantContent: `"{\"n\":1} trailing"`,
+		},
+		{
+			name:        "trailing_value",
+			raw:         `{"n":1}{"n":2}`,
+			wantDecoded: `{"n":1}{"n":2}`,
+			wantContent: `"{\"n\":1}{\"n\":2}"`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
