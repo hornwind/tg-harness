@@ -12,7 +12,10 @@ import (
 	"io"
 	"io/fs"
 	"math"
+	"net/url"
 	"os"
+	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -24,6 +27,7 @@ import (
 const (
 	workloadNamespace       = "tg-harness"
 	containerName           = "shell"
+	sandboxSeccompKey       = "tg-harness.io/sandbox-seccomp"
 	configHashAnnotationKey = "tg-harness.io/config-hash"
 
 	managedByLabelKey = "app.kubernetes.io/managed-by"
@@ -49,7 +53,10 @@ const (
 
 	workloadSandboxNamePrefix = "shell-"
 	workloadMetadataAttempt   = 1
-	workloadConfigHashVersion = 1
+	workloadConfigHashVersion = 2
+
+	implicitEmptyDirTmpVolumeName = "tg-harness-tmp"
+	implicitEmptyDirTmpMountPath  = "/tmp"
 )
 
 func effectiveInstanceName(configured string, botID int64) string {
@@ -178,9 +185,10 @@ type workloadEnv struct {
 }
 
 type workloadVolume struct {
-	Name     string
-	HostPath string
-	Type     string
+	Name        string
+	ConfigIndex int
+	HostPath    string
+	Type        string
 }
 
 type workloadMount struct {
@@ -204,8 +212,11 @@ type workloadModel struct {
 	allowPrivilegeEscalation bool
 	readOnlyRootFilesystem   bool
 	dropCapabilities         []string
+	seccomp                  config.ShellSeccompProfile
 	volumes                  []workloadVolume
 	mounts                   []workloadMount
+	emptyDirRoot             string
+	runtimeEndpointPath      string
 	configHash               string
 }
 
@@ -245,6 +256,21 @@ func newWorkloadModel(cfg config.ShellEffective) (workloadModel, error) {
 	if err != nil {
 		return workloadModel{}, err
 	}
+	seccomp, err := normalizeWorkloadSeccomp(cri.SeccompProfile)
+	if err != nil {
+		return workloadModel{}, err
+	}
+	if implicitEmptyDirTmpEnabled(cri) {
+		volumes = append(volumes, workloadVolume{
+			Name:        implicitEmptyDirTmpVolumeName,
+			ConfigIndex: -1,
+			Type:        "emptyDir",
+		})
+		mounts = append(mounts, workloadMount{
+			VolumeName: implicitEmptyDirTmpVolumeName,
+			MountPath:  implicitEmptyDirTmpMountPath,
+		})
+	}
 
 	model := workloadModel{
 		image:                    cri.Image,
@@ -260,8 +286,21 @@ func newWorkloadModel(cfg config.ShellEffective) (workloadModel, error) {
 		allowPrivilegeEscalation: cri.AllowPrivilegeEscalation,
 		readOnlyRootFilesystem:   cri.ReadOnlyRootFilesystem,
 		dropCapabilities:         dropCapabilities,
+		seccomp:                  seccomp,
 		volumes:                  volumes,
 		mounts:                   mounts,
+	}
+	if parsed, parseErr := url.Parse(cri.RuntimeEndpoint); parseErr == nil && parsed.Scheme == "unix" && parsed.Path != "" {
+		model.runtimeEndpointPath = path.Clean(parsed.Path)
+	}
+	for _, volume := range volumes {
+		if volume.Type == "emptyDir" {
+			if !filepath.IsAbs(cri.EmptyDirRoot) {
+				return workloadModel{}, fmt.Errorf("shell.cri.emptyDirRoot must be an absolute path when emptyDir volumes or an implicit /tmp mount are configured; set shell.cri.emptyDirRoot and retry")
+			}
+			model.emptyDirRoot = cri.EmptyDirRoot
+			break
+		}
 	}
 	model.configHash, err = computeWorkloadConfigHash(model)
 	if err != nil {
@@ -284,17 +323,49 @@ func (m workloadModel) ConfigHash() string {
 
 func (m workloadModel) ProvisionVolumes() error {
 	for _, volume := range m.volumes {
-		info, err := os.Stat(volume.HostPath)
+		if volume.Type == "emptyDir" {
+			continue
+		}
+		key := fmt.Sprintf("shell.cri.volumes[%d]", volume.ConfigIndex)
+		if volume.ConfigIndex < 0 {
+			key = "shell.cri.volumes"
+		}
+		if volume.HostPath == "/" {
+			return fmt.Errorf(
+				"%s.hostPath.path must not be %q for volume %q; choose a dedicated host directory and retry",
+				key, "/", volume.Name,
+			)
+		}
+		if m.runtimeEndpointPath != "" && hostPathsOverlap(volume.HostPath, m.runtimeEndpointPath) {
+			return fmt.Errorf(
+				"%s.hostPath.path %q overlaps the CRI runtime endpoint socket path %q for volume %q; keep the CRI management socket outside all workload mounts and choose another host directory",
+				key, volume.HostPath, m.runtimeEndpointPath, volume.Name,
+			)
+		}
+		if m.emptyDirRoot != "" && hostPathsOverlap(volume.HostPath, m.emptyDirRoot) {
+			return fmt.Errorf(
+				"%s.hostPath.path %q overlaps shell.cri.emptyDirRoot %q for volume %q; choose separate directories and retry",
+				key, volume.HostPath, m.emptyDirRoot, volume.Name,
+			)
+		}
+		if err := checkHostPathSymlinks(volume.HostPath); err != nil {
+			return fmt.Errorf(
+				"%s.hostPath.path %q for volume %q is not a safe directory path: %w; use a real directory path without symlinks and retry",
+				key, volume.HostPath, volume.Name, err,
+			)
+		}
+		info, err := os.Lstat(volume.HostPath)
 		if err != nil {
 			if !errors.Is(err, fs.ErrNotExist) {
 				return fmt.Errorf("could not inspect volume %q host path %q: %w; check that parent paths exist and are directories and that path permissions allow access, then retry", volume.Name, volume.HostPath, err)
 			}
 			if volume.Type != workloadHostPathTypeDirectoryOrCreate {
 				return fmt.Errorf(
-					"volume %q host path %q does not exist and hostPath type is %q; create the directory first, correct shell.cri.volumes hostPath.path, or use hostPath type %q and retry",
+					"volume %q host path %q does not exist and hostPath type is %q; create the directory first, correct %s.hostPath.path, or use hostPath type %q and retry",
 					volume.Name,
 					volume.HostPath,
 					workloadHostPathTypeDirectory,
+					key,
 					workloadHostPathTypeDirectoryOrCreate,
 				)
 			}
@@ -303,11 +374,90 @@ func (m workloadModel) ProvisionVolumes() error {
 			}
 			continue
 		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf(
+				"%s.hostPath.path %q for volume %q is a symlink; use a real directory path and retry",
+				key, volume.HostPath, volume.Name,
+			)
+		}
 		if !info.IsDir() {
-			return fmt.Errorf("volume %q host path %q exists but is not a directory; remove or replace it with a directory, or correct shell.cri.volumes hostPath.path and retry", volume.Name, volume.HostPath)
+			return fmt.Errorf("volume %q host path %q exists but is not a directory; remove or replace it with a directory, or correct %s.hostPath.path and retry", volume.Name, volume.HostPath, key)
 		}
 	}
 	return nil
+}
+
+func checkHostPathSymlinks(hostPath string) error {
+	cleaned := path.Clean(hostPath)
+	cur := "/"
+	for _, part := range strings.Split(strings.TrimPrefix(cleaned, "/"), "/") {
+		if part == "" {
+			continue
+		}
+		cur = path.Join(cur, part)
+		info, err := os.Lstat(cur)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("path component %q is a symlink", cur)
+		}
+		if !info.IsDir() && cur != cleaned {
+			return fmt.Errorf("path component %q is not a directory", cur)
+		}
+	}
+	return nil
+}
+
+func hostPathsOverlap(a, b string) bool {
+	a = path.Clean(a)
+	b = path.Clean(b)
+	if a == "/" || b == "/" {
+		return true
+	}
+	return a == b || strings.HasPrefix(a, fmt.Sprintf("%s/", b)) || strings.HasPrefix(b, fmt.Sprintf("%s/", a))
+}
+
+func implicitEmptyDirTmpEnabled(cri config.ShellCRIEffective) bool {
+	if !cri.ReadOnlyRootFilesystem || cri.EmptyDirRoot == "" {
+		return false
+	}
+	for _, mount := range cri.VolumeMounts {
+		if path.Clean(mount.MountPath) == implicitEmptyDirTmpMountPath {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizeWorkloadSeccomp(profile config.ShellSeccompProfile) (config.ShellSeccompProfile, error) {
+	switch profile.Type {
+	case "":
+		profile.Type = "RuntimeDefault"
+	case "RuntimeDefault", "Localhost", "Unconfined":
+	default:
+		return config.ShellSeccompProfile{}, fmt.Errorf(
+			"shell.cri.securityContext.seccompProfile.type must be %q, %q, or %q, got %q; correct the configured seccomp profile and retry",
+			"RuntimeDefault", "Localhost", "Unconfined", profile.Type,
+		)
+	}
+	if profile.Type == "Localhost" {
+		if strings.ContainsRune(profile.LocalhostProfile, '\x00') || !path.IsAbs(profile.LocalhostProfile) || path.Clean(profile.LocalhostProfile) != profile.LocalhostProfile {
+			return config.ShellSeccompProfile{}, fmt.Errorf(
+				"shell.cri.securityContext.seccompProfile.localhostProfile must be a clean absolute path without NUL, got %q; correct the profile path and retry",
+				profile.LocalhostProfile,
+			)
+		}
+	} else if profile.LocalhostProfile != "" {
+		return config.ShellSeccompProfile{}, fmt.Errorf(
+			"shell.cri.securityContext.seccompProfile.localhostProfile must be empty unless shell.cri.securityContext.seccompProfile.type is %q, got %q; remove localhostProfile or set type to %q and retry",
+			"Localhost", profile.LocalhostProfile, "Localhost",
+		)
+	}
+	return profile, nil
 }
 
 func (m workloadModel) NewSandboxConfig(instanceName string) (*runtimeapi.PodSandboxConfig, error) {
@@ -349,10 +499,12 @@ func buildWorkloadSandboxConfig(
 	metadata *runtimeapi.PodSandboxMetadata,
 ) *runtimeapi.PodSandboxConfig {
 	return &runtimeapi.PodSandboxConfig{
-		Metadata: metadata,
-		Labels:   ownershipLabels(instanceName),
+		Metadata:    metadata,
+		Annotations: map[string]string{sandboxSeccompKey: "RuntimeDefault"},
+		Labels:      ownershipLabels(instanceName),
 		Linux: &runtimeapi.LinuxPodSandboxConfig{
 			SecurityContext: &runtimeapi.LinuxSandboxSecurityContext{
+				Seccomp: &runtimeapi.SecurityProfile{ProfileType: runtimeapi.SecurityProfile_RuntimeDefault},
 				NamespaceOptions: &runtimeapi.NamespaceOption{
 					Network: runtimeapi.NamespaceMode_POD,
 				},
@@ -420,7 +572,16 @@ func (m workloadModel) newContainerResources() *runtimeapi.LinuxContainerResourc
 }
 
 func (m workloadModel) newContainerSecurityContext() *runtimeapi.LinuxContainerSecurityContext {
+	profile := &runtimeapi.SecurityProfile{ProfileType: runtimeapi.SecurityProfile_RuntimeDefault}
+	switch m.seccomp.Type {
+	case "Unconfined":
+		profile.ProfileType = runtimeapi.SecurityProfile_Unconfined
+	case "Localhost":
+		profile.ProfileType = runtimeapi.SecurityProfile_Localhost
+		profile.LocalhostRef = m.seccomp.LocalhostProfile
+	}
 	securityContext := &runtimeapi.LinuxContainerSecurityContext{
+		Seccomp:        profile,
 		Capabilities:   &runtimeapi.Capability{DropCapabilities: copyStringSlice(m.dropCapabilities)},
 		NoNewPrivs:     !m.allowPrivilegeEscalation,
 		ReadonlyRootfs: m.readOnlyRootFilesystem,
@@ -592,16 +753,22 @@ func buildWorkloadVolumesAndMounts(configuredVolumes []config.ShellVolume, confi
 		if strings.ContainsRune(entry.Name, '\x00') {
 			return nil, nil, fmt.Errorf("shell.cri.volumes[%d].name must not contain NUL bytes; correct the volume name and retry", i)
 		}
+		if entry.Name == implicitEmptyDirTmpVolumeName {
+			return nil, nil, fmt.Errorf(
+				"shell.cri.volumes[%d].name %q is reserved for the implicit /tmp emptyDir volume; choose another volume name and retry",
+				i, entry.Name,
+			)
+		}
 		if first, ok := volumeIndexByName[entry.Name]; ok {
 			return nil, nil, fmt.Errorf("shell.cri.volumes[%d].name duplicates shell.cri.volumes[%d].name (%q); volume names must be unique", i, first, entry.Name)
 		}
-		if err := validateWorkloadHostPath(i, entry.HostPath); err != nil {
-			return nil, nil, err
-		}
-		volume := workloadVolume{
-			Name:     entry.Name,
-			HostPath: entry.HostPath.Path,
-			Type:     entry.HostPath.Type,
+		volume := workloadVolume{Name: entry.Name, ConfigIndex: i, Type: "emptyDir"}
+		if entry.EmptyDir == nil {
+			if err := validateWorkloadHostPath(i, entry.HostPath); err != nil {
+				return nil, nil, err
+			}
+			volume.HostPath = entry.HostPath.Path
+			volume.Type = entry.HostPath.Type
 		}
 		volumeByName[entry.Name] = volume
 		volumeIndexByName[entry.Name] = i
@@ -669,6 +836,9 @@ func validateWorkloadHostPath(index int, hostPath config.ShellHostPath) error {
 	if !strings.HasPrefix(hostPath.Path, "/") {
 		return fmt.Errorf("shell.cri.volumes[%d].hostPath.path must be an absolute host path starting with \"/\", got %q; use an absolute path and retry", index, hostPath.Path)
 	}
+	if path.Clean(hostPath.Path) != hostPath.Path {
+		return fmt.Errorf("shell.cri.volumes[%d].hostPath.path must be a clean absolute path (no trailing slash or dot segments), got %q; correct the path and retry", index, hostPath.Path)
+	}
 	return nil
 }
 
@@ -696,23 +866,25 @@ type workloadHashMount struct {
 }
 
 type workloadConfigHashInput struct {
-	Version                  int                  `json:"version"`
-	Image                    string               `json:"image"`
-	Command                  []string             `json:"command"`
-	Args                     []string             `json:"args"`
-	WorkingDir               string               `json:"working_dir"`
-	Env                      []workloadHashEnv    `json:"env"`
-	CPUUnlimited             bool                 `json:"cpu_unlimited"`
-	CPULimitMillis           int64                `json:"cpu_limit_millis"`
-	MemoryUnlimited          bool                 `json:"memory_unlimited"`
-	MemoryLimitBytes         int64                `json:"memory_limit_bytes"`
-	RunAsUser                *int64               `json:"run_as_user"`
-	RunAsGroup               *int64               `json:"run_as_group"`
-	AllowPrivilegeEscalation bool                 `json:"allow_privilege_escalation"`
-	ReadOnlyRootFilesystem   bool                 `json:"read_only_root_filesystem"`
-	DropCapabilities         []string             `json:"drop_capabilities"`
-	Volumes                  []workloadHashVolume `json:"volumes"`
-	Mounts                   []workloadHashMount  `json:"mounts"`
+	Version                  int                        `json:"version"`
+	Image                    string                     `json:"image"`
+	Command                  []string                   `json:"command"`
+	Args                     []string                   `json:"args"`
+	WorkingDir               string                     `json:"working_dir"`
+	Env                      []workloadHashEnv          `json:"env"`
+	CPUUnlimited             bool                       `json:"cpu_unlimited"`
+	CPULimitMillis           int64                      `json:"cpu_limit_millis"`
+	MemoryUnlimited          bool                       `json:"memory_unlimited"`
+	MemoryLimitBytes         int64                      `json:"memory_limit_bytes"`
+	RunAsUser                *int64                     `json:"run_as_user"`
+	RunAsGroup               *int64                     `json:"run_as_group"`
+	AllowPrivilegeEscalation bool                       `json:"allow_privilege_escalation"`
+	ReadOnlyRootFilesystem   bool                       `json:"read_only_root_filesystem"`
+	DropCapabilities         []string                   `json:"drop_capabilities"`
+	Seccomp                  config.ShellSeccompProfile `json:"seccomp"`
+	EmptyDirRoot             string                     `json:"empty_dir_root,omitempty"`
+	Volumes                  []workloadHashVolume       `json:"volumes"`
+	Mounts                   []workloadHashMount        `json:"mounts"`
 }
 
 func computeWorkloadConfigHash(m workloadModel) (string, error) {
@@ -729,7 +901,11 @@ func computeWorkloadConfigHash(m workloadModel) (string, error) {
 
 	volumes := make([]workloadHashVolume, 0, len(m.volumes))
 	for _, volume := range m.volumes {
-		volumes = append(volumes, workloadHashVolume(volume))
+		volumes = append(volumes, workloadHashVolume{
+			Name:     volume.Name,
+			HostPath: volume.HostPath,
+			Type:     volume.Type,
+		})
 	}
 	slices.SortFunc(volumes, func(a, b workloadHashVolume) int {
 		return cmp.Compare(a.Name, b.Name)
@@ -766,6 +942,8 @@ func computeWorkloadConfigHash(m workloadModel) (string, error) {
 		AllowPrivilegeEscalation: m.allowPrivilegeEscalation,
 		ReadOnlyRootFilesystem:   m.readOnlyRootFilesystem,
 		DropCapabilities:         dropCapabilities,
+		Seccomp:                  m.seccomp,
+		EmptyDirRoot:             m.emptyDirRoot,
 		Volumes:                  volumes,
 		Mounts:                   mounts,
 	})

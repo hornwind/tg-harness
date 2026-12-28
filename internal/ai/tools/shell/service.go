@@ -10,6 +10,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/ai/tools/filesystem"
 	"github.com/hornwind/tg-harness/pkg/config"
+	"github.com/hornwind/tg-harness/pkg/logging"
 )
 
 // ServiceOptions carries the immutable effective configuration snapshot and
@@ -77,6 +78,8 @@ type Service struct {
 
 	closeOnce sync.Once
 	closeErr  error
+
+	startupLogOnce sync.Once
 }
 
 // NewService builds a shell service for the configured runtime without
@@ -127,7 +130,22 @@ func (s *Service) Startup(ctx context.Context) error {
 	if s.effective.Runtime != shellRuntimeCRI || s.cri == nil {
 		return nil
 	}
+	s.startupLogOnce.Do(s.logStartupWarnings)
 	return s.cri.StartupEnsure(ctx)
+}
+
+func (s *Service) logStartupWarnings() {
+	logger := logging.GetLogger().
+		WithString("component", "shell").
+		WithString("stage", "startup")
+	if s.effective.CRI.RunAsUser == nil {
+		logger.WithString("outcome", "warning").
+			Warn("shell.cri.securityContext.runAsUser is not set; the workload uses the image identity (often root/0); set shell.cri.securityContext.runAsUser explicitly")
+	}
+	if s.effective.CRI.SeccompProfile.Type == "Unconfined" {
+		logger.WithString("outcome", "warning").
+			Warn("shell.cri.securityContext.seccompProfile.type is Unconfined; workload seccomp is disabled; set RuntimeDefault unless explicitly required")
+	}
 }
 
 // ExecuteCommand authorizes the caller, validates and filters the command,

@@ -37,7 +37,8 @@ type criInfoDocument struct {
 
 type mountInfoDocument struct {
 	Name                 string `json:"name"`
-	HostPath             string `json:"hostPath"`
+	HostPath             string `json:"hostPath,omitempty"`
+	EmptyDir             bool   `json:"emptyDir,omitempty"`
 	MountPath            string `json:"mountPath"`
 	ReadOnly             bool   `json:"readOnly"`
 	FilesystemAccessible bool   `json:"filesystemAccessible"`
@@ -79,20 +80,30 @@ func buildCRIInfoDocument(
 	filesystemService *filesystem.Service,
 	discovery criDiscovery,
 ) (criInfoDocument, error) {
-	volumeHostPaths := make(map[string]string, len(effective.CRI.Volumes))
+	volumes := make(map[string]config.ShellVolume, len(effective.CRI.Volumes))
 	for _, volume := range effective.CRI.Volumes {
-		volumeHostPaths[volume.Name] = volume.HostPath.Path
+		volumes[volume.Name] = volume
 	}
 
-	mounts := make([]mountInfoDocument, 0, len(effective.CRI.VolumeMounts))
+	mounts := make([]mountInfoDocument, 0, len(effective.CRI.VolumeMounts)+1)
 	for i, mount := range effective.CRI.VolumeMounts {
-		hostPath, ok := volumeHostPaths[mount.Name]
+		volume, ok := volumes[mount.Name]
 		if !ok {
 			return criInfoDocument{}, fmt.Errorf(
 				"shell_info could not resolve shell.cri.volumeMounts[%d].name %q to a volume under shell.cri.volumes; fix the shell configuration and restart",
 				i, mount.Name,
 			)
 		}
+		if volume.EmptyDir != nil {
+			mounts = append(mounts, mountInfoDocument{
+				Name:      mount.Name,
+				EmptyDir:  true,
+				MountPath: mount.MountPath,
+				ReadOnly:  mount.ReadOnly,
+			})
+			continue
+		}
+		hostPath := volume.HostPath.Path
 		accessible := false
 		if filesystemService != nil {
 			if _, resolveErr := filesystemService.ResolvePath(hostPath, "hostPath"); resolveErr == nil {
@@ -105,6 +116,13 @@ func buildCRIInfoDocument(
 			MountPath:            mount.MountPath,
 			ReadOnly:             mount.ReadOnly,
 			FilesystemAccessible: accessible,
+		})
+	}
+	if implicitEmptyDirTmpEnabled(effective.CRI) {
+		mounts = append(mounts, mountInfoDocument{
+			Name:      implicitEmptyDirTmpVolumeName,
+			EmptyDir:  true,
+			MountPath: implicitEmptyDirTmpMountPath,
 		})
 	}
 

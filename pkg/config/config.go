@@ -771,6 +771,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("shell.host.workingDir", shellDefaults.Host.WorkingDir)
 	v.SetDefault("shell.cri.runtimeEndpoint", shellDefaults.CRI.RuntimeEndpoint)
 	v.SetDefault("shell.cri.instanceName", shellDefaults.CRI.InstanceName)
+	v.SetDefault("shell.cri.emptyDirRoot", shellDefaults.CRI.EmptyDirRoot)
 	v.SetDefault("shell.cri.lifetime", shellDefaults.CRI.Lifetime)
 	v.SetDefault("shell.cri.conflictPolicy", shellDefaults.CRI.ConflictPolicy)
 	v.SetDefault("shell.cri.image", shellDefaults.CRI.Image)
@@ -784,6 +785,8 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("shell.cri.securityContext.allowPrivilegeEscalation", shellDefaults.CRI.SecurityContext.AllowPrivilegeEscalation)
 	v.SetDefault("shell.cri.securityContext.readOnlyRootFilesystem", shellDefaults.CRI.SecurityContext.ReadOnlyRootFilesystem)
 	v.SetDefault("shell.cri.securityContext.capabilities.drop", *shellDefaults.CRI.SecurityContext.Capabilities.Drop)
+	v.SetDefault("shell.cri.securityContext.seccompProfile.type", shellDefaults.CRI.SecurityContext.SeccompProfile.Type)
+	v.SetDefault("shell.cri.securityContext.seccompProfile.localhostProfile", shellDefaults.CRI.SecurityContext.SeccompProfile.LocalhostProfile)
 	v.SetDefault("shell.cri.volumes", shellDefaults.CRI.Volumes)
 	v.SetDefault("shell.cri.volumeMounts", shellDefaults.CRI.VolumeMounts)
 }

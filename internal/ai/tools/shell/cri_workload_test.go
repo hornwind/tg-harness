@@ -300,7 +300,7 @@ func TestWorkloadSandboxConfigMetadataUIDAndIsolation(t *testing.T) {
 	assert.NotEqual(t, first.Metadata.Uid, second.Metadata.Uid)
 
 	assert.Equal(t, ownershipLabels("bot-42"), first.Labels)
-	assert.Empty(t, first.Annotations)
+	assert.Equal(t, map[string]string{sandboxSeccompKey: "RuntimeDefault"}, first.Annotations)
 	assert.Empty(t, first.Hostname)
 	assert.Empty(t, first.LogDirectory)
 	assert.Nil(t, first.DnsConfig)
@@ -311,6 +311,8 @@ func TestWorkloadSandboxConfigMetadataUIDAndIsolation(t *testing.T) {
 	require.NotNil(t, first.Linux.SecurityContext)
 	require.NotNil(t, first.Linux.SecurityContext.NamespaceOptions)
 	assert.Equal(t, runtimeapi.NamespaceMode_POD, first.Linux.SecurityContext.NamespaceOptions.Network)
+	require.NotNil(t, first.Linux.SecurityContext.Seccomp)
+	assert.Equal(t, runtimeapi.SecurityProfile_RuntimeDefault, first.Linux.SecurityContext.Seccomp.ProfileType)
 	assert.NotEqual(t, runtimeapi.NamespaceMode_NODE, first.Linux.SecurityContext.NamespaceOptions.Network)
 	assert.NotContains(t, first.String(), sentinel)
 	assert.NotContains(t, first.String(), "SHELL_WORKLOAD_BOT_SECRET")
@@ -319,7 +321,7 @@ func TestWorkloadSandboxConfigMetadataUIDAndIsolation(t *testing.T) {
 	fresh, err := model.NewSandboxConfig("bot-42")
 	require.NoError(t, err)
 	assert.Equal(t, ownershipLabels("bot-42"), fresh.Labels)
-	assert.Nil(t, fresh.Annotations)
+	assert.Equal(t, map[string]string{sandboxSeccompKey: "RuntimeDefault"}, fresh.Annotations)
 	assert.NotEqual(t, fresh.Metadata.Uid, first.Metadata.Uid)
 
 	existingMetadata := &runtimeapi.PodSandboxMetadata{
@@ -340,7 +342,7 @@ func TestWorkloadSandboxConfigMetadataUIDAndIsolation(t *testing.T) {
 	require.NotNil(t, existing.Linux.SecurityContext)
 	require.NotNil(t, existing.Linux.SecurityContext.NamespaceOptions)
 	assert.Equal(t, runtimeapi.NamespaceMode_POD, existing.Linux.SecurityContext.NamespaceOptions.Network)
-	assert.Nil(t, existing.Annotations)
+	assert.Equal(t, map[string]string{sandboxSeccompKey: "RuntimeDefault"}, existing.Annotations)
 
 	_, err = model.NewSandboxConfigForExisting("bot-42", nil)
 	require.Error(t, err)
@@ -582,7 +584,9 @@ func TestWorkloadContainerConfigDefaultsAndResources(t *testing.T) {
 	assert.Nil(t, security.SelinuxOptions)
 	assert.Empty(t, security.RunAsUsername)
 	assert.Empty(t, security.SupplementalGroups)
-	assert.Nil(t, security.Seccomp)
+	require.NotNil(t, security.Seccomp)
+	assert.Equal(t, runtimeapi.SecurityProfile_RuntimeDefault, security.Seccomp.ProfileType)
+	assert.Empty(t, security.Seccomp.LocalhostRef)
 	assert.Nil(t, security.Apparmor)
 	assert.Empty(t, security.MaskedPaths)
 	assert.Empty(t, security.ReadonlyPaths)
@@ -809,7 +813,8 @@ func TestWorkloadContainerConfigSecurityContext(t *testing.T) {
 		assert.Nil(t, security.SelinuxOptions)
 		assert.Empty(t, security.RunAsUsername)
 		assert.Empty(t, security.SupplementalGroups)
-		assert.Nil(t, security.Seccomp)
+		require.NotNil(t, security.Seccomp)
+		assert.Equal(t, runtimeapi.SecurityProfile_RuntimeDefault, security.Seccomp.ProfileType)
 		assert.Nil(t, security.Apparmor)
 	})
 
@@ -888,7 +893,7 @@ func TestWorkloadContainerConfigSecurityContext(t *testing.T) {
 func TestWorkloadContainerConfigMounts(t *testing.T) {
 	model := workloadTestModelFromRaw(t, func(raw *config.ShellConfig) {
 		raw.CRI.Volumes = []config.ShellVolume{
-			workloadTestVolume("data", "/host/data/../data", workloadHostPathTypeDirectory),
+			workloadTestVolume("data", "/host/data", workloadHostPathTypeDirectory),
 			workloadTestVolume("cache", "/host/cache", workloadHostPathTypeDirectoryOrCreate),
 		}
 		raw.CRI.VolumeMounts = []config.ShellVolumeMount{
@@ -905,11 +910,11 @@ func TestWorkloadContainerConfigMounts(t *testing.T) {
 	assert.False(t, container.Mounts[0].Readonly)
 
 	assert.Equal(t, "/workspace/data", container.Mounts[1].ContainerPath)
-	assert.Equal(t, "/host/data/../data", container.Mounts[1].HostPath)
+	assert.Equal(t, "/host/data", container.Mounts[1].HostPath)
 	assert.True(t, container.Mounts[1].Readonly)
 
 	assert.Equal(t, "/workspace/data/nested", container.Mounts[2].ContainerPath)
-	assert.Equal(t, "/host/data/../data", container.Mounts[2].HostPath)
+	assert.Equal(t, "/host/data", container.Mounts[2].HostPath)
 	assert.False(t, container.Mounts[2].Readonly)
 
 	for _, mount := range container.Mounts {
@@ -1281,7 +1286,7 @@ func TestWorkloadMetadataNoEnvLeakAndNoProvisioning(t *testing.T) {
 	container := model.NewContainerConfig("bot-42")
 
 	assert.Equal(t, ownershipLabels("bot-42"), sandbox.Labels)
-	assert.Empty(t, sandbox.Annotations)
+	assert.Equal(t, map[string]string{sandboxSeccompKey: "RuntimeDefault"}, sandbox.Annotations)
 	assert.Equal(t, ownershipLabels("bot-42"), container.Labels)
 	assert.Equal(t, map[string]string{configHashAnnotationKey: hash}, container.Annotations)
 

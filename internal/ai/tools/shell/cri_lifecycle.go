@@ -33,16 +33,17 @@ const (
 )
 
 type criDiscovery struct {
-	Status            criStatus
-	RecreationPending bool
-	ContainerID       string
-	SandboxID         string
-	SandboxMetadata   *runtimeapi.PodSandboxMetadata
-	StartedAt         time.Time
-	HasStartTimestamp bool
-	StoredConfigHash  string
-	Details           string
-	Err               error
+	Status             criStatus
+	RecreationPending  bool
+	ContainerID        string
+	SandboxID          string
+	SandboxMetadata    *runtimeapi.PodSandboxMetadata
+	StartedAt          time.Time
+	HasStartTimestamp  bool
+	StoredConfigHash   string
+	emptyDirGeneration string
+	Details            string
+	Err                error
 }
 
 type criDiscoveryState struct {
@@ -111,7 +112,7 @@ func newCRIExecutor(effective config.ShellEffective, client criClient, instanceN
 }
 
 func newCRIErrorRedactor(effective config.ShellEffective, instanceName string) *sensitiveRedactor {
-	values := []string{instanceName, effective.CRI.RuntimeEndpoint}
+	values := []string{instanceName, effective.CRI.RuntimeEndpoint, effective.CRI.EmptyDirRoot, effective.CRI.SeccompProfile.LocalhostProfile}
 	if parsed, err := url.Parse(effective.CRI.RuntimeEndpoint); err == nil {
 		values = append(
 			values,
@@ -417,6 +418,7 @@ func (e *criExecutor) ensureLocked(ctx context.Context) (string, criStatus, erro
 		if err := e.removeWorkloadContainer(ctx, discovery.ContainerID, status); err != nil {
 			return "", status, err
 		}
+		e.retireEmptyDirs(discovery.emptyDirGeneration)
 		containerID, err := e.createWorkloadInReadySandbox(ctx, discovery.SandboxID, discovery.SandboxMetadata)
 		return containerID, status, err
 
@@ -472,6 +474,9 @@ func (e *criExecutor) conflictError(details string) error {
 func (e *criExecutor) prepareWorkload(ctx context.Context) error {
 	if err := e.ensureContextActive(ctx, "before provisioning mounted volumes"); err != nil {
 		return err
+	}
+	if err := e.checkEmptyDirRoot(); err != nil {
+		return e.wrapError("CRI emptyDir preparation failed", "provide an existing private shell.cri.emptyDirRoot writable by the bot user; no workload changes were attempted", err)
 	}
 	if err := e.model.ProvisionVolumes(); err != nil {
 		return e.wrapError(
@@ -590,7 +595,11 @@ func (e *criExecutor) createContainerInSandbox(
 	if err := e.ensureContextActive(ctx, "before creating the workload container"); err != nil {
 		return "", err
 	}
-	containerID, err := e.client.CreateContainer(ctx, sandboxID, e.model.NewContainerConfig(e.instanceName), sandboxCfg)
+	cfg := e.model.NewContainerConfig(e.instanceName)
+	if err := e.mountEmptyDirs(cfg); err != nil {
+		return "", e.wrapError("CRI emptyDir creation failed", "check free space and permissions under shell.cri.emptyDirRoot", err)
+	}
+	containerID, err := e.client.CreateContainer(ctx, sandboxID, cfg, sandboxCfg)
 	if err != nil {
 		return "", e.wrapError(
 			"CRI workload stage failed while creating the workload container",
@@ -842,7 +851,9 @@ func (e *criExecutor) discover(ctx context.Context) criDiscoveryState {
 		}
 	}
 
-	ready := sandboxStatus.State == runtimeapi.PodSandboxState_SANDBOX_READY
+	// An older sandbox cannot acquire a seccomp profile through CreateContainer.
+	ready := sandboxStatus.State == runtimeapi.PodSandboxState_SANDBOX_READY &&
+		(sandbox.GetAnnotations()[sandboxSeccompKey] == "RuntimeDefault" || sandboxStatus.GetAnnotations()[sandboxSeccompKey] == "RuntimeDefault")
 	if len(expected) == 0 {
 		status := criStatusMissing
 		details := "owned sandbox is ready but has no workload container"
@@ -918,11 +929,15 @@ func (e *criExecutor) discover(ctx context.Context) criDiscoveryState {
 	startedAt, hasStart := criStartedAt(containerStatus.StartedAt)
 
 	base := criDiscovery{
-		ContainerID:       containerID,
-		SandboxID:         sandboxID,
-		StartedAt:         startedAt,
-		HasStartTimestamp: hasStart,
-		StoredConfigHash:  storedHash,
+		ContainerID:        containerID,
+		SandboxID:          sandboxID,
+		StartedAt:          startedAt,
+		HasStartTimestamp:  hasStart,
+		StoredConfigHash:   storedHash,
+		emptyDirGeneration: containerStatus.GetAnnotations()[emptyDirAnnotationKey],
+	}
+	if base.emptyDirGeneration == "" {
+		base.emptyDirGeneration = container.GetAnnotations()[emptyDirAnnotationKey]
 	}
 
 	if containerStatus.State != runtimeapi.ContainerState_CONTAINER_RUNNING {

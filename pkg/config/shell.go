@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -40,6 +41,12 @@ const (
 	defaultShellCRIPullPolicy   = shellImagePullIfNotPresent
 	defaultShellCRICPU          = "1000m"
 	defaultShellCRIMemory       = "1Gi"
+
+	shellSeccompRuntimeDefault = "RuntimeDefault"
+	shellSeccompLocalhost      = "Localhost"
+	shellSeccompUnconfined     = "Unconfined"
+
+	shellReservedImplicitTmpVolumeName = "tg-harness-tmp"
 )
 
 var (
@@ -63,10 +70,14 @@ type ShellHostPath struct {
 	Type string `yaml:"type" mapstructure:"type"`
 }
 
-// ShellVolume is a named hostPath volume referenced by volume mounts.
+// ShellEmptyDir is an emptyDir volume source with no configurable options.
+type ShellEmptyDir struct{}
+
+// ShellVolume is a named hostPath or emptyDir volume referenced by mounts.
 type ShellVolume struct {
-	Name     string        `yaml:"name" mapstructure:"name"`
-	HostPath ShellHostPath `yaml:"hostPath" mapstructure:"hostPath"`
+	Name     string         `yaml:"name" mapstructure:"name"`
+	HostPath ShellHostPath  `yaml:"hostPath" mapstructure:"hostPath"`
+	EmptyDir *ShellEmptyDir `yaml:"emptyDir" mapstructure:"emptyDir"`
 }
 
 // ShellVolumeMount mounts a named volume into the workload container.
@@ -103,8 +114,16 @@ type ShellCRIEffective struct {
 	AllowPrivilegeEscalation bool
 	ReadOnlyRootFilesystem   bool
 	DropCapabilities         []string
+	SeccompProfile           ShellSeccompProfile
+	EmptyDirRoot             string
 	Volumes                  []ShellVolume
 	VolumeMounts             []ShellVolumeMount
+}
+
+// ShellSeccompProfile selects the container's seccomp policy.
+type ShellSeccompProfile struct {
+	Type             string `yaml:"type" mapstructure:"type"`
+	LocalhostProfile string `yaml:"localhostProfile" mapstructure:"localhostProfile"`
 }
 
 // ShellEffective is the normalized shell configuration snapshot consumed by
@@ -156,6 +175,7 @@ type ShellHostConfig struct {
 type ShellCRIConfig struct {
 	RuntimeEndpoint string                     `yaml:"runtimeEndpoint" mapstructure:"runtimeEndpoint"`
 	InstanceName    string                     `yaml:"instanceName" mapstructure:"instanceName"`
+	EmptyDirRoot    string                     `yaml:"emptyDirRoot" mapstructure:"emptyDirRoot"`
 	Lifetime        string                     `yaml:"lifetime" mapstructure:"lifetime"`
 	ConflictPolicy  string                     `yaml:"conflictPolicy" mapstructure:"conflictPolicy"`
 	Image           string                     `yaml:"image" mapstructure:"image"`
@@ -190,6 +210,7 @@ type ShellSecurityContextConfig struct {
 	AllowPrivilegeEscalation bool                    `yaml:"allowPrivilegeEscalation" mapstructure:"allowPrivilegeEscalation"`
 	ReadOnlyRootFilesystem   bool                    `yaml:"readOnlyRootFilesystem" mapstructure:"readOnlyRootFilesystem"`
 	Capabilities             ShellCapabilitiesConfig `yaml:"capabilities" mapstructure:"capabilities"`
+	SeccompProfile           *ShellSeccompProfile    `yaml:"seccompProfile" mapstructure:"seccompProfile"`
 }
 
 // ShellCapabilitiesConfig holds capability drops. A nil Drop uses the default
@@ -206,6 +227,7 @@ func DefaultShellConfig() ShellConfig {
 	cpu := defaultShellCRICPU
 	memory := defaultShellCRIMemory
 	drop := cloneShellSlice(defaultShellDropCapability)
+	seccompProfile := &ShellSeccompProfile{Type: shellSeccompRuntimeDefault}
 	return ShellConfig{
 		Enabled:        false,
 		Runtime:        defaultShellRuntime,
@@ -220,6 +242,7 @@ func DefaultShellConfig() ShellConfig {
 		CRI: ShellCRIConfig{
 			RuntimeEndpoint: defaultShellCRIEndpoint,
 			InstanceName:    "",
+			EmptyDirRoot:    "",
 			Lifetime:        defaultShellCRILifetimeText,
 			ConflictPolicy:  defaultShellCRIConflict,
 			Image:           "",
@@ -242,6 +265,7 @@ func DefaultShellConfig() ShellConfig {
 				Capabilities: ShellCapabilitiesConfig{
 					Drop: &drop,
 				},
+				SeccompProfile: seccompProfile,
 			},
 			Volumes:      []ShellVolume{},
 			VolumeMounts: []ShellVolumeMount{},
@@ -348,6 +372,7 @@ func (c *ShellCRIConfig) unmarshalShell(data any) error {
 	}{
 		{field: "runtimeEndpoint", key: "shell.cri.runtimeEndpoint", dst: &c.RuntimeEndpoint},
 		{field: "instanceName", key: "shell.cri.instanceName", dst: &c.InstanceName},
+		{field: "emptyDirRoot", key: "shell.cri.emptyDirRoot", dst: &c.EmptyDirRoot},
 		{field: "lifetime", key: "shell.cri.lifetime", dst: &c.Lifetime},
 		{field: "conflictPolicy", key: "shell.cri.conflictPolicy", dst: &c.ConflictPolicy},
 		{field: "image", key: "shell.cri.image", dst: &c.Image},
@@ -470,20 +495,36 @@ func (s *ShellSecurityContextConfig) unmarshalShell(data any) error {
 		}
 		s.ReadOnlyRootFilesystem = value
 	}
-	capabilitiesRaw, ok := shellLookup(raw, "capabilities")
-	if !ok || capabilitiesRaw == nil {
-		return nil
-	}
-	capabilities, err := shellMapValue("shell.cri.securityContext.capabilities", capabilitiesRaw)
-	if err != nil {
-		return err
-	}
-	if dropRaw, ok := shellLookup(capabilities, "drop"); ok && dropRaw != nil {
-		drop, err := shellDecodeStringList("shell.cri.securityContext.capabilities.drop", dropRaw)
+	if seccompRaw, ok := shellLookup(raw, "seccompProfile"); ok && seccompRaw != nil {
+		seccompKey := "shell.cri.securityContext.seccompProfile"
+		seccomp, err := shellMapValue(seccompKey, seccompRaw)
 		if err != nil {
 			return err
 		}
-		s.Capabilities.Drop = new(drop)
+		profile := ShellSeccompProfile{Type: shellSeccompRuntimeDefault}
+		if s.SeccompProfile != nil {
+			profile = *s.SeccompProfile
+		}
+		if err := shellDecodeStringField(seccomp, "type", fmt.Sprintf("%s.type", seccompKey), &profile.Type); err != nil {
+			return err
+		}
+		if err := shellDecodeStringField(seccomp, "localhostProfile", fmt.Sprintf("%s.localhostProfile", seccompKey), &profile.LocalhostProfile); err != nil {
+			return err
+		}
+		s.SeccompProfile = &profile
+	}
+	if capabilitiesRaw, ok := shellLookup(raw, "capabilities"); ok && capabilitiesRaw != nil {
+		capabilities, err := shellMapValue("shell.cri.securityContext.capabilities", capabilitiesRaw)
+		if err != nil {
+			return err
+		}
+		if dropRaw, ok := shellLookup(capabilities, "drop"); ok && dropRaw != nil {
+			drop, err := shellDecodeStringList("shell.cri.securityContext.capabilities.drop", dropRaw)
+			if err != nil {
+				return err
+			}
+			s.Capabilities.Drop = new(drop)
+		}
 	}
 	return nil
 }
@@ -698,6 +739,17 @@ func shellDecodeVolumes(key string, value any) ([]ShellVolume, error) {
 					return nil, err
 				}
 			}
+			if emptyDirRaw, ok := shellLookup(entry, "emptyDir"); ok && emptyDirRaw != nil {
+				emptyDirKey := fmt.Sprintf("%s.emptyDir", entryKey)
+				emptyDir, err := shellMapValue(emptyDirKey, emptyDirRaw)
+				if err != nil {
+					return nil, err
+				}
+				if len(emptyDir) != 0 {
+					return nil, fmt.Errorf("%s must be an empty mapping {}; emptyDir options such as medium or sizeLimit are unsupported", emptyDirKey)
+				}
+				volume.EmptyDir = &ShellEmptyDir{}
+			}
 			out = append(out, volume)
 		}
 		return out, nil
@@ -790,6 +842,7 @@ func (s *ShellConfig) Effective() (ShellEffective, error) {
 	cri := ShellCRIEffective{
 		RuntimeEndpoint:          s.CRI.RuntimeEndpoint,
 		InstanceName:             s.CRI.InstanceName,
+		EmptyDirRoot:             s.CRI.EmptyDirRoot,
 		ConflictPolicy:           s.CRI.ConflictPolicy,
 		Image:                    s.CRI.Image,
 		ImagePullPolicy:          s.CRI.ImagePullPolicy,
@@ -803,6 +856,10 @@ func (s *ShellConfig) Effective() (ShellEffective, error) {
 		RunAsGroup:               cloneShellInt64(s.CRI.SecurityContext.RunAsGroup),
 		Volumes:                  cloneShellSlice(s.CRI.Volumes),
 		VolumeMounts:             cloneShellSlice(s.CRI.VolumeMounts),
+	}
+	cri.SeccompProfile.Type = shellSeccompRuntimeDefault
+	if s.CRI.SecurityContext.SeccompProfile != nil {
+		cri.SeccompProfile = *s.CRI.SecurityContext.SeccompProfile
 	}
 	if cri.RuntimeEndpoint == "" {
 		cri.RuntimeEndpoint = defaultShellCRIEndpoint
@@ -1025,6 +1082,9 @@ func (c *ShellCRIConfig) validate() error {
 	if err := c.SecurityContext.validate(); err != nil {
 		return err
 	}
+	if err := validateShellEmptyDirRoot(c.EmptyDirRoot, c.Volumes); err != nil {
+		return err
+	}
 	return validateShellVolumes(c.Volumes, c.VolumeMounts)
 }
 
@@ -1075,6 +1135,31 @@ func (s *ShellSecurityContextConfig) validate() error {
 				"shell.cri.securityContext.runAsGroup requires shell.cri.securityContext.runAsUser to be set; omit both to use the image identity",
 			)
 		}
+	}
+	profile := ShellSeccompProfile{Type: shellSeccompRuntimeDefault}
+	if s.SeccompProfile != nil {
+		profile = *s.SeccompProfile
+	}
+	switch profile.Type {
+	case shellSeccompRuntimeDefault, shellSeccompUnconfined:
+		if profile.LocalhostProfile != "" {
+			return fmt.Errorf(
+				"shell.cri.securityContext.seccompProfile.localhostProfile must be empty unless shell.cri.securityContext.seccompProfile.type is %q, got %q",
+				shellSeccompLocalhost, profile.LocalhostProfile,
+			)
+		}
+	case shellSeccompLocalhost:
+		if strings.ContainsRune(profile.LocalhostProfile, '\x00') || !path.IsAbs(profile.LocalhostProfile) || path.Clean(profile.LocalhostProfile) != profile.LocalhostProfile {
+			return fmt.Errorf(
+				"shell.cri.securityContext.seccompProfile.localhostProfile must be a clean absolute path without NUL, got %q",
+				profile.LocalhostProfile,
+			)
+		}
+	default:
+		return fmt.Errorf(
+			"shell.cri.securityContext.seccompProfile.type must be %q, %q, or %q, got %q",
+			shellSeccompRuntimeDefault, shellSeccompLocalhost, shellSeccompUnconfined, profile.Type,
+		)
 	}
 	if s.Capabilities.Drop != nil {
 		seen := make(map[string]int, len(*s.Capabilities.Drop))
@@ -1176,6 +1261,12 @@ func validateShellVolumes(volumes []ShellVolume, mounts []ShellVolumeMount) erro
 		if strings.ContainsRune(volume.Name, '\x00') {
 			return fmt.Errorf("%s.name must not contain NUL, got %q", key, volume.Name)
 		}
+		if volume.Name == shellReservedImplicitTmpVolumeName {
+			return fmt.Errorf(
+				"%s.name %q is reserved for the implicit /tmp emptyDir volume; choose another volume name",
+				key, volume.Name,
+			)
+		}
 		if first, duplicate := volumeIndex[volume.Name]; duplicate {
 			return fmt.Errorf(
 				"%s.name duplicates shell.cri.volumes[%d].name (%q); volume names must be unique",
@@ -1183,22 +1274,38 @@ func validateShellVolumes(volumes []ShellVolume, mounts []ShellVolumeMount) erro
 			)
 		}
 		volumeIndex[volume.Name] = i
-		switch volume.HostPath.Type {
-		case shellHostPathDirectory, shellHostPathDirectoryOrCreate:
-		default:
-			return fmt.Errorf(
-				"%s.hostPath.type must be %q or %q, got %q",
-				key, shellHostPathDirectory, shellHostPathDirectoryOrCreate, volume.HostPath.Type,
-			)
+		hasHostPath := volume.HostPath != (ShellHostPath{})
+		hasEmptyDir := volume.EmptyDir != nil
+		if hasHostPath && hasEmptyDir {
+			return fmt.Errorf("%s must configure exactly one volume source: hostPath or emptyDir", key)
 		}
-		if !strings.HasPrefix(volume.HostPath.Path, "/") {
-			return fmt.Errorf(
-				"%s.hostPath.path must be an absolute host path starting with %q, got %q",
-				key, "/", volume.HostPath.Path,
-			)
+		if !hasHostPath && !hasEmptyDir {
+			return fmt.Errorf("%s must configure hostPath or emptyDir", key)
 		}
-		if strings.ContainsRune(volume.HostPath.Path, '\x00') {
-			return fmt.Errorf("%s.hostPath.path must not contain NUL, got %q", key, volume.HostPath.Path)
+		if hasHostPath {
+			switch volume.HostPath.Type {
+			case shellHostPathDirectory, shellHostPathDirectoryOrCreate:
+			default:
+				return fmt.Errorf(
+					"%s.hostPath.type must be %q or %q, got %q",
+					key, shellHostPathDirectory, shellHostPathDirectoryOrCreate, volume.HostPath.Type,
+				)
+			}
+			if !strings.HasPrefix(volume.HostPath.Path, "/") {
+				return fmt.Errorf(
+					"%s.hostPath.path must be an absolute host path starting with %q, got %q",
+					key, "/", volume.HostPath.Path,
+				)
+			}
+			if strings.ContainsRune(volume.HostPath.Path, '\x00') {
+				return fmt.Errorf("%s.hostPath.path must not contain NUL, got %q", key, volume.HostPath.Path)
+			}
+			if path.Clean(volume.HostPath.Path) != volume.HostPath.Path {
+				return fmt.Errorf(
+					"%s.hostPath.path must be a clean absolute path (no trailing slash or dot segments), got %q",
+					key, volume.HostPath.Path,
+				)
+			}
 		}
 	}
 	mountIndex := make(map[string]int, len(mounts))
@@ -1226,6 +1333,23 @@ func validateShellVolumes(volumes []ShellVolume, mounts []ShellVolumeMount) erro
 			)
 		}
 		mountIndex[mount.MountPath] = i
+	}
+	return nil
+}
+
+func validateShellEmptyDirRoot(root string, volumes []ShellVolume) error {
+	hasEmptyDir := false
+	for _, volume := range volumes {
+		hasEmptyDir = hasEmptyDir || volume.EmptyDir != nil
+	}
+	if root == "" {
+		if hasEmptyDir {
+			return fmt.Errorf("shell.cri.emptyDirRoot is required when shell.cri.volumes uses emptyDir")
+		}
+		return nil
+	}
+	if strings.ContainsRune(root, '\x00') || !path.IsAbs(root) || path.Clean(root) != root {
+		return fmt.Errorf("shell.cri.emptyDirRoot must be a clean absolute path without NUL, got %q", root)
 	}
 	return nil
 }

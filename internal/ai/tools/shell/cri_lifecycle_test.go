@@ -391,9 +391,10 @@ func criLifecycleTestSandboxMetadata(instanceName string) *runtimeapi.PodSandbox
 
 func criLifecycleTestSandbox(id, instanceName string) *runtimeapi.PodSandbox {
 	return &runtimeapi.PodSandbox{
-		Id:       id,
-		Metadata: criLifecycleTestSandboxMetadata(instanceName),
-		Labels:   ownershipLabels(instanceName),
+		Id:          id,
+		Metadata:    criLifecycleTestSandboxMetadata(instanceName),
+		Labels:      ownershipLabels(instanceName),
+		Annotations: map[string]string{sandboxSeccompKey: "RuntimeDefault"},
 	}
 }
 
@@ -438,8 +439,9 @@ func criLifecycleTestWireRunning(
 	}
 	client.podSandboxStatus = func(context.Context, string) (*runtimeapi.PodSandboxStatus, error) {
 		return &runtimeapi.PodSandboxStatus{
-			Id:    sandboxID,
-			State: runtimeapi.PodSandboxState_SANDBOX_READY,
+			Id:          sandboxID,
+			State:       runtimeapi.PodSandboxState_SANDBOX_READY,
+			Annotations: map[string]string{sandboxSeccompKey: "RuntimeDefault"},
 		}, nil
 	}
 	client.listContainers = func(context.Context, string) ([]*runtimeapi.Container, error) {
@@ -467,9 +469,10 @@ func criLifecycleTestWireSingle(
 	}
 	client.podSandboxStatus = func(context.Context, string) (*runtimeapi.PodSandboxStatus, error) {
 		return &runtimeapi.PodSandboxStatus{
-			Id:       sandboxID,
-			Metadata: criLifecycleTestSandboxMetadata(instanceName),
-			State:    sandboxState,
+			Id:          sandboxID,
+			Metadata:    criLifecycleTestSandboxMetadata(instanceName),
+			State:       sandboxState,
+			Annotations: map[string]string{sandboxSeccompKey: "RuntimeDefault"},
 		}, nil
 	}
 	client.listContainers = func(context.Context, string) ([]*runtimeapi.Container, error) {
@@ -1736,9 +1739,10 @@ func TestCRILifecycleRecoveryTransitions(t *testing.T) {
 				return nil, nil
 			}
 			return []*runtimeapi.PodSandbox{{
-				Id:       "sandbox-orig",
-				Metadata: cfg.Metadata,
-				Labels:   ownershipLabels(instanceName),
+				Id:          "sandbox-orig",
+				Metadata:    cfg.Metadata,
+				Labels:      ownershipLabels(instanceName),
+				Annotations: map[string]string{sandboxSeccompKey: "RuntimeDefault"},
 			}}, nil
 		}
 		client.podSandboxStatus = func(context.Context, string) (*runtimeapi.PodSandboxStatus, error) {
@@ -1834,9 +1838,10 @@ func TestCRILifecycleRecoveryTransitions(t *testing.T) {
 		listedMetadata := criLifecycleTestSandboxMetadata(instanceName)
 		client.listPodSandboxes = func(context.Context, map[string]string) ([]*runtimeapi.PodSandbox, error) {
 			return []*runtimeapi.PodSandbox{{
-				Id:       "sandbox-1",
-				Metadata: listedMetadata,
-				Labels:   ownershipLabels(instanceName),
+				Id:          "sandbox-1",
+				Metadata:    listedMetadata,
+				Labels:      ownershipLabels(instanceName),
+				Annotations: map[string]string{sandboxSeccompKey: "RuntimeDefault"},
 			}}, nil
 		}
 		client.podSandboxStatus = func(context.Context, string) (*runtimeapi.PodSandboxStatus, error) {
@@ -1911,9 +1916,10 @@ func TestCRILifecycleRecoveryTransitions(t *testing.T) {
 				tc.mutate(listedMetadata)
 				client.listPodSandboxes = func(context.Context, map[string]string) ([]*runtimeapi.PodSandbox, error) {
 					return []*runtimeapi.PodSandbox{{
-						Id:       "sandbox-1",
-						Metadata: listedMetadata,
-						Labels:   ownershipLabels(instanceName),
+						Id:          "sandbox-1",
+						Metadata:    listedMetadata,
+						Labels:      ownershipLabels(instanceName),
+						Annotations: map[string]string{sandboxSeccompKey: "RuntimeDefault"},
 					}}, nil
 				}
 				client.podSandboxStatus = func(context.Context, string) (*runtimeapi.PodSandboxStatus, error) {
@@ -2019,8 +2025,9 @@ func TestCRILifecycleRecoveryTransitions(t *testing.T) {
 				recorder.install(executor)
 				client.listPodSandboxes = func(context.Context, map[string]string) ([]*runtimeapi.PodSandbox, error) {
 					sandbox := &runtimeapi.PodSandbox{
-						Id:     "sandbox-1",
-						Labels: ownershipLabels(instanceName),
+						Id:          "sandbox-1",
+						Labels:      ownershipLabels(instanceName),
+						Annotations: map[string]string{sandboxSeccompKey: "RuntimeDefault"},
 					}
 					if tc.name == "empty UID metadata" {
 						sandbox.Metadata = &runtimeapi.PodSandboxMetadata{Name: "shell-bot-123"}

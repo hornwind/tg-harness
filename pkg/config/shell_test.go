@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -130,6 +131,8 @@ func TestShellConfig_Defaults(t *testing.T) {
 	assert.False(t, effective.CRI.AllowPrivilegeEscalation)
 	assert.False(t, effective.CRI.ReadOnlyRootFilesystem)
 	assert.Equal(t, []string{"ALL"}, effective.CRI.DropCapabilities)
+	assert.Equal(t, ShellSeccompProfile{Type: "RuntimeDefault"}, effective.CRI.SeccompProfile)
+	assert.Empty(t, effective.CRI.EmptyDirRoot)
 	assert.NotNil(t, effective.CRI.Volumes)
 	assert.Empty(t, effective.CRI.Volumes)
 	assert.NotNil(t, effective.CRI.VolumeMounts)
@@ -935,9 +938,9 @@ func TestShellConfig_CRIValidation(t *testing.T) {
 				{Name: "data", HostPath: ShellHostPath{Path: "/other", Type: "Directory"}},
 			}
 		}, wantErr: "shell.cri.volumes[1].name"},
-		{name: "volume missing hostPath type rejected", mutate: func(c *ShellConfig) {
+		{name: "volume missing source rejected", mutate: func(c *ShellConfig) {
 			c.CRI.Volumes = []ShellVolume{{Name: "data"}}
-		}, wantErr: "shell.cri.volumes[0].hostPath.type"},
+		}, wantErr: "shell.cri.volumes[0] must configure hostPath or emptyDir"},
 		{name: "volume invalid hostPath type rejected", mutate: func(c *ShellConfig) {
 			c.CRI.Volumes = []ShellVolume{{
 				Name:     "data",
@@ -2013,4 +2016,458 @@ shell:
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "shell.cri.resources.limits.cpu")
 	assert.Contains(t, err.Error(), "out of range")
+}
+
+func TestShellConfig_SeccompProfileDecodeValidationAndEffective(t *testing.T) {
+	t.Run("default effective profile", func(t *testing.T) {
+		cfg, err := loadWorkerYAMLErr(t, "tg_token: token\n")
+		require.NoError(t, err)
+		effective, err := cfg.Shell.Effective()
+		require.NoError(t, err)
+		assert.Equal(t, ShellSeccompProfile{Type: "RuntimeDefault"}, effective.CRI.SeccompProfile)
+	})
+
+	valid := []struct {
+		name string
+		yaml string
+		want ShellSeccompProfile
+	}{
+		{
+			name: "explicit runtime default",
+			yaml: `tg_token: token
+shell:
+  enabled: true
+  runtime: cri
+  cri:
+    image: python:3.13-slim
+    securityContext:
+      seccompProfile:
+        type: RuntimeDefault
+`,
+			want: ShellSeccompProfile{Type: "RuntimeDefault"},
+		},
+		{
+			name: "localhost absolute profile",
+			yaml: `tg_token: token
+shell:
+  enabled: true
+  runtime: cri
+  cri:
+    image: python:3.13-slim
+    securityContext:
+      seccompProfile:
+        type: Localhost
+        localhostProfile: /etc/seccomp/shell.json
+`,
+			want: ShellSeccompProfile{Type: "Localhost", LocalhostProfile: "/etc/seccomp/shell.json"},
+		},
+		{
+			name: "unconfined",
+			yaml: `tg_token: token
+shell:
+  enabled: true
+  runtime: cri
+  cri:
+    image: python:3.13-slim
+    securityContext:
+      seccompProfile:
+        type: Unconfined
+`,
+			want: ShellSeccompProfile{Type: "Unconfined"},
+		},
+	}
+	for _, tc := range valid {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := loadWorkerYAMLErr(t, tc.yaml)
+			require.NoError(t, err)
+			require.NoError(t, cfg.validate())
+			effective, err := cfg.Shell.Effective()
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, effective.CRI.SeccompProfile)
+		})
+	}
+
+	invalid := []struct {
+		name string
+		yaml string
+		want string
+	}{
+		{
+			name: "unknown type",
+			yaml: `tg_token: token
+shell:
+  enabled: true
+  runtime: cri
+  cri:
+    image: python:3.13-slim
+    securityContext:
+      seccompProfile:
+        type: OCI
+`,
+			want: "shell.cri.securityContext.seccompProfile.type",
+		},
+		{
+			name: "localhost missing path",
+			yaml: `tg_token: token
+shell:
+  enabled: true
+  runtime: cri
+  cri:
+    image: python:3.13-slim
+    securityContext:
+      seccompProfile:
+        type: Localhost
+`,
+			want: "shell.cri.securityContext.seccompProfile.localhostProfile",
+		},
+		{
+			name: "localhost relative path",
+			yaml: `tg_token: token
+shell:
+  enabled: true
+  runtime: cri
+  cri:
+    image: python:3.13-slim
+    securityContext:
+      seccompProfile:
+        type: Localhost
+        localhostProfile: etc/seccomp.json
+`,
+			want: "shell.cri.securityContext.seccompProfile.localhostProfile",
+		},
+		{
+			name: "localhost non-clean path",
+			yaml: `tg_token: token
+shell:
+  enabled: true
+  runtime: cri
+  cri:
+    image: python:3.13-slim
+    securityContext:
+      seccompProfile:
+        type: Localhost
+        localhostProfile: /etc/../seccomp.json
+`,
+			want: "shell.cri.securityContext.seccompProfile.localhostProfile",
+		},
+		{
+			name: "runtime default with localhost profile",
+			yaml: `tg_token: token
+shell:
+  enabled: true
+  runtime: cri
+  cri:
+    image: python:3.13-slim
+    securityContext:
+      seccompProfile:
+        type: RuntimeDefault
+        localhostProfile: /etc/seccomp.json
+`,
+			want: "shell.cri.securityContext.seccompProfile.localhostProfile",
+		},
+		{
+			name: "unconfined with localhost profile",
+			yaml: `tg_token: token
+shell:
+  enabled: true
+  runtime: cri
+  cri:
+    image: python:3.13-slim
+    securityContext:
+      seccompProfile:
+        type: Unconfined
+        localhostProfile: /etc/seccomp.json
+`,
+			want: "shell.cri.securityContext.seccompProfile.localhostProfile",
+		},
+		{
+			name: "wrong type mapping",
+			yaml: `tg_token: token
+shell:
+  enabled: true
+  runtime: cri
+  cri:
+    image: python:3.13-slim
+    securityContext:
+      seccompProfile: RuntimeDefault
+`,
+			want: "shell.cri.securityContext.seccompProfile",
+		},
+		{
+			name: "wrong field type",
+			yaml: `tg_token: token
+shell:
+  enabled: true
+  runtime: cri
+  cri:
+    image: python:3.13-slim
+    securityContext:
+      seccompProfile:
+        type: 5
+`,
+			want: "shell.cri.securityContext.seccompProfile.type",
+		},
+	}
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := loadWorkerYAMLErr(t, tc.yaml)
+			if err == nil {
+				err = cfg.validate()
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.want)
+		})
+	}
+}
+
+func TestShellConfig_EmptyDirDecodeValidationAndEffective(t *testing.T) {
+	t.Run("emptyDir volume and root accepted", func(t *testing.T) {
+		cfg, err := loadWorkerYAMLErr(t, `tg_token: token
+shell:
+  enabled: true
+  runtime: cri
+  cri:
+    image: python:3.13-slim
+    emptyDirRoot: /var/lib/tg-harness/shell
+    volumes:
+      - name: scratch
+        emptyDir: {}
+      - name: data
+        hostPath:
+          path: /srv/data
+          type: Directory
+    volumeMounts:
+      - name: scratch
+        mountPath: /scratch
+      - name: data
+        mountPath: /data
+        readOnly: true
+`)
+		require.NoError(t, err)
+		require.NoError(t, cfg.validate())
+		effective, err := cfg.Shell.Effective()
+		require.NoError(t, err)
+		assert.Equal(t, "/var/lib/tg-harness/shell", effective.CRI.EmptyDirRoot)
+		require.Len(t, effective.CRI.Volumes, 2)
+		require.NotNil(t, effective.CRI.Volumes[0].EmptyDir)
+		assert.Nil(t, effective.CRI.Volumes[1].EmptyDir)
+	})
+
+	t.Run("emptyDirRoot without emptyDir volume accepted", func(t *testing.T) {
+		cfg := enabledShellCRIForTest()
+		cfg.CRI.EmptyDirRoot = "/var/lib/tg-harness/shell"
+		cfg.CRI.SecurityContext.ReadOnlyRootFilesystem = true
+		require.NoError(t, cfg.validate())
+	})
+
+	t.Run("emptyDirRoot clean absolute validation", func(t *testing.T) {
+		for _, root := range []string{"relative", "/var/lib/../shell", "/var/lib/shell/", "/var/lib/\x00shell"} {
+			cfg := enabledShellCRIForTest()
+			cfg.CRI.EmptyDirRoot = root
+			err := cfg.validate()
+			require.Error(t, err, root)
+			assert.Contains(t, err.Error(), "shell.cri.emptyDirRoot")
+		}
+	})
+
+	t.Run("reserved implicit tmp volume name rejected", func(t *testing.T) {
+		cfg, err := loadWorkerYAMLErr(t, `tg_token: token
+shell:
+  enabled: true
+  runtime: cri
+  cri:
+    image: python:3.13-slim
+    emptyDirRoot: /var/lib/tg-harness/shell
+    volumes:
+      - name: tg-harness-tmp
+        emptyDir: {}
+    volumeMounts:
+      - name: tg-harness-tmp
+        mountPath: /tmp
+`)
+		require.NoError(t, err)
+		err = cfg.validate()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "shell.cri.volumes[0].name")
+		assert.Contains(t, err.Error(), "tg-harness-tmp")
+		assert.Contains(t, err.Error(), "reserved")
+	})
+
+	invalid := []struct {
+		name string
+		yaml string
+		want string
+	}{
+		{
+			name: "emptyDir requires root",
+			yaml: `tg_token: token
+shell:
+  enabled: true
+  runtime: cri
+  cri:
+    image: python:3.13-slim
+    volumes:
+      - name: scratch
+        emptyDir: {}
+`,
+			want: "shell.cri.emptyDirRoot",
+		},
+		{
+			name: "emptyDir options rejected",
+			yaml: `tg_token: token
+shell:
+  enabled: true
+  runtime: cri
+  cri:
+    image: python:3.13-slim
+    emptyDirRoot: /var/lib/tg-harness/shell
+    volumes:
+      - name: scratch
+        emptyDir:
+          medium: Memory
+`,
+			want: "shell.cri.volumes[0].emptyDir",
+		},
+		{
+			name: "emptyDir non-mapping rejected",
+			yaml: `tg_token: token
+shell:
+  enabled: true
+  runtime: cri
+  cri:
+    image: python:3.13-slim
+    emptyDirRoot: /var/lib/tg-harness/shell
+    volumes:
+      - name: scratch
+        emptyDir: yes
+`,
+			want: "shell.cri.volumes[0].emptyDir",
+		},
+		{
+			name: "both sources rejected",
+			yaml: `tg_token: token
+shell:
+  enabled: true
+  runtime: cri
+  cri:
+    image: python:3.13-slim
+    emptyDirRoot: /var/lib/tg-harness/shell
+    volumes:
+      - name: scratch
+        emptyDir: {}
+        hostPath:
+          path: /srv/data
+          type: Directory
+`,
+			want: "shell.cri.volumes[0]",
+		},
+		{
+			name: "emptyDirRoot wrong type rejected",
+			yaml: `tg_token: token
+shell:
+  enabled: true
+  runtime: cri
+  cri:
+    image: python:3.13-slim
+    emptyDirRoot: 5
+`,
+			want: "shell.cri.emptyDirRoot",
+		},
+	}
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := loadWorkerYAMLErr(t, tc.yaml)
+			if err == nil {
+				err = cfg.validate()
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.want)
+		})
+	}
+}
+
+func TestShellConfig_HostPathCleanPathValidation(t *testing.T) {
+	for _, hostPath := range []string{"/data/", "/data/../data", "/./data"} {
+		t.Run(hostPath, func(t *testing.T) {
+			cfg := enabledShellCRIForTest()
+			cfg.CRI.Volumes = []ShellVolume{{
+				Name:     "data",
+				HostPath: ShellHostPath{Path: hostPath, Type: "Directory"},
+			}}
+			err := cfg.validate()
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "shell.cri.volumes[0].hostPath.path")
+			assert.Contains(t, err.Error(), "clean")
+		})
+	}
+}
+
+func TestShellConfig_SecurityIDDecodeRejectsIntegralFloats(t *testing.T) {
+	cases := []struct {
+		name  string
+		value string
+	}{
+		{name: "integral positive float", value: "1000.0"},
+		{name: "integral zero float", value: "0.0"},
+		{name: "scientific notation", value: "1e3"},
+		{name: "positive infinity", value: ".inf"},
+		{name: "negative infinity", value: "-.inf"},
+		{name: "nan", value: ".nan"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := loadWorkerYAMLErr(t, fmt.Sprintf(`tg_token: token
+shell:
+  enabled: true
+  runtime: cri
+  cri:
+    image: python:3.13-slim
+    securityContext:
+      runAsUser: %s
+`, tc.value))
+			require.Error(t, err, "production load must reject runAsUser %s", tc.value)
+			assert.Contains(t, err.Error(), "shell.cri.securityContext.runAsUser")
+			assert.Contains(t, strings.ToLower(err.Error()), "integer")
+			_ = cfg
+
+			v := viper.New()
+			v.SetConfigType("yaml")
+			require.NoError(t, v.ReadConfig(strings.NewReader(fmt.Sprintf(`tg_token: token
+shell:
+  enabled: true
+  runtime: cri
+  cri:
+    image: python:3.13-slim
+    securityContext:
+      runAsUser: %s
+`, tc.value))))
+			setDefaults(v)
+			whole := &Config{Shell: DefaultShellConfig()}
+			err = v.Unmarshal(whole)
+			require.Error(t, err, "whole-struct decode must reject runAsUser %s", tc.value)
+			assert.Contains(t, err.Error(), "shell.cri.securityContext.runAsUser")
+			assert.Contains(t, strings.ToLower(err.Error()), "integer")
+		})
+	}
+
+	t.Run("runAsGroup integral float rejected", func(t *testing.T) {
+		v := viper.New()
+		v.SetConfigType("yaml")
+		require.NoError(t, v.ReadConfig(strings.NewReader(`tg_token: token
+shell:
+  enabled: true
+  runtime: cri
+  cri:
+    image: python:3.13-slim
+    securityContext:
+      runAsUser: 1000
+      runAsGroup: 1000.0
+`)))
+		setDefaults(v)
+		whole := &Config{Shell: DefaultShellConfig()}
+		err := v.Unmarshal(whole)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "shell.cri.securityContext.runAsGroup")
+		assert.Contains(t, strings.ToLower(err.Error()), "integer")
+	})
 }

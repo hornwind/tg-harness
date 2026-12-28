@@ -323,7 +323,11 @@ filesystem:
 # Shared workload and security warnings: one workload serves all admitted chats
 # and groups, so files, processes, logs, network access, and capacity are
 # shared. Each call starts a fresh shell. The container shares the kernel, may
-# run as root under image defaults, and can modify any writable bind mount.
+# run as root under image defaults (startup warns when runAsUser is omitted;
+# set it explicitly), and can modify any writable bind mount. Seccomp defaults
+# to RuntimeDefault for the sandbox and workload; Unconfined logs a startup
+# warning. Host paths must be clean absolute paths without symlinks, must not
+# be "/", and must not overlap the CRI runtime endpoint or shell.cri.emptyDirRoot.
 # Keep the CRI management socket outside all workload mounts. Filesystem tool
 # roots and shell mounts are independent grants.
 #
@@ -354,6 +358,7 @@ filesystem:
 #   cri:
 #     runtimeEndpoint: "unix:///run/cri-dockerd.sock"  # unix:// URL, empty host, absolute path
 #     instanceName: ""          # Valid Kubernetes label value; empty uses bot-<telegram_bot_id>
+#     emptyDirRoot: ""          # Existing clean absolute host directory (real path, mode 0700, owned by bot user); required for emptyDir volumes
 #     lifetime: "0"             # Non-negative Go duration; "0" unlimited; absolute age from start
 #     conflictPolicy: "Error"   # "Error" (default) or "Recreate" (removes conflicts incl. foreign members)
 #     image: ""                 # Required when enabled; e.g. "python:3.13-slim"; must provide shell and live startup
@@ -367,20 +372,25 @@ filesystem:
 #         cpu: "1000m"          # Kubernetes quantity; positive minimum 1m; "0" disables the limit
 #         memory: "1Gi"         # Kubernetes quantity; positive minimum 1B; "0" disables; positive disables extra swap
 #     securityContext:
-#       # runAsUser: 1000        # Optional non-negative ID; 0 is root; absent uses image identity
-#       # runAsGroup: 1000       # Optional non-negative ID; requires runAsUser
+#       # runAsUser: 1000        # Recommended explicit non-negative integer ID; omitted uses image identity (often root/0) and logs a startup warning; 0 is explicit root
+#       # runAsGroup: 1000       # Optional non-negative integer ID; requires runAsUser
 #       allowPrivilegeEscalation: false  # false (default) maps to no-new-privileges
-#       readOnlyRootFilesystem: false    # Read-only root; background logs use a fixed path under /tmp, so mount writable storage at /tmp
+#       readOnlyRootFilesystem: false    # Read-only root; with emptyDirRoot set, a writable emptyDir is mounted at /tmp automatically unless an explicit /tmp mount exists
+#       seccompProfile:
+#         type: "RuntimeDefault"   # "RuntimeDefault" (default), "Localhost", or "Unconfined"; sandbox always uses RuntimeDefault
+#         # localhostProfile: "/etc/seccomp/shell.json"  # Clean absolute runtime-host path; required for Localhost, forbidden otherwise
 #       capabilities:
 #         drop: ["ALL"]         # Omit for ALL; [] drops none; capabilities.add and privileged are unsupported
 #     volumes:
 #       - name: workspace
 #         hostPath:
-#           path: "/srv/bot/workspace"  # Absolute host path
+#           path: "/srv/bot/workspace"  # Clean absolute host path; not "/"; no symlinks; no overlap with endpoint/emptyDirRoot
 #           type: Directory            # "Directory" or "DirectoryOrCreate" only
 #       - name: scratch
+#         emptyDir: {}                # Disk-backed emptyDir; requires emptyDirRoot; no medium/sizeLimit
+#       - name: cache
 #         hostPath:
-#           path: "/srv/bot/scratch"    # May differ from the container mountPath
+#           path: "/srv/bot/cache"
 #           type: DirectoryOrCreate     # Creates missing directory and parents with mode 0755
 #     volumeMounts:
 #       - name: workspace
