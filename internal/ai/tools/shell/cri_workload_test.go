@@ -27,6 +27,7 @@ func workloadTestEffective(t *testing.T, mutate func(*config.ShellConfig)) confi
 	t.Helper()
 	raw := config.DefaultShellConfig()
 	raw.Enabled = true
+	raw.Runtime = "cri"
 	raw.CRI.Image = "example.test/shell:1"
 	if mutate != nil {
 		mutate(&raw)

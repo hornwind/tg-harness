@@ -21,6 +21,7 @@ For native arm64 builds, [docker-build-arm64.sh](../docker-build-arm64.sh) uses 
 | --- | --- |
 | Basic chat | Telegram Bot API and an OpenAI-compatible model endpoint. |
 | Graph memory | A supported graph database, an embedding endpoint, and configured model backends; optional reranker. |
+| [Shell in a Docker container](cri-dockerd.md) | Docker Engine and cri-dockerd on the bot host. |
 | MCP | Each configured executable and its own dependencies, credentials, and network access. |
 | Wiki, cron, Dreaming | Configured model backends and writable local files; Dreaming additionally uses graph memory for its graph phase. |
 

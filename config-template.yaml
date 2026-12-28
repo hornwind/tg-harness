@@ -313,14 +313,13 @@ filesystem:
 # incidentally resolve are unsupported and unstable. Config.String() does not
 # render this section.
 #
-# Runtime selection: runtime defaults to "cri"; host requires explicit
-# runtime: host, grants commands the bot process's OS access (including
-# reachable sockets), and is never an automatic fallback from cri. The selected
-# runtime block is validated; the unselected block is ignored even if malformed.
+# Set runtime: "cri" to run commands in a container. See docs/cri-dockerd.md.
+# The cri block alone does not select CRI. Only the selected runtime block is
+# validated. CRI failures never trigger a fallback to the host.
 # Runtime, shell, image, mounts, identity, environment, and resources are
 # operator-only and cannot be selected by the model.
 #
-# Shared workload and security warnings: one workload serves all admitted chats
+# CRI workload and security warnings: one workload serves all admitted chats
 # and groups, so files, processes, logs, network access, and capacity are
 # shared. Each call starts a fresh shell. The container shares the kernel, may
 # run as root under image defaults (startup warns when runAsUser is omitted;
@@ -332,7 +331,7 @@ filesystem:
 # outside writable mounts and filesystem tool write grants. Filesystem tool
 # roots and shell mounts are independent grants.
 #
-# Docker deployments require Docker Engine with cri-dockerd v0.4.11 configured
+# Using CRI with Docker requires Docker Engine with cri-dockerd v0.4.11 configured
 # with --streaming-bind-addr=127.0.0.1 (or another loopback address reachable
 # from the bot). The adapter's default binds all addresses and is rejected by
 # the bot's loopback-only stream URL check.
@@ -343,12 +342,14 @@ filesystem:
 # remain registered. Review and remove stale tool_search overrides as well.
 #
 # The shape below matches the Combined configuration example documented in
-# docs/configuration.md. Values are illustrative; enabling requires uncommenting
-# with your own image, mount, and security choices.
+# docs/configuration.md. For host execution, uncomment shell and set enabled
+# to true. For CRI, also set runtime to "cri" and configure the cri block.
 #
 # shell:
-#   enabled: false              # Disabled default; explicit opt-in
-#   runtime: "cri"              # "cri" (default) or "host"; no host fallback
+#   # WARNING: Enabling shell access runs commands on the host by default,
+#   # with the bot process's permissions, including access to files and sockets.
+#   enabled: false
+#   runtime: "host"             # "host" (default) or "cri"
 #   shell: "bash"               # "sh", "bash" (default); "zsh" parsing is experimental
 #   timeout: "60s"              # Positive Go duration; foreground default and per-call maximum
 #   max_output_bytes: 32768     # Positive shared stdout/stderr capture budget
@@ -362,7 +363,7 @@ filesystem:
 #     emptyDirRoot: "/srv/bot/emptydir"  # Create as the bot user with mode 0700 for the scratch volume below
 #     lifetime: "0"             # Non-negative Go duration; "0" unlimited; absolute age from start
 #     conflictPolicy: "Error"   # "Error" (default) or "Recreate" (removes conflicts incl. foreign members)
-#     image: ""                 # Required when enabled; e.g. "python:3.13-slim"; must provide shell and live startup
+#     image: ""                 # Required for CRI; e.g. "python:3.13-slim"; must provide shell and live startup
 #     imagePullPolicy: "IfNotPresent"  # "IfNotPresent", "Always", or "Never"; applied at creation/recovery
 #     command: []               # Kubernetes override semantics; empty keeps image entrypoint
 #     args: []                  # Empty keeps image args; no keepalive is injected

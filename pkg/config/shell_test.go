@@ -27,6 +27,7 @@ func shellStringSlicePtrForTest(values ...string) *[]string {
 func enabledShellCRIForTest() ShellConfig {
 	cfg := DefaultShellConfig()
 	cfg.Enabled = true
+	cfg.Runtime = "cri"
 	cfg.CRI.Image = "python:3.13-slim"
 	return cfg
 }
@@ -101,7 +102,7 @@ func TestShellConfig_Defaults(t *testing.T) {
 
 	effective, err := cfg.Shell.Effective()
 	require.NoError(t, err)
-	assert.Equal(t, "cri", effective.Runtime)
+	assert.Equal(t, "host", effective.Runtime)
 	assert.Equal(t, "bash", effective.Shell)
 	assert.Equal(t, 60*time.Second, effective.Timeout)
 	assert.Equal(t, "60s", effective.TimeoutText)
@@ -110,6 +111,10 @@ func TestShellConfig_Defaults(t *testing.T) {
 	assert.NotNil(t, effective.Host.Env)
 	assert.Empty(t, effective.Host.Env)
 	assert.Empty(t, effective.Host.WorkingDir)
+
+	cfg.Shell.Runtime = "cri"
+	effective, err = cfg.Shell.Effective()
+	require.NoError(t, err)
 	assert.Equal(t, "unix:///run/cri-dockerd.sock", effective.CRI.RuntimeEndpoint)
 	assert.Empty(t, effective.CRI.InstanceName)
 	assert.Equal(t, time.Duration(0), effective.CRI.Lifetime)
@@ -139,11 +144,19 @@ func TestShellConfig_Defaults(t *testing.T) {
 	assert.Empty(t, effective.CRI.VolumeMounts)
 }
 
+func TestShellConfig_EnabledWithoutRuntimeUsesHost(t *testing.T) {
+	cfg, err := loadWorkerYAMLErr(t, "tg_token: token\nshell:\n  enabled: true\n")
+	require.NoError(t, err)
+	require.NoError(t, cfg.validate())
+	require.True(t, cfg.Shell.Enabled)
+	assert.Equal(t, "host", cfg.Shell.Runtime)
+}
+
 func TestShellConfig_FullDefaultsRoundTrip(t *testing.T) {
 	const yamlStr = `tg_token: token
 shell:
   enabled: false
-  runtime: cri
+  runtime: host
   shell: bash
   timeout: "60s"
   max_output_bytes: 32768
@@ -308,10 +321,7 @@ func TestShellConfig_GetterReflectsRootField(t *testing.T) {
 	getter := cfg.GetShellConfig()
 	assert.Same(t, &cfg.Shell, getter)
 
-	configured := DefaultShellConfig()
-	configured.Enabled = true
-	configured.CRI.Image = "python:3.13-slim"
-	cfg.Shell = configured
+	cfg.Shell = enabledShellCRIForTest()
 	assert.True(t, getter.Enabled)
 	assert.Equal(t, "python:3.13-slim", getter.CRI.Image)
 }
@@ -1347,7 +1357,7 @@ func TestShellConfig_EffectiveDefaults(t *testing.T) {
 	zeroEffective, err := (&ShellConfig{}).Effective()
 	require.NoError(t, err)
 
-	assert.Equal(t, "cri", zeroEffective.Runtime)
+	assert.Equal(t, "host", zeroEffective.Runtime)
 	assert.Equal(t, "bash", zeroEffective.Shell)
 	assert.Equal(t, 60*time.Second, zeroEffective.Timeout)
 	assert.Equal(t, "60s", zeroEffective.TimeoutText)
@@ -1356,6 +1366,13 @@ func TestShellConfig_EffectiveDefaults(t *testing.T) {
 	assert.NotNil(t, zeroEffective.Host.Env)
 	assert.Empty(t, zeroEffective.Host.Env)
 	assert.Empty(t, zeroEffective.Host.WorkingDir)
+	defaultRaw := DefaultShellConfig()
+	defaultEffective, err := defaultRaw.Effective()
+	require.NoError(t, err)
+	assert.Equal(t, defaultEffective, zeroEffective)
+
+	zeroEffective, err = (&ShellConfig{Runtime: "cri"}).Effective()
+	require.NoError(t, err)
 	assert.Equal(t, "unix:///run/cri-dockerd.sock", zeroEffective.CRI.RuntimeEndpoint)
 	assert.Empty(t, zeroEffective.CRI.InstanceName)
 	assert.Equal(t, time.Duration(0), zeroEffective.CRI.Lifetime)
@@ -1382,12 +1399,7 @@ func TestShellConfig_EffectiveDefaults(t *testing.T) {
 	assert.NotNil(t, zeroEffective.CRI.VolumeMounts)
 	assert.Empty(t, zeroEffective.CRI.VolumeMounts)
 
-	defaultRaw := DefaultShellConfig()
-	defaultEffective, err := defaultRaw.Effective()
-	require.NoError(t, err)
-	assert.Equal(t, defaultEffective, zeroEffective)
-
-	presence := DefaultShellConfig()
+	presence := enabledShellCRIForTest()
 	presence.Host.InheritEnv = shellStringSlicePtrForTest()
 	presence.CRI.SecurityContext.Capabilities.Drop = shellStringSlicePtrForTest()
 	presence.CRI.Resources.Limits.CPU = shellStringPtrForTest("0")
@@ -1412,7 +1424,7 @@ func TestShellConfig_EffectiveDefaults(t *testing.T) {
 }
 
 func TestShellConfig_EffectiveDurationText(t *testing.T) {
-	shell := DefaultShellConfig()
+	shell := enabledShellCRIForTest()
 	shell.Timeout = "1m"
 	shell.CRI.Lifetime = "1h30m"
 	effective, err := shell.Effective()
@@ -1422,7 +1434,7 @@ func TestShellConfig_EffectiveDurationText(t *testing.T) {
 	assert.Equal(t, 90*time.Minute, effective.CRI.Lifetime)
 	assert.Equal(t, "1h30m", effective.CRI.LifetimeText)
 
-	shell = DefaultShellConfig()
+	shell = enabledShellCRIForTest()
 	shell.Timeout = "90s"
 	shell.CRI.Lifetime = "0s"
 	effective, err = shell.Effective()
@@ -1466,7 +1478,7 @@ func TestShellConfig_EffectiveErrors(t *testing.T) {
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
-			cfg := DefaultShellConfig()
+			cfg := enabledShellCRIForTest()
 			tt.mutate(&cfg)
 			_, err := cfg.Effective()
 			require.Error(t, err)

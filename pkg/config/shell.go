@@ -31,7 +31,7 @@ const (
 	shellHostPathDirectory         = "Directory"
 	shellHostPathDirectoryOrCreate = "DirectoryOrCreate"
 
-	defaultShellRuntime         = shellRuntimeCRI
+	defaultShellRuntime         = shellRuntimeHost
 	defaultShellName            = shellNameBash
 	defaultShellTimeoutText     = "60s"
 	defaultShellMaxOutputBytes  = 32768

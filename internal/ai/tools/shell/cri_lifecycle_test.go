@@ -359,6 +359,7 @@ func criLifecycleTestEffective(t *testing.T, mutate func(*config.ShellEffective)
 	t.Helper()
 	raw := config.DefaultShellConfig()
 	raw.Enabled = true
+	raw.Runtime = "cri"
 	raw.CRI.Image = "example/shell:test"
 	effective, err := raw.Effective()
 	require.NoError(t, err)
