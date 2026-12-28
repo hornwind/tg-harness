@@ -201,7 +201,7 @@ func TestWorkloadImplicitEmptyDirTmpRules(t *testing.T) {
 		effective := workloadTestEffective(t, nil)
 		effective.CRI.ReadOnlyRootFilesystem = true
 		model := securityTestModel(t, effective)
-		assert.Empty(t, model.emptyDirRoot)
+		assert.False(t, model.usesEmptyDir)
 		assert.Empty(t, model.mounts)
 		assert.Empty(t, model.volumes)
 	})
@@ -211,7 +211,7 @@ func TestWorkloadImplicitEmptyDirTmpRules(t *testing.T) {
 		effective := workloadTestEffective(t, nil)
 		effective.CRI.EmptyDirRoot = root
 		model := securityTestModel(t, effective)
-		assert.Empty(t, model.emptyDirRoot)
+		assert.False(t, model.usesEmptyDir)
 		assert.Empty(t, model.mounts)
 		assert.Empty(t, model.volumes)
 	})
@@ -228,7 +228,7 @@ func TestWorkloadImplicitEmptyDirTmpRules(t *testing.T) {
 		effective.CRI.VolumeMounts = []config.ShellVolumeMount{{Name: "data", MountPath: "/tmp/"}}
 		model := securityTestModel(t, effective)
 
-		assert.Empty(t, model.emptyDirRoot)
+		assert.False(t, model.usesEmptyDir)
 		require.Len(t, model.mounts, 1)
 		assert.Equal(t, "/tmp/", model.mounts[0].MountPath)
 		assert.Equal(t, "data", model.mounts[0].VolumeName)
@@ -369,6 +369,101 @@ func TestWorkloadHostPathProvisioningHardening(t *testing.T) {
 	})
 }
 
+func TestCRIMountIsolation(t *testing.T) {
+	host := t.TempDir()
+	alias := filepath.Join(t.TempDir(), "alias")
+	require.NoError(t, os.Symlink(host, alias))
+
+	t.Run("socket alias on creation and verified reuse", func(t *testing.T) {
+		cfg := securityTestHostPathEffective(t, host, "Directory")
+		cfg.CRI.VolumeMounts[0].ReadOnly = true
+		cfg.CRI.RuntimeEndpoint = fmt.Sprintf("unix://%s/cri.sock", alias)
+		client := &criLifecycleTestClient{}
+		executor := criLifecycleTestNewExecutor(t, cfg, client, "bot-123")
+		assert.ErrorContains(t, executor.model.ProvisionVolumes(), "overlaps the CRI runtime endpoint")
+		criLifecycleTestWireRunning(client, executor, "bot-123", time.Now().Add(-time.Minute))
+		executor.markVerified("container-1")
+		id, _, err := executor.ensureLocked(t.Context())
+		assert.ErrorContains(t, err, "overlaps the CRI runtime endpoint")
+		assert.Empty(t, id)
+	})
+
+	t.Run("only read-only mounts may contain the profile", func(t *testing.T) {
+		cfg := securityTestHostPathEffective(t, host, "Directory")
+		require.NoError(t, os.WriteFile(filepath.Join(host, "profile.json"), []byte("{}"), 0o600))
+		for _, dir := range []string{host, alias} {
+			cfg.CRI.SeccompProfile = config.ShellSeccompProfile{Type: "Localhost", LocalhostProfile: filepath.Join(dir, "profile.json")}
+			cfg.CRI.VolumeMounts[0].ReadOnly = false
+			assert.ErrorContains(t, securityTestModel(t, cfg).ProvisionVolumes(), "localhostProfile")
+			cfg.CRI.VolumeMounts[0].ReadOnly = true
+			require.NoError(t, securityTestModel(t, cfg).ProvisionVolumes())
+		}
+	})
+
+	t.Run("inactive emptyDirRoot remains private", func(t *testing.T) {
+		cfg := securityTestHostPathEffective(t, host, "Directory")
+		cfg.CRI.EmptyDirRoot = filepath.Join(host, "retained")
+		require.NoError(t, os.Mkdir(cfg.CRI.EmptyDirRoot, 0o700))
+		require.ErrorContains(t, securityTestModel(t, cfg).ProvisionVolumes(), "overlaps shell.cri.emptyDirRoot")
+	})
+
+	t.Run("intermediate links cannot be controlled by a writable mount", func(t *testing.T) {
+		target := filepath.Join(t.TempDir(), "target")
+		require.NoError(t, os.WriteFile(target, nil, 0o600))
+		require.NoError(t, os.Symlink(target, filepath.Join(host, "link")))
+		cfg := securityTestHostPathEffective(t, host, "Directory")
+		cfg.CRI.SeccompProfile = config.ShellSeccompProfile{Type: "Localhost", LocalhostProfile: filepath.Join(alias, "link")}
+		assert.ErrorContains(t, securityTestModel(t, cfg).ProvisionVolumes(), "localhostProfile")
+		cfg.CRI.SeccompProfile = config.ShellSeccompProfile{}
+		cfg.CRI.RuntimeEndpoint = fmt.Sprintf("unix://%s/link", alias)
+		assert.ErrorContains(t, securityTestModel(t, cfg).ProvisionVolumes(), "overlaps the CRI runtime endpoint")
+	})
+
+	t.Run("profile link traverses a writable directory before dot dot", func(t *testing.T) {
+		require.NoError(t, os.Mkdir(filepath.Join(host, "pivot"), 0o700))
+		link := filepath.Join(t.TempDir(), "profile")
+		require.NoError(t, os.Symlink(fmt.Sprintf("%s/pivot/../../profile.json", host), link))
+		cfg := securityTestHostPathEffective(t, host, "Directory")
+		cfg.CRI.SeccompProfile = config.ShellSeccompProfile{Type: "Localhost", LocalhostProfile: link}
+		require.ErrorContains(t, securityTestModel(t, cfg).ProvisionVolumes(), "localhostProfile")
+	})
+
+	t.Run("mount changed after provisioning", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "data")
+		cfg := securityTestHostPathEffective(t, dir, "DirectoryOrCreate")
+		client := &criLifecycleTestClient{}
+		executor := criLifecycleTestNewExecutor(t, cfg, client, "bot-123")
+		require.NoError(t, executor.model.ProvisionVolumes())
+		require.NoError(t, os.Remove(dir))
+		_, err := executor.createContainerInSandbox(t.Context(), "sandbox-1", &runtimeapi.PodSandboxConfig{})
+		assert.ErrorIs(t, err, os.ErrNotExist)
+		require.NoError(t, os.WriteFile(dir, nil, 0o600))
+		_, err = executor.createContainerInSandbox(t.Context(), "sandbox-1", &runtimeapi.PodSandboxConfig{})
+		assert.ErrorContains(t, err, "not a directory")
+		require.NoError(t, os.Remove(dir))
+		require.NoError(t, os.Symlink(host, dir))
+		_, err = executor.createContainerInSandbox(t.Context(), "sandbox-1", &runtimeapi.PodSandboxConfig{})
+		assert.ErrorContains(t, err, "symlink")
+		assert.Empty(t, client.methodNames())
+	})
+
+	t.Run("changed emptyDir parent blocks allocation and retirement", func(t *testing.T) {
+		root := t.TempDir()
+		require.NoError(t, os.Chmod(root, 0o700))
+		cfg := securityTestEmptyDirEffective(t, root, config.ShellVolumeMount{Name: "scratch", MountPath: "/scratch"})
+		executor := criLifecycleTestNewExecutor(t, cfg, &criLifecycleTestClient{}, "bot-123")
+		require.NoError(t, executor.checkEmptyDirRoot())
+		parent := executor.emptyDirParent()
+		require.NoError(t, os.Remove(parent))
+		other := t.TempDir()
+		require.NoError(t, os.Mkdir(filepath.Join(other, "work-123"), 0o700))
+		require.NoError(t, os.Symlink(other, parent))
+		assert.Error(t, executor.mountEmptyDirs(executor.model.NewContainerConfig("bot-123")))
+		executor.retireEmptyDirs("work-123")
+		assert.DirExists(t, filepath.Join(other, "work-123"))
+	})
+}
+
 func TestEmptyDirCheckAndMountLifecycle(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "empty-root")
 	require.NoError(t, os.Mkdir(root, 0o700))
@@ -473,9 +568,9 @@ func TestEmptyDirCheckAndMountLifecycle(t *testing.T) {
 		})
 		e.CRI.VolumeMounts = append(e.CRI.VolumeMounts, config.ShellVolumeMount{Name: "data", MountPath: "/data"})
 		x := criLifecycleTestNewExecutor(t, e, &criLifecycleTestClient{}, "bot-123")
-		err := x.checkEmptyDirRoot()
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "must not overlap")
+		err := x.prepareWorkload(t.Context())
+		require.ErrorContains(t, err, "overlaps shell.cri.emptyDirRoot")
+		assert.NoDirExists(t, x.emptyDirParent())
 	})
 }
 

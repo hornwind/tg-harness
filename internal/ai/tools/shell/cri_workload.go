@@ -216,6 +216,7 @@ type workloadModel struct {
 	volumes                  []workloadVolume
 	mounts                   []workloadMount
 	emptyDirRoot             string
+	usesEmptyDir             bool
 	runtimeEndpointPath      string
 	configHash               string
 }
@@ -287,18 +288,19 @@ func newWorkloadModel(cfg config.ShellEffective) (workloadModel, error) {
 		readOnlyRootFilesystem:   cri.ReadOnlyRootFilesystem,
 		dropCapabilities:         dropCapabilities,
 		seccomp:                  seccomp,
+		emptyDirRoot:             cri.EmptyDirRoot,
 		volumes:                  volumes,
 		mounts:                   mounts,
 	}
 	if parsed, parseErr := url.Parse(cri.RuntimeEndpoint); parseErr == nil && parsed.Scheme == "unix" && parsed.Path != "" {
-		model.runtimeEndpointPath = path.Clean(parsed.Path)
+		model.runtimeEndpointPath = parsed.Path
 	}
 	for _, volume := range volumes {
 		if volume.Type == "emptyDir" {
 			if !filepath.IsAbs(cri.EmptyDirRoot) {
 				return workloadModel{}, fmt.Errorf("shell.cri.emptyDirRoot must be an absolute path when emptyDir volumes or an implicit /tmp mount are configured; set shell.cri.emptyDirRoot and retry")
 			}
-			model.emptyDirRoot = cri.EmptyDirRoot
+			model.usesEmptyDir = true
 			break
 		}
 	}
@@ -321,43 +323,107 @@ func (m workloadModel) ConfigHash() string {
 	return m.configHash
 }
 
-func (m workloadModel) ProvisionVolumes() error {
+// Record every directory entered, including those left via ".." or another link.
+func resolveProtectedPath(name string, visited map[string]bool) (string, error) {
+	const maxLinks = 40 // Linux path resolution limit.
+	links := 0
+	dir, rest := "/", name
+	for rest != "" {
+		part, tail, _ := strings.Cut(rest, "/")
+		rest = tail
+		if part == "" || part == "." {
+			continue
+		}
+		next := filepath.Join(dir, part)
+		visited[next] = true
+		info, err := os.Lstat(next)
+		if errors.Is(err, fs.ErrNotExist) {
+			// A socket may not exist yet. Preserve its resolved parent and missing suffix.
+			return filepath.Join(next, rest), nil
+		}
+		if err != nil {
+			return "", err
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			dir = next
+			continue
+		}
+		links++
+		if links > maxLinks {
+			return "", fmt.Errorf("too many symbolic links")
+		}
+		target, err := os.Readlink(next)
+		if err != nil {
+			return "", err
+		}
+		if filepath.IsAbs(target) {
+			dir = "/"
+		}
+		// Resolve links before processing any subsequent ".." component.
+		rest = fmt.Sprintf("%s/%s", target, rest)
+	}
+	return dir, nil
+}
+
+func (m workloadModel) checkMountIsolation() error {
 	for _, volume := range m.volumes {
 		if volume.Type == "emptyDir" {
 			continue
 		}
 		key := fmt.Sprintf("shell.cri.volumes[%d]", volume.ConfigIndex)
-		if volume.ConfigIndex < 0 {
-			key = "shell.cri.volumes"
-		}
 		if volume.HostPath == "/" {
 			return fmt.Errorf(
 				"%s.hostPath.path must not be %q for volume %q; choose a dedicated host directory and retry",
 				key, "/", volume.Name,
 			)
 		}
-		if m.runtimeEndpointPath != "" && hostPathsOverlap(volume.HostPath, m.runtimeEndpointPath) {
-			return fmt.Errorf(
-				"%s.hostPath.path %q overlaps the CRI runtime endpoint socket path %q for volume %q; keep the CRI management socket outside all workload mounts and choose another host directory",
-				key, volume.HostPath, m.runtimeEndpointPath, volume.Name,
-			)
+	}
+	for _, protected := range []struct {
+		name, path   string
+		writableOnly bool
+	}{
+		{name: "the CRI runtime endpoint socket", path: m.runtimeEndpointPath},
+		{name: "shell.cri.emptyDirRoot", path: m.emptyDirRoot},
+		{name: "shell.cri.securityContext.seccompProfile.localhostProfile", path: m.seccomp.LocalhostProfile, writableOnly: true},
+	} {
+		if protected.path == "" {
+			continue
 		}
-		if m.emptyDirRoot != "" && hostPathsOverlap(volume.HostPath, m.emptyDirRoot) {
-			return fmt.Errorf(
-				"%s.hostPath.path %q overlaps shell.cri.emptyDirRoot %q for volume %q; choose separate directories and retry",
-				key, volume.HostPath, m.emptyDirRoot, volume.Name,
-			)
+		var visited map[string]bool
+		var resolved string
+		for _, mount := range m.mounts {
+			if mount.HostPath == "" || (protected.writableOnly && mount.ReadOnly) {
+				continue
+			}
+			if visited == nil {
+				visited = make(map[string]bool)
+				var err error
+				resolved, err = resolveProtectedPath(protected.path, visited)
+				if err != nil {
+					return fmt.Errorf("cannot resolve %s for mount isolation: %w; verify the host path and permissions", protected.name, err)
+				}
+			}
+			if visited[mount.HostPath] || hostPathsOverlap(mount.HostPath, protected.path) || hostPathsOverlap(mount.HostPath, resolved) {
+				return fmt.Errorf("hostPath for volume %q overlaps %s; choose a separate host directory and retry", mount.VolumeName, protected.name)
+			}
 		}
-		if err := checkHostPathSymlinks(volume.HostPath); err != nil {
-			return fmt.Errorf(
-				"%s.hostPath.path %q for volume %q is not a safe directory path: %w; use a real directory path without symlinks and retry",
-				key, volume.HostPath, volume.Name, err,
-			)
+	}
+	return nil
+}
+
+func (m workloadModel) ProvisionVolumes() error {
+	if err := m.checkMountIsolation(); err != nil {
+		return err
+	}
+	for _, volume := range m.volumes {
+		if volume.Type == "emptyDir" {
+			continue
 		}
-		info, err := os.Lstat(volume.HostPath)
+		key := fmt.Sprintf("shell.cri.volumes[%d]", volume.ConfigIndex)
+		err := checkHostDirectory(volume.HostPath)
 		if err != nil {
 			if !errors.Is(err, fs.ErrNotExist) {
-				return fmt.Errorf("could not inspect volume %q host path %q: %w; check that parent paths exist and are directories and that path permissions allow access, then retry", volume.Name, volume.HostPath, err)
+				return fmt.Errorf("%s.hostPath.path %q for volume %q is unsafe: %w; check parent directories and permissions and retry", key, volume.HostPath, volume.Name, err)
 			}
 			if volume.Type != workloadHostPathTypeDirectoryOrCreate {
 				return fmt.Errorf(
@@ -372,22 +438,27 @@ func (m workloadModel) ProvisionVolumes() error {
 			if err := os.MkdirAll(volume.HostPath, 0o755); err != nil {
 				return fmt.Errorf("could not create volume %q host path %q with mode 0755: %w; check parent directory permissions and retry", volume.Name, volume.HostPath, err)
 			}
-			continue
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf(
-				"%s.hostPath.path %q for volume %q is a symlink; use a real directory path and retry",
-				key, volume.HostPath, volume.Name,
-			)
-		}
-		if !info.IsDir() {
-			return fmt.Errorf("volume %q host path %q exists but is not a directory; remove or replace it with a directory, or correct %s.hostPath.path and retry", volume.Name, volume.HostPath, key)
 		}
 	}
 	return nil
 }
 
-func checkHostPathSymlinks(hostPath string) error {
+func (m workloadModel) checkProvisionedMounts() error {
+	if err := m.checkMountIsolation(); err != nil {
+		return err
+	}
+	for _, volume := range m.volumes {
+		if volume.Type == "emptyDir" {
+			continue
+		}
+		if err := checkHostDirectory(volume.HostPath); err != nil {
+			return fmt.Errorf("shell.cri.volumes[%d].hostPath.path for volume %q is no longer a safe directory: %w", volume.ConfigIndex, volume.Name, err)
+		}
+	}
+	return nil
+}
+
+func checkHostDirectory(hostPath string) error {
 	cleaned := path.Clean(hostPath)
 	cur := "/"
 	for _, part := range strings.Split(strings.TrimPrefix(cleaned, "/"), "/") {
@@ -397,15 +468,12 @@ func checkHostPathSymlinks(hostPath string) error {
 		cur = path.Join(cur, part)
 		info, err := os.Lstat(cur)
 		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				return nil
-			}
 			return err
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
 			return fmt.Errorf("path component %q is a symlink", cur)
 		}
-		if !info.IsDir() && cur != cleaned {
+		if !info.IsDir() {
 			return fmt.Errorf("path component %q is not a directory", cur)
 		}
 	}
@@ -926,6 +994,10 @@ func computeWorkloadConfigHash(m workloadModel) (string, error) {
 		return cmp.Compare(a.VolumeName, b.VolumeName)
 	})
 
+	var activeRoot string
+	if m.usesEmptyDir {
+		activeRoot = m.emptyDirRoot
+	}
 	canonical, err := json.Marshal(workloadConfigHashInput{
 		Version:                  workloadConfigHashVersion,
 		Image:                    m.image,
@@ -943,7 +1015,7 @@ func computeWorkloadConfigHash(m workloadModel) (string, error) {
 		ReadOnlyRootFilesystem:   m.readOnlyRootFilesystem,
 		DropCapabilities:         dropCapabilities,
 		Seccomp:                  m.seccomp,
-		EmptyDirRoot:             m.emptyDirRoot,
+		EmptyDirRoot:             activeRoot,
 		Volumes:                  volumes,
 		Mounts:                   mounts,
 	})

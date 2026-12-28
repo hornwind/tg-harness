@@ -328,7 +328,8 @@ filesystem:
 # to RuntimeDefault for the sandbox and workload; Unconfined logs a startup
 # warning. Host paths must be clean absolute paths without symlinks, must not
 # be "/", and must not overlap the CRI runtime endpoint or shell.cri.emptyDirRoot.
-# Keep the CRI management socket outside all workload mounts. Filesystem tool
+# Keep the CRI management socket outside all workload mounts and Localhost profiles
+# outside writable mounts and filesystem tool write grants. Filesystem tool
 # roots and shell mounts are independent grants.
 #
 # Docker deployments require Docker Engine with cri-dockerd v0.4.11 configured
@@ -358,7 +359,7 @@ filesystem:
 #   cri:
 #     runtimeEndpoint: "unix:///run/cri-dockerd.sock"  # unix:// URL, empty host, absolute path
 #     instanceName: ""          # Valid Kubernetes label value; empty uses bot-<telegram_bot_id>
-#     emptyDirRoot: ""          # Existing clean absolute host directory (real path, mode 0700, owned by bot user); required for emptyDir volumes
+#     emptyDirRoot: "/srv/bot/emptydir"  # Create as the bot user with mode 0700 for the scratch volume below
 #     lifetime: "0"             # Non-negative Go duration; "0" unlimited; absolute age from start
 #     conflictPolicy: "Error"   # "Error" (default) or "Recreate" (removes conflicts incl. foreign members)
 #     image: ""                 # Required when enabled; e.g. "python:3.13-slim"; must provide shell and live startup
@@ -395,10 +396,10 @@ filesystem:
 #     volumeMounts:
 #       - name: workspace
 #         mountPath: /workspace         # Absolute container path
-#         readOnly: false               # Default false; host and container paths may differ
+#         readOnly: true                # Protect workspace files; use /scratch for temporary writes
 #       - name: scratch
 #         mountPath: /scratch
-#         readOnly: true                # Duplicate mountPaths are rejected; nested/overlapping paths are runtime-dependent
+#         readOnly: false               # Writable scratch space for the lifetime of the container
 
 # Always-loaded skills (optional - default: empty list)
 # Skill names whose full body is injected into every conversation as a

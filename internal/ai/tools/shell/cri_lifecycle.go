@@ -370,6 +370,10 @@ func (e *criExecutor) ensureLocked(ctx context.Context) (string, criStatus, erro
 
 	switch status {
 	case criStatusRunning:
+		if err := e.model.checkProvisionedMounts(); err != nil {
+			e.clearVerified()
+			return "", status, e.wrapError("CRI mount isolation check failed before reuse", "correct the configured host paths before executing commands", err)
+		}
 		if e.isVerified(discovery.ContainerID) {
 			criLifecycleLogger("probe", "skipped").
 				WithString("status", string(criStatusRunning)).
@@ -475,15 +479,15 @@ func (e *criExecutor) prepareWorkload(ctx context.Context) error {
 	if err := e.ensureContextActive(ctx, "before provisioning mounted volumes"); err != nil {
 		return err
 	}
-	if err := e.checkEmptyDirRoot(); err != nil {
-		return e.wrapError("CRI emptyDir preparation failed", "provide an existing private shell.cri.emptyDirRoot writable by the bot user; no workload changes were attempted", err)
-	}
 	if err := e.model.ProvisionVolumes(); err != nil {
 		return e.wrapError(
 			"CRI workload preparation stage failed while provisioning mounted volume host paths",
 			"no destructive or creation RPCs were attempted; fix the configured volume host paths and permissions, then retry",
 			err,
 		)
+	}
+	if err := e.checkEmptyDirRoot(); err != nil {
+		return e.wrapError("CRI emptyDir preparation failed", "provide an existing private shell.cri.emptyDirRoot writable by the bot user; no workload changes were attempted", err)
 	}
 	if err := e.ensureContextActive(ctx, "before acquiring the workload image"); err != nil {
 		return err
@@ -594,6 +598,10 @@ func (e *criExecutor) createContainerInSandbox(
 ) (string, error) {
 	if err := e.ensureContextActive(ctx, "before creating the workload container"); err != nil {
 		return "", err
+	}
+	// Image acquisition and removal can leave a long gap after provisioning.
+	if err := e.model.checkProvisionedMounts(); err != nil {
+		return "", e.wrapError("CRI mount isolation check failed before creation", "verify the host paths and retry", err)
 	}
 	cfg := e.model.NewContainerConfig(e.instanceName)
 	if err := e.mountEmptyDirs(cfg); err != nil {

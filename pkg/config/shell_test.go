@@ -2344,6 +2344,20 @@ shell:
 			want: "shell.cri.volumes[0].emptyDir",
 		},
 		{
+			name: "empty hostPath and emptyDir are still two sources",
+			yaml: `tg_token: token
+shell:
+  enabled: true
+  runtime: cri
+  cri:
+    image: python:3.13-slim
+    emptyDirRoot: /var/lib/tg-harness/shell
+    volumes:
+      - {name: scratch, hostPath: {}, emptyDir: {}}
+`,
+			want: "shell.cri.volumes[0]",
+		},
+		{
 			name: "both sources rejected",
 			yaml: `tg_token: token
 shell:

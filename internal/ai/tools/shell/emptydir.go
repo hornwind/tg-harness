@@ -2,11 +2,12 @@ package shell
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"regexp"
-	"strings"
 	"syscall"
 
 	"github.com/hornwind/tg-harness/pkg/logging"
@@ -23,29 +24,40 @@ func (e *criExecutor) emptyDirParent() string {
 	return filepath.Join(e.model.emptyDirRoot, fmt.Sprintf("tg-harness-%x", key))
 }
 
+func privateDirInfo(dir string) (os.FileInfo, error) {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) || info.Mode().Perm() != 0700 {
+		return nil, fmt.Errorf("shell.cri.emptyDirRoot and its managed directory must be private directories owned by the bot user (mode 0700)")
+	}
+	return info, nil
+}
+
+func (e *criExecutor) validateEmptyDirRoot() error {
+	root := e.model.emptyDirRoot
+	if err := checkHostDirectory(root); err != nil {
+		return fmt.Errorf("shell.cri.emptyDirRoot must use its real path without symlinks: %w", err)
+	}
+	_, err := privateDirInfo(root)
+	return err
+}
+
 // Check the operator-provided directory before removing an existing workload.
 func (e *criExecutor) checkEmptyDirRoot() error {
-	root := e.model.emptyDirRoot
-	if root == "" {
+	if !e.model.usesEmptyDir {
 		return nil
 	}
-	if err := e.checkVolumeSeparation(); err != nil {
+	if err := e.validateEmptyDirRoot(); err != nil {
 		return err
 	}
 	parent := e.emptyDirParent()
-	for _, dir := range []string{root, parent} {
-		if dir == parent {
-			if err := os.Mkdir(dir, 0700); err != nil && !os.IsExist(err) {
-				return err
-			}
-		}
-		info, err := os.Lstat(dir)
-		if err != nil {
-			return err
-		}
-		if !info.IsDir() || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) || info.Mode().Perm() != 0700 {
-			return fmt.Errorf("shell.cri.emptyDirRoot and its managed directory must be private directories owned by the bot user (mode 0700)")
-		}
+	if err := os.Mkdir(parent, 0700); err != nil && !os.IsExist(err) {
+		return err
+	}
+	if _, err := privateDirInfo(parent); err != nil {
+		return err
 	}
 	probe, err := os.MkdirTemp(parent, "check-")
 	if err != nil {
@@ -54,17 +66,49 @@ func (e *criExecutor) checkEmptyDirRoot() error {
 	return os.Remove(probe)
 }
 
+// Pin the validated parent for local operations after potentially slow CRI calls.
+func (e *criExecutor) openEmptyDirParent() (*os.Root, error) {
+	if err := e.validateEmptyDirRoot(); err != nil {
+		return nil, err
+	}
+	name := e.emptyDirParent()
+	info, err := privateDirInfo(name)
+	if err != nil {
+		return nil, err
+	}
+	parent, err := os.OpenRoot(name)
+	if err != nil {
+		return nil, err
+	}
+	opened, err := parent.Stat(".")
+	if err != nil || !os.SameFile(info, opened) {
+		_ = parent.Close()
+		return nil, fmt.Errorf("managed emptyDir parent changed while opening it; check shell.cri.emptyDirRoot and retry")
+	}
+	return parent, nil
+}
+
 // Called only after discovery or successful removal establishes that a new
 // container is needed. A server restart that reuses a container never gets here.
-func (e *criExecutor) mountEmptyDirs(cfg *runtimeapi.ContainerConfig) error {
-	if e.model.emptyDirRoot == "" {
+func (e *criExecutor) mountEmptyDirs(cfg *runtimeapi.ContainerConfig) (err error) {
+	if !e.model.usesEmptyDir {
 		return nil
 	}
-	parent := e.emptyDirParent()
-	generation, err := os.MkdirTemp(parent, "work-")
+	parent, err := e.openEmptyDirParent()
 	if err != nil {
 		return err
 	}
+	defer func() { _ = parent.Close() }()
+	generation := fmt.Sprintf("work-%d", rand.Uint64())
+	if err := parent.Mkdir(generation, 0700); err != nil {
+		return err
+	}
+	// A failed local setup has not yet handed this generation to CRI.
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, parent.RemoveAll(generation))
+		}
+	}()
 	paths := make(map[string]string)
 	for i, mount := range cfg.Mounts {
 		if mount.HostPath != "" {
@@ -74,28 +118,33 @@ func (e *criExecutor) mountEmptyDirs(cfg *runtimeapi.ContainerConfig) error {
 		path, ok := paths[name]
 		if !ok {
 			path = filepath.Join(generation, fmt.Sprint(i))
-			if err := os.Mkdir(path, 0700); err != nil {
+			if err := parent.Mkdir(path, 0700); err != nil {
 				return err
 			}
 			// The image UID can differ from the bot user. The 0700 parent protects host access.
-			if err := os.Chmod(path, 0777); err != nil {
+			if err := parent.Chmod(path, 0777); err != nil {
 				return err
 			}
 			paths[name] = path
 		}
-		mount.HostPath = path
+		mount.HostPath = filepath.Join(parent.Name(), path)
 	}
-	cfg.Annotations[emptyDirAnnotationKey] = filepath.Base(generation)
+	cfg.Annotations[emptyDirAnnotationKey] = generation
 	return nil
 }
 
 // Retire only the generation recorded by the removed workload. Failed or
 // ambiguous CRI calls must never cause a directory sweep.
 func (e *criExecutor) retireEmptyDirs(name string) {
-	if e.model.emptyDirRoot == "" || !generationName.MatchString(name) {
+	if !e.model.usesEmptyDir || !generationName.MatchString(name) {
 		return
 	}
-	if err := os.RemoveAll(filepath.Join(e.emptyDirParent(), name)); err != nil {
+	parent, err := e.openEmptyDirParent()
+	if err == nil {
+		err = parent.RemoveAll(name)
+		_ = parent.Close()
+	}
+	if err != nil {
 		logging.GetLogger().
 			WithString("component", criLifecycleComponent).
 			WithString("stage", "emptyDir").
@@ -103,50 +152,4 @@ func (e *criExecutor) retireEmptyDirs(name string) {
 			WithError(err).
 			Warn("could not completely remove a retired emptyDir; check host permissions")
 	}
-}
-
-func (e *criExecutor) checkVolumeSeparation() error {
-	root := e.model.emptyDirRoot
-	resolved, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		return err
-	}
-	if resolved != root {
-		return fmt.Errorf("shell.cri.emptyDirRoot must use its real path without symlinks")
-	}
-	for _, v := range e.model.volumes {
-		if v.Type == "emptyDir" {
-			continue
-		}
-		// DirectoryOrCreate can have missing parents, so resolve the existing prefix.
-		path := v.HostPath
-		if filepath.Clean(path) != path {
-			return fmt.Errorf("use clean hostPath paths with emptyDir")
-		}
-		for {
-			_, err := os.Lstat(path)
-			if !os.IsNotExist(err) {
-				if err != nil {
-					return err
-				}
-				break
-			}
-			path = filepath.Dir(path)
-		}
-		base, err := filepath.EvalSymlinks(path)
-		if err != nil {
-			return err
-		}
-		suffix, err := filepath.Rel(path, v.HostPath)
-		if err != nil {
-			return err
-		}
-		host := filepath.Join(base, suffix)
-		rootPrefix := fmt.Sprintf("%s/", root)
-		hostPrefix := fmt.Sprintf("%s/", host)
-		if host == "/" || strings.HasPrefix(rootPrefix, hostPrefix) || strings.HasPrefix(hostPrefix, rootPrefix) {
-			return fmt.Errorf("shell.cri.emptyDirRoot and hostPath volumes must not overlap")
-		}
-	}
-	return nil
 }

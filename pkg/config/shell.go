@@ -725,8 +725,12 @@ func shellDecodeVolumes(key string, value any) ([]ShellVolume, error) {
 			if err := shellDecodeStringField(entry, "name", fmt.Sprintf("%s.name", entryKey), &volume.Name); err != nil {
 				return nil, err
 			}
-			hostPathRaw, ok := shellLookup(entry, "hostPath")
-			if ok && hostPathRaw != nil {
+			hostPathRaw, hasHostPath := shellLookup(entry, "hostPath")
+			emptyDirRaw, hasEmptyDir := shellLookup(entry, "emptyDir")
+			if hasHostPath && hasEmptyDir {
+				return nil, fmt.Errorf("%s must configure exactly one volume source: hostPath or emptyDir", entryKey)
+			}
+			if hasHostPath && hostPathRaw != nil {
 				hostPathKey := fmt.Sprintf("%s.hostPath", entryKey)
 				hostPath, err := shellMapValue(hostPathKey, hostPathRaw)
 				if err != nil {
@@ -739,7 +743,7 @@ func shellDecodeVolumes(key string, value any) ([]ShellVolume, error) {
 					return nil, err
 				}
 			}
-			if emptyDirRaw, ok := shellLookup(entry, "emptyDir"); ok && emptyDirRaw != nil {
+			if hasEmptyDir && emptyDirRaw != nil {
 				emptyDirKey := fmt.Sprintf("%s.emptyDir", entryKey)
 				emptyDir, err := shellMapValue(emptyDirKey, emptyDirRaw)
 				if err != nil {
