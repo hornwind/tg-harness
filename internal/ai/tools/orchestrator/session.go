@@ -11,6 +11,7 @@ import (
 	"github.com/adrianbrad/queue"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 
+	"github.com/hornwind/tg-harness/internal/ai/agents"
 	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/ai/ctxwiring"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
@@ -89,12 +90,8 @@ func (r registryBackend) GetThinkingMode() llms.ThinkingMode { return r.b.GetThi
 func (r registryBackend) GetMaxTokens() int                  { return r.b.GetMaxTokens() }
 func (r registryBackend) CoreBackend() *core.Backend         { return r.b }
 
-// defaultResolveBackend picks the agent-purpose backend. When none is
-// registered the registry falls back to the default backend with a
-// warning; when no default exists either, the error becomes a session
-// failure envelope.
-func defaultResolveBackend() (sessionBackend, error) {
-	backend, err := core.GetBackendRegistry().GetBackendByPurpose(models.ModelPurposeAgent)
+func defaultResolveBackend(opts core.AgentBackendOptions) (sessionBackend, error) {
+	backend, err := core.GetBackendRegistry().ResolveAgentBackend(opts)
 	if err != nil {
 		return nil, fmt.Errorf("no AI backend available for orchestration: %w", err)
 	}
@@ -103,6 +100,7 @@ func defaultResolveBackend() (sessionBackend, error) {
 
 // Envelope identifiers for terminal deliveries.
 const (
+	orchestratorAgent    = "orchestrator"
 	orchestratorUsername = "agent_orchestrator"
 	orchestratorRole     = "user" // it must be only user
 )
@@ -164,17 +162,19 @@ func (t *Tool) runSession(ctx context.Context, s *Session, taskPrompt string, cf
 		ctx = requeststate.WithGraphToolsGrant(ctx)
 	}
 
-	// Orchestrator identity: the prompt file plus rule files in sorted
-	// order; an unreadable prompt degrades to the built-in default.
-	systemPrompt := ctxwiring.AssembleSystemPrompt(cfg.SystemPromptFile, cfg.RulesDir)
-
-	// Isolated three-message context; the parameterized manager keeps the
-	// skills reminder and other shared blocks identical to the main path,
-	// with the catalog selected for the orchestrator's own eligibility.
-	mgr := ctxwiring.NewParameterizedManager(t.bridge.GetRepository(), false, cfg.SystemPromptFile, cfg.RulesDir, requeststate.ScopeOrchestrator)
-	history := mgr.BuildMinimal(systemPrompt, taskPrompt)
-
-	backend, err := t.resolveBackend()
+	selection := core.AgentBackendOptions{
+		AgentName:         orchestratorAgent,
+		ConfiguredPurpose: cfg.Model,
+		FallbackPurpose:   models.ModelPurposeAgent,
+	}
+	var prompt string
+	var skillNames []string
+	if definition, err := agents.GetLoader().GetAgent(orchestratorAgent); err == nil {
+		prompt = definition.Content
+		skillNames = definition.Skills
+		selection.FilePurpose = definition.Model
+	}
+	backend, err := t.resolveBackend(selection)
 	if err != nil {
 		t.log.WithInt64("chat_id", s.ChatID).
 			WithString("session_id", s.Key).
@@ -184,10 +184,10 @@ func (t *Tool) runSession(ctx context.Context, s *Session, taskPrompt string, cf
 			fmt.Sprintf("Orchestration %s failed: no AI backend is available for orchestration; check the configured models and backend health", s.Key))
 		return
 	}
-	t.log.WithInt64("chat_id", s.ChatID).
-		WithString("session_id", s.Key).
-		WithString("backend", backend.GetName()).
-		Info("orchestration backend selected")
+
+	systemPrompt := ctxwiring.AssembleSystemPrompt(prompt, cfg.RulesDir, skillNames)
+	mgr := ctxwiring.NewParameterizedManager(t.bridge.GetRepository(), false, "", cfg.RulesDir, requeststate.ScopeOrchestrator)
+	history := mgr.BuildMinimal(systemPrompt, taskPrompt)
 
 	// Session toolset: everything except the orchestrator itself, the
 	// control tools, and the resource-heavy tools; delegate_task stays.

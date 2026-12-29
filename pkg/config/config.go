@@ -629,7 +629,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("agent_pool.task_timeout", defaultConfig.AgentPool.TaskTimeout)
 
 	// Orchestrator defaults
-	v.SetDefault("orchestrator.system_prompt_file", defaultConfig.Orchestrator.SystemPromptFile)
+	v.SetDefault("orchestrator.model", defaultConfig.Orchestrator.Model)
 	v.SetDefault("orchestrator.rules_dir", defaultConfig.Orchestrator.RulesDir)
 	v.SetDefault("orchestrator.max_subagents", defaultConfig.Orchestrator.MaxSubagents)
 	v.SetDefault("orchestrator.max_iterations", defaultConfig.Orchestrator.MaxIterations)

@@ -61,7 +61,7 @@ func orchestratorToolCallFor(id, name string) *llms.ContentResponse {
 	}
 }
 
-type orchestratorSummaryServer struct {
+type recordedBackendRequests struct {
 	mu       sync.Mutex
 	requests []string
 }
@@ -74,9 +74,21 @@ func orchestratorTokenTotals(chatID int64, backend string) map[string]float64 {
 	return totals
 }
 
-func newOrchestratorSummaryBackend(t *testing.T) *orchestratorSummaryServer {
+func newOrchestratorSummaryBackend(t *testing.T) *recordedBackendRequests {
 	t.Helper()
-	record := &orchestratorSummaryServer{}
+	return newRecordingBackend(t, config.ModelConfig{
+		Name:           "orch-test-summarizer",
+		Model:          "test-summary-model",
+		Purpose:        models.ModelPurposeSummarization,
+		ContextLength:  100000,
+		MaxTokens:      1000,
+		RequestTimeout: "5s",
+	}, "ORCH-SUMMARY")
+}
+
+func newRecordingBackend(t *testing.T, cfg config.ModelConfig, result string) *recordedBackendRequests {
+	t.Helper()
+	record := &recordedBackendRequests{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -98,7 +110,7 @@ func newOrchestratorSummaryBackend(t *testing.T) *orchestratorSummaryServer {
 			"model":   request.Model,
 			"choices": []map[string]any{{
 				"index":         0,
-				"message":       map[string]any{"role": "assistant", "content": "ORCH-SUMMARY"},
+				"message":       map[string]any{"role": "assistant", "content": result},
 				"finish_reason": "stop",
 			}},
 			"usage": map[string]any{
@@ -110,16 +122,8 @@ func newOrchestratorSummaryBackend(t *testing.T) *orchestratorSummaryServer {
 	}))
 	t.Cleanup(server.Close)
 
-	cfg := config.ModelConfig{
-		Name:           "orch-test-summarizer",
-		Model:          "test-summary-model",
-		URL:            server.URL,
-		APIKey:         "test-key",
-		Purpose:        models.ModelPurposeSummarization,
-		ContextLength:  100000,
-		MaxTokens:      1000,
-		RequestTimeout: "5s",
-	}
+	cfg.URL = server.URL
+	cfg.APIKey = "test-key"
 	client, err := openai.New(
 		openai.WithModel(cfg.Model),
 		openai.WithBaseURL(cfg.URL),
@@ -127,12 +131,12 @@ func newOrchestratorSummaryBackend(t *testing.T) *orchestratorSummaryServer {
 	)
 	require.NoError(t, err)
 	registry := core.GetBackendRegistry()
-	require.NoError(t, registry.RegisterBackend(cfg.Name, cfg, true, models.ModelPurposeSummarization, client))
+	require.NoError(t, registry.RegisterBackend(cfg.Name, cfg, true, cfg.Purpose, client))
 	t.Cleanup(func() { _ = registry.RemoveBackend(cfg.Name) })
 	return record
 }
 
-func (s *orchestratorSummaryServer) captured() []string {
+func (s *recordedBackendRequests) captured() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]string(nil), s.requests...)
@@ -197,8 +201,7 @@ func runOrchestratorCompactionPrefixScenario(t *testing.T, chatID int64, leafEna
 	toolResultMarker := fmt.Sprintf("COMPACTED-RESULT-%s", strings.Repeat("y", 12000))
 	retainedMarker := fmt.Sprintf("RETAINED-RESULT-%s", strings.Repeat("z", 12000))
 
-	promptFile := filepath.Join(t.TempDir(), "orchestrator-prompt.txt")
-	require.NoError(t, os.WriteFile(promptFile, []byte(protectedMarker), 0o644))
+	writeOrchestratorDefinition(t, "", protectedMarker)
 	archiveDir := t.TempDir()
 	obs := observeLogs(t)
 	beforeChatTokens := orchestratorTokenTotals(chatID, backendName)
@@ -217,11 +220,10 @@ func runOrchestratorCompactionPrefixScenario(t *testing.T, chatID int64, leafEna
 		Type: "function", Function: &llms.FunctionDefinition{Name: "second_tool"},
 	})
 	backend := newCompactionRunBackend(t, llm, backendName, 20000, 1000)
-	h.tool.resolveBackend = func() (sessionBackend, error) { return backend, nil }
+	h.tool.resolveBackend = func(core.AgentBackendOptions) (sessionBackend, error) { return backend, nil }
 
 	cfg := config.GetConfig()
 	cfg.AgentPool = config.DefaultAgentPoolConfig()
-	cfg.Orchestrator.SystemPromptFile = promptFile
 	cfg.Orchestrator.RulesDir = ""
 	cfg.Orchestrator.Compaction = config.CompactionConfig{
 		Enabled:           true,
@@ -357,8 +359,7 @@ func TestRunSession_LeafEnabledDoesNotEnableOrchestratorCompaction(t *testing.T)
 	firstMarker := fmt.Sprintf("FIRST-UNCOMPACTED-%s", strings.Repeat("y", 12000))
 	secondMarker := fmt.Sprintf("SECOND-UNCOMPACTED-%s", strings.Repeat("z", 12000))
 
-	promptFile := filepath.Join(t.TempDir(), "orchestrator-prompt.txt")
-	require.NoError(t, os.WriteFile(promptFile, []byte(protectedMarker), 0o644))
+	writeOrchestratorDefinition(t, "", protectedMarker)
 	archiveDir := t.TempDir()
 	summaryBackend := newOrchestratorSummaryBackend(t)
 
@@ -374,11 +375,10 @@ func TestRunSession_LeafEnabledDoesNotEnableOrchestratorCompaction(t *testing.T)
 		Type: "function", Function: &llms.FunctionDefinition{Name: "second_tool"},
 	})
 	backend := newCompactionRunBackend(t, llm, "orch-compaction-working", 20000, 1000)
-	h.tool.resolveBackend = func() (sessionBackend, error) { return backend, nil }
+	h.tool.resolveBackend = func(core.AgentBackendOptions) (sessionBackend, error) { return backend, nil }
 
 	cfg := config.GetConfig()
 	cfg.AgentPool = config.DefaultAgentPoolConfig()
-	cfg.Orchestrator.SystemPromptFile = promptFile
 	cfg.Orchestrator.RulesDir = ""
 	cfg.Orchestrator.Compaction = config.CompactionConfig{
 		Enabled:           false,
@@ -422,8 +422,7 @@ func TestRunSession_CompactionStorageFailureTerminalEnvelope(t *testing.T) {
 
 	obs := observeLogs(t)
 
-	promptFile := filepath.Join(t.TempDir(), "orchestrator-prompt.txt")
-	require.NoError(t, os.WriteFile(promptFile, []byte("orchestration prompt"), 0o644))
+	writeOrchestratorDefinition(t, "", "orchestration prompt")
 	blockedArchiveDir := filepath.Join(t.TempDir(), rawErrCanary)
 	require.NoError(t, os.WriteFile(blockedArchiveDir, []byte("not a directory"), 0o644))
 
@@ -439,11 +438,10 @@ func TestRunSession_CompactionStorageFailureTerminalEnvelope(t *testing.T) {
 		Type: "function", Function: &llms.FunctionDefinition{Name: "second_tool"},
 	})
 	backend := newCompactionRunBackend(t, llm, "orch-compaction-storage-fail", 30000, 1000)
-	h.tool.resolveBackend = func() (sessionBackend, error) { return backend, nil }
+	h.tool.resolveBackend = func(core.AgentBackendOptions) (sessionBackend, error) { return backend, nil }
 
 	cfg := config.GetConfig()
 	cfg.AgentPool = config.DefaultAgentPoolConfig()
-	cfg.Orchestrator.SystemPromptFile = promptFile
 	cfg.Orchestrator.RulesDir = ""
 	cfg.Orchestrator.Compaction = config.CompactionConfig{
 		Enabled:           true,

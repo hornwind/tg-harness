@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/ai/tools/toolsearch"
 	"github.com/hornwind/tg-harness/pkg/config"
@@ -152,7 +153,7 @@ func TestOrchestratorCatalogUsesOrchestratorScope(t *testing.T) {
 	tool := NewTool(bridge)
 	rec := &envelopeRecorder{}
 	tool.offerCarriage = rec.offer
-	tool.resolveBackend = func() (sessionBackend, error) {
+	tool.resolveBackend = func(core.AgentBackendOptions) (sessionBackend, error) {
 		return runBackend{llm: llm, ctxLen: 200000, name: "session-backend"}, nil
 	}
 	tool.deliveryBackoff = time.Millisecond
