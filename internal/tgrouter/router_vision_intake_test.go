@@ -313,7 +313,7 @@ func TestAlbumFlush_ReplyToBot_RoutesAsReply(t *testing.T) {
 	const leaderMsgID = 10
 	require.NoError(t, b.add(
 		albumPhotoWithReply(1, leaderMsgID, "A", "what is this?", "alice", "bot message", "mybot"),
-		"./images/tg_1_10.jpg",
+		inboundFile{path: "./images/tg_1_10.jpg"},
 		"what is this?",
 	))
 
@@ -336,7 +336,7 @@ func TestAlbumFlush_CaptionMention_RoutesAsMention(t *testing.T) {
 	caption := username + " describe these"
 	require.NoError(t, b.add(
 		albumPhotoWithMention(1, leaderMsgID, "M", caption, "bob", "mybot"),
-		"./images/tg_1_20.jpg",
+		inboundFile{path: "./images/tg_1_20.jpg"},
 		caption,
 	))
 

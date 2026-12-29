@@ -176,8 +176,8 @@ func TestForwardedAlbumMetadataIndependentOfCaption(t *testing.T) {
 		Sender: sender,
 	}, chat: chat}
 
-	require.NoError(t, b.add(first, "./images/a.jpg", ""))
-	require.NoError(t, b.add(second, "./images/b.jpg", "later caption"))
+	require.NoError(t, b.add(first, inboundFile{path: "./images/a.jpg"}, ""))
+	require.NoError(t, b.add(second, inboundFile{path: "./images/b.jpg"}, "later caption"))
 	b.flushAlbum("F")
 
 	cars := cap.snapshot()

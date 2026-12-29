@@ -1,8 +1,10 @@
 package tgrouter
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,6 +27,9 @@ type fakeDownloader struct {
 	downloadErr  error
 	downloadPath string
 	partialBytes []byte
+	stream       io.Reader
+	onFile       func()
+	fileCalls    int
 }
 
 func (f *fakeDownloader) FileByID(fileID string) (tele.File, error) {
@@ -32,6 +37,20 @@ func (f *fakeDownloader) FileByID(fileID string) (tele.File, error) {
 		return tele.File{}, f.resolveErr
 	}
 	return tele.File{FileID: fileID}, nil
+}
+
+func (f *fakeDownloader) File(_ *tele.File) (io.ReadCloser, error) {
+	f.fileCalls++
+	if f.onFile != nil {
+		f.onFile()
+	}
+	if f.downloadErr != nil {
+		return nil, f.downloadErr
+	}
+	if f.stream != nil {
+		return io.NopCloser(f.stream), nil
+	}
+	return io.NopCloser(bytes.NewReader(f.fileBytes)), nil
 }
 
 func (f *fakeDownloader) Download(file *tele.File, localPath string) error {
@@ -159,32 +178,14 @@ func TestImageIntake_ImageOnly_NoCaption(t *testing.T) {
 	assert.FileExists(t, expectedPath)
 }
 
-func TestImageIntake_Document_NonImageMIME_Ignored(t *testing.T) {
-	dl := &fakeDownloader{fileBytes: []byte("pdf-bytes")}
-	o, cap := newIntakeRouterCapture(t, dl)
-
-	c := &fakeCtx{
-		msg: &tele.Message{
-			ID:       9,
-			Document: &tele.Document{File: tele.File{FileID: "fid"}, MIME: "application/pdf", FileName: "doc.pdf"},
-			Sender:   &tele.User{Username: "carol"},
-		},
-		chat: &tele.Chat{ID: 10, Type: tele.ChatPrivate},
-	}
-
-	err := o.imageIntakeHandler(context.Background(), c, true)
-	require.NoError(t, err)
-	assert.Nil(t, cap.last, "non-image document must not enqueue")
-	assert.Empty(t, dl.downloadPath, "non-image document must not download")
-}
-
 func TestImageIntake_Document_ImageMIME_Processed(t *testing.T) {
 	tmp := t.TempDir()
 	orig := imagesDir
 	imagesDir = tmp
 	t.Cleanup(func() { imagesDir = orig })
 
-	o, cap := newIntakeRouterCapture(t, &fakeDownloader{fileBytes: []byte("png-bytes")})
+	dl := &fakeDownloader{fileBytes: []byte("png-bytes")}
+	o, cap := newIntakeRouterCapture(t, dl)
 
 	c := &fakeCtx{
 		msg: &tele.Message{
@@ -200,6 +201,8 @@ func TestImageIntake_Document_ImageMIME_Processed(t *testing.T) {
 	assert.FileExists(t, filepath.Join(tmp, "tg_44_33.PNG"))
 	require.NotNil(t, cap.last)
 	assert.Equal(t, []string{filepath.Join(tmp, "tg_44_33.PNG")}, cap.last.Images)
+	assert.Empty(t, cap.last.Files)
+	assert.Zero(t, dl.fileCalls)
 }
 
 func TestImageIntake_CreatesImagesDir(t *testing.T) {

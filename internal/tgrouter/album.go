@@ -29,14 +29,6 @@ import (
 // the suite deterministic (no real sleeps).
 var albumFlushDelay = 3 * time.Second
 
-// albumFile is one buffered photo of an album: its on-disk local path and the
-// originating Telegram message ID (kept for diagnostics; the leader's ID is
-// what the flushed carriage reports).
-type albumFile struct {
-	localPath string
-	msgID     int
-}
-
 // albumGeneration sequences debounce-timer armings across ALL albums from
 // one atomic counter. A per-batch counter would restart at the same values
 // for a replacement batch created under a reused AlbumID after a flush, and
@@ -55,7 +47,7 @@ type albumBatch struct {
 	chatType        models.MsgType
 	sender          string
 	leaderMsgID     int
-	files           []albumFile
+	files           []inboundFile
 	caption         string // first non-empty caption in arrival order
 	forwarded       forwardTag
 	replyToBot      bool   // leader's reply-to-bot flag (parity with single-photo intake)
@@ -68,10 +60,9 @@ type albumBatch struct {
 	generation uint64
 }
 
-// albumBuffer collects Telegram album (media-group) photos and flushes each
-// album as one carriage. It is safe for concurrent use: OnPhoto/OnDocument
-// updates for different albums (and even the same album) may arrive on
-// different worker goroutines.
+// albumBuffer collects photos and documents into one carriage per album.
+// The router downloads members synchronously. Timer callbacks and shutdown
+// can run concurrently with intake.
 //
 // Lifecycle: the per-album debounce timer is a one-shot time.AfterFunc armed
 // FRESH on every arriving photo (the previous timer is stopped, never Reset).
@@ -137,11 +128,19 @@ func (b *albumBuffer) Stop() {
 	log.WithInt("abandoned", abandoned).Info("album buffer stopped; pending album batches abandoned (not enqueued)")
 }
 
-// add appends a downloaded album photo to its batch and (re)starts the
-// debounce timer. The photo is NOT enqueued here; flushAlbum does that once
-// the burst completes. Mirrors imageIntakeHandler: errors are logged, not
-// propagated.
-func (b *albumBuffer) add(c tele.Context, localPath, caption string) error {
+// Telegram handlers run synchronously, but the debounce timer can fire while
+// the next member downloads. Invalidate callbacks already waiting for the lock.
+func (b *albumBuffer) pauseDownloadTimer(albumID string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if batch := b.batches[albumID]; batch != nil && batch.timer != nil {
+		batch.timer.Stop()
+		batch.generation = albumGeneration.Add(1)
+	}
+}
+
+// add restarts the timer even when a failed download has no caption to keep.
+func (b *albumBuffer) add(c tele.Context, file inboundFile, caption string) error {
 	tgMsg := c.Message()
 	albumID := tgMsg.AlbumID
 
@@ -156,6 +155,10 @@ func (b *albumBuffer) add(c tele.Context, localPath, caption string) error {
 	}
 	batch, ok := b.batches[albumID]
 	if !ok {
+		if file.path == "" && caption == "" {
+			b.mu.Unlock()
+			return nil
+		}
 		// Leader photo: capture the chat fields needed to build the carriage
 		// at flush time. They are identical across an album from one chat.
 		// Sender may be nil for channel posts and some forwards; read the
@@ -181,7 +184,9 @@ func (b *albumBuffer) add(c tele.Context, localPath, caption string) error {
 	if batch.forwarded == "" {
 		batch.forwarded = forwardedTag(tgMsg)
 	}
-	batch.files = append(batch.files, albumFile{localPath: localPath, msgID: tgMsg.ID})
+	if file.path != "" {
+		batch.files = append(batch.files, file)
+	}
 	// First non-empty caption wins (arrival order). A caption on a later photo
 	// is only used if no earlier photo carried one. captionEntities is captured
 	// from the same photo that owns the caption so classifyImageTurn can detect
@@ -265,17 +270,12 @@ func (b *albumBuffer) extractAndEnqueue(albumID string, gen uint64, requireGen b
 	b.mu.Unlock()
 	defer b.inFlight.Done()
 
-	paths := make([]string, 0, len(batch.files))
-	for _, f := range batch.files {
-		paths = append(paths, f.localPath)
-	}
-
 	msgType, caption := b.router.classifyImageTurn(batch.replyToBot, batch.caption, batch.captionEntities, batch.chatType)
 	replyToID := 0
 	if msgType == models.MsgTypeReply || msgType == models.MsgTypeMention {
 		replyToID = batch.leaderMsgID
 	}
-	text := buildAlbumText(caption, len(paths), paths)
+	text, images, files := renderAttachments(caption, batch.files, true)
 	text = batch.forwarded.wrap(text)
 
 	carriage := models.Carriage{
@@ -284,7 +284,8 @@ func (b *albumBuffer) extractAndEnqueue(albumID string, gen uint64, requireGen b
 		MsgType:        msgType,
 		ReplyTo:        replyToID,
 		Msg:            models.NewMessage(true, batch.leaderMsgID, batch.sender, goopenai.ChatMessageRoleUser, text, "", batch.replyToText),
-		Images:         paths,
+		Images:         images,
+		Files:          files,
 		RelatedSticker: batch.relatedSticker,
 	}
 	// The per-update ctx is gone by timer-fire time. The queue Offer is an
@@ -294,12 +295,12 @@ func (b *albumBuffer) extractAndEnqueue(albumID string, gen uint64, requireGen b
 	if err := b.router.queueIntegration.SendMessageToQueue(context.Background(), &carriage); err != nil {
 		log.WithError(err).
 			WithString("albumID", albumID).
-			WithInt("images", len(paths)).
+			WithInt("attachments", len(images)+len(files)).
 			Error("failed to send album carriage to queue")
 		return
 	}
 	log.WithString("albumID", albumID).
-		WithInt("images", len(paths)).
+		WithInt("attachments", len(images)+len(files)).
 		Info("album flushed as one carriage")
 }
 

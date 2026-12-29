@@ -107,9 +107,9 @@ func TestAlbumBuffer_MultiplePhotos_OneCarriage(t *testing.T) {
 		"./images/tg_1_12.jpg",
 	}
 	// First photo carries the caption; the rest are caption-less.
-	require.NoError(t, b.add(albumPhoto(1, 10, "A", "what is this?", "alice"), paths[0], "what is this?"))
-	require.NoError(t, b.add(albumPhoto(1, 11, "A", "", "alice"), paths[1], ""))
-	require.NoError(t, b.add(albumPhoto(1, 12, "A", "", "alice"), paths[2], ""))
+	require.NoError(t, b.add(albumPhoto(1, 10, "A", "what is this?", "alice"), inboundFile{path: paths[0]}, "what is this?"))
+	require.NoError(t, b.add(albumPhoto(1, 11, "A", "", "alice"), inboundFile{path: paths[1]}, ""))
+	require.NoError(t, b.add(albumPhoto(1, 12, "A", "", "alice"), inboundFile{path: paths[2]}, ""))
 
 	// Test seam: flush directly, bypassing the real debounce timer.
 	b.flushAlbum("A")
@@ -131,8 +131,8 @@ func TestAlbumBuffer_MultiplePhotos_OneCarriage(t *testing.T) {
 func TestAlbumBuffer_ImageOnly_NoCaption(t *testing.T) {
 	_, b, cap := newAlbumRouter(t)
 
-	require.NoError(t, b.add(albumPhoto(7, 1, "B", "", "bob"), "./images/b1.jpg", ""))
-	require.NoError(t, b.add(albumPhoto(7, 2, "B", "", "bob"), "./images/b2.jpg", ""))
+	require.NoError(t, b.add(albumPhoto(7, 1, "B", "", "bob"), inboundFile{path: "./images/b1.jpg"}, ""))
+	require.NoError(t, b.add(albumPhoto(7, 2, "B", "", "bob"), inboundFile{path: "./images/b2.jpg"}, ""))
 	b.flushAlbum("B")
 
 	cars := cap.snapshot()
@@ -144,8 +144,8 @@ func TestAlbumBuffer_ImageOnly_NoCaption(t *testing.T) {
 func TestAlbumBuffer_FirstNonEmptyCaptionWins(t *testing.T) {
 	// Case 1: empty then non-empty -> non-empty wins.
 	_, b1, cap1 := newAlbumRouter(t)
-	require.NoError(t, b1.add(albumPhoto(1, 1, "C", "", "u"), "./images/c1.jpg", ""))
-	require.NoError(t, b1.add(albumPhoto(1, 2, "C", "second", "u"), "./images/c2.jpg", "second"))
+	require.NoError(t, b1.add(albumPhoto(1, 1, "C", "", "u"), inboundFile{path: "./images/c1.jpg"}, ""))
+	require.NoError(t, b1.add(albumPhoto(1, 2, "C", "second", "u"), inboundFile{path: "./images/c2.jpg"}, "second"))
 	b1.flushAlbum("C")
 	require.Len(t, cap1.snapshot(), 1)
 	assert.True(t, strings.HasPrefix(cap1.snapshot()[0].Msg.Text, "second\n"),
@@ -153,8 +153,8 @@ func TestAlbumBuffer_FirstNonEmptyCaptionWins(t *testing.T) {
 
 	// Case 2: non-empty first -> first wins, later ignored.
 	_, b2, cap2 := newAlbumRouter(t)
-	require.NoError(t, b2.add(albumPhoto(1, 1, "D", "first", "u"), "./images/d1.jpg", "first"))
-	require.NoError(t, b2.add(albumPhoto(1, 2, "D", "second", "u"), "./images/d2.jpg", "second"))
+	require.NoError(t, b2.add(albumPhoto(1, 1, "D", "first", "u"), inboundFile{path: "./images/d1.jpg"}, "first"))
+	require.NoError(t, b2.add(albumPhoto(1, 2, "D", "second", "u"), inboundFile{path: "./images/d2.jpg"}, "second"))
 	b2.flushAlbum("D")
 	require.Len(t, cap2.snapshot(), 1)
 	assert.True(t, strings.HasPrefix(cap2.snapshot()[0].Msg.Text, "first\n"),
@@ -165,10 +165,10 @@ func TestAlbumBuffer_InterleavedAlbums_SeparateCarriages(t *testing.T) {
 	_, b, cap := newAlbumRouter(t)
 
 	// Interleave two albums; keying by AlbumID isolates them.
-	require.NoError(t, b.add(albumPhoto(1, 1, "X", "", "u"), "./images/x1.jpg", ""))
-	require.NoError(t, b.add(albumPhoto(2, 1, "Y", "", "u"), "./images/y1.jpg", ""))
-	require.NoError(t, b.add(albumPhoto(1, 2, "X", "", "u"), "./images/x2.jpg", ""))
-	require.NoError(t, b.add(albumPhoto(2, 2, "Y", "cap-y", "u"), "./images/y2.jpg", "cap-y"))
+	require.NoError(t, b.add(albumPhoto(1, 1, "X", "", "u"), inboundFile{path: "./images/x1.jpg"}, ""))
+	require.NoError(t, b.add(albumPhoto(2, 1, "Y", "", "u"), inboundFile{path: "./images/y1.jpg"}, ""))
+	require.NoError(t, b.add(albumPhoto(1, 2, "X", "", "u"), inboundFile{path: "./images/x2.jpg"}, ""))
+	require.NoError(t, b.add(albumPhoto(2, 2, "Y", "cap-y", "u"), inboundFile{path: "./images/y2.jpg"}, "cap-y"))
 
 	b.flushAlbum("X")
 	b.flushAlbum("Y")
@@ -202,7 +202,7 @@ func TestAlbumBuffer_ConcurrentAdd_OneFlush_AllPaths(t *testing.T) {
 			// Each goroutine adds one photo. add() takes the mutex, so this is
 			// safe; the test verifies no path is lost and exactly one flush
 			// happens.
-			_ = b.add(albumPhoto(1, 100+i, "R", "", "u"), paths[i], "")
+			_ = b.add(albumPhoto(1, 100+i, "R", "", "u"), inboundFile{path: paths[i]}, "")
 		}(i)
 	}
 	wg.Wait()
@@ -229,8 +229,8 @@ func TestAlbumBuffer_ConcurrentAdd_OneFlush_AllPaths(t *testing.T) {
 func TestAlbumBuffer_FlushCleansUp_NoLeak(t *testing.T) {
 	_, b, _ := newAlbumRouter(t)
 
-	require.NoError(t, b.add(albumPhoto(1, 1, "L", "", "u"), "./images/l1.jpg", ""))
-	require.NoError(t, b.add(albumPhoto(1, 2, "L", "", "u"), "./images/l2.jpg", ""))
+	require.NoError(t, b.add(albumPhoto(1, 1, "L", "", "u"), inboundFile{path: "./images/l1.jpg"}, ""))
+	require.NoError(t, b.add(albumPhoto(1, 2, "L", "", "u"), inboundFile{path: "./images/l2.jpg"}, ""))
 
 	// Capture the timer so we can assert it has been removed from the map.
 	b.mu.Lock()
@@ -259,7 +259,7 @@ func TestAlbumBuffer_FlushTwice_NoDoubleEnqueue(t *testing.T) {
 	// second carriage (the entry was deleted before the first enqueue).
 	_, b, cap := newAlbumRouter(t)
 
-	require.NoError(t, b.add(albumPhoto(1, 1, "D", "", "u"), "./images/d.jpg", ""))
+	require.NoError(t, b.add(albumPhoto(1, 1, "D", "", "u"), inboundFile{path: "./images/d.jpg"}, ""))
 	b.flushAlbum("D")
 	b.flushAlbum("D") // no-op
 
@@ -370,7 +370,7 @@ func TestAlbumBuffer_StopWaitsForInFlightFlush(t *testing.T) {
 	}
 	b := newAlbumBuffer(&routerOptions{queueIntegration: qi})
 
-	require.NoError(t, b.add(albumPhoto(1, 10, "A", "", "u"), "./images/a1.jpg", ""))
+	require.NoError(t, b.add(albumPhoto(1, 10, "A", "", "u"), inboundFile{path: "./images/a1.jpg"}, ""))
 
 	go b.flushAlbum("A")
 	<-entered // the flush is now blocked inside the queue send
@@ -418,7 +418,7 @@ func TestAlbumBuffer_ConcurrentStops_BothWaitForInFlightFlush(t *testing.T) {
 	}
 	b := newAlbumBuffer(&routerOptions{queueIntegration: qi})
 
-	require.NoError(t, b.add(albumPhoto(1, 11, "B", "", "u"), "./images/b1.jpg", ""))
+	require.NoError(t, b.add(albumPhoto(1, 11, "B", "", "u"), inboundFile{path: "./images/b1.jpg"}, ""))
 
 	go b.flushAlbum("B")
 	<-entered // the flush is now blocked inside the queue send
@@ -489,7 +489,7 @@ func TestAlbumBuffer_AddAfterStop_NoBatchNoTimerNoCarriage(t *testing.T) {
 
 	b.Stop()
 
-	require.NoError(t, b.add(albumPhoto(1, 10, "Z", "", "u"), "./images/z1.jpg", ""),
+	require.NoError(t, b.add(albumPhoto(1, 10, "Z", "", "u"), inboundFile{path: "./images/z1.jpg"}, ""),
 		"add after Stop drops the photo silently, mirroring the shutdown contract")
 
 	b.mu.Lock()
@@ -602,7 +602,7 @@ func TestAlbumTimer_RenewalUnderContention_NoEarlyFlush(t *testing.T) {
 		chatID := int64(9000 + round)
 		churnChat := int64(9500 + round)
 
-		require.NoError(t, b.add(albumPhoto(chatID, 1, albumID, "", "u"), p1, ""))
+		require.NoError(t, b.add(albumPhoto(chatID, 1, albumID, "", "u"), inboundFile{path: p1}, ""))
 		start := time.Now()
 
 		// Mutex churn: concurrent adds for other albums keep b.mu contended
@@ -622,7 +622,7 @@ func TestAlbumTimer_RenewalUnderContention_NoEarlyFlush(t *testing.T) {
 					}
 					_ = b.add(
 						albumPhoto(churnChat, i, fmt.Sprintf("%s-churn-%d-%d", albumID, g, i), "", "u"),
-						fmt.Sprintf("./images/stress_churn_%d_%d_%d.jpg", round, g, i),
+						inboundFile{path: fmt.Sprintf("./images/stress_churn_%d_%d_%d.jpg", round, g, i)},
 						"",
 					)
 				}
@@ -630,7 +630,7 @@ func TestAlbumTimer_RenewalUnderContention_NoEarlyFlush(t *testing.T) {
 		}
 
 		time.Sleep(time.Until(start.Add(renewAt)))
-		require.NoError(t, b.add(albumPhoto(chatID, 2, albumID, "", "u"), p2, ""))
+		require.NoError(t, b.add(albumPhoto(chatID, 2, albumID, "", "u"), inboundFile{path: p2}, ""))
 		renewed := time.Now()
 
 		// The earliest legal flush of the batch holding photo 2 is one full
@@ -729,9 +729,9 @@ func batchGeneration(t *testing.T, b *albumBuffer, albumID string) uint64 {
 func TestAlbumTimer_StaleGeneration_DoesNotFlush(t *testing.T) {
 	_, b, cap := newAlbumRouter(t)
 
-	require.NoError(t, b.add(albumPhoto(1, 10, "G", "", "u"), "./images/g1.jpg", ""))
+	require.NoError(t, b.add(albumPhoto(1, 10, "G", "", "u"), inboundFile{path: "./images/g1.jpg"}, ""))
 	gen1 := batchGeneration(t, b, "G")
-	require.NoError(t, b.add(albumPhoto(1, 11, "G", "", "u"), "./images/g2.jpg", ""))
+	require.NoError(t, b.add(albumPhoto(1, 11, "G", "", "u"), inboundFile{path: "./images/g2.jpg"}, ""))
 	gen2 := batchGeneration(t, b, "G")
 	require.NotEqual(t, gen1, gen2, "each arrival must move the generation forward")
 
@@ -754,15 +754,15 @@ func TestAlbumTimer_StaleGeneration_DoesNotFlush(t *testing.T) {
 func TestAlbumTimer_ReplacementBatch_ProtectedFromStaleCallback(t *testing.T) {
 	_, b, cap := newAlbumRouter(t)
 
-	require.NoError(t, b.add(albumPhoto(1, 10, "R", "", "u"), "./images/r1.jpg", ""))
-	require.NoError(t, b.add(albumPhoto(1, 11, "R", "", "u"), "./images/r2.jpg", ""))
+	require.NoError(t, b.add(albumPhoto(1, 10, "R", "", "u"), inboundFile{path: "./images/r1.jpg"}, ""))
+	require.NoError(t, b.add(albumPhoto(1, 11, "R", "", "u"), inboundFile{path: "./images/r2.jpg"}, ""))
 	oldGen := batchGeneration(t, b, "R")
 
 	b.flushAlbum("R")
 	require.Len(t, cap.snapshot(), 1, "the direct seam flush enqueues once")
 
 	// A replacement batch arrives under the same AlbumID.
-	require.NoError(t, b.add(albumPhoto(1, 12, "R", "", "u"), "./images/r3.jpg", ""))
+	require.NoError(t, b.add(albumPhoto(1, 12, "R", "", "u"), inboundFile{path: "./images/r3.jpg"}, ""))
 	newGen := batchGeneration(t, b, "R")
 	require.Greater(t, newGen, oldGen, "the replacement batch must not reuse the old arming's generation")
 
@@ -781,7 +781,7 @@ func TestAlbumTimer_ReplacementBatch_ProtectedFromStaleCallback(t *testing.T) {
 func TestAlbumTimer_AfterStop_DoesNotFlush(t *testing.T) {
 	_, b, cap := newAlbumRouter(t)
 
-	require.NoError(t, b.add(albumPhoto(1, 10, "T", "", "u"), "./images/t1.jpg", ""))
+	require.NoError(t, b.add(albumPhoto(1, 10, "T", "", "u"), inboundFile{path: "./images/t1.jpg"}, ""))
 	gen := batchGeneration(t, b, "T")
 
 	b.Stop()

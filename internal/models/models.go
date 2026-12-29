@@ -89,8 +89,8 @@ type Carriage struct {
 	Recipient     string
 	Images        []string
 	StickerFileID string
-	// Files carries validated local file paths to attach to the outgoing
-	// response, delivered by the router in the same cycle as the text.
+	// Files holds downloaded document paths on input and validated attachment
+	// paths on output. Responses collect their own attachments.
 	Files          []string
 	Sticker        *StickerMetadata
 	RelatedSticker *StickerMetadata
