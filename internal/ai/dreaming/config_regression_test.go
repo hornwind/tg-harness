@@ -43,19 +43,15 @@ func TestSummarizationStagesUseConfiguredThinkingMode(t *testing.T) {
 		for _, mode := range []llms.ThinkingMode{llms.ThinkingModeLow, llms.ThinkingModeHigh} {
 			t.Run(fmt.Sprintf("%s/%s", stage, mode), func(t *testing.T) {
 				rig, pool, src := newFakePoolRig(t, newBaseExecutor(t))
-				registry := core.GetBackendRegistry()
-				base, err := registry.GetBackend(fakePoolBackend)
+				base, err := core.GetBackendRegistry().GetBackend(fakePoolBackend)
 				require.NoError(t, err)
+				registry := &core.BackendRegistry{}
 				const name = "dreaming-test-configured-thinking"
 				require.NoError(t, registry.RegisterBackend(name,
 					config.ModelConfig{Name: name, ThinkingMode: string(mode)},
 					true, models.ModelPurposeSummarization, base.GetLLM()))
-				t.Cleanup(func() { require.NoError(t, registry.RemoveBackend(name)) })
-				backend, err := registry.GetBackend(name)
-				require.NoError(t, err)
-				backends := &recordingBackends{backend: backend}
-				rig.coord.registry = backends
-				src.Backends = backends
+				rig.coord.registry = registry
+				src.Backends = registry
 
 				done := runPassAsync(func() error {
 					if stage == stageTail {

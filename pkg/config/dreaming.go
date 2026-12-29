@@ -57,7 +57,7 @@ type DreamingJobConfig struct {
 type DreamingConfig struct {
 	// Model names the backend for the dreaming graph agent, following the
 	// graph_memory.llm_backends reference rules: a models[].name entry, the
-	// implicit "default" alias, or empty for the chat default backend.
+	// implicit "default" alias, or empty to use ordinary chat-purpose routing.
 	Model string `yaml:"model" mapstructure:"model"`
 
 	// WordBudget bounds the nightly consolidator input window in
@@ -81,8 +81,8 @@ type DreamingConfig struct {
 	Jobs []DreamingJobConfig `yaml:"jobs" mapstructure:"jobs"`
 }
 
-// DefaultDreamingConfig returns the disabled-by-default section: no jobs,
-// default chat backend, provisional word budget, 2h run timeout, graph
+// DefaultDreamingConfig returns the disabled-by-default section: no jobs
+// or explicit graph backend, provisional word budget, 2h run timeout, graph
 // iteration cap 64, and the default buffer root.
 func DefaultDreamingConfig() DreamingConfig {
 	return DreamingConfig{
@@ -157,8 +157,7 @@ func (c *Config) validateDreaming() error {
 		return fmt.Errorf("dreaming.graph_agent_max_iterations must not be negative, got %d", d.GraphAgentMaxIterations)
 	}
 
-	// A nonempty model reference must resolve now; an empty value means the
-	// chat default backend and requires no cross-reference.
+	// An explicitly configured name must resolve now.
 	if d.Model != "" {
 		modelNames := make([]string, len(c.Models))
 		for i := range c.Models {
@@ -170,7 +169,7 @@ func (c *Config) validateDreaming() error {
 				return fmt.Errorf("dreaming.model cannot use the \"default\" alias because no models are configured; configure at least one model or name an explicit backend")
 			}
 		case !slices.Contains(modelNames, d.Model):
-			return fmt.Errorf("dreaming.model %q does not name a configured model; set it to a models[].name entry, the implicit \"default\" alias, or leave it empty for the chat default backend", d.Model)
+			return fmt.Errorf("dreaming.model %q does not name a configured model; set it to a models[].name entry, the implicit \"default\" alias, or leave it empty for chat-purpose routing", d.Model)
 		}
 	}
 
@@ -254,7 +253,7 @@ func (c *Config) warnDreaming(d *DreamingConfig) {
 func effectiveSummarizationModels(ms []ModelConfig) []ModelConfig {
 	var summarized []ModelConfig
 	for i := range ms {
-		if ms[i].Purpose == models.ModelPurposeSummarization {
+		if NormalizePurpose(ms[i].Purpose) == models.ModelPurposeSummarization {
 			summarized = append(summarized, ms[i])
 		}
 	}

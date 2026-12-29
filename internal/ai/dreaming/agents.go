@@ -55,12 +55,9 @@ type agentDefinitions interface {
 	GetAgent(name string) (*agents.Agent, error)
 }
 
-// agentBackends resolves the backends the two agents run on: by purpose for
-// the consolidator, by configured name for the graph agent. The backend
-// registry satisfies it.
+// agentBackends resolves the backend for each agent pass.
 type agentBackends interface {
-	GetBackendByPurpose(purpose models.ModelPurpose) (*core.Backend, error)
-	GetBackend(name string) (*core.Backend, error)
+	ResolveAgentBackend(opts core.AgentBackendOptions) (*core.Backend, error)
 }
 
 // agentSources is where one run's two agent passes read their definitions
@@ -83,7 +80,7 @@ type agentOutput struct {
 }
 
 // runConsolidator runs the consolidator pass: it submits the zero-tool
-// consolidator on the summarization-purpose backend with the selected
+// consolidator on its resolved backend with the selected
 // window as input, waits for the result, and checks that the output is
 // complete. The returned text is the model's output exactly as it came
 // back, sentinel included; it is never parsed.
@@ -102,9 +99,13 @@ func (c *Coordinator) runConsolidator(
 	if err != nil {
 		return nil, err
 	}
-	backend, err := consolidatorBackend(src.Backends)
+	backend, err := src.Backends.ResolveAgentBackend(core.AgentBackendOptions{
+		AgentName:       consolidatorAgentName,
+		FilePurpose:     def.Model,
+		FallbackPurpose: models.ModelPurposeSummarization,
+	})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("the consolidator backend is unavailable: %w", err)
 	}
 	llm, err := backendModel(backend)
 	if err != nil {
@@ -132,7 +133,7 @@ func (c *Coordinator) runConsolidator(
 }
 
 // runGraphAgent runs the graph pass: it submits the graph agent on its
-// configured backend with the consolidated statements as input and waits
+// resolved backend with the consolidated statements as input and waits
 // for the result. The returned text is the agent's final answer, the
 // outcome summary, exactly as it came back.
 //
@@ -153,9 +154,14 @@ func (c *Coordinator) runGraphAgent(
 	if err != nil {
 		return nil, err
 	}
-	backend, err := graphBackend(src.Backends, c.cfg.Model)
+	backend, err := src.Backends.ResolveAgentBackend(core.AgentBackendOptions{
+		AgentName:       graphAgentName,
+		FilePurpose:     def.Model,
+		ConfiguredName:  c.cfg.Model,
+		FallbackPurpose: models.ModelPurposeChat,
+	})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("the graph agent backend is unavailable: %w", err)
 	}
 	llm, err := backendModel(backend)
 	if err != nil {
@@ -288,34 +294,6 @@ func (c *Coordinator) graphMaxIterations() int {
 		return c.cfg.GraphAgentMaxIterations
 	}
 	return config.DefaultDreamingConfig().GraphAgentMaxIterations
-}
-
-// consolidatorBackend resolves the backend the consolidator runs on: the
-// summarization-purpose backend, which the registry itself falls back to
-// its default for.
-func consolidatorBackend(backends agentBackends) (*core.Backend, error) {
-	backend, err := backends.GetBackendByPurpose(models.ModelPurposeSummarization)
-	if err != nil {
-		return nil, fmt.Errorf("the summarization backend is unavailable: %w", err)
-	}
-	return backend, nil
-}
-
-// graphBackend resolves the backend the graph agent runs on: the configured
-// dreaming model by name, or the chat backend when no model is configured.
-func graphBackend(backends agentBackends, model string) (*core.Backend, error) {
-	if model == "" {
-		backend, err := backends.GetBackendByPurpose(models.ModelPurposeChat)
-		if err != nil {
-			return nil, fmt.Errorf("the chat backend is unavailable: %w", err)
-		}
-		return backend, nil
-	}
-	backend, err := backends.GetBackend(model)
-	if err != nil {
-		return nil, fmt.Errorf("the configured dreaming model %q is unavailable: %w", model, err)
-	}
-	return backend, nil
 }
 
 // backendModel returns the backend's model client, refusing a backend that

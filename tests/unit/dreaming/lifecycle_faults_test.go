@@ -460,11 +460,11 @@ func (b *backends) add(t *testing.T, m *fakeModel, purpose models.ModelPurpose) 
 	b.byPurpose[purpose] = backend
 }
 
-func (b *backends) GetBackend(name string) (*core.Backend, error) {
-	if backend, ok := b.byName[name]; ok {
+func (b *backends) ResolveAgentBackend(opts core.AgentBackendOptions) (*core.Backend, error) {
+	if backend, ok := b.byName[opts.ConfiguredName]; ok {
 		return backend, nil
 	}
-	return nil, fmt.Errorf("backend %q is not registered", name)
+	return b.GetBackendByPurpose(opts.FallbackPurpose)
 }
 
 func (b *backends) GetBackendByPurpose(purpose models.ModelPurpose) (*core.Backend, error) {
