@@ -1,5 +1,7 @@
 package config
 
+import "github.com/hornwind/tg-harness/internal/models"
+
 // CompactionConfig configures adaptive mid-session history compaction for the
 // orchestrator and delegate-task leaf sessions. It is nested under
 // OrchestratorConfig.
@@ -45,9 +47,8 @@ const (
 
 // OrchestratorConfig holds configuration for the orchestrator sessions.
 type OrchestratorConfig struct {
-	// SystemPromptFile is the path to the orchestrator system prompt file.
-	// Empty string selects the built-in default prompt.
-	SystemPromptFile string `yaml:"system_prompt_file" mapstructure:"system_prompt_file"`
+	// Model is the optional backend purpose checked after the agent definition's purpose.
+	Model models.ModelPurpose `yaml:"model" mapstructure:"model"`
 
 	// RulesDir is the directory holding orchestrator rule documents.
 	// Empty string, or a missing directory, is not an error: rules are
@@ -72,10 +73,10 @@ type OrchestratorConfig struct {
 // compaction off.
 func DefaultOrchestratorConfig() OrchestratorConfig {
 	return OrchestratorConfig{
-		SystemPromptFile: "",
-		RulesDir:         "",
-		MaxSubagents:     48,
-		MaxIterations:    256,
+		Model:         "",
+		RulesDir:      "",
+		MaxSubagents:  48,
+		MaxIterations: 256,
 		Compaction: CompactionConfig{
 			Enabled:           true,
 			LeafEnabled:       false,

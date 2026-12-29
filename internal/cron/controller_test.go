@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hornwind/tg-harness/internal/ai/agents"
 	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/ai/ctxwiring"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
@@ -192,16 +193,20 @@ type mockBackendRegistry struct {
 	backend      *mockLLMBackend
 	err          error
 	coreRegistry *core.BackendRegistry
-	// requested records every name passed to GetBackend; the mock serves
-	// the same backend for ANY name, so without the record the requested
-	// name is unassertable.
-	requested []string
+	byPurpose    map[models.ModelPurpose]*mockLLMBackend
+	requested    []core.AgentBackendOptions
 }
 
-func (m *mockBackendRegistry) GetBackend(name string) (LLMBackend, error) {
-	m.requested = append(m.requested, name)
+func (m *mockBackendRegistry) ResolveAgentBackend(opts core.AgentBackendOptions) (LLMBackend, error) {
+	m.requested = append(m.requested, opts)
 	if m.err != nil {
 		return nil, m.err
+	}
+	if backend := m.byPurpose[opts.FilePurpose]; backend != nil {
+		return backend, nil
+	}
+	if m.backend == nil {
+		return nil, errors.New("backend default not found")
 	}
 	return m.backend, nil
 }
@@ -440,16 +445,8 @@ func newMockAgentResolver() *mockAgentResolver {
 	return &mockAgentResolver{}
 }
 
-func (m *mockAgentResolver) GetAgentContent(name string) (string, error) {
-	return "", fmt.Errorf("agent not found: %s", name)
-}
-
-func (m *mockAgentResolver) GetAgentSkills(name string) ([]string, error) {
-	return nil, nil
-}
-
-func (m *mockAgentResolver) FormatAgentsMetadata() string {
-	return ""
+func (m *mockAgentResolver) GetAgent(name string) (*agents.Agent, error) {
+	return nil, fmt.Errorf("agent not found: %s", name)
 }
 
 // mockContextBucket implements models.ContextBucket for context building tests.
@@ -1207,11 +1204,8 @@ func TestProcessSubagentFlow_ForkRequestMatchesMainPath(t *testing.T) {
 		assert.NotContains(t, cronToolNames(holder.Tools), name)
 	}
 
-	// (b) backend name, discriminating: the registry mock recorded exactly
-	// one lookup named "default". Identity is a secondary check — GetBackend
-	// serves any name, so identity alone could never fail.
-	require.Len(t, registry.requested, 1)
-	assert.Equal(t, "default", registry.requested[0])
+	// (b) A fork requests only the terminal named default.
+	assert.Equal(t, []core.AgentBackendOptions{{}}, registry.requested)
 	assert.Same(t, llm, backend.GetLLM())
 
 	// (c) options field-level.
@@ -1220,6 +1214,83 @@ func TestProcessSubagentFlow_ForkRequestMatchesMainPath(t *testing.T) {
 	assert.Equal(t, llms.ThinkingModeLow, gotCfg.Mode)
 	assert.Equal(t, 16384, gotCfg.BudgetTokens)
 	assert.True(t, gotCfg.ReturnThinking)
+}
+
+func TestScheduledSubagentBackendFollowsEffectiveMode(t *testing.T) {
+	setupTestConfig(t)
+	seedSkills(t, map[string]string{"cron-routing-skill": "skill marker"})
+
+	for _, tc := range []struct {
+		name      string
+		fork      bool
+		purpose   models.ModelPurpose
+		want      string
+		clientErr error
+	}{
+		{name: "isolated uses file", purpose: "cron-specialist", want: "specialist"},
+		{name: "isolated misses to default", purpose: "unknown", want: "default"},
+		{name: "fork retains default and history", fork: true, purpose: "cron-specialist", want: "default"},
+		{name: "selected client failure", purpose: "cron-specialist", want: "specialist", clientErr: errors.New("generation refused")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newMockControllerRepo()
+			seedHistory(t, repo, "74", &models.Message{Role: "user", Text: "inherited chat marker"})
+			runBucket, err := repo.GetRunBucket("74")
+			require.NoError(t, err)
+			run := &models.Run{
+				ID: "cron-routing", ChatID: 74, Status: models.StatusRunning,
+				Prompt: "run prompt marker", Agent: "cron-routing", RunAsSubagent: true, ForkContext: tc.fork,
+			}
+			runBucket.(*mockControllerRunBucket).addRun(run)
+			resolver := newConfigurableAgentResolver()
+			resolver.content[run.Agent] = "agent prompt marker"
+			resolver.skills[run.Agent] = []string{"cron-routing-skill"}
+			resolver.purposes[run.Agent] = tc.purpose
+			defaultClient := &mockLLM{resp: finalTextResponse("default")}
+			customClient := &mockLLM{resp: finalTextResponse("specialist"), err: tc.clientErr}
+			registry := &mockBackendRegistry{
+				backend: &mockLLMBackend{llm: defaultClient, name: "default", contextLength: 16000},
+				byPurpose: map[models.ModelPurpose]*mockLLMBackend{
+					"cron-specialist": {llm: customClient, name: "cron-specialist", contextLength: 8000},
+				},
+			}
+			executor := newMockAgentExecutor()
+			ctrl := newTestController(t, repo, newMockResponseSender())
+			ctrl.ctx = t.Context()
+			ctrl.agentResolver = resolver
+			ctrl.agentExecutor = executor
+			ctrl.backendRegistry = registry
+
+			ctrl.processSubagentFlow(run, runBucket)
+
+			wantPurpose := tc.purpose
+			if tc.fork {
+				wantPurpose = ""
+			}
+			assert.Equal(t, []core.AgentBackendOptions{{AgentName: run.Agent, FilePurpose: wantPurpose}}, registry.requested)
+			tasks := executor.getSubmittedTasks()
+			require.Len(t, tasks, 1)
+			resp, err := tasks[0].Agent.Execute(t.Context(), tasks[0].History, tasks[0].LLMOptions...)
+			client, skipped := defaultClient, customClient
+			if tc.want == "specialist" {
+				client, skipped = customClient, defaultClient
+			}
+			if tc.clientErr != nil {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, tc.want, extractResponseText(resp))
+			}
+			assert.Zero(t, skipped.calls)
+			require.Len(t, client.capturedMessages, 1)
+			history := cronLayoutText(client.capturedMessages[0])
+			assert.Equal(t, tc.fork, strings.Contains(history, "inherited chat marker"))
+			assert.Contains(t, history, "agent prompt marker")
+			assert.Contains(t, history, "skill marker")
+			assert.Contains(t, history, "run prompt marker")
+			assert.NotContains(t, history, "cron-specialist")
+		})
+	}
 }
 
 func newScheduledCompactionCallbackFixture(
@@ -2290,40 +2361,35 @@ func TestController_SubmittedRunsAreArchivable(t *testing.T) {
 	assert.False(t, foundPending, "pending run should not be archivable")
 }
 
-// configurableAgentResolver is a test mock that allows per-agent content and error configuration.
+// configurableAgentResolver allows per-agent definition and error configuration.
 type configurableAgentResolver struct {
-	content map[string]string
-	skills  map[string][]string
-	err     map[string]error
-	meta    string
+	content  map[string]string
+	skills   map[string][]string
+	purposes map[string]models.ModelPurpose
+	err      map[string]error
 }
 
 func newConfigurableAgentResolver() *configurableAgentResolver {
 	return &configurableAgentResolver{
-		content: make(map[string]string),
-		skills:  make(map[string][]string),
-		err:     make(map[string]error),
+		content:  make(map[string]string),
+		skills:   make(map[string][]string),
+		purposes: make(map[string]models.ModelPurpose),
+		err:      make(map[string]error),
 	}
 }
 
-func (r *configurableAgentResolver) GetAgentSkills(name string) ([]string, error) {
-	if skills, ok := r.skills[name]; ok {
-		return skills, nil
+func (r *configurableAgentResolver) GetAgent(name string) (*agents.Agent, error) {
+	if err := r.err[name]; err != nil {
+		return nil, err
 	}
-	return nil, nil
+	if content, ok := r.content[name]; ok {
+		return &agents.Agent{
+			AgentMeta: agents.AgentMeta{Name: name, Skills: r.skills[name], Model: r.purposes[name]},
+			Content:   content,
+		}, nil
+	}
+	return nil, fmt.Errorf("agent %q not found", name)
 }
-
-func (r *configurableAgentResolver) GetAgentContent(name string) (string, error) {
-	if err, ok := r.err[name]; ok {
-		return "", err
-	}
-	if c, ok := r.content[name]; ok {
-		return c, nil
-	}
-	return "", fmt.Errorf("agent %q not found", name)
-}
-
-func (r *configurableAgentResolver) FormatAgentsMetadata() string { return r.meta }
 
 // newTestController creates a Controller with all mock dependencies for testing.
 func newTestController(t *testing.T, repo *mockControllerRepo, sender *mockResponseSender) *Controller {
@@ -2433,7 +2499,7 @@ func TestBuildForkedContext(t *testing.T) {
 		}
 		run := &models.Run{ID: "r1", ChatID: 123, Prompt: "do the thing", ForkContext: true}
 
-		built, err := ctrl.buildForkedContextWithLayout(t.Context(), run, ctxbuild.WithChatTarget(chatTarget))
+		built, err := ctrl.buildForkedContextWithLayout(t.Context(), run, ctrl.loadScheduledAgent(run), ctxbuild.WithChatTarget(chatTarget))
 		require.NoError(t, err)
 		msgs := built.history
 		require.NotEmpty(t, msgs)
@@ -2465,7 +2531,7 @@ func TestBuildForkedContext(t *testing.T) {
 		}
 		run := &models.Run{ID: "r2", ChatID: 456, Agent: "my-agent", Prompt: "run it", ForkContext: true}
 
-		built, err := ctrl.buildForkedContextWithLayout(t.Context(), run, ctxbuild.WithChatTarget(chatTarget))
+		built, err := ctrl.buildForkedContextWithLayout(t.Context(), run, ctrl.loadScheduledAgent(run), ctxbuild.WithChatTarget(chatTarget))
 		require.NoError(t, err)
 		msgs := built.history
 
@@ -2507,7 +2573,7 @@ func TestBuildForkedContext(t *testing.T) {
 		}
 		run := &models.Run{ID: "r3", ChatID: 789, Agent: "ghost", Prompt: "test", ForkContext: true}
 
-		built, err := ctrl.buildForkedContextWithLayout(t.Context(), run, ctxbuild.WithChatTarget(chatTarget))
+		built, err := ctrl.buildForkedContextWithLayout(t.Context(), run, ctrl.loadScheduledAgent(run), ctxbuild.WithChatTarget(chatTarget))
 		require.NoError(t, err)
 		msgs := built.history
 
@@ -2534,7 +2600,7 @@ func TestBuildForkedContext(t *testing.T) {
 		}
 		run := &models.Run{ID: "r4", ChatID: 321, Agent: "my-agent", Prompt: "go", ForkContext: true}
 
-		built, err := ctrl.buildForkedContextWithLayout(t.Context(), run, ctxbuild.WithChatTarget(chatTarget))
+		built, err := ctrl.buildForkedContextWithLayout(t.Context(), run, ctrl.loadScheduledAgent(run), ctxbuild.WithChatTarget(chatTarget))
 		require.NoError(t, err)
 		msgs := built.history
 
@@ -2557,7 +2623,7 @@ func TestBuildForkedContext(t *testing.T) {
 		}
 		run := &models.Run{ID: "r5", ChatID: 999, Prompt: "test", ForkContext: true}
 
-		_, err := ctrl.buildForkedContextWithLayout(t.Context(), run, ctxbuild.WithChatTarget(chatTarget))
+		_, err := ctrl.buildForkedContextWithLayout(t.Context(), run, ctrl.loadScheduledAgent(run), ctxbuild.WithChatTarget(chatTarget))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "999")
 		assert.Contains(t, err.Error(), "r5")
@@ -2730,7 +2796,7 @@ func TestBuildIsolatedContext(t *testing.T) {
 		}
 		run := &models.Run{ID: "iso1", ChatID: 123, Prompt: "do the thing"}
 
-		systemPrompt := ctrl.resolveIsolatedSystemPrompt(run)
+		systemPrompt := ctrl.resolveIsolatedSystemPrompt(ctrl.loadScheduledAgent(run))
 		mgr := ctxwiring.NewManager(repo, false, requeststate.ScopeCron)
 		msgs := mgr.BuildMinimal(systemPrompt, run.Prompt)
 
@@ -2764,7 +2830,7 @@ func TestBuildIsolatedContext(t *testing.T) {
 		}
 		run := &models.Run{ID: "iso3", ChatID: 456, Agent: "my-agent", Prompt: "run it"}
 
-		systemPrompt := ctrl.resolveIsolatedSystemPrompt(run)
+		systemPrompt := ctrl.resolveIsolatedSystemPrompt(ctrl.loadScheduledAgent(run))
 		mgr := ctxwiring.NewManager(repo, false, requeststate.ScopeCron)
 		msgs := mgr.BuildMinimal(systemPrompt, run.Prompt)
 
@@ -2788,7 +2854,7 @@ func TestBuildIsolatedContext(t *testing.T) {
 		}
 		run := &models.Run{ID: "iso4", ChatID: 789, Agent: "ghost", Prompt: "test"}
 
-		systemPrompt := ctrl.resolveIsolatedSystemPrompt(run)
+		systemPrompt := ctrl.resolveIsolatedSystemPrompt(ctrl.loadScheduledAgent(run))
 
 		assert.Equal(t, "TEST-SYSTEM-PROMPT", systemPrompt)
 	})
@@ -2812,7 +2878,7 @@ func TestBuildIsolatedContext(t *testing.T) {
 		}
 		run := &models.Run{ID: "iso5", ChatID: 999, Prompt: "fallback"}
 
-		systemPrompt := ctrl.resolveIsolatedSystemPrompt(run)
+		systemPrompt := ctrl.resolveIsolatedSystemPrompt(ctrl.loadScheduledAgent(run))
 		mgr := ctxwiring.NewManager(repo, false, requeststate.ScopeCron)
 		msgs := mgr.BuildMinimal(systemPrompt, run.Prompt)
 
@@ -2830,7 +2896,7 @@ func TestBuildIsolatedContext(t *testing.T) {
 func cronSubagentSampleCount(t *testing.T, agentName, jobName string) uint64 {
 	t.Helper()
 	pb := &dto.Metric{}
-	err := metrics.SubagentDurationSeconds.WithLabelValues("default", agentName, "true", jobName).(prometheus.Metric).Write(pb)
+	err := metrics.SubagentDurationSeconds.WithLabelValues("cron-test-worker", agentName, "true", jobName).(prometheus.Metric).Write(pb)
 	require.NoError(t, err)
 	return pb.GetHistogram().GetSampleCount()
 }
@@ -2841,7 +2907,7 @@ func TestController_ObserveSubagentDuration_RecordsWithLabels(t *testing.T) {
 	result := &AgentResult{Duration: 30 * time.Second}
 
 	before := cronSubagentSampleCount(t, "my-agent", "daily-digest")
-	ctrl.observeSubagentDuration(run, result)
+	ctrl.observeSubagentDuration(run, result, "cron-test-worker")
 	after := cronSubagentSampleCount(t, "my-agent", "daily-digest")
 
 	assert.Equal(t, uint64(1), after-before,
@@ -2854,7 +2920,7 @@ func TestController_ObserveSubagentDuration_DefaultSentinels(t *testing.T) {
 	result := &AgentResult{Duration: 12 * time.Second}
 
 	before := cronSubagentSampleCount(t, "general_purpose", "none")
-	ctrl.observeSubagentDuration(run, result)
+	ctrl.observeSubagentDuration(run, result, "cron-test-worker")
 	after := cronSubagentSampleCount(t, "general_purpose", "none")
 
 	assert.Equal(t, uint64(1), after-before,
@@ -2866,7 +2932,7 @@ func TestController_ObserveSubagentDuration_NilResultSkips(t *testing.T) {
 	run := &models.Run{Agent: "nil-test", JobName: "none"}
 
 	before := cronSubagentSampleCount(t, "nil-test", "none")
-	ctrl.observeSubagentDuration(run, nil)
+	ctrl.observeSubagentDuration(run, nil, "cron-test-worker")
 	after := cronSubagentSampleCount(t, "nil-test", "none")
 
 	assert.Equal(t, uint64(0), after-before,
@@ -2879,7 +2945,7 @@ func TestController_ObserveSubagentDuration_ZeroDurationSkips(t *testing.T) {
 	result := &AgentResult{Duration: 0}
 
 	before := cronSubagentSampleCount(t, "zero-dur", "none")
-	ctrl.observeSubagentDuration(run, result)
+	ctrl.observeSubagentDuration(run, result, "cron-test-worker")
 	after := cronSubagentSampleCount(t, "zero-dur", "none")
 
 	assert.Equal(t, uint64(0), after-before,
@@ -2895,7 +2961,7 @@ func TestController_ObserveSubagentDuration_FailurePathObservesOnce(t *testing.T
 	}
 
 	before := cronSubagentSampleCount(t, "failed-run", "failed-job")
-	ctrl.observeSubagentDuration(run, result)
+	ctrl.observeSubagentDuration(run, result, "cron-test-worker")
 	after := cronSubagentSampleCount(t, "failed-run", "failed-job")
 
 	assert.Equal(t, uint64(1), after-before,

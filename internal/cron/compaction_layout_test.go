@@ -413,7 +413,7 @@ func TestScheduledContext_ForkLayoutMatchesMainPath(t *testing.T) {
 		Agent:       "cron-agent",
 	}
 
-	built, err := ctrl.buildScheduledContext(t.Context(), run)
+	built, err := ctrl.buildScheduledContext(t.Context(), run, ctrl.loadScheduledAgent(run))
 	require.NoError(t, err)
 	require.Equal(t, 0, rec.writeCount(), "context construction must not mutate the chat bucket")
 
@@ -1119,7 +1119,7 @@ func TestScheduledContext_IsolatedLayoutAndProtectedPrefix(t *testing.T) {
 		Agent:       "cron-iso-agent",
 	}
 
-	built, err := ctrl.buildScheduledContext(t.Context(), run)
+	built, err := ctrl.buildScheduledContext(t.Context(), run, ctrl.loadScheduledAgent(run))
 	require.NoError(t, err)
 	require.Equal(t, 0, rec.writeCount())
 	require.Equal(t, 2, len(built.layout.Segments))

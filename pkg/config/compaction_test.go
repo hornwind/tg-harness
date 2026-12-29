@@ -425,7 +425,7 @@ func TestCompactionValidatesEligibleModelCapacities(t *testing.T) {
 	t.Run("agent purpose candidate requires context length", func(t *testing.T) {
 		cfg := compactionBaseConfig([]ModelConfig{
 			{Name: "main", ContextLength: 128000},
-			{Name: "worker", Purpose: models.ModelPurposeAgent, ContextLength: 0},
+			{Name: "worker", Purpose: "  AgEnt  ", ContextLength: 0},
 		})
 		err := cfg.validate()
 		require.Error(t, err)

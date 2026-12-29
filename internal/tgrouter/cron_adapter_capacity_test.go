@@ -32,13 +32,12 @@ func TestCronAdapterForwardsCapacity(t *testing.T) {
 		ContextLength: 131072,
 		MaxTokens:     2048,
 	}
-	registry := core.GetBackendRegistry()
+	registry := &core.BackendRegistry{}
 	require.NoError(t, registry.RegisterBackend("cron-capacity-model", modelCfg, true, models.ModelPurposeDefault, fakeLLM))
-	t.Cleanup(func() { _ = registry.RemoveBackend("cron-capacity-model") })
 
 	adapter := &cronBackendRegistryAdapter{registry: registry}
 	assert.Same(t, registry, adapter.CoreRegistry())
-	backend, err := adapter.GetBackend("cron-capacity-model")
+	backend, err := adapter.ResolveAgentBackend(core.AgentBackendOptions{FilePurpose: models.ModelPurposeDefault})
 	require.NoError(t, err)
 	assert.Equal(t, 131072, backend.ContextLength(),
 		"the adapter forwards the wrapped registry backend's context length")

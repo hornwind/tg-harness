@@ -54,12 +54,12 @@ type runState struct {
 	runRequestID   string
 	prompt         string
 	references     []referenceSpec
-	backend        VisionBackend
+	backend        Backend
 	lease          *imagegeneration.GateLease
 	raw            RawGenerator
 	pool           TaskSubmitter
 	queues         imagegeneration.ChatQueueSource
-	promptResolver PromptResolver
+	systemPrompt   string
 	fetchUserAgent string
 	fetchTimeout   time.Duration
 	sequential     agentTool
@@ -142,7 +142,8 @@ func (t *ImageGenerationTool) newRun(
 	chatID int64,
 	runRequestID string,
 	req generationRequest,
-	backend VisionBackend,
+	systemPrompt string,
+	backend Backend,
 	lease *imagegeneration.GateLease,
 ) *runState {
 	return &runState{
@@ -155,7 +156,7 @@ func (t *ImageGenerationTool) newRun(
 		raw:            t.raw,
 		pool:           t.pool,
 		queues:         t.queues,
-		promptResolver: t.promptResolver,
+		systemPrompt:   systemPrompt,
 		fetchUserAgent: t.fetchUserAgent,
 		fetchTimeout:   t.fetchTimeout,
 		sequential:     t.sequential,
@@ -166,7 +167,7 @@ func (t *ImageGenerationTool) newRun(
 	}
 }
 
-// execute prepares references, resolves the prompt, builds the agent, and
+// execute prepares references, builds the agent, and
 // submits the first pass. Its deferred recovery turns pre-submission panics
 // into a single runtime-failure notice and lease release.
 func (r *runState) execute() {
@@ -187,13 +188,12 @@ func (r *runState) execute() {
 		return
 	}
 
-	systemPrompt := resolveSystemPrompt(r.promptResolver, r.logContext())
-	history := buildInitialHistory(systemPrompt, r.prompt, dataURLs)
+	history := buildInitialHistory(r.systemPrompt, r.prompt, dataURLs)
 	r.history = &history
 
 	llm := r.backend.GetLLM()
 	if llm == nil {
-		r.finishFailure(failureRuntime, "configuration", "the vision backend has no LLM configured; register a vision-purpose backend with a valid model and retry", 0)
+		r.finishFailure(failureRuntime, "configuration", "the image agent backend has no LLM configured; configure a valid model for that backend and retry", 0)
 		return
 	}
 	executor := &guardedExecutor{run: r}
@@ -441,27 +441,27 @@ func describePassError(err error) (category, detail string, httpStatus int) {
 		httpStatus = statusErr.HTTPStatusCode()
 		switch httpStatus {
 		case http.StatusUnauthorized, http.StatusForbidden:
-			detail = "check the vision backend credentials and model access, then retry"
+			detail = "check the image agent backend credentials and model access, then retry"
 		case http.StatusTooManyRequests:
-			detail = "the vision backend rate limit was reached; wait and retry"
+			detail = "the image agent backend rate limit was reached; wait and retry"
 		case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
-			detail = "check that the vision model accepts the request and references, then retry"
+			detail = "check that the image agent model accepts the request and references, then retry"
 		default:
-			detail = "check the configured vision backend and retry"
+			detail = "check the configured image agent backend and retry"
 		}
-		return category, fmt.Sprintf("the vision model request failed (%s, HTTP %d); %s", category, httpStatus, detail), httpStatus
+		return category, fmt.Sprintf("the image agent model request failed (%s, HTTP %d); %s", category, httpStatus, detail), httpStatus
 	}
 	switch category {
 	case "cancellation":
-		detail = "the vision model request was canceled; retry the image request"
+		detail = "the image agent model request was canceled; retry the image request"
 	case "timeout":
-		detail = "the vision model request timed out; retry the image request"
+		detail = "the image agent model request timed out; retry the image request"
 	case "max_iterations":
 		detail = "the image agent reached the maximum iterations; simplify the image request and retry"
 	case "empty_response":
-		detail = "the vision model returned an empty response; retry and check the configured vision backend if it recurs"
+		detail = "the image agent model returned an empty response; retry and check the configured image agent backend if it recurs"
 	default:
-		detail = "the image agent could not complete its pass; check the configured vision backend and retry"
+		detail = "the image agent could not complete its pass; check the configured image agent backend and retry"
 	}
 	return category, fmt.Sprintf("(%s) %s", category, detail), 0
 }

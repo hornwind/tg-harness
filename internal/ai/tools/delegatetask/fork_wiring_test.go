@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/ai/tools"
 	"github.com/hornwind/tg-harness/internal/ai/tools/delegatetask"
 	"github.com/hornwind/tg-harness/internal/models"
@@ -16,6 +17,13 @@ import (
 )
 
 const imageGenerationWiringMarker = "IMAGE_GENERATION_FORK_EXECUTED"
+
+func wiringForkCtx(t *testing.T, backendName string) context.Context {
+	t.Helper()
+	backend, err := core.GetBackendRegistry().GetBackend(backendName)
+	require.NoError(t, err)
+	return core.WithToolBackend(wiringLeafCtx(), backend, backend.GetScaledParameters(0))
+}
 
 // forkRecordingProvider is the real executor with call recording in front of
 // tool execution. image_generation returns a marker instead of starting a
@@ -56,15 +64,19 @@ func TestDelegateTaskForkExecutesImageGenerationDirectly(t *testing.T) {
 	provider := &forkRecordingProvider{ToolExecutor: executor}
 	tool := delegatetask.NewDelegateTaskTool(provider)
 
-	requests := newWiringLeafServer(t, "fork-image-exposure", 200000,
+	const parentName = "fork-image-exposure"
+	requests := newWiringLeafServer(t, parentName, 200000,
 		fmt.Sprintf(wiringToolCallBody, "call-image", "image_generation", 2000),
 		fmt.Sprintf(wiringToolCallBody, "call-send", "send_message", 2000),
 		fmt.Sprintf(wiringPlainBody, 2000),
 	)
+	ctx := wiringForkCtx(t, parentName)
+	replacement := newWiringLeafServer(t, parentName, 100000, fmt.Sprintf(wiringPlainBody, 2000))
 
-	out, err := tool.Call(wiringLeafCtx(), `{"prompt": "fork image exposure", "fork_context": true}`)
+	out, err := tool.Call(ctx, `{"prompt": "fork image exposure", "fork_context": true}`)
 	require.NoError(t, err)
 	assert.Equal(t, "leaf done", out)
+	assert.Empty(t, replacement(), "the fork must keep the original backend after re-registration")
 
 	bodies := requests()
 	require.Len(t, bodies, 3, "the leaf must execute two tool calls and one final answer")

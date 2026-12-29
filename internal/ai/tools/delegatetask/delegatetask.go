@@ -184,17 +184,16 @@ func leafExecutorFor(mode constructionMode, inner lightweight.ToolExecutor, excl
 // leafBackend is everything the leaf construction and its observability need
 // from a resolved backend, kept minimal so tests can supply their own.
 type leafBackend interface {
-	ChatOrigin() messagestorage.Origin
 	GetLLM() llms.Model
 	GetContextLength() int
 	GetName() string
 	GetThinkingMode() llms.ThinkingMode
 	GetMaxTokens() int
 	CoreBackend() *core.Backend
+	sampling() core.ScaledParameters
 }
 
-// backendAccessor resolves the backend serving one leaf run; production
-// adapts the global backend registry through agentPurposeBackend.
+// backendAccessor supplies the backend for one effective execution mode.
 type backendAccessor func() (leafBackend, error)
 
 // backendHandle adapts the registry's concrete backend type to leafBackend;
@@ -202,9 +201,8 @@ type backendAccessor func() (leafBackend, error)
 // interface the leaf construction consumes.
 type backendHandle struct {
 	backend *core.Backend
+	params  core.ScaledParameters
 }
-
-func (h backendHandle) ChatOrigin() messagestorage.Origin { return h.backend.ChatOrigin() }
 
 func (h backendHandle) GetLLM() llms.Model                 { return h.backend.GetLLM() }
 func (h backendHandle) GetContextLength() int              { return h.backend.GetContextLength() }
@@ -212,14 +210,19 @@ func (h backendHandle) GetName() string                    { return h.backend.Ge
 func (h backendHandle) GetThinkingMode() llms.ThinkingMode { return h.backend.GetThinkingMode() }
 func (h backendHandle) GetMaxTokens() int                  { return h.backend.GetMaxTokens() }
 func (h backendHandle) CoreBackend() *core.Backend         { return h.backend }
+func (h backendHandle) sampling() core.ScaledParameters    { return h.params }
 
-// agentPurposeBackend resolves the backend configured for agent runs. With
-// no agent-purpose model configured the registry falls back to the default
-// backend, which is the same backend the main conversation uses.
-func agentPurposeBackend() (leafBackend, error) {
-	backend, err := core.GetBackendRegistry().GetBackendByPurpose(models.ModelPurposeAgent)
+func isolatedBackend(agentName string, purpose models.ModelPurpose) (leafBackend, error) {
+	backend, err := core.GetBackendRegistry().ResolveAgentBackend(core.AgentBackendOptions{
+		AgentName:       agentName,
+		FilePurpose:     purpose,
+		FallbackPurpose: models.ModelPurposeAgent,
+	})
 	if err != nil {
 		return nil, err
+	}
+	if backend.GetLLM() == nil {
+		return nil, errors.New("the selected backend has no model client")
 	}
 	return backendHandle{backend: backend}, nil
 }
@@ -240,9 +243,8 @@ type leafRequest struct {
 // renders as the first prompt block, so any membership difference would
 // invalidate the shared token prefix regardless of message equality). Every
 // isolated construction keeps the filtered subset, minus excluded, so the
-// model never sees an excluded tool there. Both paths resolve the backend by
-// agent purpose and set the thinking mode from that backend's configuration,
-// so the wire value is operator-controlled.
+// model never sees an excluded tool there. The selected backend configures the
+// request's thinking mode. Forks also retain the calling turn's effective sampling parameters.
 func buildLeafRequest(mode constructionMode, schemas toolSchemaProvider, resolveBackend backendAccessor, excluded []string) (leafRequest, error) {
 	var tools []llms.Tool
 	if mode == constructionFork {
@@ -263,6 +265,15 @@ func buildLeafRequest(mode constructionMode, schemas toolSchemaProvider, resolve
 		llms.WithThinkingBudget(16384),
 		llms.WithReturnThinking(leafReplayReasoning),
 		llms.WithThinkingMode(backend.GetThinkingMode()),
+	}
+	if mode == constructionFork {
+		params := backend.sampling()
+		opts = append(opts,
+			llms.WithTemperature(params.Temperature),
+			llms.WithTopP(params.TopP),
+			llms.WithFrequencyPenalty(params.FrequencyPenalty),
+			llms.WithPresencePenalty(params.PresencePenalty),
+		)
 	}
 
 	return leafRequest{Tools: tools, Options: opts, Backend: backend}, nil
@@ -384,7 +395,8 @@ You DO NOT have access to the user or the main conversation history; you only kn
 // delegateTaskTool implements a tool for creating and managing subagents.
 // It holds a reference to a toolSchemaProvider for executing tool calls within subagents.
 type delegateTaskTool struct {
-	executor toolSchemaProvider
+	executor  toolSchemaProvider
+	getLoader func() *agents.AgentLoader
 }
 
 // NewDelegateTaskTool creates a new delegate_task tool instance with the given executor.
@@ -392,7 +404,8 @@ type delegateTaskTool struct {
 // The ToolExecutor from internal/ai/tools satisfies these requirements.
 func NewDelegateTaskTool(executor toolSchemaProvider) *delegateTaskTool {
 	return &delegateTaskTool{
-		executor: executor,
+		executor:  executor,
+		getLoader: agents.GetLoader,
 	}
 }
 
@@ -529,10 +542,11 @@ func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, erro
 	var systemPromptToUse string
 	var skillsToLoad []string
 	var agentContent string
+	var modelPurpose models.ModelPurpose
 
 	if subagentType != "" {
 		// Try to load specified agent
-		agent, err := agents.GetLoader().GetAgent(subagentType)
+		agent, err := t.getLoader().GetAgent(subagentType)
 		if err != nil {
 			// Log warning, fall back to default
 			log.WithString("subagent_type", subagentType).
@@ -543,6 +557,7 @@ func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, erro
 			systemPromptToUse = agent.Content
 			agentContent = agent.Content
 			skillsToLoad = agent.Skills
+			modelPurpose = agent.Model
 			log.WithString("subagent_type", subagentType).
 				WithInt("skillsCount", len(skillsToLoad)).
 				Debug("loaded agent definition")
@@ -556,34 +571,41 @@ func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, erro
 	chatID, _ := requeststate.GetChatIDFromContext(ctx)
 
 	// 5. Build history - use forked context or standard agent history.
-	// One Manager per Call, merkle change detection off: the fork Build is
-	// read-only and always ready. Everything selected below keys on the
-	// effective mode the fork builder reports, not on the fork_context
-	// request flag, because a fork request can degrade to the isolated
-	// construction.
+	// Merkle change detection is disabled for the read-only fork Build.
+	// Resolve isolated routing only after the effective mode is known.
 	var history []llms.MessageContent
-	var mode constructionMode
+	mode := constructionIsolated
 	var layout sessioncompact.Layout
-	repo := t.executor.GetRepository()
-	selectedBackend, err := agentPurposeBackend()
-	if err != nil {
-		return "", wrapLeafError(
-			"delegate_task could not resolve a backend for the subagent; check the configured models and agent-purpose backend",
-			err,
-		)
-	}
-	ctxManager := ctxwiring.NewManager(repo, false, requeststate.ScopeSubagentLeaf, ctxbuild.WithChatTarget(selectedBackend.ChatOrigin()))
+	var parent backendHandle
+	var contextOptions []ctxbuild.Option
 	if forkContext {
+		parent.backend, parent.params = core.ToolBackendFromContext(ctx)
+		if parent.backend != nil {
+			contextOptions = append(contextOptions, ctxbuild.WithChatTarget(parent.backend.ChatOrigin()))
+		}
+	}
+	ctxManager := ctxwiring.NewManager(t.executor.GetRepository(), false, requeststate.ScopeSubagentLeaf, contextOptions...)
+	if forkContext {
+		var err error
 		mode, history, layout, err = t.buildForkContext(ctx, ctxManager, agentContent, skillsToLoad, prompt)
 		if err != nil {
 			return "", err
 		}
-		log.WithString("subagent_type", subagentType).
-			WithBool("fork_context", forkContext).
-			Info("using forked context for subagent")
 	} else {
-		mode = constructionIsolated
 		history, layout = buildIsolatedContextWithLayout(ctxManager, systemPromptToUse, skillsToLoad, prompt)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", leafStoppedError(ctx, err)
+	}
+
+	resolveBackend := func() (leafBackend, error) { return isolatedBackend(subagentType, modelPurpose) }
+	if mode == constructionFork {
+		if parent.backend == nil {
+			return "", errors.New("delegate_task cannot use the forked chat history: the calling backend is missing; retry with fork_context set to false")
+		}
+		resolveBackend = func() (leafBackend, error) { return parent, nil }
+		log.WithString("subagent_type", subagentType).
+			Info("using forked context for subagent")
 	}
 
 	// One read of the graph-tools switch per call. Every per-run effect that
@@ -598,7 +620,7 @@ func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, erro
 	// fork sends the full registry tools array so the rendered tools block
 	// matches the main conversation's; every isolated construction sends
 	// the filtered subset.
-	req, err := buildLeafRequest(mode, t.executor, func() (leafBackend, error) { return selectedBackend, nil }, excluded)
+	req, err := buildLeafRequest(mode, t.executor, resolveBackend, excluded)
 	if err != nil {
 		log.WithString("error_category", lightweight.SafeErrorCategory(err)).Error("failed to get backend")
 		return "", wrapLeafError(
@@ -757,13 +779,14 @@ func observeSubagentDuration(result *agentpool.AgentResult, backendName, agentNa
 // buildForkContext builds a subagent context whose prefix is byte-identical
 // to the main conversation context for this chat (provider prompt-cache
 // reuse). The prefix comes entirely from ctxbuild.Build on a Manager with
-// merkle change detection disabled (read-only, always ready). Everything
+// merkle change detection disabled for a read-only build. Everything
 // subagent-specific is appended after the prefix and never inserted into it.
 // It reports which construction it produced alongside the messages, so
 // request-level selection can key on the effective mode.
 //
 // Unavailable context falls back to isolated construction. Invalid or unsupported
-// stored history aborts the run before generation.
+// stored history aborts the run before generation. The caller must discard a
+// ready result if it could not validate the history against the parent backend.
 func (t *delegateTaskTool) buildForkContext(ctx context.Context, mgr ctxbuild.Manager, agentContent string, skillsToLoad []string, prompt string) (constructionMode, []llms.MessageContent, sessioncompact.Layout, error) {
 	log := logging.GetLogger().WithString("component", "delegatetask-fork")
 

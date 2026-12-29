@@ -17,12 +17,14 @@ import (
 	"unicode/utf8"
 
 	"github.com/hornwind/tg-harness/internal/ai/agents"
+	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/ai/tools/imagegeneration"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/queuepool"
 	"github.com/hornwind/tg-harness/pkg/agentpool"
 	"github.com/hornwind/tg-harness/pkg/config"
 	llms "github.com/hornwind/tg-harness/pkg/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms/openai"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zapcore"
@@ -128,19 +130,92 @@ func newIntegrationRawTool(t *testing.T, endpoint, imagesDir string) *imagegener
 	return raw
 }
 
-func newIntegrationTool(t *testing.T, raw RawGenerator, resolver PromptResolver) (*ImageGenerationTool, *queuepool.QueuePool) {
+func newIntegrationTool(t *testing.T, raw RawGenerator, resolver DefinitionResolver) (*ImageGenerationTool, *queuepool.QueuePool) {
 	t.Helper()
 	pool := agentpool.New(agentpool.WithMaxWorkers(2), agentpool.WithQueueSize(16))
 	t.Cleanup(pool.StopAndWait)
 	queues := queuepool.GetQueuePool()
 	return NewImageGenerationTool(Config{
-		RawTool:        raw,
-		FetchUserAgent: "test-agent",
-		FetchTimeout:   5 * time.Second,
-		Pool:           pool,
-		QueueSource:    queues,
-		PromptResolver: resolver,
+		RawTool:            raw,
+		FetchUserAgent:     "test-agent",
+		FetchTimeout:       5 * time.Second,
+		Pool:               pool,
+		QueueSource:        queues,
+		DefinitionResolver: resolver,
 	}), queues
+}
+
+func TestIntegration_ImageAgentBackendUsesDefinitionThenVisionThenDefault(t *testing.T) {
+	dir := withImagesDir(t)
+	reference := makePNG(t, 16, 16)
+	writeImageFile(t, dir, "images/routing.png", reference)
+	registry := core.GetBackendRegistry()
+	provider := newIntegrationProvider(t, http.StatusBadRequest, []byte(`{"error":{"message":"provider refused request"}}`), false)
+	register := func(t *testing.T, name, model string, purpose models.ModelPurpose, capacity int) {
+		t.Helper()
+		baseURL := fmt.Sprintf("%s/v1", provider.server.URL)
+		client, err := openai.New(openai.WithToken("test-token"), openai.WithModel(model), openai.WithBaseURL(baseURL))
+		require.NoError(t, err)
+		require.NoError(t, registry.RegisterBackend(name, config.ModelConfig{
+			Name: name, Model: model, URL: baseURL, ContextLength: capacity,
+		}, true, purpose, client))
+		t.Cleanup(func() { require.NoError(t, registry.RemoveBackend(name)) })
+	}
+	register(t, "default", "fallback-endpoint-model", models.ModelPurposeChat, 16000)
+	register(t, "image-agent-specialist", "special-endpoint-model", "image-purpose", 32000)
+
+	for _, tc := range []struct {
+		name        string
+		filePurpose string
+		model       string
+		vision      bool
+	}{
+		{name: "file wins over vision", filePurpose: " Image-Purpose ", model: "special-endpoint-model", vision: true},
+		{name: "missing file purpose uses vision", filePurpose: "missing-purpose", model: "vision-endpoint-model", vision: true},
+		{name: "missing vision uses named default", filePurpose: "missing-purpose", model: "fallback-endpoint-model"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.vision {
+				register(t, "image-agent-vision", "vision-endpoint-model", models.ModelPurposeVision, 24000)
+			}
+			agentsDir := t.TempDir()
+			file := fmt.Sprintf("---\nname: image-generation\ndescription: Image agent\nmodel: %q\n---\nPrivate image agent instructions.\n", tc.filePurpose)
+			require.NoError(t, os.WriteFile(filepath.Join(agentsDir, "image-generation.md"), []byte(file), 0o600))
+			loader := agents.NewAgentLoader(agentsDir)
+			require.NoError(t, loader.Scan())
+
+			pool := agentpool.New(agentpool.WithMaxWorkers(1))
+			t.Cleanup(pool.StopAndWait)
+			queue := newTestQueueSource(4)
+			raw := newFakeRawGenerator()
+			loads := 0
+			tool := NewImageGenerationTool(Config{
+				RawTool: raw, Pool: pool, QueueSource: queue,
+				DefinitionResolver: func() (*agents.Agent, error) {
+					loads++
+					return loader.GetAgent(agentDefinitionName)
+				},
+			})
+			ctx, _ := requestContext(9205)
+			_, err := tool.Call(ctx, `{"prompt":"Draw the reference","references":[{"image_path":"./images/routing.png"}]}`)
+			require.NoError(t, err)
+			request := provider.receiveRequest(t)
+			assert.Equal(t, "/v1/chat/completions", request.path)
+			var body map[string]any
+			require.NoError(t, json.Unmarshal(request.body, &body))
+			assert.Equal(t, tc.model, body["model"])
+			assert.Contains(t, string(request.body), "Private image agent instructions.")
+			assert.Contains(t, string(request.body), base64.StdEncoding.EncodeToString(reference))
+			assert.NotContains(t, strings.ToLower(string(request.body)), strings.TrimSpace(strings.ToLower(tc.filePurpose)))
+
+			notice := queue.waitNotice(t, 9205)
+			require.NotNil(t, notice.Msg)
+			assert.Contains(t, notice.Msg.Text, "image agent model request failed")
+			assert.Empty(t, provider.requests, "generation failure must not dispatch to a different backend")
+			assert.Equal(t, 1, loads)
+			assert.Zero(t, raw.callCount())
+		})
+	}
 }
 
 func TestIntegration_MainCallRunsAgentRawToolAndDelivers(t *testing.T) {
@@ -180,12 +255,8 @@ Operator-defined image agent instructions.
 	assert.Equal(t, "image-generation", definition.Name)
 	assert.Equal(t, "Draws images from user requests.", definition.Description)
 	assert.Equal(t, "Operator-defined image agent instructions.", definition.Content)
-	promptResolver := func() (string, error) {
-		def, lookupErr := loader.GetAgent(agentDefinitionName)
-		if lookupErr != nil {
-			return "", lookupErr
-		}
-		return def.Content, nil
+	definitionResolver := func() (*agents.Agent, error) {
+		return loader.GetAgent(agentDefinitionName)
 	}
 
 	provider := newIntegrationProvider(t, http.StatusOK, integrationImageResponseBody(t, makePNG(t, 20, 20)), true)
@@ -199,7 +270,7 @@ Operator-defined image agent instructions.
 	withBackend(t, newTestBackend(llm), nil)
 
 	raw := newIntegrationRawTool(t, fmt.Sprintf("%s/v1", provider.server.URL), t.TempDir())
-	tool, queues := newIntegrationTool(t, raw, promptResolver)
+	tool, queues := newIntegrationTool(t, raw, definitionResolver)
 	chatID := int64(9201)
 	chatQueue := queues.GetChatQueue(chatID)
 	ctx, _ := requestContext(chatID)
@@ -305,7 +376,7 @@ func TestIntegration_AgentFailureOffersBoundedHistoryNotice(t *testing.T) {
 	withBackend(t, newTestBackend(llm), nil)
 
 	raw := newIntegrationRawTool(t, "https://127.0.0.1:18080/v1", t.TempDir())
-	tool, queues := newIntegrationTool(t, raw, func() (string, error) { return "test image agent system prompt", nil })
+	tool, queues := newIntegrationTool(t, raw, testDefinition)
 	chatID := int64(9202)
 	chatQueue := queues.GetChatQueue(chatID)
 	ctx, _ := requestContext(chatID)

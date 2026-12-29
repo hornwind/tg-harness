@@ -1,6 +1,7 @@
 package ctxwiring
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,20 +32,10 @@ func captureWiringLogs(t *testing.T) *observer.ObservedLogs {
 	return obs
 }
 
-// writePromptFile creates a prompt file in a temp dir and returns its path.
-func writePromptFile(t *testing.T, content string) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "prompt.txt")
-	require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
-	return path
-}
-
 // TestAssembleSystemPrompt_RulesInSortedOrder: the prompt content comes
 // first, then rule files in sorted filename order regardless of creation
 // order.
 func TestAssembleSystemPrompt_RulesInSortedOrder(t *testing.T) {
-	promptPath := writePromptFile(t, "PROMPT-CONTENT")
-
 	rulesDir := t.TempDir()
 	// Deliberately created out of order.
 	for _, tc := range []struct{ name, body string }{
@@ -55,7 +46,7 @@ func TestAssembleSystemPrompt_RulesInSortedOrder(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(rulesDir, tc.name), []byte(tc.body), 0o644))
 	}
 
-	got := AssembleSystemPrompt(promptPath, rulesDir)
+	got := AssembleSystemPrompt("PROMPT-CONTENT", rulesDir, nil)
 
 	assert.True(t, strings.HasPrefix(got, "PROMPT-CONTENT"), "prompt content must come first")
 	ia := strings.Index(got, "RULE-A-CONTENT")
@@ -69,49 +60,20 @@ func TestAssembleSystemPrompt_RulesInSortedOrder(t *testing.T) {
 	assert.Less(t, strings.Index(got, "PROMPT-CONTENT"), ia, "prompt precedes all rules")
 }
 
-// TestAssembleSystemPrompt_PromptFallback: a missing prompt file and an
-// empty one both degrade to the built-in default identity with a warning.
 func TestAssembleSystemPrompt_PromptFallback(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		promptPath string
-	}{
-		{name: "missing file", promptPath: filepath.Join(t.TempDir(), "does-not-exist.txt")},
-		{name: "empty file", promptPath: writePromptFile(t, "   \n\t")},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			obs := captureWiringLogs(t)
-
-			got := AssembleSystemPrompt(tc.promptPath, "")
-
-			assert.Equal(t, DefaultOrchestratorPrompt, got,
-				"unreadable or empty prompt must degrade to the built-in default")
-			warned := false
-			for _, e := range obs.FilterLevelExact(zapcore.WarnLevel).All() {
-				if strings.Contains(e.Message, "using the built-in default identity") {
-					warned = true
-				}
-			}
-			assert.True(t, warned, "the fallback must be warned about")
-		})
+	rulesDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(rulesDir, "rule.md"), []byte("RULE"), 0o644))
+	for _, body := range []string{"", "   \n\t"} {
+		assert.Equal(t, fmt.Sprintf("%s\n\nRULE", DefaultOrchestratorPrompt), AssembleSystemPrompt(body, rulesDir, nil))
 	}
 }
 
 // TestAssembleSystemPrompt_MissingRulesDir: a missing rules directory is
 // not an error; the result is the prompt alone.
 func TestAssembleSystemPrompt_MissingRulesDir(t *testing.T) {
-	promptPath := writePromptFile(t, "PROMPT-ONLY")
-
-	got := AssembleSystemPrompt(promptPath, filepath.Join(t.TempDir(), "missing-rules"))
+	got := AssembleSystemPrompt("PROMPT-ONLY", filepath.Join(t.TempDir(), "missing-rules"), nil)
 
 	assert.Equal(t, "PROMPT-ONLY", got)
-}
-
-// TestAssembleSystemPrompt_EmptyParameters: empty prompt path also selects
-// the default identity (the caller may pass no configured path at all).
-func TestAssembleSystemPrompt_EmptyParameters(t *testing.T) {
-	got := AssembleSystemPrompt("", "")
-	assert.Equal(t, DefaultOrchestratorPrompt, got)
 }
 
 // TestParameterizedManager_BuildMinimalIdentity: BuildMinimal carries the
@@ -121,16 +83,17 @@ func TestParameterizedManager_BuildMinimalIdentity(t *testing.T) {
 	setupTestConfig(t)
 	seedSkills(t, map[string]string{"alpha": "ALPHA-BODY"})
 
-	promptPath := writePromptFile(t, "ORCHESTRATOR-IDENTITY")
 	rulesDir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(rulesDir, "z_rule.md"), []byte("RULE-Z"), 0o644))
 
 	// A nil repo is acceptable: BuildMinimal never touches storage.
-	mgr := NewParameterizedManager(nil, false, promptPath, rulesDir, requeststate.ScopeOrchestrator)
+	mgr := NewParameterizedManager(nil, false, "", rulesDir, requeststate.ScopeOrchestrator)
 
-	assembled := AssembleSystemPrompt(promptPath, rulesDir)
+	assembled := AssembleSystemPrompt("ORCHESTRATOR-IDENTITY", rulesDir, []string{"alpha"})
 	assert.Contains(t, assembled, "ORCHESTRATOR-IDENTITY")
 	assert.Contains(t, assembled, "RULE-Z")
+	assert.Contains(t, assembled, "<loaded_skill name=\"alpha\">\n---\nname: alpha")
+	assert.Contains(t, assembled, "ALPHA-BODY\n\n</loaded_skill>")
 
 	out := mgr.BuildMinimal(assembled, "TASK-PROMPT")
 

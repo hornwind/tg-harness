@@ -3,13 +3,11 @@
 // (subagent fork/isolated paths) obtain their Manager here so the assembled
 // context is identical by construction. The only behavioral parameter is
 // merkle change detection: enabled on the main path, disabled for subagent
-// forks (read-only, always ready, cache-identical prefix). Identity inputs
-// (system prompt file, rules directory) come from the main-bot config on the
-// main path and from explicit parameters on the orchestrator path.
+// forks (read-only, always ready, cache-identical prefix). The orchestrator
+// also uses this wiring to build isolated context around its own identity.
 package ctxwiring
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -23,6 +21,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/ctxbuild"
+	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/hornwind/tg-harness/pkg/logging"
 )
 
@@ -55,10 +54,7 @@ func currentCaptureFunc() ctxbuild.CaptureFunc {
 	return captureFn
 }
 
-// DefaultOrchestratorPrompt is the built-in orchestrator identity used when
-// the configured prompt file is unreadable or empty. It is the single
-// source of the default: identity must always resolve, so a broken prompt
-// file degrades to this text rather than failing the session at build time.
+// DefaultOrchestratorPrompt is the built-in identity for sessions without a usable agent body.
 const DefaultOrchestratorPrompt = `You are an autonomous orchestration agent.
 Your job is to plan multi-step work, fan subtasks out to specialized subagents, and track their completion until the overall goal is met.
 Work from the instructions in your task message; consult the conversation history you were given when present.
@@ -175,28 +171,12 @@ func newManager(repo models.Repository, enableMerkleCompaction bool, systemPromp
 	return ctxbuild.New(repo, opts...)
 }
 
-// AssembleSystemPrompt builds the orchestrator's identity string for
-// BuildMinimal: the prompt file content followed by each rule file's
-// content in sorted filename order. An unreadable or empty prompt file
-// degrades to DefaultOrchestratorPrompt with a warning (the session's
-// identity must always resolve); a missing rules directory is not an error
-// and yields a prompt-only result.
-func AssembleSystemPrompt(promptPath, rulesDir string) string {
+// AssembleSystemPrompt builds the orchestrator's identity for BuildMinimal.
+// The agent body (or built-in default) precedes sorted rules and declared skills.
+func AssembleSystemPrompt(prompt, rulesDir string, skillNames []string) string {
 	log := logging.GetLogger().WithString("component", "ctxwiring")
-
-	prompt := DefaultOrchestratorPrompt
-	if promptPath != "" {
-		data, err := os.ReadFile(promptPath)
-		if err != nil || len(strings.TrimSpace(string(data))) == 0 {
-			if err == nil {
-				err = errors.New("file is empty")
-			}
-			log.WithError(err).
-				WithString("promptPath", promptPath).
-				Warn("orchestrator prompt file unreadable or empty; using the built-in default identity")
-		} else {
-			prompt = string(data)
-		}
+	if strings.TrimSpace(prompt) == "" {
+		prompt = DefaultOrchestratorPrompt
 	}
 
 	var sb strings.Builder
@@ -207,8 +187,7 @@ func AssembleSystemPrompt(promptPath, rulesDir string) string {
 		// deterministic regardless of creation order.
 		entries, err := os.ReadDir(rulesDir)
 		if err != nil {
-			// A missing rules directory carries no rules: not an error.
-			return sb.String()
+			entries = nil
 		}
 		for _, entry := range entries {
 			if entry.IsDir() {
@@ -223,6 +202,16 @@ func AssembleSystemPrompt(promptPath, rulesDir string) string {
 			}
 			fmt.Fprintf(&sb, "\n\n%s", string(data))
 		}
+	}
+	for _, skillName := range skillNames {
+		skill, err := skills.GetLoader().GetSkill(skillName)
+		if err != nil {
+			log.WithString("skill", skillName).
+				WithString("error_category", lightweight.SafeErrorCategory(err)).
+				Warn("skill not found for agent, skipping")
+			continue
+		}
+		fmt.Fprintf(&sb, "\n\n<loaded_skill name=\"%s\">\n%s\n</loaded_skill>", skillName, skill.Content)
 	}
 
 	return sb.String()

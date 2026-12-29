@@ -221,13 +221,16 @@ func runLeaf(t *testing.T, tool interface {
 	Call(ctx context.Context, input string) (string, error)
 }, fork bool, prompt string) []string {
 	t.Helper()
-	requests := newWiringLeafServer(t, fmt.Sprintf("catalog-leaf-%s", prompt), 200000,
+	backendName := fmt.Sprintf("catalog-leaf-%s", prompt)
+	requests := newWiringLeafServer(t, backendName, 200000,
 		fmt.Sprintf(wiringPlainBody, 2000))
+	ctx := wiringLeafCtx()
 	input := fmt.Sprintf(`{"prompt": %q}`, prompt)
 	if fork {
 		input = fmt.Sprintf(`{"prompt": %q, "fork_context": true}`, prompt)
+		ctx = wiringForkCtx(t, backendName)
 	}
-	out, err := tool.Call(wiringLeafCtx(), input)
+	out, err := tool.Call(ctx, input)
 	require.NoError(t, err)
 	assert.Equal(t, "leaf done", out)
 	return requests()

@@ -194,10 +194,10 @@ func compactionEligibleRoles(configured []ModelConfig) map[int][]string {
 		defaultRole = "default (automatic first-model alias)"
 	}
 	for i := range configured {
-		if configured[i].Purpose == models.ModelPurposeAgent {
+		switch NormalizePurpose(configured[i].Purpose) {
+		case models.ModelPurposeAgent:
 			addRole(i, "agent")
-		}
-		if configured[i].Purpose == models.ModelPurposeSummarization {
+		case models.ModelPurposeSummarization:
 			addRole(i, "summarization")
 		}
 		if i == defaultIndex {

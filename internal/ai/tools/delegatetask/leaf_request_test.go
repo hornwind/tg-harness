@@ -8,7 +8,6 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/ai/ctxwiring"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
-	"github.com/hornwind/tg-harness/internal/messagestorage"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/stretchr/testify/assert"
@@ -24,17 +23,15 @@ type mockLeafBackend struct {
 	maxTokens     int
 	thinkingMode  llms.ThinkingMode
 	coreBackend   *core.Backend
+	params        core.ScaledParameters
 }
 
-func (m mockLeafBackend) ChatOrigin() messagestorage.Origin {
-	return messagestorage.Origin{API: "openai_chat", Backend: m.name, Model: "test-model"}
-}
-
-func (m mockLeafBackend) GetLLM() llms.Model         { return nil }
-func (m mockLeafBackend) GetContextLength() int      { return m.contextLength }
-func (m mockLeafBackend) GetName() string            { return m.name }
-func (m mockLeafBackend) GetMaxTokens() int          { return m.maxTokens }
-func (m mockLeafBackend) CoreBackend() *core.Backend { return m.coreBackend }
+func (m mockLeafBackend) GetLLM() llms.Model              { return nil }
+func (m mockLeafBackend) GetContextLength() int           { return m.contextLength }
+func (m mockLeafBackend) GetName() string                 { return m.name }
+func (m mockLeafBackend) GetMaxTokens() int               { return m.maxTokens }
+func (m mockLeafBackend) CoreBackend() *core.Backend      { return m.coreBackend }
+func (m mockLeafBackend) sampling() core.ScaledParameters { return m.params }
 func (m mockLeafBackend) GetThinkingMode() llms.ThinkingMode {
 	if m.thinkingMode == "" {
 		return llms.ThinkingModeXHigh
@@ -251,7 +248,8 @@ func TestBuildLeafRequest_FallbackParity(t *testing.T) {
 func TestBuildLeafRequest_ForkModeMatchesMainPath(t *testing.T) {
 	// Deterministic accessors shared by both sides of the pin.
 	schemas := &mockSchemaProvider{tools: seededSortedTools()}
-	defaultBackend := mockLeafBackend{name: "default", contextLength: 131072}
+	params := core.ScaledParameters{Temperature: 0.8, TopP: 0.9, FrequencyPenalty: 0.1, PresencePenalty: 0.2}
+	defaultBackend := mockLeafBackend{name: "default", contextLength: 131072, params: params}
 	resolve := func() (leafBackend, error) { return defaultBackend, nil }
 
 	// Fork-mode helper output.
@@ -266,6 +264,10 @@ func TestBuildLeafRequest_ForkModeMatchesMainPath(t *testing.T) {
 		llms.WithThinkingBudget(16384),
 		llms.WithReturnThinking(true),
 		llms.WithThinkingMode(defaultBackend.GetThinkingMode()),
+		llms.WithTemperature(params.Temperature),
+		llms.WithTopP(params.TopP),
+		llms.WithFrequencyPenalty(params.FrequencyPenalty),
+		llms.WithPresencePenalty(params.PresencePenalty),
 	}
 
 	// (a) tools: names, count, order. Order is pinned because the tools
@@ -285,6 +287,10 @@ func TestBuildLeafRequest_ForkModeMatchesMainPath(t *testing.T) {
 	got := materializeOptions(req.Options)
 	want := materializeOptions(mainOpts)
 	assert.Equal(t, toolNames(want.Tools), toolNames(got.Tools))
+	assert.Equal(t, want.Temperature, got.Temperature)
+	assert.Equal(t, want.TopP, got.TopP)
+	assert.Equal(t, want.FrequencyPenalty, got.FrequencyPenalty)
+	assert.Equal(t, want.PresencePenalty, got.PresencePenalty)
 	gotCfg, wantCfg := llms.GetThinkingConfig(got), llms.GetThinkingConfig(want)
 	require.NotNil(t, gotCfg, "helper side must construct thinking explicitly")
 	require.NotNil(t, wantCfg, "main-path side must construct thinking explicitly")

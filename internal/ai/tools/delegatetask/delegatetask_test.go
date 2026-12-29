@@ -1463,6 +1463,91 @@ func TestForkContextRejectsInvalidHistory(t *testing.T) {
 	}
 }
 
+func TestDelegateTask_ForkBackendModeAndErrors(t *testing.T) {
+	setupForkConfig(t)
+	parentRequests := registerLeafCompactionBackend(t, "mode-matrix-parent", 200000, 0, models.ModelPurposeChat,
+		func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "unexpected call to the parent backend", http.StatusInternalServerError)
+		})
+	agentRequests := registerLeafCompactionBackend(t, "mode-matrix-agent", 100000, 0, models.ModelPurposeAgent,
+		func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(w, leafAgentFinalResponse)
+		})
+	registry := core.GetBackendRegistry()
+	parent, err := registry.GetBackend("mode-matrix-parent")
+	require.NoError(t, err)
+	agent, err := registry.GetBackend("mode-matrix-agent")
+	require.NoError(t, err)
+	foreign, err := messagestorage.NewGeneration(models.Message{}, agent.ChatOrigin(), []json.RawMessage{
+		json.RawMessage(`{"role":"assistant","content":"foreign reply","reasoning_content":"foreign reasoning"}`),
+	}, nil)
+	require.NoError(t, err)
+	portable := newForkBucket()
+	portable.messages = []*models.Message{{Role: "user", Text: "PORTABLE-HISTORY"}}
+	invalid := newForkBucket()
+	invalid.messages = []*models.Message{{StorageRecord: []byte(`{"v":99}`)}}
+	incompatible := newForkBucket()
+	incompatible.messages = []*models.Message{&foreign}
+	readyRepo := &mockRepo{bucket: portable}
+	unavailableRepo := &mockRepo{getBktErr: errors.New("bucket unavailable")}
+
+	const isolatedInput = `{"prompt":"mode matrix task"}`
+	const forkInput = `{"prompt":"mode matrix task","fork_context":true}`
+	withChat := contextWithChatID(6990)
+	withParent := core.WithToolBackend(requeststate.WithToolScope(withChat, requeststate.ScopeMain), parent, parent.GetScaledParameters(0))
+	withNestedScope := requeststate.WithToolScope(withParent, requeststate.ScopeSubagentLeaf)
+	for _, tt := range []struct {
+		name      string
+		ctx       context.Context
+		repo      models.Repository
+		input     string
+		wantErr   string
+		wantCause error
+	}{
+		{name: "isolated ignores parent", ctx: withParent, repo: readyRepo, input: isolatedInput},
+		{name: "missing repository", ctx: withChat, input: forkInput},
+		{name: "missing chat ID", ctx: t.Context(), repo: readyRepo, input: forkInput},
+		{name: "unavailable history without parent", ctx: withChat, repo: unavailableRepo, input: forkInput},
+		{name: "unavailable history with parent", ctx: withParent, repo: unavailableRepo, input: forkInput},
+		{name: "unavailable history on nested surface", ctx: withNestedScope, repo: unavailableRepo, input: forkInput},
+		{name: "ready history without parent", ctx: withChat, repo: readyRepo, input: forkInput, wantErr: "calling backend is missing"},
+		{name: "ready history with nil parent", ctx: core.WithToolBackend(withChat, nil, core.ScaledParameters{}), repo: readyRepo, input: forkInput, wantErr: "calling backend is missing"},
+		{name: "ready history on nested surface", ctx: withNestedScope, repo: readyRepo, input: forkInput, wantErr: "calling backend is missing"},
+		{name: "invalid record without parent", ctx: withChat, repo: &mockRepo{bucket: invalid}, input: forkInput, wantErr: "invalid fork history", wantCause: messagestorage.ErrInvalidRecord},
+		{name: "incompatible reasoning", ctx: withParent, repo: &mockRepo{bucket: incompatible}, input: forkInput, wantErr: "invalid fork history", wantCause: messagestorage.ErrUnsupportedProjection},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			pool := agentpool.GetManager().Pool()
+			require.NotNil(t, pool)
+			beforeSubmitted := pool.Stats().SubmittedTasks
+			beforeCalls := len(agentRequests.all())
+			tool := NewDelegateTaskTool(&mockSchemaProvider{repo: tt.repo, tools: seededSortedTools()})
+
+			_, err := tool.Call(tt.ctx, tt.input)
+
+			assert.Empty(t, parentRequests.all())
+			calls := agentRequests.all()[beforeCalls:]
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				if tt.wantCause != nil {
+					require.ErrorIs(t, err, tt.wantCause)
+				}
+				assert.Empty(t, calls)
+				assert.Equal(t, beforeSubmitted, pool.Stats().SubmittedTasks)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, calls, 1)
+			assert.Contains(t, calls[0], "mode-matrix-agent")
+			assert.Contains(t, calls[0], "mode matrix task")
+			assert.Contains(t, calls[0], "get_weather")
+			assert.NotContains(t, calls[0], "send_message")
+			assert.NotContains(t, calls[0], "PORTABLE-HISTORY")
+		})
+	}
+}
+
 func (b *forkBucket) ReadCompactionState(keys []string) ([]*models.Message, map[string][]byte, string, error) {
 	values := make(map[string][]byte, len(keys))
 	for _, key := range keys {

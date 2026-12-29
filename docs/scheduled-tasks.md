@@ -40,11 +40,11 @@ The five cron fields are minute, hour, day of month, month, and weekday. This ex
 | Job `enabled` | Set true explicitly; omission leaves the YAML job disabled. |
 | Job `timeout` | Execution timeout; `5m`. |
 | Job `run_as_subagent` | Enable the agent/tool execution path; false. |
-| Job `agent` | Optional loaded agent name for the system prompt; empty uses the default prompt. A missing named agent falls back to the character prompt. |
+| Job `agent` | Optional loaded agent name for the system prompt, skills, and isolated backend purpose. An absent definition uses the character prompt. |
 | Job `fork_context` | Include the chat conversation context; false. |
 | Job `silent` | Suppress visible Telegram output; false. |
 
-Use Go duration strings such as `30s`, `5m`, and `24h` for these settings, not `1d`. Tool-enabled runs use filtered subagent tool access; `run_as_subagent: true` does not grant every main-conversation tool or bypass its scope guards. With `fork_context: false`, the job starts from minimal context; with true it includes conversation context. See [tools and agents](tools-and-agents.md).
+Use Go duration strings such as `30s`, `5m`, and `24h` for these settings, not `1d`. Tool-enabled runs use filtered subagent tool access; `run_as_subagent: true` does not grant every main-conversation tool or bypass its scope guards. An isolated scheduled subagent starts from minimal context and resolves the agent file’s purpose before falling back to the backend named `default`. With `fork_context: true`, it replays the chat history using that named default backend and fails if the history cannot be replayed. Both modes load the configured agent’s instructions and skills. See [tools and agents](tools-and-agents.md).
 
 At a firing, the scheduler persists a pending run in bbolt and notifies the controller. Polling handles missed/full notifications. The controller executes due runs and records terminal status. This is a scheduled prompt, so the resulting wording depends on the model; it is not a literal-message delivery guarantee. Cron initialization can fail while the rest of the bot stays running. Check logs instead of assuming that a working chat proves cron is active.
 
@@ -74,7 +74,7 @@ Enable working [graph memory](memory.md#practical-example-local-embedder-and-mem
 
 ```yaml
 dreaming:
-  model: "" # Chat default backend, or an existing model name/default alias.
+  model: "" # Optional exact backend name for the graph agent.
   word_budget: 100000
   run_timeout: "2h"
   graph_agent_max_iterations: 64
@@ -86,7 +86,7 @@ dreaming:
 
 There is no `dreaming.enabled` setting. An empty job list disables registration, capture, and execution. Jobs configured while cron is disabled produce a warning and remain disabled. Unlike ordinary cron jobs, Dreaming requires its own `TZ=` or `CRON_TZ=` prefix on every five-field schedule. `chat_id` must be the exact decimal string, without whitespace, leading zeros, or a plus sign; duplicates and zero are rejected.
 
-The sample shows defaults for the non-job values. `model` controls the graph-agent backend, not every summarization call. `word_budget` counts whitespace-separated words in the consolidator input; the default is provisional and may exceed your model's usable window. A load-time token estimate is advisory, not a runtime safety guarantee. `run_timeout` requests cooperative cancellation across the run; it does not guarantee completion within that wall-clock time. `graph_agent_max_iterations` bounds the graph agent's outer tool loop.
+The sample shows defaults for the non-job values. The graph agent checks its definition’s purpose, then the backend name in `dreaming.model`, then purpose `chat` and the backend named `default`. The consolidator checks its own definition’s purpose, then purpose `summarization` and the backend named `default`. Tail summarization continues to use its existing `summarization` routing. `word_budget` counts whitespace-separated words in the consolidator input; the default is provisional and may exceed your model's usable window. A load-time token estimate is advisory, not a runtime safety guarantee. `run_timeout` requests cooperative cancellation across the run; it does not guarantee completion within that wall-clock time. `graph_agent_max_iterations` bounds the graph agent's outer tool loop.
 
 Capture occurs on later compactions for configured chats, including the static-context compaction path. It does not backfill previous compactions. Per-chat Markdown buffer files are published atomically, but the buffer makes no fsync/crash-durability guarantee. Preserve `buffer_dir` and allow enough disk space.
 

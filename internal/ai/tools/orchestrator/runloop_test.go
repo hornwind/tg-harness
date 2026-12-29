@@ -216,7 +216,7 @@ func newRunHarness(t *testing.T, chatID int64, llm *runLLM) *runHarness {
 
 	tool := NewTool(bridge)
 	tool.offerCarriage = rec.offer
-	tool.resolveBackend = func() (sessionBackend, error) {
+	tool.resolveBackend = func(core.AgentBackendOptions) (sessionBackend, error) {
 		return runBackend{llm: llm, ctxLen: 100000, name: "test-backend"}, nil
 	}
 	tool.deliveryBackoff = time.Millisecond
@@ -443,7 +443,7 @@ func TestRunLoop_StopRacingCompletion(t *testing.T) {
 	// scripted flow with a short sleep.
 	slow := &slowLLM{inner: llm, delay: 30 * time.Millisecond}
 	h := newRunHarness(t, chatID, llm)
-	h.tool.resolveBackend = func() (sessionBackend, error) {
+	h.tool.resolveBackend = func(core.AgentBackendOptions) (sessionBackend, error) {
 		return runBackend{llm: slow, ctxLen: 100000, name: "test-backend"}, nil
 	}
 
@@ -752,7 +752,7 @@ func TestRunLoop_FR32Warning(t *testing.T) {
 func TestRunLoop_BackendMissing(t *testing.T) {
 	const chatID int64 = 215
 	h := newRunHarness(t, chatID, &runLLM{})
-	h.tool.resolveBackend = func() (sessionBackend, error) {
+	h.tool.resolveBackend = func(core.AgentBackendOptions) (sessionBackend, error) {
 		return nil, errors.New("no AI backend available for orchestration: no backends registered")
 	}
 

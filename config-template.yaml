@@ -55,7 +55,7 @@ models:
     # Optional fields shared by all model entries:
     # request_timeout: "30s"           # Example duration string.
     # trigger_compaction_at: 96000      # Example threshold in tokens for main-chat compaction.
-    # purpose: "chat"                  # chat | agent | vision | default | summarization
+    # purpose: "chat"                  # Built-in or custom purpose such as "coding".
     # capabilities: ["text"]           # text | image-understanding | video-understanding | audio-understanding
     # json_schema_response_format: false # Native JSON Schema response format; default false.
     # Health check is optional - omit or set enabled: false for production backends
@@ -591,7 +591,8 @@ aletheia:
 # does not bundle a file reader: allow the configured MCP file-read tool to
 # read archive_dir when archive read-back is required.
 # orchestrator:
-#   system_prompt_file: ""
+#   model: "" # Optional purpose. The orchestrator agent definition takes precedence.
+#   # Put the system prompt and optional skills in orchestrator.md under agents_dir.
 #   rules_dir: ""
 #   max_subagents: 48
 #   max_iterations: 256
@@ -876,9 +877,8 @@ cron_tasks:
 # cron_tasks.enabled is true. With no jobs configured dreaming is fully
 # disabled: nothing is registered, captured, or run, and no warnings fire.
 dreaming:
-  # model: named backend for the dreaming graph agent
-  # Accepts a models[].name entry, the implicit "default" alias, or empty
-  # for the chat default backend (default: "").
+  # Named graph-agent backend checked after the dreaming-graph definition
+  # purpose. Empty uses purpose "chat" and then the registry key "default".
   model: ""
 
   # word_budget: nightly consolidator input window budget in

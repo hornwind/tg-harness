@@ -29,12 +29,10 @@ func (noopSubmitter) Submit(context.Context, *agentpool.AgentTask) error { retur
 func newValidationTool(t *testing.T, raw *fakeRawGenerator) *ImageGenerationTool {
 	t.Helper()
 	return NewImageGenerationTool(Config{
-		RawTool:     raw,
-		Pool:        noopSubmitter{},
-		QueueSource: newTestQueueSource(4),
-		PromptResolver: func() (string, error) {
-			return "test image agent system prompt", nil
-		},
+		RawTool:            raw,
+		Pool:               noopSubmitter{},
+		QueueSource:        newTestQueueSource(4),
+		DefinitionResolver: testDefinition,
 	})
 }
 
@@ -289,29 +287,25 @@ func TestCall_BackendResolution(t *testing.T) {
 
 	tests := []struct {
 		name         string
-		backend      VisionBackend
+		backend      Backend
 		resolveErr   error
 		wantContains []string
 	}{
 		{
 			name:         "resolver error",
 			resolveErr:   errors.New("registry unavailable"),
-			wantContains: []string{"registry unavailable", "vision"},
+			wantContains: []string{"registry unavailable", "configured backends"},
 		},
 		{
 			name:         "no backend",
 			backend:      nil,
-			wantContains: []string{"no vision model", "purpose: vision"},
+			wantContains: []string{"could not resolve an image agent backend", "configured backends"},
 		},
+
 		{
-			name:         "non-vision fallback rejected",
-			backend:      testBackend{llm: newScriptedLLM(nil), purpose: models.ModelPurposeDefault},
-			wantContains: []string{"purpose 'vision'", "purpose: vision"},
-		},
-		{
-			name:         "vision backend without LLM",
-			backend:      testBackend{purpose: models.ModelPurposeVision, llm: nil},
-			wantContains: []string{"no LLM configured", "vision-purpose"},
+			name:         "backend without LLM",
+			backend:      testBackend{},
+			wantContains: []string{"no LLM configured", "valid model"},
 		},
 	}
 
@@ -357,14 +351,12 @@ func TestCall_RealCoreBackendWithoutLLM(t *testing.T) {
 	t.Cleanup(func() { startRun = originalStart })
 
 	tool := NewImageGenerationTool(Config{
-		RawTool:     raw,
-		Pool:        noopSubmitter{},
-		QueueSource: newTestQueueSource(4),
-		PromptResolver: func() (string, error) {
-			return "prompt", nil
-		},
-		BackendResolver: func() (VisionBackend, error) {
-			return visionBackendAdapter{b: backend}, nil
+		RawTool:            raw,
+		Pool:               noopSubmitter{},
+		QueueSource:        newTestQueueSource(4),
+		DefinitionResolver: testDefinition,
+		BackendResolver: func(models.ModelPurpose) (Backend, error) {
+			return backendAdapter{b: backend}, nil
 		},
 	})
 
@@ -553,13 +545,13 @@ func TestCall_ConfigBackendResolverInjection(t *testing.T) {
 	t.Cleanup(func() { startRun = originalStart })
 
 	backend := newTestBackend(newScriptedLLM(nil))
-	backendResolver := func() (VisionBackend, error) { return backend, nil }
+	backendResolver := func(models.ModelPurpose) (Backend, error) { return backend, nil }
 	tool := NewImageGenerationTool(Config{
-		RawTool:         raw,
-		Pool:            noopSubmitter{},
-		QueueSource:     newTestQueueSource(4),
-		PromptResolver:  func() (string, error) { return "prompt", nil },
-		BackendResolver: backendResolver,
+		RawTool:            raw,
+		Pool:               noopSubmitter{},
+		QueueSource:        newTestQueueSource(4),
+		DefinitionResolver: testDefinition,
+		BackendResolver:    backendResolver,
 	})
 	ctx, _ := requestContext(955)
 	result, err := tool.Call(ctx, `{"prompt":"a cat"}`)
@@ -568,15 +560,4 @@ func TestCall_ConfigBackendResolverInjection(t *testing.T) {
 	require.Len(t, started, 1)
 	started[0].cancelRun()
 
-	nonVision := newTestBackend(newScriptedLLM(nil))
-	nonVision.purpose = models.ModelPurposeDefault
-	tool = NewImageGenerationTool(Config{
-		RawTool:         newFakeRawGenerator(),
-		Pool:            noopSubmitter{},
-		QueueSource:     newTestQueueSource(4),
-		BackendResolver: func() (VisionBackend, error) { return nonVision, nil },
-	})
-	_, err = tool.Call(ctx, `{"prompt":"a cat"}`)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "purpose 'vision'")
 }

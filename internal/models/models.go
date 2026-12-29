@@ -211,9 +211,24 @@ type ModelPurpose string
 const (
 	ModelPurposeChat          ModelPurpose = "chat"
 	ModelPurposeAgent         ModelPurpose = "agent"
+	ModelPurposeAgentFast     ModelPurpose = "agent-fast"
+	ModelPurposeAgentGeneral  ModelPurpose = "agent-general"
+	ModelPurposeAgentUltra    ModelPurpose = "agent-ultra"
 	ModelPurposeVision        ModelPurpose = "vision"
+	ModelPurposeImages        ModelPurpose = "images"
 	ModelPurposeDefault       ModelPurpose = "default"
 	ModelPurposeSummarization ModelPurpose = "summarization"
+	ModelPurposeDreaming      ModelPurpose = "dreaming"
+	// Anthropic mapping
+	ModelPurposeAgentHaiku  ModelPurpose = "haiku"
+	ModelPurposeAgentSonnet ModelPurpose = "sonnet"
+	ModelPurposeAgentOpus   ModelPurpose = "opus"
+	ModelPurposeAgentFable  ModelPurpose = "fable"
+	// Openai mapping
+	ModelPurposeLuna  ModelPurpose = "luna"
+	ModelPurposeTerra ModelPurpose = "terra"
+	ModelPurposeSol   ModelPurpose = "sol"
+	ModelPurposeAstra ModelPurpose = "astra"
 )
 
 type MsgType string

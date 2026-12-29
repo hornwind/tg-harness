@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -25,7 +26,7 @@ var (
 	loaderOnce    sync.Once
 
 	// frontmatterRegex extracts YAML frontmatter between --- markers
-	frontmatterRegex = regexp.MustCompile(`(?s)^---\n(.*?)\n---`)
+	frontmatterRegex = regexp.MustCompile(`(?s)^---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|$)`)
 
 	// agentNameRegex validates agent names (FR-12)
 	agentNameRegex = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
@@ -69,7 +70,7 @@ func GetLoader() *AgentLoader {
 	return defaultLoader
 }
 
-// Scan discovers all .md files and loads METADATA only (name, description, skills).
+// Scan discovers all .md files and caches their frontmatter metadata.
 // Uses Copy-on-Write: builds new map, then atomically swaps pointer.
 // Can be called multiple times to reload from disk (e.g., during context compaction).
 func (l *AgentLoader) Scan() error {
@@ -287,7 +288,10 @@ func (l *AgentLoader) GetAgent(name string) (*Agent, error) {
 	}
 
 	// 3. Strip frontmatter, keep only markdown body
-	body := extractContent(string(content))
+	body, err := extractContent(string(content))
+	if err != nil {
+		return nil, fmt.Errorf("failed to read agent file %q: %w", meta.FilePath, err)
+	}
 
 	// 4. Return Agent with metadata and content
 	return &Agent{
@@ -297,10 +301,13 @@ func (l *AgentLoader) GetAgent(name string) (*Agent, error) {
 }
 
 // extractContent removes YAML frontmatter and returns just the body content.
-func extractContent(fullContent string) string {
-	parts := strings.SplitN(fullContent, "---", 3)
-	if len(parts) < 3 {
-		return strings.TrimSpace(fullContent)
+func extractContent(fullContent string) (string, error) {
+	if frontmatter := frontmatterRegex.FindStringIndex(fullContent); frontmatter != nil {
+		return strings.TrimSpace(fullContent[frontmatter[1]:]), nil
 	}
-	return strings.TrimSpace(parts[2])
+	firstLine, _, _ := strings.Cut(fullContent, "\n")
+	if strings.TrimRight(strings.TrimSuffix(firstLine, "\r"), " \t") == "---" {
+		return "", errors.New("missing closing YAML frontmatter delimiter")
+	}
+	return strings.TrimSpace(fullContent), nil
 }

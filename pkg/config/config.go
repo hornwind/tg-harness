@@ -95,6 +95,11 @@ type ModelConfig struct {
 	JSONSchemaResponseFormat bool `yaml:"json_schema_response_format,omitempty" mapstructure:"json_schema_response_format"`
 }
 
+// NormalizePurpose canonicalizes model purposes without altering registry names or provider IDs.
+func NormalizePurpose(purpose models.ModelPurpose) models.ModelPurpose {
+	return models.ModelPurpose(strings.ToLower(strings.TrimSpace(string(purpose))))
+}
+
 // ScalingRange defines the scaling behavior for a single parameter.
 // Values transition from StartVal (0% utilization) to EndVal (100% utilization).
 // Default is used when no stored tokens exist (new conversation).
@@ -624,7 +629,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("agent_pool.task_timeout", defaultConfig.AgentPool.TaskTimeout)
 
 	// Orchestrator defaults
-	v.SetDefault("orchestrator.system_prompt_file", defaultConfig.Orchestrator.SystemPromptFile)
+	v.SetDefault("orchestrator.model", defaultConfig.Orchestrator.Model)
 	v.SetDefault("orchestrator.rules_dir", defaultConfig.Orchestrator.RulesDir)
 	v.SetDefault("orchestrator.max_subagents", defaultConfig.Orchestrator.MaxSubagents)
 	v.SetDefault("orchestrator.max_iterations", defaultConfig.Orchestrator.MaxIterations)

@@ -21,41 +21,19 @@ Call image_generation_tool with a prompt, and include aspect_ratio, n, or negati
 
 Never answer with text alone and never ask the user questions. If image_generation_tool returns an immediate error, correct the arguments and retry. Once image_generation_tool accepts the request, stop: the system delivers the generated images to the chat automatically.`
 
-// PromptResolver returns the image-generation agent definition body. A
-// non-empty result becomes the agent's system prompt; an error or whitespace
-// content falls back to the built-in default prompt.
-type PromptResolver func() (string, error)
+// DefinitionResolver returns the image-generation agent definition for one run.
+type DefinitionResolver func() (*agents.Agent, error)
 
-// getAgentDefinition is the standard agent loader seam. Tests override it to
-// simulate an operator-provided definition without touching the process-wide
-// loader.
-var getAgentDefinition = func(name string) (*agents.Agent, error) {
-	return agents.GetLoader().GetAgent(name)
-}
-
-func defaultPromptResolver() (string, error) {
-	definition, err := getAgentDefinition(agentDefinitionName)
-	if err != nil {
-		return "", err
-	}
-	if definition == nil {
-		return "", nil
-	}
-	return definition.Content, nil
-}
-
-func resolveSystemPrompt(resolver PromptResolver, log *logging.Logger) string {
-	if resolver == nil {
-		resolver = defaultPromptResolver
-	}
-	content, err := resolver()
+func resolveSystemPrompt(definition *agents.Agent, err error, log *logging.Logger) string {
 	if err != nil {
 		log.WithError(err).Warn("image-generation agent definition unavailable; using built-in default prompt")
 		return defaultSystemPrompt
 	}
-	if strings.TrimSpace(content) == "" {
-		log.Warn("image-generation agent definition is empty; using built-in default prompt")
-		return defaultSystemPrompt
+	if definition != nil {
+		if content := strings.TrimSpace(definition.Content); content != "" {
+			return content
+		}
 	}
-	return strings.TrimSpace(content)
+	log.Warn("image-generation agent definition is empty; using built-in default prompt")
+	return defaultSystemPrompt
 }

@@ -3,6 +3,8 @@ package agents
 import (
 	"fmt"
 	"sync/atomic"
+
+	"github.com/hornwind/tg-harness/internal/models"
 )
 
 // AgentMeta represents lightweight agent metadata for Layer 1.
@@ -15,6 +17,9 @@ type AgentMeta struct {
 
 	// Description is a brief description for discovery (required)
 	Description string `yaml:"description"`
+
+	// Model is the preferred backend purpose for this agent.
+	Model models.ModelPurpose `yaml:"model,omitempty"`
 
 	// Skills is the list of skills to auto-load for this agent (optional)
 	Skills []string `yaml:"skills"`

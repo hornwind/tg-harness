@@ -295,36 +295,6 @@ func (e *recordingExecutor) callsNamed(name string) []executorCall {
 	return found
 }
 
-// recordingBackends records each lookup and answers with a prepared result.
-type recordingBackends struct {
-	mu      sync.Mutex
-	lookups []string
-	backend *core.Backend
-	err     error
-}
-
-func (b *recordingBackends) GetBackendByPurpose(purpose models.ModelPurpose) (*core.Backend, error) {
-	b.record(fmt.Sprintf("purpose:%s", purpose))
-	return b.backend, b.err
-}
-
-func (b *recordingBackends) GetBackend(name string) (*core.Backend, error) {
-	b.record(fmt.Sprintf("name:%s", name))
-	return b.backend, b.err
-}
-
-func (b *recordingBackends) record(lookup string) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.lookups = append(b.lookups, lookup)
-}
-
-func (b *recordingBackends) recorded() []string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return slices.Clone(b.lookups)
-}
-
 // stubDefinitions answers every lookup with one prepared result.
 type stubDefinitions struct {
 	def *agents.Agent
@@ -466,7 +436,7 @@ func newBackendScript(t *testing.T, name string, script []wireResponse) *fakeBac
 func registerTestBackend(t *testing.T, name string, purpose models.ModelPurpose, temperature float32, url string, llm *openai.LLM) {
 	t.Helper()
 	registry := core.GetBackendRegistry()
-	require.NoError(t, registry.RegisterBackend(name, config.ModelConfig{Name: name, URL: url}, true, purpose, llm))
+	require.NoError(t, registry.RegisterBackend(name, config.ModelConfig{Name: name, URL: url, Model: fmt.Sprintf("%s-model", name)}, true, purpose, llm))
 	backend, err := registry.GetBackend(name)
 	require.NoError(t, err)
 	backend.SetTemperature(temperature)
@@ -499,7 +469,7 @@ func newFakeBackend(t *testing.T, name string, purpose models.ModelPurpose, temp
 	t.Cleanup(server.Close)
 	llm, err := openai.New(
 		openai.WithToken("test-token"),
-		openai.WithModel("test-model"),
+		openai.WithModel(fmt.Sprintf("%s-model", name)),
 		openai.WithBaseURL(fmt.Sprintf("%s/v1", server.URL)),
 	)
 	require.NoError(t, err)
@@ -757,22 +727,6 @@ func TestConsolidatorZeroToolsSingleGeneration(t *testing.T) {
 }
 
 func TestConsolidatorBackendBinding(t *testing.T) {
-	t.Run("the consolidator resolves the summarization-purpose backend", func(t *testing.T) {
-		backends := &recordingBackends{backend: &core.Backend{}}
-		got, err := consolidatorBackend(backends)
-		require.NoError(t, err)
-		assert.Same(t, backends.backend, got)
-		assert.Equal(t, []string{"purpose:summarization"}, backends.recorded())
-	})
-
-	t.Run("a failed lookup is reported", func(t *testing.T) {
-		lookupErr := errors.New("backend default not found")
-		got, err := consolidatorBackend(&recordingBackends{err: lookupErr})
-		assert.Nil(t, got)
-		require.ErrorIs(t, err, lookupErr)
-		assert.ErrorContains(t, err, "the summarization backend is unavailable")
-	})
-
 	t.Run("the consolidator's request reaches the summarization backend", func(t *testing.T) {
 		canned := fmt.Sprintf("text: a\nauthor: unknown\n%s", consolidatorSentinel)
 		summarization := newFakeBackend(t, "dreaming-test-binding-summarization", models.ModelPurposeSummarization, 0.2,
@@ -807,38 +761,6 @@ func TestConsolidatorBackendBinding(t *testing.T) {
 }
 
 func TestGraphBackendBinding(t *testing.T) {
-	t.Run("the graph agent resolves its backend by the configured rule", func(t *testing.T) {
-		cases := []struct {
-			name  string
-			model string
-			want  string
-		}{
-			{"an unset model selects the chat backend", "", "purpose:chat"},
-			{"a named model is looked up by name", "dreaming-test-graph-model", "name:dreaming-test-graph-model"},
-			{"the default alias is looked up by name", "default", "name:default"},
-		}
-		for _, tc := range cases {
-			t.Run(tc.name, func(t *testing.T) {
-				backends := &recordingBackends{backend: &core.Backend{}}
-				got, err := graphBackend(backends, tc.model)
-				require.NoError(t, err)
-				assert.Same(t, backends.backend, got)
-				assert.Equal(t, []string{tc.want}, backends.recorded())
-			})
-		}
-	})
-
-	t.Run("a failed lookup is reported", func(t *testing.T) {
-		lookupErr := errors.New("backend not found")
-		got, err := graphBackend(&recordingBackends{err: lookupErr}, "dreaming-test-graph-model")
-		assert.Nil(t, got)
-		require.ErrorIs(t, err, lookupErr)
-		assert.ErrorContains(t, err, `the configured dreaming model "dreaming-test-graph-model" is unavailable`)
-		_, err = graphBackend(&recordingBackends{err: lookupErr}, "")
-		require.ErrorIs(t, err, lookupErr)
-		assert.ErrorContains(t, err, "the chat backend is unavailable")
-	})
-
 	t.Run("a backend without a model client is refused", func(t *testing.T) {
 		_, err := backendModel(&core.Backend{})
 		require.ErrorContains(t, err, "carries no LLM client")
@@ -848,22 +770,18 @@ func TestGraphBackendBinding(t *testing.T) {
 		chatAnswer := "OUTCOME SUMMARY\nadded: 0\nsource: chat backend"
 		namedAnswer := "OUTCOME SUMMARY\nadded: 1\nsource: named backend"
 		chat := newFakeBackend(t, "dreaming-test-binding-default-chat", models.ModelPurposeChat, 0.1,
-			wireResponse{Content: chatAnswer})
-		// The named backend is resolved by name, so its purpose is never
-		// consulted. It must not carry the chat purpose: a purpose lookup walks
-		// the registry map in random order, so a second chat backend would
-		// sometimes answer the unset-model case.
+			wireResponse{Content: chatAnswer}, wireResponse{Content: chatAnswer})
 		named := newFakeBackend(t, "dreaming-test-graph-model-binding", models.ModelPurposeVision, 0.6,
 			wireResponse{Content: namedAnswer})
 		pool := newRealPool(t)
 		cases := []struct {
-			name    string
-			model   string
-			backend *fakeBackend
-			answer  string
+			name   string
+			model  string
+			answer string
 		}{
-			{"an unset model", "", chat, chatAnswer},
-			{"a named model", named.name, named, namedAnswer},
+			{"an unset model", "", chatAnswer},
+			{"a named model", named.name, namedAnswer},
+			{"an absent configured name", "Dreaming-Test-Graph-Model-Binding", chatAnswer},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -875,7 +793,7 @@ func TestGraphBackendBinding(t *testing.T) {
 				assert.Equal(t, tc.answer, out.Text, "the final answer comes back verbatim")
 			})
 		}
-		assert.Equal(t, 1, chat.requestCount())
+		assert.Equal(t, 2, chat.requestCount())
 		assert.Equal(t, 1, named.requestCount(), "each request went to its own configured backend")
 	})
 
@@ -898,6 +816,92 @@ func TestGraphBackendBinding(t *testing.T) {
 		assert.Equal(t, loadDefinition(t, graphAgentName).Content, req.Messages[0].Content)
 		assert.Equal(t, graphInput(consolidatedSample), req.Messages[len(req.Messages)-1].Content)
 	})
+}
+
+func TestAgentPassesUseTheirOwnFilePurposes(t *testing.T) {
+	consolidator := newFakeBackend(t, "dreaming-custom-consolidator", "dreaming-custom-first", 0.3,
+		wireResponse{Content: consolidatedSample})
+	graph := newFakeBackend(t, "dreaming-custom-graph", "dreaming-custom-second", 0.7,
+		wireResponse{Content: "graph result"})
+	tail := newFakeBackend(t, "dreaming-original-tail", models.ModelPurposeSummarization, 0.1,
+		wireResponse{Content: "tail summary"})
+
+	pool := newRealPool(t)
+	rig := newAgentsRig(t, pool, &config.DreamingConfig{Model: tail.name}, newEnvelopeExecutor(t))
+	src := agentSources{Backends: core.GetBackendRegistry()}
+	tailSummary, err := rig.coord.summarizeTail(passCtx(t), rig.run,
+		[]*models.Message{{Role: "user", Text: "tail message"}}, passLog(rig.coord))
+	require.NoError(t, err)
+	assert.Equal(t, "tail summary", tailSummary)
+
+	consolidatorDef := loadDefinition(t, consolidatorAgentName)
+	consolidatorDef.Model = " Dreaming-Custom-First "
+	src.Defs = stubDefinitions{def: consolidatorDef}
+	out, err := rig.coord.runConsolidator(passCtx(t), rig.run, passLog(rig.coord), src, nil)
+	require.NoError(t, err)
+	require.Equal(t, consolidatedSample, out.Text)
+
+	graphDef := loadDefinition(t, graphAgentName)
+	graphDef.Model = " Dreaming-Custom-Second "
+	src.Defs = stubDefinitions{def: graphDef}
+	out, err = rig.coord.runGraphAgent(passCtx(t), rig.run, passLog(rig.coord), src, out.Text)
+	require.NoError(t, err)
+	assert.Equal(t, "graph result", out.Text)
+	rig.coord.guard.finish(rig.run)
+
+	first, second := consolidator.received(), graph.received()
+	require.Len(t, first, 1)
+	require.Len(t, second, 1)
+	assert.Equal(t, "dreaming-custom-consolidator-model", first[0].Model)
+	assert.Equal(t, "dreaming-custom-graph-model", second[0].Model)
+	assert.Equal(t, consolidatorDef.Content, first[0].Messages[0].Content)
+	assert.Equal(t, graphDef.Content, second[0].Messages[0].Content)
+	assert.Equal(t, graphInput(consolidatedSample), second[0].Messages[len(second[0].Messages)-1].Content)
+	tailRequests := tail.received()
+	require.Len(t, tailRequests, 1)
+	assert.Equal(t, "dreaming-original-tail-model", tailRequests[0].Model)
+	assert.Equal(t, tailPrompt(), tailRequests[0].Messages[0].Content)
+}
+
+func TestAgentPassesUseNamedDefaultWithoutPurposeMatches(t *testing.T) {
+	const graphAnswer = "graph result from named default"
+	provider := newFakeBackend(t, "dreaming-test-terminal-fallback", models.ModelPurposeVision, 0.3,
+		wireResponse{Content: consolidatedSample}, wireResponse{Content: graphAnswer})
+	backend, err := core.GetBackendRegistry().GetBackend(provider.name)
+	require.NoError(t, err)
+	registry := &core.BackendRegistry{}
+	require.NoError(t, registry.RegisterBackend("default", config.ModelConfig{ContextLength: 16000},
+		true, models.ModelPurposeVision, backend.GetLLM()))
+
+	rig := newAgentsRig(t, newRealPool(t), &config.DreamingConfig{Model: "missing-backend-name"}, newEnvelopeExecutor(t))
+	src := agentSources{Defs: shippedDefinitions(t), Backends: registry}
+	feed := []windowFile{{Name: "tail.md", Content: "tail content"}}
+	consolidated, err := rig.coord.runConsolidator(passCtx(t), rig.run, passLog(rig.coord), src, feed)
+	require.NoError(t, err)
+	require.Equal(t, consolidatedSample, consolidated.Text)
+	out, err := rig.coord.runGraphAgent(passCtx(t), rig.run, passLog(rig.coord), src, consolidated.Text)
+	require.NoError(t, err)
+	require.Equal(t, graphAnswer, out.Text)
+	rig.coord.guard.finish(rig.run)
+
+	requests := provider.received()
+	require.Len(t, requests, 2)
+	assert.Equal(t, "dreaming-test-terminal-fallback-model", requests[0].Model)
+	assert.Equal(t, requests[0].Model, requests[1].Model)
+	assert.Equal(t, loadDefinition(t, consolidatorAgentName).Content, requests[0].Messages[0].Content)
+	assert.Equal(t, loadDefinition(t, graphAgentName).Content, requests[1].Messages[0].Content)
+	assert.Equal(t, consolidatorInput(feed), requests[0].Messages[len(requests[0].Messages)-1].Content)
+	assert.Equal(t, graphInput(consolidatedSample), requests[1].Messages[len(requests[1].Messages)-1].Content)
+}
+
+func TestAgentPassesFailWithoutAnyBackend(t *testing.T) {
+	rig, pool, src := newFakePoolRig(t, newEnvelopeExecutor(t))
+	src.Backends = &core.BackendRegistry{}
+	_, err := rig.coord.runConsolidator(passCtx(t), rig.run, passLog(rig.coord), src, nil)
+	require.ErrorContains(t, err, "the consolidator backend is unavailable")
+	_, err = rig.coord.runGraphAgent(passCtx(t), rig.run, passLog(rig.coord), src, consolidatedSample)
+	require.ErrorContains(t, err, "the graph agent backend is unavailable")
+	assert.Zero(t, pool.count(), "a terminal lookup failure must not submit an agent")
 }
 
 func TestAgentsTwoPassesSubmitIsolatedTasksInOrder(t *testing.T) {

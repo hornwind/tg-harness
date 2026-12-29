@@ -15,6 +15,7 @@ import (
 
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 
+	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/ai/tools/graphtools"
 	"github.com/hornwind/tg-harness/internal/metrics"
@@ -126,7 +127,7 @@ type Tool struct {
 	offerCarriage func(chatID int64, c *models.Carriage, toOutputs bool) error
 
 	// resolveBackend picks the session backend; a seam for tests.
-	resolveBackend func() (sessionBackend, error)
+	resolveBackend func(core.AgentBackendOptions) (sessionBackend, error)
 
 	// deliveryBackoff paces full-queue retries.
 	deliveryBackoff time.Duration
@@ -157,7 +158,9 @@ func (t *Tool) Description() string {
 The session plans, fans subtasks out to delegate_task subagents (multiple per round, in parallel), tracks their completion, and compacts its own history when needed.
 Unlike delegate_task, this call does NOT wait: it returns immediately with a session identifier, and the final result is delivered to the chat later as a separate message.
 Use orchestrator_status to inspect progress and orchestrator_stop to cancel the session.
-The 'prompt' must fully describe the objective and any constraints; it is the only instruction the session receives.`
+The 'prompt' must fully describe the objective and constraints. Include the IDs of any tasks you are handing off.
+Use TaskUpdate to set owner to "agent-orchestrator" for these tasks. To add work during the session, assign new tasks to the same owner with self-contained descriptions.
+The orchestrator checks TaskList between rounds and before finishing. After the session ends, check TaskList for missed assignments and unfinished work returned to owner "main".`
 }
 
 func (t *Tool) GetOpenAISchema() llms.Tool {

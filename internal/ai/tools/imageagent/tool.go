@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/hornwind/tg-harness/internal/ai/agents"
 	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/ai/tools/contextstatus"
@@ -53,28 +54,26 @@ var (
 	_ TaskSubmitter = (*agentpool.AgentPool)(nil)
 )
 
-// VisionBackend is the minimal backend surface the image-agent runtime uses.
-type VisionBackend interface {
+// Backend is the minimal backend surface the image-agent runtime uses.
+type Backend interface {
 	GetLLM() llms.Model
-	GetPurpose() models.ModelPurpose
 	GetThinkingMode() llms.ThinkingMode
 	GetContextLength() int
 }
 
-// BackendResolver resolves the backend used by the image agent. Production
-// uses the strict vision-purpose registry lookup.
-type BackendResolver func() (VisionBackend, error)
+// BackendResolver resolves the image agent's backend for the file's purpose.
+type BackendResolver func(models.ModelPurpose) (Backend, error)
 
 // Config carries the dependencies the image-agent tool needs from the wiring
 // layer. Nil optional fields fall back to production defaults.
 type Config struct {
-	RawTool         RawGenerator
-	FetchUserAgent  string
-	FetchTimeout    time.Duration
-	Pool            TaskSubmitter
-	QueueSource     imagegeneration.ChatQueueSource
-	PromptResolver  PromptResolver
-	BackendResolver BackendResolver
+	RawTool            RawGenerator
+	FetchUserAgent     string
+	FetchTimeout       time.Duration
+	Pool               TaskSubmitter
+	QueueSource        imagegeneration.ChatQueueSource
+	DefinitionResolver DefinitionResolver
+	BackendResolver    BackendResolver
 }
 
 // ImageGenerationTool implements the main-facing image_generation tool. It is
@@ -82,15 +81,15 @@ type Config struct {
 // acquisition, and background run start happen synchronously; all reference
 // preparation and model work run in the background.
 type ImageGenerationTool struct {
-	raw             RawGenerator
-	fetchUserAgent  string
-	fetchTimeout    time.Duration
-	pool            TaskSubmitter
-	queues          imagegeneration.ChatQueueSource
-	promptResolver  PromptResolver
-	backendResolver BackendResolver
-	sequential      agentTool
-	contextStatus   agentTool
+	raw                RawGenerator
+	fetchUserAgent     string
+	fetchTimeout       time.Duration
+	pool               TaskSubmitter
+	queues             imagegeneration.ChatQueueSource
+	definitionResolver DefinitionResolver
+	backendResolver    BackendResolver
+	sequential         agentTool
+	contextStatus      agentTool
 }
 
 // agentTool is the minimal tool surface the agent executor invokes for the
@@ -124,16 +123,21 @@ func NewImageGenerationTool(cfg Config) *ImageGenerationTool {
 	if cfg.QueueSource == nil {
 		cfg.QueueSource = queuepool.GetQueuePool()
 	}
+	if cfg.DefinitionResolver == nil {
+		cfg.DefinitionResolver = func() (*agents.Agent, error) {
+			return agents.GetLoader().GetAgent(agentDefinitionName)
+		}
+	}
 	return &ImageGenerationTool{
-		raw:             cfg.RawTool,
-		fetchUserAgent:  cfg.FetchUserAgent,
-		fetchTimeout:    cfg.FetchTimeout,
-		pool:            cfg.Pool,
-		queues:          cfg.QueueSource,
-		promptResolver:  cfg.PromptResolver,
-		backendResolver: cfg.BackendResolver,
-		sequential:      sequentialthinking.NewSequentialThinkingTool(),
-		contextStatus:   contextstatus.New(),
+		raw:                cfg.RawTool,
+		fetchUserAgent:     cfg.FetchUserAgent,
+		fetchTimeout:       cfg.FetchTimeout,
+		pool:               cfg.Pool,
+		queues:             cfg.QueueSource,
+		definitionResolver: cfg.DefinitionResolver,
+		backendResolver:    cfg.BackendResolver,
+		sequential:         sequentialthinking.NewSequentialThinkingTool(),
+		contextStatus:      contextstatus.New(),
 	}
 }
 
@@ -200,7 +204,7 @@ func (t *ImageGenerationTool) ValidateParameters(params map[string]interface{}) 
 func (t *ImageGenerationTool) HasRequestScopedState() bool { return false }
 
 // Call implements the LangChainTool interface. It validates the request
-// structurally, resolves the strict vision backend, acquires the per-chat gate
+// structurally, resolves the agent backend, acquires the per-chat gate
 // lease, starts the detached background run, and returns acceptance without
 // performing reference I/O.
 func (t *ImageGenerationTool) Call(ctx context.Context, input string) (string, error) {
@@ -232,7 +236,12 @@ func (t *ImageGenerationTool) Call(ctx context.Context, input string) (string, e
 		return "", fmt.Errorf("image_generation is not configured: the raw image generation tool is unavailable. Report this to the operator")
 	}
 
-	backend, err := resolveStrictVisionBackend(t.backendResolver)
+	definition, definitionErr := t.definitionResolver()
+	var purpose models.ModelPurpose
+	if definitionErr == nil && definition != nil {
+		purpose = definition.Model
+	}
+	backend, err := t.resolveBackend(purpose)
 	if err != nil {
 		return "", err
 	}
@@ -254,12 +263,14 @@ func (t *ImageGenerationTool) Call(ctx context.Context, input string) (string, e
 		requeststate.SetRequestIDInContext(context.Background(), runRequestID),
 		runTimeout,
 	)
-	run := t.newRun(runCtx, cancel, chatID, runRequestID, req, backend, lease)
+	log := logging.GetLogger().WithString("component", "imageagent").
+		WithInt64("chat_id", chatID).
+		WithString("run_request_id", runRequestID)
+	systemPrompt := resolveSystemPrompt(definition, definitionErr, log)
+	run := t.newRun(runCtx, cancel, chatID, runRequestID, req, systemPrompt, backend, lease)
 	startRun(run)
 
-	logging.GetLogger().WithString("component", "imageagent").
-		WithInt64("chat_id", chatID).
-		WithString("run_request_id", runRequestID).
+	log.
 		WithInt("reference_count", len(req.references)).
 		WithInt("prompt_length", utf8.RuneCountInString(req.prompt)).
 		Info("image agent request accepted")
@@ -412,56 +423,48 @@ func isHTTPURL(u *url.URL) bool {
 	return scheme == "http" || scheme == "https"
 }
 
-// visionBackendAdapter adapts *core.Backend to the local interface so the
+// backendAdapter adapts *core.Backend to the local interface so the
 // backend seam is mockable in tests.
-type visionBackendAdapter struct{ b *core.Backend }
+type backendAdapter struct{ b *core.Backend }
 
-func (a visionBackendAdapter) GetLLM() llms.Model {
+func (a backendAdapter) GetLLM() llms.Model {
 	if llm := a.b.GetLLM(); llm != nil {
 		return llm
 	}
 	return nil
 }
-func (a visionBackendAdapter) GetPurpose() models.ModelPurpose    { return a.b.GetPurpose() }
-func (a visionBackendAdapter) GetThinkingMode() llms.ThinkingMode { return a.b.GetThinkingMode() }
-func (a visionBackendAdapter) GetContextLength() int              { return a.b.GetContextLength() }
+func (a backendAdapter) GetThinkingMode() llms.ThinkingMode { return a.b.GetThinkingMode() }
+func (a backendAdapter) GetContextLength() int              { return a.b.GetContextLength() }
 
-// resolveVisionBackend resolves a backend by vision purpose. It is a package
-// seam so tests can inject a fake backend without the global registry.
-var resolveVisionBackend = func() (VisionBackend, error) {
-	backend, err := core.GetBackendRegistry().GetBackendByPurpose(models.ModelPurposeVision)
+var resolveImageBackend BackendResolver = func(purpose models.ModelPurpose) (Backend, error) {
+	backend, err := core.GetBackendRegistry().ResolveAgentBackend(core.AgentBackendOptions{
+		AgentName:       agentDefinitionName,
+		FilePurpose:     purpose,
+		FallbackPurpose: models.ModelPurposeVision,
+	})
 	if err != nil {
 		return nil, err
 	}
-	if backend == nil {
-		return nil, fmt.Errorf("no vision-purpose backend was resolved")
-	}
-	return visionBackendAdapter{b: backend}, nil
+	return backendAdapter{b: backend}, nil
 }
 
-// resolveStrictVisionBackend enforces that the resolved backend is genuinely a
-// vision-purpose backend with an LLM because GetBackendByPurpose silently
-// falls back to a default backend.
-func resolveStrictVisionBackend(resolver BackendResolver) (VisionBackend, error) {
-	resolve := resolveVisionBackend
-	if resolver != nil {
-		resolve = resolver
+func (t *ImageGenerationTool) resolveBackend(purpose models.ModelPurpose) (Backend, error) {
+	resolve := t.backendResolver
+	if resolve == nil {
+		resolve = resolveImageBackend
 	}
-	backend, err := resolve()
+	backend, err := resolve(purpose)
 	if err != nil {
 		return nil, fmt.Errorf(
-			"failed to resolve the vision model: %s. Ensure a backend with purpose 'vision' is registered in config",
-			err.Error(),
+			"image_generation could not resolve the image agent backend: %w. Check the agent's model purpose and configured backends",
+			err,
 		)
 	}
 	if backend == nil {
-		return nil, fmt.Errorf("no vision model is configured: no vision-purpose backend was resolved. Register a backend with 'purpose: vision' in config and retry")
-	}
-	if backend.GetPurpose() != models.ModelPurposeVision {
-		return nil, fmt.Errorf("no vision model is configured: the resolved backend is not registered with purpose 'vision'. Register a backend with 'purpose: vision' in config and retry")
+		return nil, fmt.Errorf("image_generation could not resolve an image agent backend; check the configured backends and retry")
 	}
 	if backend.GetLLM() == nil {
-		return nil, fmt.Errorf("the vision backend resolved but has no LLM configured; register a vision-purpose backend with a valid model and retry")
+		return nil, fmt.Errorf("the image agent backend has no LLM configured; configure a valid model for that backend and retry")
 	}
 	return backend, nil
 }

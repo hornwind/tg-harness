@@ -11,27 +11,23 @@ import (
 	"time"
 
 	"github.com/hornwind/tg-harness/internal/ai/agents"
+	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/ai/tools/tasktool"
 	"github.com/hornwind/tg-harness/internal/cron"
+	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/agentpool"
+	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// TestCronAgentResolverAdapter_GetAgentSkills verifies that the adapter returns
-// frontmatter skill names in declaration order for a resolvable agent, and an
-// error for an unknown agent name.
-//
-// The adapter gets a dedicated AgentLoader bound to the test's temp directory,
-// so no config or singleton state is touched and the test is repeat-safe
-// under -count>1 (the process-global loader captures its directory once and
-// cannot be re-pointed by later config changes).
-func TestCronAgentResolverAdapter_GetAgentSkills(t *testing.T) {
+func TestCronAgentResolverAdapter_GetAgent(t *testing.T) {
 	dir := t.TempDir()
 	agentBody := `---
 name: skill-agent
 description: agent with skills
+model: coding
 skills:
   - skill-one
   - skill-two
@@ -50,12 +46,37 @@ Agent body content.
 
 	adapter := newCronAgentResolverAdapter(loader)
 
-	names, err := adapter.GetAgentSkills("skill-agent")
+	definition, err := adapter.GetAgent("skill-agent")
 	require.NoError(t, err)
-	assert.Equal(t, []string{"skill-one", "skill-two"}, names)
+	assert.Equal(t, []string{"skill-one", "skill-two"}, definition.Skills)
+	assert.Equal(t, models.ModelPurpose("coding"), definition.Model)
+	assert.Equal(t, "Agent body content.", definition.Content)
 
-	_, err = adapter.GetAgentSkills("no-such-agent")
+	_, err = adapter.GetAgent("no-such-agent")
 	assert.Error(t, err)
+}
+
+func TestCronBackendRegistryAdapter_SelectsScheduledBackend(t *testing.T) {
+	registry := &core.BackendRegistry{}
+	require.NoError(t, registry.RegisterBackend("default", config.ModelConfig{ContextLength: 16000}, true, models.ModelPurposeChat, nil))
+	require.NoError(t, registry.RegisterBackend("worker", config.ModelConfig{ContextLength: 32000}, true, "coding", nil))
+	adapter := newCronBackendRegistryAdapter(registry)
+
+	for _, tc := range []struct {
+		purpose  models.ModelPurpose
+		name     string
+		capacity int
+	}{
+		{purpose: " CODING ", name: "worker", capacity: 32000},
+		{purpose: "missing", name: "default", capacity: 16000},
+		{name: "default", capacity: 16000},
+	} {
+		backend, err := adapter.ResolveAgentBackend(core.AgentBackendOptions{FilePurpose: tc.purpose})
+		require.NoError(t, err)
+		assert.Equal(t, tc.name, backend.GetName())
+		assert.Equal(t, tc.capacity, backend.ContextLength())
+		assert.Nil(t, backend.GetLLM())
+	}
 }
 
 // TestCronAdapter_ExcludesTaskTools pins the cron schema filter: cron agent
