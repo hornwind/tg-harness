@@ -1,0 +1,37 @@
+# Based on Mirantis/cri-dockerd v0.4.11 packaging/systemd/cri-docker.service.
+# Self-contained unit: listens directly on /run/cri-dockerd.sock instead of
+# using systemd socket activation.
+[Unit]
+Description=CRI Interface for Docker Application Container Engine
+Documentation=https://github.com/Mirantis/cri-dockerd
+After=network-online.target firewalld.service docker.service
+Wants=network-online.target
+StartLimitBurst=3
+StartLimitIntervalSec=60s
+
+[Service]
+Group=docker
+UMask=0007
+Type=notify
+# cri-dockerd v0.4.11 defaults --network-plugin to "cni", which fails with
+# "cni config uninitialized" without CNI config in /etc/cni/net.d. The no-op
+# plugin lets Docker manage sandbox networking without CNI.
+ExecStart=/usr/local/bin/cri-dockerd --container-runtime-endpoint unix:///run/cri-dockerd.sock --streaming-bind-addr=127.0.0.1 --network-plugin=no-op
+ExecReload=/bin/kill -s HUP $MAINPID
+TimeoutSec=0
+RestartSec=2
+Restart=always
+
+# Non-zero limits cause performance problems because the kernel accounts them
+# per process; use cgroups for container-local accounting instead.
+LimitNOFILE=infinity
+LimitNPROC=infinity
+LimitCORE=infinity
+
+# Percentage of the system task maximum, enforced via the cgroup pids controller.
+TasksMax=80%
+Delegate=yes
+KillMode=process
+
+[Install]
+WantedBy=multi-user.target

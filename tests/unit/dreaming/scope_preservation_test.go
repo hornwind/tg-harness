@@ -56,7 +56,7 @@ func TestScopePreservationMainLeafCronUnchanged(t *testing.T) {
 	envelope, err := dreaming.ComposeEnvelope(executor, "dreaming scope preservation")
 	require.NoError(t, err, "the full dreaming surface composes")
 
-	corpus := []string{"mcp_fs_search", "mcp_shell_exec"}
+	corpus := []string{"mcp_dreaming_fixture", "mcp_fs_search"}
 	publishDeferredFixture(t, corpus...)
 
 	const chatID = int64(424242)
@@ -82,8 +82,8 @@ func TestScopePreservationMainLeafCronUnchanged(t *testing.T) {
 	assert.Equal(t, toolsearch.ScopeExclusions(requeststate.ScopeSubagentLeaf, nil), toolsearch.ScopeExclusions(requeststate.ScopeCron, nil),
 		"cron matches the leaf list exactly, as before dreaming")
 	assert.Equal(t, corpus, toolsearch.ScopeExclusions(requeststate.ScopeDreaming, nil))
-	assert.True(t, toolsearch.ActiveSet().IsEligible("mcp_shell_exec", requeststate.ScopeMain))
-	assert.False(t, toolsearch.ActiveSet().IsEligible("mcp_shell_exec", requeststate.ScopeDreaming))
+	assert.True(t, toolsearch.ActiveSet().IsEligible("mcp_dreaming_fixture", requeststate.ScopeMain))
+	assert.False(t, toolsearch.ActiveSet().IsEligible("mcp_dreaming_fixture", requeststate.ScopeDreaming))
 	for _, name := range graphtools.ToolNames() {
 		assert.Contains(t, lightweight.SubagentExcludedTools, name, "leaf and cron never see graph schemas")
 	}

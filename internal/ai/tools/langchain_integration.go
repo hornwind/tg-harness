@@ -71,7 +71,9 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"sync"
@@ -93,6 +95,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/tools/scheduler"
 	"github.com/hornwind/tg-harness/internal/ai/tools/sendmessage"
 	"github.com/hornwind/tg-harness/internal/ai/tools/sequentialthinking"
+	"github.com/hornwind/tg-harness/internal/ai/tools/shell"
 	"github.com/hornwind/tg-harness/internal/ai/tools/tasktool"
 	"github.com/hornwind/tg-harness/internal/ai/tools/toolsearch"
 	"github.com/hornwind/tg-harness/internal/ai/tools/vision"
@@ -507,6 +510,10 @@ type ToolExecutor struct {
 	// toolsearch.SetActive. The field exists for per-executor injection
 	// (tests); production never stores into it.
 	activeSet atomic.Pointer[toolsearch.DeferredSet]
+
+	// shellCloser releases the shell service's CRI connection at shutdown; nil
+	// when the shell feature is disabled or no shell service was constructed.
+	shellCloser io.Closer
 }
 
 // NewToolExecutor creates a new tool executor with the given repository
@@ -762,10 +769,19 @@ func (te *ToolExecutor) ProcessToolCall(ctx context.Context, toolCall llms.ToolC
 		return nil, fmt.Errorf("tool execution failed: %w", err)
 	}
 
-	// Unmarshal result for caller (backward compatibility)
-	var result interface{}
-	if err := json.Unmarshal([]byte(resultJSON), &result); err != nil {
+	// Decode the result for callers without routing JSON numbers through
+	// float64: UseNumber keeps each numeric literal exact. The second Decode
+	// preserves the single-value strictness json.Unmarshal had, so trailing
+	// non-whitespace content still falls back to the raw result.
+	dec := json.NewDecoder(strings.NewReader(resultJSON))
+	dec.UseNumber()
+	var result any
+	if err := dec.Decode(&result); err != nil {
 		return resultJSON, nil //nolint:nilerr // Tools may return plain text; decoding failure preserves the raw successful result.
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return resultJSON, nil //nolint:nilerr // Trailing non-whitespace content preserves the raw successful result.
 	}
 
 	return result, nil
@@ -840,8 +856,9 @@ func (te *ToolExecutor) initializeTools() error {
 		}))
 	}
 
+	var filesystemService *filesystem.Service
 	if filesystemConfig.Enabled {
-		filesystemService := filesystem.NewService(filesystemConfig.AllowedDirectories)
+		filesystemService = filesystem.NewService(filesystemConfig.AllowedDirectories)
 		groups := [][]filesystem.Tool{
 			filesystem.NewReadTools(filesystemService),
 			filesystem.NewSearchTools(filesystemService),
@@ -862,6 +879,13 @@ func (te *ToolExecutor) initializeTools() error {
 	}
 
 	log.Infof("registered %d tools in LangChainToolRegistry", len(entityTools))
+
+	// Native shell tools are constructed and registered only when explicitly
+	// enabled. A disabled section is a complete no-op: no validation, CRI
+	// connection, startup recovery, or registration happens.
+	if err := te.registerShellTools(filesystemService); err != nil {
+		return err
+	}
 
 	// Register delegate_task tool for synchronous subagent delegation
 	// The delegate_task tool enables the main AI model to delegate a quick,
@@ -1009,7 +1033,92 @@ func (te *ToolExecutor) initializeTools() error {
 	// disabled feature is a full no-op: legacy arrays and contexts.
 	runToolSearchStartup(te, log)
 
+	// Warn when a still-configured external shell server registers legacy
+	// tool names, independently of whether native shell tools are enabled.
+	warnLegacyShellTools()
+
 	return nil
+}
+
+// legacyShellToolPrefix is the external MCP shell tool name prefix. This
+// detector literal is the single production occurrence of the prefix.
+const legacyShellToolPrefix = "mcp_shell_"
+
+// registerShellTools constructs and registers the two native shell tools when
+// the raw shell configuration is enabled, attempts bounded startup recovery,
+// and stores the service closer for executor teardown.
+func (te *ToolExecutor) registerShellTools(filesystemService *filesystem.Service) error {
+	shellConfig := te.config.GetShellConfig()
+	if shellConfig == nil || !shellConfig.Enabled {
+		return nil
+	}
+	effective, err := shellConfig.Effective()
+	if err != nil {
+		return fmt.Errorf("failed to resolve shell configuration: %w", err)
+	}
+	service, err := shell.NewService(shell.ServiceOptions{
+		Config:     effective,
+		Filesystem: filesystemService,
+		BotID:      GetBotID(),
+	})
+	if err != nil {
+		return err
+	}
+
+	tools := shell.NewTools(service)
+	registered := make([]string, 0, len(tools))
+	for _, tool := range tools {
+		if err := te.registry.RegisterTool(tool); err != nil {
+			for _, name := range registered {
+				_ = te.RemoveTool(name)
+			}
+			_ = service.Close()
+			return fmt.Errorf("failed to register tool %s: %w", tool.Name(), err)
+		}
+		registered = append(registered, tool.Name())
+	}
+
+	te.shellCloser = service
+	te.startShellService(service)
+	return nil
+}
+
+// startShellService runs the bounded startup recovery synchronously and logs
+// the outcome. Failures never abort initialization: tools stay registered and
+// the next authorized valid execute_command retries recovery.
+func (te *ToolExecutor) startShellService(service *shell.Service) {
+	if err := service.Startup(context.Background()); err != nil {
+		log.WithString("component", "shell").
+			WithString("stage", "startup").
+			WithString("outcome", "failed").
+			WithError(err).
+			Warn("shell startup check failed; shell tools remain registered and the next authorized valid execute_command will retry")
+		return
+	}
+	log.WithString("component", "shell").
+		WithString("stage", "startup").
+		WithString("outcome", "success").
+		Info("shell startup check succeeded; shell tools are available and ready")
+}
+
+// warnLegacyShellTools logs one structured warning when legacy external MCP
+// shell tool names are still registered. It never fails initialization or
+// removes tools.
+func warnLegacyShellTools() {
+	legacyNames := make([]string, 0)
+	for _, name := range GetLangChainToolRegistry().ListTools() {
+		if strings.HasPrefix(name, legacyShellToolPrefix) {
+			legacyNames = append(legacyNames, name)
+		}
+	}
+	if len(legacyNames) == 0 {
+		return
+	}
+	slices.Sort(legacyNames)
+	log.WithString("component", "shell").
+		WithInt("count", len(legacyNames)).
+		WithAny("tools", legacyNames).
+		Warn("legacy MCP shell tools still registered; retire the external MCP shell server and stale tool-search overrides")
 }
 
 // wikiQueryProvider adapts a ToolExecutor for the wiki query surface. The
@@ -1290,10 +1399,29 @@ func (te *ToolExecutor) RemoveTool(name string) error {
 	return te.registry.RemoveTool(name)
 }
 
-// Close closes the ToolExecutor and cleans up MCP server connections
+// mcpCloseClients is the MCP teardown seam. Tests replace it to verify error
+// joining with the shell closer deterministically.
+var mcpCloseClients = func() error {
+	return mcpintegration.GetMCPClientRegistry().CloseAll()
+}
+
+// Close releases shell CRI connections and closes MCP server connections. Both
+// closers are attempted even when the first returns an error; workloads are
+// left running for the next startup.
 func (te *ToolExecutor) Close() error {
-	mcpRegistry := mcpintegration.GetMCPClientRegistry()
-	return mcpRegistry.CloseAll()
+	var shellErr error
+	if te.shellCloser != nil {
+		shellErr = te.shellCloser.Close()
+	}
+	mcpErr := mcpCloseClients()
+	switch {
+	case shellErr != nil && mcpErr != nil:
+		return errors.Join(shellErr, mcpErr)
+	case shellErr != nil:
+		return shellErr
+	default:
+		return mcpErr
+	}
 }
 
 // schedulerRepoAdapter adapts models.Repository to scheduler.Repository interface.

@@ -20,6 +20,10 @@ func ScopeExclusions(scope requeststate.ToolScope, orchestratorExclusions []stri
 		return orchestratorExclusions
 	case requeststate.ScopeWiki:
 		return wikiScopeExclusions
+	case requeststate.ScopeSummarization:
+		// Internal summarization is a restricted surface: native shell tools
+		// stay off its schema, discovery, and bridge paths.
+		return summarizationScopeExclusions
 	case requeststate.ScopeDreaming:
 		// The dreaming envelope is allowlist-only, so no deferred tool may
 		// be eligible on it. The excluded corpus is read from the live FINAL
@@ -36,6 +40,13 @@ func ScopeExclusions(scope requeststate.ToolScope, orchestratorExclusions []stri
 	default:
 		return nil
 	}
+}
+
+// summarizationScopeExclusions hides the native shell tools from internal
+// summarization schemas, discovery, and the call_tool bridge.
+var summarizationScopeExclusions = []string{
+	"execute_command",
+	"shell_info",
 }
 
 // wikiScopeExclusions mirrors toolprovider.DefaultExcludedTools. Kept local
@@ -66,9 +77,8 @@ var wikiScopeExclusions = []string{
 	"delete_entity_node",
 	"mcp_rust-mcp-filesystem_search_files",
 	"mcp_rust-mcp-filesystem_zip_files",
-	"mcp_shell_execute_command",
-	"mcp_shell_list_allowed_commands",
-	"mcp_shell_list_recent_commands",
+	"execute_command",
+	"shell_info",
 	"mcp_lightpanda_goto",
 	"mcp_lightpanda_navigate",
 	"mcp_lightpanda_markdown",

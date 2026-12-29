@@ -14,6 +14,7 @@ import (
 
 	"github.com/hornwind/tg-harness/internal/ai/agents"
 	"github.com/hornwind/tg-harness/internal/ai/core"
+	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/ai/skills"
 	"github.com/hornwind/tg-harness/internal/ai/tools"
 	"github.com/hornwind/tg-harness/internal/ai/tools/sendmessage"
@@ -597,6 +598,7 @@ func (mh *MessageHandler) summarizeMessagesWithInstructions(
 	messages []*models.Message,
 	instructions string,
 ) (string, error) {
+	ctx = requeststate.WithToolScope(ctx, requeststate.ScopeSummarization)
 	if len(messages) == 0 {
 		log.WithInt64("chatID", chatID).
 			Debug("No messages to summarize with instructions")
@@ -673,7 +675,7 @@ func (mh *MessageHandler) summarizeMessagesWithInstructions(
 	// Get tools from tool executor (only thinking tools for summarization)
 	var toolsList []llms.Tool
 	if mh.toolExecutor != nil {
-		toolsList = mh.toolExecutor.GetToolSchemas(tools.WithoutTools(sendmessage.Name, sendsticker.Name, imageGenerationToolName))
+		toolsList = mh.toolExecutor.GetToolSchemas(tools.WithoutTools(sendmessage.Name, sendsticker.Name, imageGenerationToolName, executeCommandToolName, shellInfoToolName))
 		log.WithInt("toolsCount", len(toolsList)).Debug("Loaded thinking tools from executor for summarization with instructions")
 	} else {
 		toolsList = make([]llms.Tool, 0)

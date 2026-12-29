@@ -310,6 +310,11 @@ type Config struct {
 	// directories.
 	Filesystem FilesystemConfig `yaml:"filesystem" mapstructure:"filesystem"`
 
+	// Shell configuration: nested settings for the native shell tools.
+	// Disabled unless enabled explicitly; YAML-only with no supported
+	// environment bindings.
+	Shell ShellConfig `yaml:"shell" mapstructure:"shell"`
+
 	ImagesDir string `yaml:"images_dir" mapstructure:"images_dir"`
 
 	// AttachFilesAllowedDirs lists directories whose files the attach_files
@@ -447,6 +452,7 @@ var (
 		ToolSearch:      DefaultToolSearchConfig(),
 		ImageGeneration: DefaultImageGenerationConfig(),
 		Filesystem:      DefaultFilesystemConfig(),
+		Shell:           DefaultShellConfig(),
 	}
 
 	// Global config instance with thread-safe access
@@ -750,6 +756,39 @@ func setDefaults(v *viper.Viper) {
 	// configuration resolves through the whole-struct decode.
 	v.SetDefault("filesystem.enabled", defaultConfig.Filesystem.Enabled)
 	v.SetDefault("filesystem.allowed_directories", defaultConfig.Filesystem.AllowedDirectories)
+
+	// shell defaults. Shell configuration is YAML-only; each leaf gets a
+	// default so the nested decode preserves presence distinctions for
+	// explicit empty lists and zero values.
+	shellDefaults := defaultConfig.Shell
+	v.SetDefault("shell.enabled", shellDefaults.Enabled)
+	v.SetDefault("shell.runtime", shellDefaults.Runtime)
+	v.SetDefault("shell.shell", shellDefaults.Shell)
+	v.SetDefault("shell.timeout", shellDefaults.Timeout)
+	v.SetDefault("shell.max_output_bytes", shellDefaults.MaxOutputBytes)
+	v.SetDefault("shell.host.inheritEnv", *shellDefaults.Host.InheritEnv)
+	v.SetDefault("shell.host.env", shellDefaults.Host.Env)
+	v.SetDefault("shell.host.workingDir", shellDefaults.Host.WorkingDir)
+	v.SetDefault("shell.cri.runtimeEndpoint", shellDefaults.CRI.RuntimeEndpoint)
+	v.SetDefault("shell.cri.instanceName", shellDefaults.CRI.InstanceName)
+	v.SetDefault("shell.cri.emptyDirRoot", shellDefaults.CRI.EmptyDirRoot)
+	v.SetDefault("shell.cri.lifetime", shellDefaults.CRI.Lifetime)
+	v.SetDefault("shell.cri.conflictPolicy", shellDefaults.CRI.ConflictPolicy)
+	v.SetDefault("shell.cri.image", shellDefaults.CRI.Image)
+	v.SetDefault("shell.cri.imagePullPolicy", shellDefaults.CRI.ImagePullPolicy)
+	v.SetDefault("shell.cri.command", shellDefaults.CRI.Command)
+	v.SetDefault("shell.cri.args", shellDefaults.CRI.Args)
+	v.SetDefault("shell.cri.workingDir", shellDefaults.CRI.WorkingDir)
+	v.SetDefault("shell.cri.env", shellDefaults.CRI.Env)
+	v.SetDefault("shell.cri.resources.limits.cpu", *shellDefaults.CRI.Resources.Limits.CPU)
+	v.SetDefault("shell.cri.resources.limits.memory", *shellDefaults.CRI.Resources.Limits.Memory)
+	v.SetDefault("shell.cri.securityContext.allowPrivilegeEscalation", shellDefaults.CRI.SecurityContext.AllowPrivilegeEscalation)
+	v.SetDefault("shell.cri.securityContext.readOnlyRootFilesystem", shellDefaults.CRI.SecurityContext.ReadOnlyRootFilesystem)
+	v.SetDefault("shell.cri.securityContext.capabilities.drop", *shellDefaults.CRI.SecurityContext.Capabilities.Drop)
+	v.SetDefault("shell.cri.securityContext.seccompProfile.type", shellDefaults.CRI.SecurityContext.SeccompProfile.Type)
+	v.SetDefault("shell.cri.securityContext.seccompProfile.localhostProfile", shellDefaults.CRI.SecurityContext.SeccompProfile.LocalhostProfile)
+	v.SetDefault("shell.cri.volumes", shellDefaults.CRI.Volumes)
+	v.SetDefault("shell.cri.volumeMounts", shellDefaults.CRI.VolumeMounts)
 }
 
 func SetFlags(cmd *cobra.Command) {
@@ -1023,6 +1062,12 @@ func loadFromViper(v *viper.Viper, cfg *Config) error {
 		return fmt.Errorf("failed to unmarshal filesystem: %w", err)
 	}
 
+	// Shell configuration. YAML-only: no explicit bindings are added, and
+	// the whole-struct decode after this function resolves dotted env leaves.
+	if err := v.UnmarshalKey("shell", &cfg.Shell); err != nil {
+		return fmt.Errorf("failed to unmarshal shell: %w", err)
+	}
+
 	return nil
 }
 
@@ -1149,6 +1194,12 @@ func (c *Config) validate() error {
 	// Filesystem validation is a disabled no-op; invalid allowed-directory
 	// entries are handled at tool construction.
 	if err := c.Filesystem.validate(); err != nil {
+		return err
+	}
+
+	// Shell validation is enabled-gated and inspects only the selected
+	// runtime block.
+	if err := c.Shell.validate(); err != nil {
 		return err
 	}
 

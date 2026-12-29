@@ -29,19 +29,19 @@ const unhandledScope = requeststate.ToolScope(200)
 // active set, so without a fixture both arms read nil and prove nothing.
 func TestScopeDreamingExcludesMCPActiveSetPresentVsAbsent(t *testing.T) {
 	t.Cleanup(func() { SetActive(nil) })
-	set := dreamingFixtureSet("mcp_fs_search", "mcp_shell_exec")
+	set := dreamingFixtureSet("mcp_fs_search", "mcp_dreaming_fixture")
 	SetActive(set)
 
 	// Case present: exactly the fixture corpus is excluded, so its members
 	// are ineligible on the dreaming scope.
-	assert.Equal(t, []string{"mcp_fs_search", "mcp_shell_exec"},
+	assert.Equal(t, []string{"mcp_dreaming_fixture", "mcp_fs_search"},
 		ScopeExclusions(requeststate.ScopeDreaming, nil))
-	assert.False(t, set.IsEligible("mcp_shell_exec", requeststate.ScopeDreaming))
+	assert.False(t, set.IsEligible("mcp_dreaming_fixture", requeststate.ScopeDreaming))
 
 	// Control arm: the unhandled scope falls to the silent nil default and
 	// the same deferred tool stays eligible.
 	assert.Nil(t, ScopeExclusions(unhandledScope, nil))
-	assert.True(t, set.IsEligible("mcp_shell_exec", unhandledScope))
+	assert.True(t, set.IsEligible("mcp_dreaming_fixture", unhandledScope))
 
 	// Main keeps no exclusions even with a corpus published — the premise
 	// the dreaming derivation relies on when it reads Eligible(ScopeMain)
@@ -67,4 +67,18 @@ func TestScopeDreamingExclusionDynamicNotStaticLiteral(t *testing.T) {
 	SetActive(nil)
 	assert.Nil(t, ActiveSet())
 	assert.Nil(t, ScopeExclusions(requeststate.ScopeDreaming, nil))
+}
+
+// TestScopeDreamingExcludesActiveNativeShellNames pins that dreaming's
+// dynamic derivation naturally excludes native shell tools whenever they are
+// part of the active deferred corpus.
+func TestScopeDreamingExcludesActiveNativeShellNames(t *testing.T) {
+	t.Cleanup(func() { SetActive(nil) })
+	set := dreamingFixtureSet("execute_command", "shell_info")
+	SetActive(set)
+
+	assert.Equal(t, []string{"execute_command", "shell_info"},
+		ScopeExclusions(requeststate.ScopeDreaming, nil))
+	assert.False(t, set.IsEligible("execute_command", requeststate.ScopeDreaming))
+	assert.False(t, set.IsEligible("shell_info", requeststate.ScopeDreaming))
 }

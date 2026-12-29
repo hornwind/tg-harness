@@ -8,6 +8,7 @@ Start with one provider and a private chat, then enable optional capabilities se
 | [Configuration](configuration.md) | Current YAML settings, defaults, validation, and interactions. |
 | [Telegram usage](usage.md) | Access, triggers, commands, media, and conversation context. |
 | [Tools and agents](tools-and-agents.md) | Tool discovery, delegated agents, the shared pool, skills, Aletheia, and MCP. |
+| [Shell with Docker](cri-dockerd.md) | Install cri-dockerd, configure writable scratch space, and verify commands in the container. |
 | [Memory](memory.md) | Conversation storage and separate practical Wiki and graph database examples. |
 | [Scheduled tasks](scheduled-tasks.md) | Cron jobs, archives, and Dreaming maintenance. |
 | [Deployment](deployment.md) | Host build, external services, Memgraph, container limitations, and persistent paths. |

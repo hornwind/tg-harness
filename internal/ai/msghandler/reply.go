@@ -10,6 +10,7 @@ import (
 
 	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/ai/notifier"
+	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/ai/steering"
 	"github.com/hornwind/tg-harness/internal/ai/tools"
 	"github.com/hornwind/tg-harness/internal/ai/tools/sendmessage"
@@ -26,9 +27,13 @@ var (
 	replyMessageTimeout = 100 * time.Minute
 )
 
-// imageGenerationToolName is excluded from summarization helper schemas:
-// summarization must never start a billed image generation.
-const imageGenerationToolName = "image_generation"
+// Names excluded from summarization helper schemas: summarization must never
+// start a billed image generation or execute native shell commands.
+const (
+	imageGenerationToolName = "image_generation"
+	executeCommandToolName  = "execute_command"
+	shellInfoToolName       = "shell_info"
+)
 
 // HandleReplyResponse processes reply messages with AI-powered context injection and summarization.
 //
@@ -399,6 +404,7 @@ func (mh *MessageHandler) createEnhancedReplyMessage(originalMsg *models.Message
 // - Supports tool calling during summarization for enhanced context understanding
 // - Should be called with appropriate timeout context to prevent hanging
 func (mh *MessageHandler) summarizeMessages(ctx context.Context, chatID int64, prompt string, accumulated []*models.Message) (string, error) {
+	ctx = requeststate.WithToolScope(ctx, requeststate.ScopeSummarization)
 	if len(accumulated) == 0 {
 		log.WithString("chatID", strconv.FormatInt(chatID, 10)).
 			Debug("No messages to summarize")
@@ -477,7 +483,7 @@ func (mh *MessageHandler) summarizeMessages(ctx context.Context, chatID int64, p
 	// Get tools from tool executor (only thinking tools for summarization)
 	var toolsList []llms.Tool
 	if mh.toolExecutor != nil {
-		toolsList = mh.toolExecutor.GetToolSchemas(tools.WithoutTools(sendmessage.Name, sendsticker.Name, imageGenerationToolName))
+		toolsList = mh.toolExecutor.GetToolSchemas(tools.WithoutTools(sendmessage.Name, sendsticker.Name, imageGenerationToolName, executeCommandToolName, shellInfoToolName))
 		log.WithInt("toolsCount", len(toolsList)).Debug("Loaded thinking tools from executor for summarization")
 	} else {
 		toolsList = make([]llms.Tool, 0)

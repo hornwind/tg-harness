@@ -301,6 +301,107 @@ filesystem:
   enabled: false
   allowed_directories: []
 
+# Embedded shell tools (optional - disabled by default)
+# Explicit opt-in for the native execute_command and shell_info tools, running
+# either on the host or in one long-lived CRI v1 workload container. A disabled
+# section is a complete no-op: no validation, CRI connection, probe, or tool
+# registration. Changing enabled or runtime requires a restart.
+#
+# Shell configuration is YAML-only. There are no supported environment-variable
+# aliases: underscore names (TG_BOT_SHELL_*) never resolve, and dotted
+# TG_BOT_SHELL.* names that viper's pre-existing AutomaticEnv handling may
+# incidentally resolve are unsupported and unstable. Config.String() does not
+# render this section.
+#
+# Set runtime: "cri" to run commands in a container. See docs/cri-dockerd.md.
+# The cri block alone does not select CRI. Only the selected runtime block is
+# validated. CRI failures never trigger a fallback to the host.
+# Runtime, shell, image, mounts, identity, environment, and resources are
+# operator-only and cannot be selected by the model.
+#
+# CRI workload and security warnings: one workload serves all admitted chats
+# and groups, so files, processes, logs, network access, and capacity are
+# shared. Each call starts a fresh shell. The container shares the kernel, may
+# run as root under image defaults (startup warns when runAsUser is omitted;
+# set it explicitly), and can modify any writable bind mount. Seccomp defaults
+# to RuntimeDefault for the sandbox and workload; Unconfined logs a startup
+# warning. Host paths must be clean absolute paths without symlinks, must not
+# be "/", and must not overlap the CRI runtime endpoint or shell.cri.emptyDirRoot.
+# Keep the CRI management socket outside all workload mounts and Localhost profiles
+# outside writable mounts and filesystem tool write grants. Filesystem tool
+# roots and shell mounts are independent grants.
+#
+# Using CRI with Docker requires Docker Engine with cri-dockerd v0.4.11 configured
+# with --streaming-bind-addr=127.0.0.1 (or another loopback address reachable
+# from the bot). The adapter's default binds all addresses and is rejected by
+# the bot's loopback-only stream URL check.
+#
+# Legacy migration: retire the external MCP shell server; it is not aliased.
+# A still-configured external MCP shell server can expose its own tools
+# independently; startup logs a structured warning when legacy shell tool names
+# remain registered. Review and remove stale tool_search overrides as well.
+#
+# The shape below matches the Combined configuration example documented in
+# docs/configuration.md. For host execution, uncomment shell and set enabled
+# to true. For CRI, also set runtime to "cri" and configure the cri block.
+#
+# shell:
+#   # WARNING: Enabling shell access runs commands on the host by default,
+#   # with the bot process's permissions, including access to files and sockets.
+#   enabled: false
+#   runtime: "host"             # "host" (default) or "cri"
+#   shell: "bash"               # "sh", "bash" (default); "zsh" parsing is experimental
+#   timeout: "60s"              # Positive Go duration; foreground default and per-call maximum
+#   max_output_bytes: 32768     # Positive shared stdout/stderr capture budget
+#   host:
+#     inheritEnv: [PATH, HOME, LANG, USER, TZ]  # Omit for these defaults; [] inherits nothing
+#     env: []                   # Static {name, value} entries; no expansion
+#     workingDir: ""            # Relative to bot cwd; empty uses bot cwd
+#   cri:
+#     runtimeEndpoint: "unix:///run/cri-dockerd.sock"  # unix:// URL, empty host, absolute path
+#     instanceName: ""          # Valid Kubernetes label value; empty uses bot-<telegram_bot_id>
+#     emptyDirRoot: "/srv/bot/emptydir"  # Create as the bot user with mode 0700 for the scratch volume below
+#     lifetime: "0"             # Non-negative Go duration; "0" unlimited; absolute age from start
+#     conflictPolicy: "Error"   # "Error" (default) or "Recreate" (removes conflicts incl. foreign members)
+#     image: ""                 # Required for CRI; e.g. "python:3.13-slim"; must provide shell and live startup
+#     imagePullPolicy: "IfNotPresent"  # "IfNotPresent", "Always", or "Never"; applied at creation/recovery
+#     command: []               # Kubernetes override semantics; empty keeps image entrypoint
+#     args: []                  # Empty keeps image args; no keepalive is injected
+#     workingDir: ""            # Absolute container path; empty uses image WORKDIR
+#     env: []                   # Static {name, value}; overrides image env; no bot env copy/expansion
+#     resources:
+#       limits:
+#         cpu: "1000m"          # Kubernetes quantity; positive minimum 1m; "0" disables the limit
+#         memory: "1Gi"         # Kubernetes quantity; positive minimum 1B; "0" disables; positive disables extra swap
+#     securityContext:
+#       # runAsUser: 1000        # Recommended explicit non-negative integer ID; omitted uses image identity (often root/0) and logs a startup warning; 0 is explicit root
+#       # runAsGroup: 1000       # Optional non-negative integer ID; requires runAsUser
+#       allowPrivilegeEscalation: false  # false (default) maps to no-new-privileges
+#       readOnlyRootFilesystem: false    # Read-only root; with emptyDirRoot set, a writable emptyDir is mounted at /tmp automatically unless an explicit /tmp mount exists
+#       seccompProfile:
+#         type: "RuntimeDefault"   # "RuntimeDefault" (default), "Localhost", or "Unconfined"; sandbox always uses RuntimeDefault
+#         # localhostProfile: "/etc/seccomp/shell.json"  # Clean absolute runtime-host path; required for Localhost, forbidden otherwise
+#       capabilities:
+#         drop: ["ALL"]         # Omit for ALL; [] drops none; capabilities.add and privileged are unsupported
+#     volumes:
+#       - name: workspace
+#         hostPath:
+#           path: "/srv/bot/workspace"  # Clean absolute host path; not "/"; no symlinks; no overlap with endpoint/emptyDirRoot
+#           type: Directory            # "Directory" or "DirectoryOrCreate" only
+#       - name: scratch
+#         emptyDir: {}                # Disk-backed emptyDir; requires emptyDirRoot; no medium/sizeLimit
+#       - name: cache
+#         hostPath:
+#           path: "/srv/bot/cache"
+#           type: DirectoryOrCreate     # Creates missing directory and parents with mode 0755
+#     volumeMounts:
+#       - name: workspace
+#         mountPath: /workspace         # Absolute container path
+#         readOnly: true                # Protect workspace files; use /scratch for temporary writes
+#       - name: scratch
+#         mountPath: /scratch
+#         readOnly: false               # Writable scratch space for the lifetime of the container
+
 # Always-loaded skills (optional - default: empty list)
 # Skill names whose full body is injected into every conversation as a
 # <loaded_skill> system message. Unknown names are skipped with a warning.

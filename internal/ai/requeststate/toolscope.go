@@ -16,6 +16,12 @@ const (
 	// appended after every existing value so their numeric identity is
 	// preserved; a missing scope marker still means Main to consumers.
 	ScopeDreaming
+	// ScopeSummarization marks the restricted internal summarization helper.
+	// It is appended after every existing value so their numeric identity is
+	// preserved. Summarization re-stamps every inherited context with this
+	// scope, which overwrites permissive caller scopes, withdraws any graph
+	// grant, and denies shell tools on the summary surface.
+	ScopeSummarization
 )
 
 type toolScopeKeyType struct{}
