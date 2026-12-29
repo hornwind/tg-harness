@@ -64,9 +64,9 @@ func newCronBackendRegistryAdapter(registry *core.BackendRegistry) *cronBackendR
 	return &cronBackendRegistryAdapter{registry: registry}
 }
 
-// GetBackend retrieves a backend by name and wraps it in an adapter.
-func (a *cronBackendRegistryAdapter) GetBackend(name string) (cron.LLMBackend, error) {
-	backend, err := a.registry.GetBackend(name)
+// ResolveAgentBackend selects the scheduled backend and adapts it for cron.
+func (a *cronBackendRegistryAdapter) ResolveAgentBackend(opts core.AgentBackendOptions) (cron.LLMBackend, error) {
+	backend, err := a.registry.ResolveAgentBackend(opts)
 	if err != nil {
 		return nil, err
 	}
@@ -84,9 +84,12 @@ type cronLLMBackendAdapter struct {
 	backend *core.Backend
 }
 
-// GetLLM returns the underlying LLM wrapped in an adapter.
+// GetLLM returns the underlying LLM.
 func (a *cronLLMBackendAdapter) GetLLM() cron.LLM {
-	return &cronLLMAdapter{llm: a.backend.GetLLM()}
+	if llm := a.backend.GetLLM(); llm != nil {
+		return llm
+	}
+	return nil
 }
 
 // GetThinkingMode returns the wrapped backend's configured thinking mode.
@@ -115,24 +118,6 @@ func (a *cronLLMBackendAdapter) GetMaxTokens() int {
 // CoreBackend returns the wrapped registry backend for summary routing.
 func (a *cronLLMBackendAdapter) CoreBackend() *core.Backend {
 	return a.backend
-}
-
-// cronLLMAdapter adapts openai.LLM to cron.LLM interface.
-type cronLLMAdapter struct {
-	llm interface {
-		GenerateContent(ctx context.Context, messages []llms.MessageContent, opts ...llms.CallOption) (*llms.ContentResponse, error)
-		Call(ctx context.Context, prompt string, opts ...llms.CallOption) (string, error)
-	}
-}
-
-// GenerateContent generates a response from the LLM.
-func (a *cronLLMAdapter) GenerateContent(ctx context.Context, messages []llms.MessageContent, opts ...llms.CallOption) (*llms.ContentResponse, error) {
-	return a.llm.GenerateContent(ctx, messages, opts...)
-}
-
-// Call generates a response from a simple prompt.
-func (a *cronLLMAdapter) Call(ctx context.Context, prompt string, opts ...llms.CallOption) (string, error) {
-	return a.llm.Call(ctx, prompt, opts...)
 }
 
 // =============================================================================
@@ -338,24 +323,6 @@ func newCronAgentResolverAdapter(loader *agents.AgentLoader) *cronAgentResolverA
 	return &cronAgentResolverAdapter{loader: loader}
 }
 
-func (a *cronAgentResolverAdapter) GetAgentContent(name string) (string, error) {
-	agent, err := a.loader.GetAgent(name)
-	if err != nil {
-		return "", err
-	}
-	return agent.Content, nil
-}
-
-// GetAgentSkills returns the frontmatter skill names declared by the named agent.
-func (a *cronAgentResolverAdapter) GetAgentSkills(name string) ([]string, error) {
-	agent, err := a.loader.GetAgent(name)
-	if err != nil {
-		return nil, err
-	}
-	return agent.Skills, nil
-}
-
-func (a *cronAgentResolverAdapter) FormatAgentsMetadata() string {
-	meta := a.loader.GetMeta()
-	return agents.FormatAgentsMetadata(meta)
+func (a *cronAgentResolverAdapter) GetAgent(name string) (*agents.Agent, error) {
+	return a.loader.GetAgent(name)
 }
