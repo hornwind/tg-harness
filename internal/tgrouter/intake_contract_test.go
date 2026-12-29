@@ -196,22 +196,6 @@ func TestCommandIntake_ReturnsNil(t *testing.T) {
 	require.Len(t, cap.snapshot(), 1, "sanity: the command carriage was enqueued before the return")
 }
 
-// TestImageIntake_IgnoredDocument_ReturnsNil pins the ignore path: a
-// non-image document is skipped with nil and nothing is enqueued.
-func TestImageIntake_IgnoredDocument_ReturnsNil(t *testing.T) {
-	o, _, cap := newNativeIntakeRouter(t, &fakeDownloader{})
-
-	err := o.imageIntakeHandler(t.Context(), nativeCtx(o.Bot, &tele.Message{
-		ID:       8,
-		Document: &tele.Document{FileID: "fid", MIME: "application/pdf", FileName: "doc.pdf"},
-		Sender:   dispatchUser(allowedUserID, "alice"),
-		Chat:     &tele.Chat{ID: privateChatID, Type: tele.ChatPrivate},
-	}), true)
-
-	require.NoError(t, err)
-	assert.Empty(t, cap.snapshot(), "an ignored document must not enqueue")
-}
-
 // TestImageIntake_Success_ReturnsNil pins the success path: a downloaded
 // photo whose carriage enqueues returns nil.
 func TestImageIntake_Success_ReturnsNil(t *testing.T) {
@@ -241,7 +225,7 @@ func TestAlbumAdd_ReturnsNil(t *testing.T) {
 		Photo:   &tele.Photo{FileID: "fid"},
 		Sender:  dispatchUser(allowedUserID, "alice"),
 		Chat:    &tele.Chat{ID: groupChatID, Type: tele.ChatGroup},
-	}), "./images/tg_1_10.jpg", "")
+	}), inboundFile{path: "./images/tg_1_10.jpg"}, "")
 
 	require.NoError(t, err)
 	// Disarm the debounce timer so the batch cannot flush after the test.

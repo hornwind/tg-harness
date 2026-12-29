@@ -45,6 +45,15 @@ func buildRelatedMessage(chatID int64, replied *tele.Message) string {
 		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
 			text = buildImageText(text, []string{path})
 		}
+	} else if replied.Document != nil {
+		if root, err := os.OpenRoot(filesDir); err == nil {
+			defer func() { _ = root.Close() }()
+			name := documentPath(chatID, replied)
+			if info, err := root.Lstat(name); err == nil && info.Mode().IsRegular() {
+				file := documentFile(name, info.Size(), replied.Document.MIME)
+				text, _, _ = renderAttachments(text, []inboundFile{file}, false)
+			}
+		}
 	}
 	return forwardedTag(replied).wrap(text)
 }

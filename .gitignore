@@ -40,6 +40,7 @@ go.work.sum
 .vscode/
 
 /config.yaml
+/files/
 env.sh
 
 .DS_Store

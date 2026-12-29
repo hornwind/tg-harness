@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -47,25 +48,10 @@ var (
 // "./images"); downloaded paths are only analyzable while they agree.
 var imagesDir = "./images"
 
-// imageDownloader decouples the intake handler from *tele.Bot so the handler
-// is unit-testable without a real Telegram token. Production wires the bot via
-// teleBotDownloader; tests inject a fake.
 type imageDownloader interface {
 	FileByID(fileID string) (tele.File, error)
 	Download(file *tele.File, localPath string) error
-}
-
-// teleBotDownloader adapts *tele.Bot to imageDownloader.
-type teleBotDownloader struct {
-	bot *tele.Bot
-}
-
-func (d *teleBotDownloader) FileByID(fileID string) (tele.File, error) {
-	return d.bot.FileByID(fileID)
-}
-
-func (d *teleBotDownloader) Download(file *tele.File, localPath string) error {
-	return d.bot.Download(file, localPath)
+	File(file *tele.File) (io.ReadCloser, error)
 }
 
 // ChatWhitelist is a middleware that restricts access to specific chats
@@ -165,7 +151,7 @@ type routerOptions struct {
 	// New fields for QueuePool integration
 	queueIntegration *QueueIntegration
 	// downloader abstracts Telegram file download for testability (TASK-006).
-	// nil defaults to a teleBotDownloader wrapping o.Bot at Run time.
+	// nil defaults to o.Bot at Run time.
 	downloader      imageDownloader
 	stickerCaptions stickers.Store
 	// albumBuffer batches Telegram media-group photos into one carriage
@@ -282,10 +268,10 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 
 	// Initialize queue integration
 	o.queueIntegration = NewQueueIntegration()
-	// Default downloader wraps the bot; tests inject a fake before calling
+	// Default downloader is the bot; tests inject a fake before calling
 	// the handler directly.
 	if o.downloader == nil {
-		o.downloader = &teleBotDownloader{bot: bot}
+		o.downloader = bot
 	}
 	// Album buffer flushes carriages through queueIntegration, so it must be
 	// constructed after queueIntegration is wired (TASK-008, FR-7).
@@ -795,113 +781,59 @@ func (o *routerOptions) aiStoreHandler(ctx context.Context, c tele.Context) erro
 	return nil
 }
 
-// imageIntakeHandler downloads an inbound image to imagesDir/tg_<chatID>_<msgID>,
-// builds a carriage carrying the image path, and enqueues it. For documents,
-// only image/* MIME types are processed; non-image documents are ignored.
-//
-// Implements Algorithm A (spec FR-2): intake, download, carriage construction,
-// enqueue. The <list_of_images> block rendering (Algorithm B) is TASK-007;
-// album batching (Algorithm E) is TASK-008.
+// Photos and image documents retain the vision path. Other documents are
+// streamed separately so the byte limit applies even without Telegram metadata.
 func (o *routerOptions) imageIntakeHandler(ctx context.Context, c tele.Context, isDocument bool) error {
 	tgMsg := c.Message()
 	if tgMsg == nil {
 		return nil
 	}
-	log := logging.GetLogger().WithString("component", "vision-intake")
-
-	// Step 1: (Document only) gate to image/* MIME; (Photo) always an image.
-	if isDocument {
-		if tgMsg.Document == nil {
-			return nil
-		}
-		if !strings.HasPrefix(tgMsg.Document.MIME, "image/") {
-			log.WithString("mime", tgMsg.Document.MIME).Debug("non-image document ignored")
-			return nil
-		}
-	} else {
-		if tgMsg.Photo == nil {
-			return nil
-		}
+	if err := ctx.Err(); err != nil {
+		logger.WithError(err).Debug("intake canceled before download")
+		return nil
 	}
-
 	chatID := c.Chat().ID
 	msgID := tgMsg.ID
-
-	// Step 2: obtain the file identifier.
-	var fileID string
-	if isDocument && tgMsg.Document != nil {
-		fileID = tgMsg.Document.FileID
-	} else if tgMsg.Photo != nil {
-		fileID = tgMsg.Photo.FileID
-	} else {
+	log := logging.GetLogger().WithString("component", "media-intake")
+	var attachment inboundFile
+	var err error
+	if (isDocument && tgMsg.Document == nil) || (!isDocument && tgMsg.Photo == nil) {
 		return nil
 	}
-
-	// Step 3: use the same local path when downloading and quoting an image.
-	localPath := localImagePath(chatID, tgMsg)
-
-	// Step 4: ensure imagesDir exists, check context, then download.
-	if err := os.MkdirAll(imagesDir, 0o755); err != nil {
-		log.WithError(err).WithString("dir", imagesDir).Error("failed to create images directory")
-		o.notifyIntakeFailure(c)
-		return nil
-	}
-
-	// Context check BEFORE the download (telebot Download is not context-aware).
-	if err := ctx.Err(); err != nil {
-		log.WithError(err).Warn("intake canceled before download")
-		return nil
-	}
-
-	// Resolve and download. Telegram's getFile limits downloads to ~20MB;
-	// larger files fail (Decision Q11: let it fail with an actionable error).
-	file, err := o.downloader.FileByID(fileID)
-	if err != nil {
-		log.WithError(err).WithString("fileID", fileID).Error("failed to resolve Telegram file")
-		o.notifyIntakeFailure(c)
-		return nil
-	}
-	if err := o.downloader.Download(&file, localPath); err != nil {
-		log.WithError(err).WithString("path", localPath).Error("failed to download image")
-		// A failed download can leave a truncated file behind; remove it so
-		// the vision tool never analyzes a half-written image.
-		if rmErr := os.Remove(localPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
-			log.WithError(rmErr).WithString("path", localPath).Debug("failed to remove partial image")
-		}
-		o.notifyIntakeFailure(c)
-		return nil
-	}
-	log.WithString("path", localPath).WithInt("msgID", msgID).Info("image downloaded")
-
-	// Album branch (TASK-008, FR-7): if this photo belongs to a Telegram media
-	// group (tgMsg.AlbumID != ""), do NOT enqueue here. Hand the downloaded
-	// path off to the album buffer, which collects the whole group and
-	// debounce-flushes it as a single carriage (all paths + album note). The
-	// download already succeeded, so buffering here is safe even if the update
-	// handler returns immediately after.
 	if tgMsg.AlbumID != "" {
-		return o.albumBuffer.add(c, localPath, tgMsg.Caption)
+		o.albumBuffer.pauseDownloadTimer(tgMsg.AlbumID)
+	}
+	document := isDocument && !strings.HasPrefix(tgMsg.Document.MIME, "image/")
+	switch {
+	case document:
+		attachment, err = o.downloadDocument(chatID, tgMsg)
+	case isDocument:
+		attachment.path, err = o.downloadImage(chatID, tgMsg, tgMsg.Document.FileID)
+	default:
+		attachment.path, err = o.downloadImage(chatID, tgMsg, tgMsg.Photo.FileID)
+	}
+	if err != nil {
+		// Telegram transport errors can include the bot token in the URL.
+		log.WithInt64("chatID", chatID).WithInt("msgID", msgID).WithString("errorType", fmt.Sprintf("%T", err)).Warn("failed to download attachment")
+		o.notifyIntakeFailure(c, err)
+		if !document || tgMsg.Caption == "" {
+			if tgMsg.AlbumID != "" {
+				return o.albumBuffer.add(c, inboundFile{}, "")
+			}
+			return nil
+		}
+	}
+	if tgMsg.AlbumID != "" {
+		return o.albumBuffer.add(c, attachment, tgMsg.Caption)
 	}
 
-	// Step 5: classify the turn (reply/mention/default) the same way text
-	// messages are dispatched in aiStoreHandler/aiReplyHandler/
-	// aiAnswerByMention. Photos only ever fire OnPhoto, so the image intake
-	// must do this dispatch itself. replyToBot mirrors the nil-guarded check
-	// in album.go; relatedMsg mirrors aiReplyHandler.
 	replyToBot := o.isReplyToBot(tgMsg)
 	relatedMsg := buildRelatedMessage(chatID, tgMsg.ReplyTo)
 
 	chatTypeDefault := selectMsgType(c.Chat().Type)
 	msgType, caption := o.classifyImageTurn(replyToBot, tgMsg.Caption, tgMsg.CaptionEntities, chatTypeDefault)
-	imagePaths := []string{localPath}
-	userText := forwardedTag(tgMsg).wrap(buildImageText(caption, imagePaths))
-
-	// Step 6: build the Message and Carriage mirroring aiStoreHandler (same
-	// MsgType routing so image carriages route identically to text carriages).
-	// Sender may be nil for channel posts and some forwards; read the username
-	// defensively (empty string is the documented fallback). NOTE: the
-	// pre-existing aiStoreHandler (~router.go:498) is intentionally NOT touched
-	// per task scope; only the new vision-intake code guards here.
+	text, imagePaths, files := renderAttachments(caption, []inboundFile{attachment}, false)
+	userText := forwardedTag(tgMsg).wrap(text)
 	recipient := c.Chat().Recipient()
 	sender := ""
 	if tgMsg.Sender != nil {
@@ -919,45 +851,53 @@ func (o *routerOptions) imageIntakeHandler(ctx context.Context, c tele.Context, 
 		ReplyTo:        replyToID,
 		Msg:            msg,
 		Images:         imagePaths,
+		Files:          files,
 		RelatedSticker: stickerMetadata(tgMsg.ReplyTo),
 	}
 
-	// Step 7: enqueue.
 	if err := o.queueIntegration.SendMessageToQueue(ctx, &carriage); err != nil {
-		log.WithError(err).Error("failed to send image carriage to queue")
+		log.WithError(err).Error("failed to send attachment carriage to queue")
 		return err
 	}
 	return nil
 }
 
-// intakeFailureNotice is the plain-text notice sent to the user when an
-// addressed image request cannot be downloaded. Deliberately static: telebot
-// download errors embed the file URL, which carries the bot token, so the
-// failure cause must never be interpolated into user-visible text (it stays
-// in the error logs at the call sites).
+func (o *routerOptions) downloadImage(chatID int64, msg *tele.Message, fileID string) (string, error) {
+	path := localImagePath(chatID, msg)
+	if err := os.MkdirAll(imagesDir, 0o755); err != nil {
+		return "", err
+	}
+	file, err := o.downloader.FileByID(fileID)
+	if err != nil {
+		return "", err
+	}
+	if err := o.downloader.Download(&file, path); err != nil {
+		if rmErr := os.Remove(path); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			logger.WithError(rmErr).Warn("failed to remove partial image")
+		}
+		return "", err
+	}
+	return path, nil
+}
+
 const intakeFailureNotice = "Could not download the image you sent. It was not analyzed; please resend it, or send your question as plain text."
 
-// notifyIntakeFailure tells the user their image could not be fetched, but
-// only when the message actually addressed the bot: a reply to the bot, a
-// caption, or a private chat. Uncaptioned group photos address nobody, and a
-// notice per photo would flood the chat, so those failures stay log-only.
-// The notice is forced to plain text (ModeDefault) so a configured markup
-// parse mode can never make Telegram reject it; send failures are logged,
-// never propagated.
-func (o *routerOptions) notifyIntakeFailure(c tele.Context) {
-	tgMsg := c.Message()
-	chat := c.Chat()
-	if tgMsg == nil || chat == nil {
+func (o *routerOptions) notifyIntakeFailure(c tele.Context, cause error) {
+	msg := c.Message()
+	notice := intakeFailureNotice
+	if msg.Document != nil && !strings.HasPrefix(msg.Document.MIME, "image/") {
+		if c.Chat().Type != tele.ChatPrivate && !o.isReplyToBot(msg) && !o.myMention(msg.Caption, msg.CaptionEntities) {
+			return
+		}
+		notice = "Could not download the document. Please check Telegram's download limit or try again."
+		if errors.Is(cause, errDocumentTooLarge) {
+			notice = "The document exceeds the 128 MiB limit."
+		}
+	} else if c.Chat().Type != tele.ChatPrivate && !o.isReplyToBot(msg) && msg.Caption == "" {
 		return
 	}
-	if !o.isReplyToBot(tgMsg) && tgMsg.Caption == "" && chat.Type != tele.ChatPrivate {
-		return
-	}
-	if err := c.Reply(intakeFailureNotice, &tele.SendOptions{ParseMode: tele.ModeDefault}); err != nil {
-		logging.GetLogger().
-			WithString("component", "vision-intake").
-			WithError(err).
-			Warn("failed to send image intake failure notice")
+	if err := c.Reply(notice, &tele.SendOptions{ParseMode: tele.ModeDefault}); err != nil {
+		logger.WithError(err).Warn("failed to send attachment intake failure notice")
 	}
 }
 
