@@ -410,7 +410,7 @@ func TestRun_RuntimeErrorInSecondPassEndsRun(t *testing.T) {
 	notice := h.source.waitNotice(t, 1005)
 	require.NotNil(t, notice.Msg)
 	assert.Contains(t, notice.Msg.Text, failureRuntime)
-	assert.Contains(t, notice.Msg.Text, "check the configured vision backend")
+	assert.Contains(t, notice.Msg.Text, "check the configured image agent backend")
 	assert.NotContains(t, notice.Msg.Text, "model unavailable")
 	assert.Equal(t, 2, llm.callCount())
 	assert.Len(t, rec.snapshot(), 2)
@@ -738,11 +738,16 @@ func TestRun_LateErrorAfterAcceptanceStillSucceeds(t *testing.T) {
 	assert.Equal(t, 2, llm.callCount())
 }
 
+type panicContextBackend struct{ testBackend }
+
+func (b panicContextBackend) GetContextLength() int { panic("backend context length exploded") }
+
 func TestRun_RunGoroutinePanicBeforeSubmissionReleasesAndNotifiesOnce(t *testing.T) {
 	llm := scriptedSequence(textResponse("must not be called"))
-	h := newHarness(t, withLLM(llm), withPromptResolver(func() (string, error) {
-		panic("prompt resolver exploded")
-	}))
+	h := newHarness(t, withLLM(llm))
+	h.tool.backendResolver = func(models.ModelPurpose) (Backend, error) {
+		return panicContextBackend{h.backend}, nil
+	}
 	ctx, _ := requestContext(1014)
 
 	_, err := h.tool.Call(ctx, `{"prompt":"draw a cat"}`)
@@ -752,7 +757,7 @@ func TestRun_RunGoroutinePanicBeforeSubmissionReleasesAndNotifiesOnce(t *testing
 	require.NotNil(t, notice.Msg)
 	assert.Contains(t, notice.Msg.Text, failureRuntime)
 	assert.Contains(t, notice.Msg.Text, "retry")
-	assert.NotContains(t, notice.Msg.Text, "prompt resolver exploded")
+	assert.NotContains(t, notice.Msg.Text, "backend context length exploded")
 	assert.Equal(t, 1, h.source.noticeOffers(1014))
 	assert.Equal(t, 0, llm.callCount())
 	assert.Equal(t, 0, h.raw.callCount())
@@ -762,7 +767,7 @@ func TestRun_RunGoroutinePanicBeforeSubmissionReleasesAndNotifiesOnce(t *testing
 	require.True(t, ok)
 	assert.EqualValues(t, 0, entry.ContextMap()["attempts_used"])
 	assert.Equal(t, failureRuntime, entry.ContextMap()["failure_category"])
-	assert.NotContains(t, entry.ContextMap()["last_error_detail"], "prompt resolver exploded")
+	assert.NotContains(t, entry.ContextMap()["last_error_detail"], "backend context length exploded")
 }
 
 func TestRun_RunDeadlineDuringPassProducesRuntimeFailure(t *testing.T) {

@@ -26,7 +26,7 @@ func newExecutorRun(t *testing.T, tool *ImageGenerationTool, raw *fakeRawGenerat
 	ctx, cancel := context.WithCancel(requeststate.SetRequestIDInContext(context.Background(), runRequestID))
 	t.Cleanup(cancel)
 	backend := newTestBackend(newScriptedLLM(nil))
-	run := tool.newRun(ctx, cancel, chatID, runRequestID, generationRequest{prompt: "test"}, backend, lease)
+	run := tool.newRun(ctx, cancel, chatID, runRequestID, generationRequest{prompt: "test"}, defaultSystemPrompt, backend, lease)
 	run.ledger.incrementAttempts()
 	return run, ctx
 }

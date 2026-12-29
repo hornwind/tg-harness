@@ -18,6 +18,7 @@ import (
 
 	"github.com/adrianbrad/queue"
 	"github.com/h2non/bimg"
+	"github.com/hornwind/tg-harness/internal/ai/agents"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/ai/tools/imagegeneration"
 	"github.com/hornwind/tg-harness/internal/models"
@@ -434,7 +435,6 @@ func scriptedSequence(responses ...*llms.ContentResponse) *scriptedLLM {
 
 type testBackend struct {
 	llm           llms.Model
-	purpose       models.ModelPurpose
 	thinkingMode  llms.ThinkingMode
 	contextLength int
 }
@@ -442,14 +442,12 @@ type testBackend struct {
 func newTestBackend(llm llms.Model) testBackend {
 	return testBackend{
 		llm:           llm,
-		purpose:       models.ModelPurposeVision,
 		thinkingMode:  llms.ThinkingModeHigh,
 		contextLength: 128000,
 	}
 }
 
-func (b testBackend) GetLLM() llms.Model              { return b.llm }
-func (b testBackend) GetPurpose() models.ModelPurpose { return b.purpose }
+func (b testBackend) GetLLM() llms.Model { return b.llm }
 func (b testBackend) GetThinkingMode() llms.ThinkingMode {
 	if b.thinkingMode == "" {
 		return llms.ThinkingModeHigh
@@ -458,11 +456,15 @@ func (b testBackend) GetThinkingMode() llms.ThinkingMode {
 }
 func (b testBackend) GetContextLength() int { return b.contextLength }
 
-func withBackend(t *testing.T, backend VisionBackend, err error) {
+func withBackend(t *testing.T, backend Backend, err error) {
 	t.Helper()
-	original := resolveVisionBackend
-	resolveVisionBackend = func() (VisionBackend, error) { return backend, err }
-	t.Cleanup(func() { resolveVisionBackend = original })
+	original := resolveImageBackend
+	resolveImageBackend = func(models.ModelPurpose) (Backend, error) { return backend, err }
+	t.Cleanup(func() { resolveImageBackend = original })
+}
+
+func testDefinition() (*agents.Agent, error) {
+	return &agents.Agent{Content: "test image agent system prompt"}, nil
 }
 
 type harnessConfig struct {
@@ -471,7 +473,6 @@ type harnessConfig struct {
 	raw            *fakeRawGenerator
 	source         *testQueueSource
 	submitter      TaskSubmitter
-	promptResolver PromptResolver
 	fetchUserAgent string
 	fetchTimeout   time.Duration
 }
@@ -503,10 +504,6 @@ func withRawGenerator(raw *fakeRawGenerator) harnessOption {
 	return func(c *harnessConfig) { c.raw = raw }
 }
 
-func withPromptResolver(resolver PromptResolver) harnessOption {
-	return func(c *harnessConfig) { c.promptResolver = resolver }
-}
-
 func withFetchConfig(userAgent string, timeout time.Duration) harnessOption {
 	return func(c *harnessConfig) {
 		c.fetchUserAgent = userAgent
@@ -519,7 +516,6 @@ func newHarness(t *testing.T, options ...harnessOption) *harness {
 	cfg := &harnessConfig{
 		fetchUserAgent: "test-agent",
 		fetchTimeout:   5 * time.Second,
-		promptResolver: func() (string, error) { return "test image agent system prompt", nil },
 	}
 	for _, opt := range options {
 		opt(cfg)
@@ -550,12 +546,12 @@ func newHarness(t *testing.T, options ...harnessOption) *harness {
 	}
 
 	tool := NewImageGenerationTool(Config{
-		RawTool:        cfg.raw,
-		FetchUserAgent: cfg.fetchUserAgent,
-		FetchTimeout:   cfg.fetchTimeout,
-		Pool:           submitter,
-		QueueSource:    cfg.source,
-		PromptResolver: cfg.promptResolver,
+		RawTool:            cfg.raw,
+		FetchUserAgent:     cfg.fetchUserAgent,
+		FetchTimeout:       cfg.fetchTimeout,
+		Pool:               submitter,
+		QueueSource:        cfg.source,
+		DefinitionResolver: testDefinition,
 	})
 	return &harness{
 		tool:      tool,
