@@ -349,7 +349,8 @@ func TestDelegateTask_ForkLeafCompactionPreservesProtectedPrefix(t *testing.T) {
 	}
 	var agentMu sync.Mutex
 	agentCall := 0
-	agentCapture := registerLeafCompactionBackend(t, "fork-leaf-agent", 20000, 0, models.ModelPurposeAgent, func(w http.ResponseWriter, _ *http.Request) {
+	const parentName = "fork-leaf-parent"
+	agentCapture := registerLeafCompactionBackend(t, parentName, 20000, 18500, models.ModelPurposeChat, func(w http.ResponseWriter, _ *http.Request) {
 		agentMu.Lock()
 		idx := agentCall
 		if idx >= len(agentResponses) {
@@ -360,6 +361,8 @@ func TestDelegateTask_ForkLeafCompactionPreservesProtectedPrefix(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprint(w, agentResponses[idx])
 	})
+	parent, err := core.GetBackendRegistry().GetBackend(parentName)
+	require.NoError(t, err)
 
 	var summaryMu sync.Mutex
 	summaryCall := 0
@@ -399,11 +402,18 @@ func TestDelegateTask_ForkLeafCompactionPreservesProtectedPrefix(t *testing.T) {
 	pool := agentpool.GetManager().Pool()
 	require.NotNil(t, pool)
 	beforeSubmitted := pool.Stats().SubmittedTasks
-	out, err := tool.Call(contextWithChatID(8690), input)
+	obs := captureLeafLogs(t)
+	out, err := tool.Call(core.WithToolBackend(contextWithChatID(8690), parent, parent.GetScaledParameters(0)), input)
 	require.NoError(t, err)
 	assert.Equal(t, finalAnswer, out)
 	assert.Equal(t, uint64(1), pool.Stats().SubmittedTasks-beforeSubmitted,
 		"nested fork summary cleanup must run inline on the active worker")
+	reserveCorrections := obs.FilterMessage("automatic generation reserve corrected").All()
+	require.Len(t, reserveCorrections, 1)
+	fields := reserveCorrections[0].ContextMap()
+	assert.Equal(t, parentName, fields["backend"])
+	assert.EqualValues(t, 20000, fields["capacity"])
+	assert.EqualValues(t, 18500, fields["original_reserve"])
 
 	summaryRequests := summaryCapture.all()
 	require.Len(t, summaryRequests, 2, "inherited region and working region each summarize once")

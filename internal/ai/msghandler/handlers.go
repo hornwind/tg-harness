@@ -478,7 +478,11 @@ func (mh *MessageHandler) toolCallHandler(ctx context.Context, chatID int64, bac
 	// Execute tool calls from first response. Known per-tool failures are
 	// recorded as error responses, while infrastructure errors or missing
 	// outcomes fail closed before any continuation request.
-	outcomes, err := executeToolCallsWithOutcomes(ctx, sendingProcessor{processor: mh.toolExecutor, sender: senderForRun(steeringRun), stickerSender: stickerSenderForRun(steeringRun)}, toolCalls, historyptr)
+	dispatchCtx := ctx
+	if scope, ok := requeststate.ToolScopeFromContext(ctx); !ok || scope == requeststate.ScopeMain {
+		dispatchCtx = core.WithToolBackend(ctx, backend, params)
+	}
+	outcomes, err := executeToolCallsWithOutcomes(dispatchCtx, sendingProcessor{processor: mh.toolExecutor, sender: senderForRun(steeringRun), stickerSender: stickerSenderForRun(steeringRun)}, toolCalls, historyptr)
 	if err != nil {
 		log.WithError(err).Error("Failed to execute tool calls")
 		return nil, fmt.Errorf("failed to execute tool calls: %w", err)
