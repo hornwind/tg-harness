@@ -459,7 +459,7 @@ func (r *BackendRegistry) registerBackend(name string, model config.ModelConfig,
 		contextLength:       model.ContextLength,
 		maxTokens:           model.MaxTokens,
 		triggerCompactionAt: model.TriggerCompactionAt,
-		purpose:             purpose,
+		purpose:             config.NormalizePurpose(purpose),
 		capabilities:        normalizeCapabilities(model.Capabilities),
 		thinkingMode:        thinkingMode,
 		llmBackend:          backend,
@@ -505,21 +505,36 @@ func (r *BackendRegistry) GetBackend(name string) (*Backend, error) {
 	return backend, nil
 }
 
-// GetBackendByPurpose retrieves a backend by purpose
+// GetBackendByPurpose retrieves the first registered backend for the purpose,
+// falling back to the backend named "default".
 func (r *BackendRegistry) GetBackendByPurpose(purpose models.ModelPurpose) (*Backend, error) {
+	purpose = config.NormalizePurpose(purpose)
 	r.mu.RLock()
-	defer r.mu.RUnlock()
+	backend := r.backendByPurposeLocked(purpose)
+	defaultBackend := r.backends["default"]
+	r.mu.RUnlock()
 
-	for _, backend := range r.backends {
-		if backend.purpose == purpose {
-			log.Debugf("backend with purpose %s retrieved successfully", purpose)
-			return backend, nil
-		}
+	if backend != nil {
+		log.WithString("purpose", string(purpose)).Debug("backend retrieved by purpose")
+		return backend, nil
 	}
 
-	log.Warnf("backend with purpose %s not found", purpose)
-	// If not found, return the default backend
-	return r.GetBackend("default")
+	log.WithString("purpose", string(purpose)).Warn("backend with requested purpose not found")
+	if defaultBackend == nil {
+		return nil, fmt.Errorf("backend default not found")
+	}
+	return defaultBackend, nil
+}
+
+// backendByPurposeLocked looks up a normalized purpose without fallback.
+// The caller holds r.mu for reading.
+func (r *BackendRegistry) backendByPurposeLocked(purpose models.ModelPurpose) *Backend {
+	for _, name := range r.order {
+		if backend := r.backends[name]; backend != nil && backend.purpose == purpose {
+			return backend
+		}
+	}
+	return nil
 }
 
 // OrderedBackends returns a snapshot of the registered backends in

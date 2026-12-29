@@ -137,6 +137,10 @@ func TestFillRegistryAutomaticDefaultProvenanceAndOrder(t *testing.T) {
 		"the automatic default alias uses its own client")
 	assert.Equal(t, models.ModelPurposeDefault, alias.GetPurpose())
 
+	agentBackend, err := GetBackendRegistry().ResolveAgentBackend(AgentBackendOptions{})
+	require.NoError(t, err)
+	assert.Same(t, alias, agentBackend)
+
 	byPurpose, err := GetBackendRegistry().GetBackendByPurpose(models.ModelPurposeSummarization)
 	require.NoError(t, err)
 	assert.Same(t, second, byPurpose)
