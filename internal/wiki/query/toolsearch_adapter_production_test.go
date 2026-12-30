@@ -218,9 +218,13 @@ func newWikiAdapterWorld(t *testing.T) *tools.ToolExecutor {
 
 	shellConfig := config.DefaultShellConfig()
 	shellConfig.Enabled = true
-	shellConfig.Runtime = "host"
 	shellConfig.Shell = "sh"
-	shellConfig.Host.WorkingDir = t.TempDir()
+	shellConfig.Environments = map[string]config.ShellEnvironmentConfig{
+		"host": {
+			Runtime: "host",
+			Host:    config.ShellHostConfig{WorkingDir: t.TempDir()},
+		},
+	}
 
 	prevCfg := config.GetConfig()
 	config.SetConfig(&config.Config{

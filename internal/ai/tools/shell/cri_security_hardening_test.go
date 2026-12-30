@@ -135,7 +135,7 @@ func TestWorkloadSeccompProfilesAndSandboxAnnotation(t *testing.T) {
 			effective.CRI.SeccompProfile = profile
 			_, err := newWorkloadModel(effective)
 			require.Error(t, err, "profile %+v", profile)
-			assert.Contains(t, err.Error(), "shell.cri.securityContext.seccompProfile")
+			assert.Contains(t, err.Error(), "shell.environments.cri.cri.securityContext.seccompProfile")
 			assert.Contains(t, err.Error(), "retry")
 		}
 	})
@@ -256,7 +256,7 @@ func TestWorkloadImplicitEmptyDirTmpRules(t *testing.T) {
 		}}
 		_, err := newWorkloadModel(effective)
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "shell.cri.volumes[0].name")
+		assert.Contains(t, err.Error(), "shell.environments.cri.cri.volumes[0].name")
 		assert.Contains(t, err.Error(), implicitEmptyDirTmpVolumeName)
 		assert.Contains(t, err.Error(), "reserved")
 	})
@@ -369,6 +369,61 @@ func TestWorkloadHostPathProvisioningHardening(t *testing.T) {
 	})
 }
 
+func TestCRICrossEnvironmentSeccompMountIsolation(t *testing.T) {
+	host := t.TempDir()
+	mountedProfile := filepath.Join(host, "profile.json")
+	require.NoError(t, os.WriteFile(mountedProfile, []byte("{}"), 0o600))
+	newExecutor := func(t *testing.T, profile string, readOnly bool) (*criExecutor, *criLifecycleTestClient) {
+		t.Helper()
+		storage := securityTestHostPathEffective(t, host, "Directory")
+		storage.CRI.InstanceName = "bot-123"
+		storage.CRI.VolumeMounts[0].ReadOnly = readOnly
+		protected := workloadTestEffective(t, nil)
+		protected.Name = "protected"
+		protected.CRI.SeccompProfile = config.ShellSeccompProfile{Type: "Localhost", LocalhostProfile: profile}
+		snapshot := shellTestSnapshot(storage)
+		snapshot.Environments[protected.Name] = protected
+		client := &criLifecycleTestClient{}
+		service, err := newService(snapshot, client)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, service.Close()) })
+		executor := service.runtimes[storage.Name].(*criExecutor)
+		assert.Equal(t, securityTestModel(t, storage).ConfigHash(), executor.model.ConfigHash())
+		return executor, client
+	}
+
+	const profileKey = "shell.environments.protected.cri.securityContext.seccompProfile.localhostProfile"
+	t.Run("writable overlap blocks provisioning", func(t *testing.T) {
+		executor, client := newExecutor(t, mountedProfile, false)
+		require.ErrorContains(t, executor.prepareWorkload(t.Context()), profileKey)
+		assert.Empty(t, client.methodNames())
+	})
+
+	t.Run("read-only overlap can be provisioned", func(t *testing.T) {
+		executor, _ := newExecutor(t, mountedProfile, true)
+		require.NoError(t, executor.model.ProvisionVolumes())
+	})
+
+	t.Run("retargeted profile blocks creation and verified reuse", func(t *testing.T) {
+		profile := filepath.Join(t.TempDir(), "profile.json")
+		require.NoError(t, os.WriteFile(profile, []byte("{}"), 0o600))
+		executor, client := newExecutor(t, profile, false)
+		require.NoError(t, executor.model.ProvisionVolumes())
+		require.NoError(t, os.Remove(profile))
+		require.NoError(t, os.Symlink(mountedProfile, profile))
+
+		_, err := executor.createContainerInSandbox(t.Context(), "sandbox-1", &runtimeapi.PodSandboxConfig{})
+		assert.ErrorContains(t, err, profileKey)
+		assert.Empty(t, client.methodNames())
+
+		criLifecycleTestWireRunning(client, executor, "bot-123", time.Now().Add(-time.Minute))
+		executor.markVerified("container-1")
+		id, _, err := executor.ensureLocked(t.Context())
+		assert.ErrorContains(t, err, profileKey)
+		assert.Empty(t, id)
+	})
+}
+
 func TestCRIMountIsolation(t *testing.T) {
 	host := t.TempDir()
 	alias := filepath.Join(t.TempDir(), "alias")
@@ -459,7 +514,11 @@ func TestCRIMountIsolation(t *testing.T) {
 		require.NoError(t, os.Mkdir(filepath.Join(other, "work-123"), 0o700))
 		require.NoError(t, os.Symlink(other, parent))
 		assert.Error(t, executor.mountEmptyDirs(executor.model.NewContainerConfig("bot-123")))
-		executor.retireEmptyDirs("work-123")
+		require.NoError(t, executor.emptyDirs().retire(
+			emptyDirEvidence{generation: "work-123", fingerprint: executor.emptyDirs().fingerprint()},
+			executor.hostPaths,
+			executor.lifecycleLogger("recovery", "removed"),
+		))
 		assert.DirExists(t, filepath.Join(other, "work-123"))
 	})
 }
@@ -518,22 +577,65 @@ func TestEmptyDirCheckAndMountLifecycle(t *testing.T) {
 	assert.Equal(t, leafByPath["/scratch"], leafByPath["/scratch2"], "mounts of one emptyDir volume share a leaf")
 	assert.NotEqual(t, leafByPath["/scratch"], leafByPath["/tmp"], "implicit tmp volume has its own leaf")
 
+	assert.Equal(t, executor.emptyDirs().fingerprint(), cfg.Annotations[emptyDirRootAnnotationKey])
 	for _, invalid := range []string{"", "work-x", fmt.Sprintf("../%s", generation), fmt.Sprintf("%s/child", generation)} {
-		executor.retireEmptyDirs(invalid)
+		require.NoError(t, executor.emptyDirs().retire(
+			emptyDirEvidence{generation: invalid, fingerprint: executor.emptyDirs().fingerprint()},
+			executor.hostPaths,
+			executor.lifecycleLogger("recovery", "removed"),
+		))
 		_, statErr := os.Lstat(generationDir)
 		assert.NoError(t, statErr, "invalid generation %q must not remove anything", invalid)
 	}
-	executor.retireEmptyDirs(generation)
+	require.NoError(t, executor.emptyDirs().retire(
+		emptyDirEvidence{generation: generation, fingerprint: executor.emptyDirs().fingerprint()},
+		executor.hostPaths,
+		executor.lifecycleLogger("recovery", "removed"),
+	))
 	_, err = os.Lstat(generationDir)
 	assert.ErrorIs(t, err, os.ErrNotExist)
 	_, err = os.Lstat(parent)
 	assert.NoError(t, err, "managed parent must survive generation retirement")
 
-	t.Run("missing root is rejected", func(t *testing.T) {
-		missing := filepath.Join(t.TempDir(), "missing")
+	t.Run("startup creates private root and missing parents", func(t *testing.T) {
+		missing := filepath.Join(t.TempDir(), "new", "storage")
 		e := securityTestEmptyDirEffective(t, missing, config.ShellVolumeMount{Name: "scratch", MountPath: "/scratch"})
-		x := criLifecycleTestNewExecutor(t, e, &criLifecycleTestClient{}, "bot-123")
-		require.Error(t, x.checkEmptyDirRoot())
+		e.CRI.InstanceName = "workspace"
+		service, err := newService(shellTestSnapshot(e), &criLifecycleTestClient{})
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, service.Close()) })
+		require.NoDirExists(t, missing)
+		require.NoError(t, service.Startup(t.Context()))
+		for _, path := range []string{filepath.Dir(missing), missing} {
+			info, err := os.Lstat(path)
+			require.NoError(t, err)
+			require.True(t, info.IsDir())
+			require.Equal(t, os.FileMode(0o700), info.Mode().Perm())
+		}
+	})
+
+	t.Run("parent only needs write and search permission", func(t *testing.T) {
+		base := t.TempDir()
+		require.NoError(t, os.Chmod(base, 0o300))
+		t.Cleanup(func() { require.NoError(t, os.Chmod(base, 0o700)) })
+		location := newEmptyDirLocation(filepath.Join(base, "storage"), "unix:///runtime", "workspace", "dev")
+		require.NoError(t, location.checkParent())
+		require.NoError(t, os.Chmod(base, 0o100))
+		require.NoError(t, location.checkParent())
+		if os.Geteuid() != 0 {
+			blocked := newEmptyDirLocation(filepath.Join(base, "blocked"), "unix:///runtime", "workspace", "dev")
+			require.ErrorIs(t, blocked.checkParent(), os.ErrPermission)
+			require.NoDirExists(t, blocked.root)
+		}
+	})
+
+	t.Run("missing root below symlink is never created", func(t *testing.T) {
+		target := t.TempDir()
+		link := filepath.Join(t.TempDir(), "link")
+		require.NoError(t, os.Symlink(target, link))
+		location := newEmptyDirLocation(filepath.Join(link, "storage"), "unix:///runtime", "workspace", "dev")
+		require.ErrorContains(t, location.checkParent(), "without symlinks")
+		require.NoDirExists(t, filepath.Join(target, "storage"))
 	})
 
 	t.Run("root with wrong mode is rejected", func(t *testing.T) {
@@ -616,8 +718,9 @@ func TestEmptyDirLifecycleRetiresGenerationOnlyAfterConfirmedRemoval(t *testing.
 				State:     runtimeapi.ContainerState_CONTAINER_EXITED,
 				StartedAt: now.UnixNano(),
 				Annotations: map[string]string{
-					configHashAnnotationKey: executor.model.ConfigHash(),
-					emptyDirAnnotationKey:   oldGeneration,
+					configHashAnnotationKey:   executor.model.ConfigHash(),
+					emptyDirAnnotationKey:     oldGeneration,
+					emptyDirRootAnnotationKey: executor.emptyDirs().fingerprint(),
 				},
 			}, nil
 		}
@@ -799,22 +902,28 @@ func TestShellServiceStartupSecurityWarnings(t *testing.T) {
 	t.Run("warns once for implicit root identity and Unconfined even when startup fails", func(t *testing.T) {
 		logs := criLifecycleTestCaptureLogs(t)
 		effective := serviceTestCRIEffective(t, func(effective *config.ShellEffective) {
+			effective.CRI.InstanceName = "instance"
 			effective.CRI.RunAsUser = nil
 			effective.CRI.SeccompProfile = config.ShellSeccompProfile{Type: "Unconfined"}
 		})
 		startupErr := errors.New("CRI start stage failed: sentinel")
-		criFake := &serviceTestCRI{startupErr: startupErr}
-		service := serviceTestService(effective, criFake, criFake, nil)
+		client := &criLifecycleTestClient{
+			listPodSandboxes: func(context.Context, map[string]string) ([]*runtimeapi.PodSandbox, error) {
+				return nil, startupErr
+			},
+		}
+		service, err := newService(shellTestSnapshot(effective), client)
+		require.NoError(t, err)
 
 		require.ErrorIs(t, service.Startup(t.Context()), startupErr)
 		require.ErrorIs(t, service.Startup(t.Context()), startupErr)
-		assert.Equal(t, int64(2), criFake.startupCalls.Load())
+		assert.Equal(t, 1, client.callCount("ListPodSandboxes"))
 
 		warnings := securityTestStartupWarnings(logs)
 		require.Len(t, warnings, 2)
 		joined := fmt.Sprintf("%s %s", criLifecycleTestLogText(warnings[0]), criLifecycleTestLogText(warnings[1]))
 		assert.Contains(t, joined, "runAsUser")
-		assert.Contains(t, joined, "shell.cri.securityContext.runAsUser explicitly")
+		assert.Contains(t, joined, "shell.environments.cri.cri.securityContext.runAsUser")
 		assert.Contains(t, joined, "image identity (often root/0)")
 		assert.Contains(t, joined, "Unconfined")
 	})
@@ -861,13 +970,15 @@ func TestShellServiceStartupSecurityWarnings(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				logs := criLifecycleTestCaptureLogs(t)
 				effective := serviceTestCRIEffective(t, func(effective *config.ShellEffective) {
+					effective.CRI.InstanceName = "instance"
 					effective.CRI.RunAsUser = tc.runAsUser
 					effective.CRI.SeccompProfile = tc.seccomp
 				})
-				criFake := &serviceTestCRI{}
-				service := serviceTestService(effective, criFake, criFake, nil)
+				client := &criLifecycleTestClient{}
+				service, err := newService(shellTestSnapshot(effective), client)
+				require.NoError(t, err)
 				require.NoError(t, service.Startup(t.Context()))
-				assert.Equal(t, int64(1), criFake.startupCalls.Load())
+				assert.Equal(t, 1, client.callCount("ListPodSandboxes"))
 
 				warnings := securityTestStartupWarnings(logs)
 				if tc.wantWarning == "" {
@@ -923,32 +1034,32 @@ func TestShellInfoCRIEmptyDirAndImplicitTmp(t *testing.T) {
 			criFake,
 			filesystem.NewService([]string{base}),
 		)
-		output, err := service.ShellInfo(t.Context(), "{}")
+		output, err := service.ShellInfo(t.Context(), `{"environment":"default"}`)
 		require.NoError(t, err)
 		mounts := decodeMounts(t, output)
 		require.Len(t, mounts, 3)
 
 		assert.Len(t, mounts[0], 5)
 		assert.Equal(t, "data", mounts[0]["name"])
-		assert.Equal(t, hostDir, mounts[0]["hostPath"])
-		assert.NotContains(t, mounts[0], "emptyDir")
-		assert.Equal(t, true, mounts[0]["filesystemAccessible"])
+		assert.Equal(t, hostDir, mounts[0]["host_path"])
+		assert.NotContains(t, mounts[0], "empty_dir")
+		assert.Equal(t, true, mounts[0]["filesystem_accessible"])
 
 		assert.Len(t, mounts[1], 5)
 		assert.Equal(t, "scratch", mounts[1]["name"])
-		assert.NotContains(t, mounts[1], "hostPath")
-		assert.Equal(t, true, mounts[1]["emptyDir"])
-		assert.Equal(t, "/scratch", mounts[1]["mountPath"])
-		assert.Equal(t, true, mounts[1]["readOnly"])
-		assert.Equal(t, false, mounts[1]["filesystemAccessible"])
+		assert.NotContains(t, mounts[1], "host_path")
+		assert.Equal(t, true, mounts[1]["empty_dir"])
+		assert.Equal(t, "/scratch", mounts[1]["mount_path"])
+		assert.Equal(t, true, mounts[1]["read_only"])
+		assert.Equal(t, false, mounts[1]["filesystem_accessible"])
 
 		assert.Len(t, mounts[2], 5)
 		assert.Equal(t, implicitEmptyDirTmpVolumeName, mounts[2]["name"])
-		assert.NotContains(t, mounts[2], "hostPath")
-		assert.Equal(t, true, mounts[2]["emptyDir"])
-		assert.Equal(t, implicitEmptyDirTmpMountPath, mounts[2]["mountPath"])
-		assert.Equal(t, false, mounts[2]["readOnly"])
-		assert.Equal(t, false, mounts[2]["filesystemAccessible"])
+		assert.NotContains(t, mounts[2], "host_path")
+		assert.Equal(t, true, mounts[2]["empty_dir"])
+		assert.Equal(t, implicitEmptyDirTmpMountPath, mounts[2]["mount_path"])
+		assert.Equal(t, false, mounts[2]["read_only"])
+		assert.Equal(t, false, mounts[2]["filesystem_accessible"])
 	})
 
 	t.Run("no implicit tmp mount when root is writable", func(t *testing.T) {
@@ -959,11 +1070,11 @@ func TestShellInfoCRIEmptyDirAndImplicitTmp(t *testing.T) {
 		})
 		criFake := &serviceTestCRI{discovery: criDiscovery{Status: criStatusRunning}}
 		service := serviceTestService(effective, criFake, criFake, nil)
-		output, err := service.ShellInfo(t.Context(), "{}")
+		output, err := service.ShellInfo(t.Context(), `{"environment":"default"}`)
 		require.NoError(t, err)
 		mounts := decodeMounts(t, output)
 		require.Len(t, mounts, 1)
 		assert.Equal(t, "scratch", mounts[0]["name"])
-		assert.Equal(t, true, mounts[0]["emptyDir"])
+		assert.Equal(t, true, mounts[0]["empty_dir"])
 	})
 }

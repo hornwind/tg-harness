@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -35,6 +36,34 @@ func shellTestMetricCount(chatLabel, tool, result string) float64 {
 		metrics.ToolCallsTotal.WithLabelValues(chatLabel, tool, result),
 	)
 }
+
+const (
+	wantExecuteCommandDescription = `Run a shell command in the selected execution environment. Use shell_info to discover available environments and inspect their shells, working directories, mounts, and execution limits.
+
+Each call starts a fresh shell. Changes to the working directory and shell variables do not persist across calls. Files and processes may be shared with other chats. Avoid interfering with unrelated work.
+
+Completed foreground commands return an exit code, stdout, and stderr. A nonzero exit code still indicates that the command finished. Large output is truncated. Redirect it to a file when you need the full output.
+
+A timeout does not guarantee that the command stopped. Check for running processes and existing side effects before retrying.
+
+Use background: true instead of a trailing & for asynchronous execution. The result contains a PID and the path to a temporary combined log file. Check progress in the same environment. There are no completion notifications or automatic cleanup. The foreground timeout does not apply to background commands.`
+
+	wantShellInfoDescription = `List available execution environments or inspect a specific environment without running commands or changing its state.
+
+Omit environment or pass an empty string to list all available environments and identify the default. Pass "default" to inspect the default environment, or a specific name to inspect that environment.
+
+Detailed information includes the shell, working directory, execution limits, and, where applicable, container status, recreation_pending, and mounted directories. Use mount_path for shell commands and the corresponding host_path, when present, for filesystem tools. filesystem_accessible indicates whether filesystem tools allow access to the host mount root; file permissions may still restrict access.
+
+If recreation_pending is true, the next execute_command in that environment may create or replace the container. Replacement interrupts running processes. Container-local files and empty_dir contents do not carry over. Files on host_path mounts persist across replacements.
+
+An expired container may still be running. An unavailable status means the current state is unknown.
+
+Inspection does not start commands, create containers, or prewarm environments.`
+
+	wantExecuteCommandEnvironmentDescription = `Environment in which to execute the command. Omit, pass an empty string, or use "default" to select the configured default environment. Use shell_info with no arguments to discover available environments and their capabilities.`
+
+	wantShellInfoEnvironmentDescription = `Environment name to inspect. Omit or pass an empty string to list all available environments and identify the default. Pass "default" to inspect the default environment, or a specific name to inspect that environment.`
+)
 
 func TestShellToolsNamesOrderAndStateless(t *testing.T) {
 	service := serviceTestService(
@@ -69,7 +98,9 @@ func TestExecuteCommandToolDescriptionAndSchema(t *testing.T) {
 	)
 	tool := NewTools(service)[0]
 	description := tool.Description()
+	assert.Equal(t, wantExecuteCommandDescription, description)
 	for _, fact := range []string{
+		"selected execution environment",
 		"shell_info",
 		"fresh shell",
 		"shared with other chats",
@@ -79,6 +110,7 @@ func TestExecuteCommandToolDescriptionAndSchema(t *testing.T) {
 		"background: true",
 		"PID",
 		"log file",
+		"same environment",
 	} {
 		assert.Contains(t, description, fact)
 	}
@@ -90,7 +122,18 @@ func TestExecuteCommandToolDescriptionAndSchema(t *testing.T) {
 	assert.Equal(t, "object", params["type"])
 	properties, ok := params["properties"].(map[string]any)
 	require.True(t, ok)
-	require.Len(t, properties, 4)
+	require.Len(t, properties, 5)
+	assert.Equal(t, false, params["additionalProperties"])
+
+	environmentProp, ok := properties["environment"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "string", environmentProp["type"])
+	environmentDescription, ok := environmentProp["description"].(string)
+	require.True(t, ok)
+	assert.Equal(t, wantExecuteCommandEnvironmentDescription, environmentDescription)
+	assert.Contains(t, environmentDescription, "Omit, pass an empty string, or use \"default\"")
+	assert.Contains(t, environmentDescription, "shell_info with no arguments")
+	assert.Len(t, environmentProp, 2)
 
 	commandProp, ok := properties["command"].(map[string]any)
 	require.True(t, ok)
@@ -134,15 +177,19 @@ func TestShellInfoToolDescriptionAndSchema(t *testing.T) {
 	)
 	tool := NewTools(service)[1]
 	description := tool.Description()
+	assert.Equal(t, wantShellInfoDescription, description)
 	for _, fact := range []string{
 		"without running commands or changing its state",
-		"takes no arguments",
-		"mountPath for shell commands",
-		"hostPath",
-		"filesystemAccessible",
+		"Omit environment or pass an empty string to list all available environments",
+		"Pass \"default\" to inspect the default environment",
+		"mount_path for shell commands",
+		"host_path, when present",
+		"filesystem_accessible",
+		"filesystem tools allow access to the host mount root",
 		"recreation_pending",
 		"execute_command",
-		"emptyDir contents do not carry over",
+		"empty_dir contents do not carry over",
+		"Inspection does not start commands, create containers, or prewarm environments",
 	} {
 		assert.Contains(t, description, fact)
 	}
@@ -151,13 +198,68 @@ func TestShellInfoToolDescriptionAndSchema(t *testing.T) {
 	require.NotNil(t, schema.Function)
 	params, ok := schema.Function.Parameters.(map[string]any)
 	require.True(t, ok)
-	assert.Len(t, params, 2)
+	assert.Len(t, params, 3)
 	assert.Equal(t, "object", params["type"])
+	assert.Equal(t, false, params["additionalProperties"])
 	properties, ok := params["properties"].(map[string]any)
 	require.True(t, ok)
-	assert.Empty(t, properties)
+	require.Len(t, properties, 1)
+	environmentProp, ok := properties["environment"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "string", environmentProp["type"])
+	environmentDescription, ok := environmentProp["description"].(string)
+	require.True(t, ok)
+	assert.Equal(t, wantShellInfoEnvironmentDescription, environmentDescription)
+	assert.Contains(t, environmentDescription, "list all available environments")
+	assert.Contains(t, environmentDescription, "\"default\"")
+	assert.Len(t, environmentProp, 2)
 	_, hasRequired := params["required"]
 	assert.False(t, hasRequired)
+}
+
+func TestShellToolDefinitionsAreStaticAndConfigIndependent(t *testing.T) {
+	hostService := serviceTestService(
+		serviceTestHostEffective(t, nil),
+		&serviceTestRuntime{},
+		nil,
+		nil,
+	)
+	mixedEffective := serviceTestCRIEffective(t, func(effective *config.ShellEffective) {
+		effective.Description = "private project description"
+		effective.CRI.Image = "example/development:test"
+	})
+	mixedService := serviceTestService(mixedEffective, &serviceTestRuntime{}, &serviceTestCRI{}, nil)
+
+	hostTools := NewTools(hostService)
+	mixedTools := NewTools(mixedService)
+	require.Len(t, hostTools, 2)
+	require.Len(t, mixedTools, 2)
+	for i := range hostTools {
+		assert.Equal(t, hostTools[i].Name(), mixedTools[i].Name())
+		assert.Equal(t, hostTools[i].Description(), mixedTools[i].Description())
+		assert.Equal(t, hostTools[i].GetOpenAISchema(), mixedTools[i].GetOpenAISchema())
+
+		description := hostTools[i].Description()
+		schema := hostTools[i].GetOpenAISchema()
+		require.NotNil(t, schema.Function)
+		params, ok := schema.Function.Parameters.(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, "object", params["type"])
+		assert.Equal(t, false, params["additionalProperties"])
+		properties, ok := params["properties"].(map[string]any)
+		require.True(t, ok)
+		selector, ok := properties["environment"].(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, "string", selector["type"])
+		_, hasEnum := selector["enum"]
+		assert.False(t, hasEnum, "environment schema must not enumerate configured names")
+		selectorDescription, ok := selector["description"].(string)
+		require.True(t, ok)
+		assert.Contains(t, selectorDescription, "default")
+		combined := strings.ToLower(strings.Join([]string{description, selectorDescription}, " "))
+		assert.False(t, regexp.MustCompile(`\bcri\b`).MatchString(combined))
+		assert.NotContains(t, combined, "private project description")
+	}
 }
 
 func TestExecuteCommandToolValidateParameters(t *testing.T) {
@@ -176,6 +278,9 @@ func TestExecuteCommandToolValidateParameters(t *testing.T) {
 		{"command": "echo hi", "timeout": "5s"},
 		{"command": "echo hi", "directory": "sub"},
 		{"command": "echo hi", "background": true},
+		{"command": "echo hi", "environment": ""},
+		{"command": "echo hi", "environment": "default"},
+		{"command": "echo hi", "environment": "host"},
 	} {
 		require.NoError(t, tool.ValidateParameters(params))
 	}
@@ -194,6 +299,9 @@ func TestExecuteCommandToolValidateParameters(t *testing.T) {
 		{"command": "echo hi", "timeout": "46s"},
 		{"command": "echo hi", "timeout": "5s", "background": true},
 		{"command": "echo hi", "extra": true},
+		{"command": "echo hi", "environment": 5},
+		{"command": "echo hi", "environment": "missing"},
+		{"command": "echo hi", "environment": "HOST"},
 	} {
 		data, err := json.Marshal(params)
 		require.NoError(t, err)
@@ -211,21 +319,32 @@ func TestShellInfoToolValidateParameters(t *testing.T) {
 	service := serviceTestService(serviceTestCRIEffective(t, nil), criFake, criFake, nil)
 	tool := NewTools(service)[1]
 
-	require.NoError(t, tool.ValidateParameters(nil))
-	require.NoError(t, tool.ValidateParameters(map[string]any{}))
-	assert.Zero(t, criFake.discoverCalls.Load())
+	for _, params := range []map[string]any{
+		nil,
+		{},
+		{"environment": ""},
+		{"environment": "default"},
+		{"environment": "cri"},
+	} {
+		require.NoError(t, tool.ValidateParameters(params))
+	}
+	assert.Zero(t, criFake.discoverCalls.Load(), "ValidateParameters must not inspect CRI")
 
-	validateErr := tool.ValidateParameters(map[string]any{"b": 2, "a": 1})
-	_, serviceErr := service.ShellInfo(t.Context(), `{"a":1,"b":2}`)
-	require.Error(t, validateErr)
-	require.Error(t, serviceErr)
-	assert.Equal(t, serviceErr.Error(), validateErr.Error())
-	assert.Contains(t, validateErr.Error(), "takes no parameters")
-	assert.Contains(t, validateErr.Error(), "{}")
-	assert.Contains(t, validateErr.Error(), "retry")
+	for _, params := range []map[string]any{
+		{"b": 2, "a": 1},
+		{"environment": 5},
+		{"environment": "missing"},
+	} {
+		data, err := json.Marshal(params)
+		require.NoError(t, err)
+		validateErr := tool.ValidateParameters(params)
+		_, serviceErr := service.ShellInfo(t.Context(), string(data))
+		require.Error(t, validateErr)
+		require.Error(t, serviceErr)
+		assert.Equal(t, serviceErr.Error(), validateErr.Error())
+	}
 	assert.Zero(t, criFake.discoverCalls.Load())
 }
-
 func TestShellToolParallelNotMatched(t *testing.T) {
 	for _, name := range []string{"execute_command", "shell_info"} {
 		assert.False(t, parallel.Matches(name), "shell tool %q must stay sequential", name)
@@ -331,7 +450,7 @@ func TestShellInfoToolMetrics(t *testing.T) {
 
 		beforeSuccess := shellTestMetricCount(chatLabel, shellInfoToolName, "success")
 		beforeError := shellTestMetricCount(chatLabel, shellInfoToolName, "error")
-		output, err := tool.Call(shellTestChatContext(t, chatID), "{}")
+		output, err := tool.Call(shellTestChatContext(t, chatID), `{"environment":"default"}`)
 		require.NoError(t, err)
 		assert.Contains(t, output, `"container_status":"running"`)
 		assert.Equal(t, beforeSuccess+1, shellTestMetricCount(chatLabel, shellInfoToolName, "success"))
@@ -385,7 +504,7 @@ func TestShellInfoToolMetrics(t *testing.T) {
 		tool := NewTools(service)[1]
 
 		beforeSuccess := shellTestMetricCount(chatLabel, shellInfoToolName, "success")
-		output, err := tool.Call(shellTestChatContext(t, chatID), "{}")
+		output, err := tool.Call(shellTestChatContext(t, chatID), `{"environment":"default"}`)
 		require.NoError(t, err)
 		assert.Contains(t, output, `"container_status":"unavailable"`)
 		assert.Equal(t, beforeSuccess+1, shellTestMetricCount(chatLabel, shellInfoToolName, "success"))
@@ -423,7 +542,7 @@ func TestShellServiceDoesNotRecordMetricsDuplicate(t *testing.T) {
 
 func TestShellToolsCallDelegation(t *testing.T) {
 	result := CompletedResult(7, "out", "err", 1500*time.Millisecond, true, "")
-	expected, err := result.JSON()
+	expected, err := result.environmentJSON("host")
 	require.NoError(t, err)
 	runtime := &serviceTestRuntime{result: result}
 	service := serviceTestService(serviceTestHostEffective(t, nil), runtime, nil, nil)

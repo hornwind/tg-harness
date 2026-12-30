@@ -517,6 +517,45 @@ func TestStartedResultJSON(t *testing.T) {
 	assert.NotContains(t, decoded, "message")
 }
 
+func TestResultEnvironmentJSON(t *testing.T) {
+	t.Run("completed adds environment", func(t *testing.T) {
+		text, err := CompletedResult(0, "out", "err", time.Second, false, "").environmentJSON("amber")
+		require.NoError(t, err)
+		var decoded map[string]any
+		require.NoError(t, json.Unmarshal([]byte(text), &decoded))
+		assert.Equal(t, "amber", decoded["environment"])
+		assert.Equal(t, "completed", decoded["status"])
+	})
+
+	t.Run("timeout adds environment without exit code", func(t *testing.T) {
+		text, err := TimeoutResult("out", "err", time.Second, false, "timed out").environmentJSON("default")
+		require.NoError(t, err)
+		var decoded map[string]any
+		require.NoError(t, json.Unmarshal([]byte(text), &decoded))
+		assert.Equal(t, "default", decoded["environment"])
+		assert.Equal(t, "timeout", decoded["status"])
+		assert.NotContains(t, decoded, "exit_code")
+	})
+
+	t.Run("started adds environment and keeps pid and log file", func(t *testing.T) {
+		text, err := StartedResult(42, "/tmp/log").environmentJSON("cri")
+		require.NoError(t, err)
+		var decoded map[string]any
+		require.NoError(t, json.Unmarshal([]byte(text), &decoded))
+		assert.Equal(t, "cri", decoded["environment"])
+		assert.Equal(t, "started", decoded["status"])
+		assert.Equal(t, float64(42), decoded["pid"])
+		assert.Equal(t, "/tmp/log", decoded["log_file"])
+	})
+
+	t.Run("empty payload returns actionable error", func(t *testing.T) {
+		_, err := Result{}.environmentJSON("host")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `environment "host"`)
+		assert.Contains(t, err.Error(), "unexpected command result")
+	})
+}
+
 func TestResultJSONConcurrent(t *testing.T) {
 	result := CompletedResult(0, "out", "err", time.Second, false, "")
 	want, err := result.JSON()

@@ -62,8 +62,9 @@ func hostTestEffective(t *testing.T, mutate func(*config.ShellEffective)) config
 	t.Helper()
 	raw := config.DefaultShellConfig()
 	raw.Enabled = true
-	effective, err := raw.Effective()
+	snapshot, err := raw.Effective()
 	require.NoError(t, err)
+	effective := snapshot.Environments[snapshot.DefaultEnvironment]
 	if mutate != nil {
 		mutate(&effective)
 	}
@@ -1453,4 +1454,21 @@ func TestHostBackgroundExecution(t *testing.T) {
 		require.Error(t, statErr)
 		assert.True(t, errors.Is(statErr, os.ErrNotExist))
 	})
+}
+
+func TestHostWorkingDirectoryErrorNamesEnvironmentPath(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "not-a-directory")
+	require.NoError(t, os.WriteFile(file, []byte("x"), 0o600))
+	effective := hostTestEffective(t, func(effective *config.ShellEffective) {
+		effective.Name = "warm"
+		effective.Host.WorkingDir = file
+	})
+	_, err := hostTestRun(t, effective, Request{
+		Command: "true",
+		Shell:   effective.Shell,
+		Timeout: effective.Timeout,
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not a directory")
+	assert.Contains(t, err.Error(), "shell.environments.warm.host.workingDir")
 }

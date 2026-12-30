@@ -23,18 +23,22 @@ var (
 	workloadTestHashPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 )
 
-func workloadTestEffective(t *testing.T, mutate func(*config.ShellConfig)) config.ShellEffective {
+func workloadTestEffective(t *testing.T, mutate func(*config.ShellEnvironmentConfig)) config.ShellEffective {
 	t.Helper()
 	raw := config.DefaultShellConfig()
 	raw.Enabled = true
-	raw.Runtime = "cri"
-	raw.CRI.Image = "example.test/shell:1"
-	if mutate != nil {
-		mutate(&raw)
+	raw.CRI = &config.ShellGlobalCRIConfig{RuntimeEndpoint: "unix:///run/cri-dockerd.sock"}
+	environment := config.ShellEnvironmentConfig{
+		Runtime: "cri",
+		CRI:     config.ShellCRIConfig{Image: "example.test/shell:1"},
 	}
-	effective, err := raw.Effective()
+	if mutate != nil {
+		mutate(&environment)
+	}
+	raw.Environments = map[string]config.ShellEnvironmentConfig{"cri": environment}
+	snapshot, err := raw.Effective()
 	require.NoError(t, err)
-	return effective
+	return snapshot.Environments[snapshot.DefaultEnvironment]
 }
 
 func workloadTestModelFromEffective(t *testing.T, mutate func(*config.ShellEffective)) workloadModel {
@@ -48,7 +52,7 @@ func workloadTestModelFromEffective(t *testing.T, mutate func(*config.ShellEffec
 	return model
 }
 
-func workloadTestModelFromRaw(t *testing.T, mutate func(*config.ShellConfig)) workloadModel {
+func workloadTestModelFromRaw(t *testing.T, mutate func(*config.ShellEnvironmentConfig)) workloadModel {
 	t.Helper()
 	effective := workloadTestEffective(t, mutate)
 	model, err := newWorkloadModel(effective)
@@ -92,7 +96,7 @@ func workloadTestMount(name, mountPath string, readOnly bool) config.ShellVolume
 func workloadTestExpectedContainer(instanceName string) *runtimeapi.Container {
 	return &runtimeapi.Container{
 		Metadata: &runtimeapi.ContainerMetadata{Name: containerName},
-		Labels:   ownershipLabels(instanceName),
+		Labels:   environmentLabels(instanceName, "cri"),
 	}
 }
 
@@ -157,6 +161,20 @@ func TestWorkloadIdentityAndOwnershipLabels(t *testing.T) {
 		instanceLabelKey:  "bot-42",
 	}, fresh)
 	assert.NotContains(t, fresh, "extra")
+
+	envLabels := environmentLabels("bot-42", "cri")
+	assert.Equal(t, map[string]string{
+		managedByLabelKey:   managedByValue,
+		componentLabelKey:   componentValue,
+		instanceLabelKey:    "bot-42",
+		environmentLabelKey: "cri",
+	}, envLabels)
+	envLabels["extra"] = "value"
+	envLabels[environmentLabelKey] = "changed"
+	freshEnv := environmentLabels("bot-42", "cri")
+	assert.Equal(t, "cri", freshEnv[environmentLabelKey])
+	assert.NotContains(t, freshEnv, "extra")
+	assert.NotContains(t, fresh, "extra")
 }
 
 func TestExpectedWorkloadContainerPredicateAndFinder(t *testing.T) {
@@ -164,9 +182,9 @@ func TestExpectedWorkloadContainerPredicateAndFinder(t *testing.T) {
 
 	t.Run("expected container", func(t *testing.T) {
 		container := workloadTestExpectedContainer(instance)
-		assert.True(t, isExpectedWorkloadContainer(container, instance))
+		assert.True(t, isExpectedWorkloadContainer(container, instance, "cri"))
 		container.Labels["extra"] = "ignored"
-		assert.True(t, isExpectedWorkloadContainer(container, instance))
+		assert.True(t, isExpectedWorkloadContainer(container, instance, "cri"))
 	})
 
 	rejectCases := []struct {
@@ -241,42 +259,40 @@ func TestExpectedWorkloadContainerPredicateAndFinder(t *testing.T) {
 		{
 			name: "wrong instance value",
 			container: func() *runtimeapi.Container {
+				return workloadTestExpectedContainer("bot-7")
+			},
+		},
+		{
+			name: "missing environment label",
+			container: func() *runtimeapi.Container {
 				container := workloadTestExpectedContainer(instance)
-				container.Labels[instanceLabelKey] = "bot-7"
+				delete(container.Labels, environmentLabelKey)
+				return container
+			},
+		},
+		{
+			name: "wrong environment value",
+			container: func() *runtimeapi.Container {
+				container := workloadTestExpectedContainer(instance)
+				container.Labels[environmentLabelKey] = "other"
 				return container
 			},
 		},
 	}
 	for _, tc := range rejectCases {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.False(t, isExpectedWorkloadContainer(tc.container(), instance))
+			assert.False(t, isExpectedWorkloadContainer(tc.container(), instance, "cri"))
 		})
 	}
+}
 
-	t.Run("finder sole match", func(t *testing.T) {
-		expected := workloadTestExpectedContainer(instance)
-		unexpected := workloadTestExpectedContainer("bot-7")
-		found, ok := findExpectedWorkloadContainer([]*runtimeapi.Container{nil, unexpected, expected}, instance)
-		assert.True(t, ok)
-		assert.Same(t, expected, found)
-	})
-
-	t.Run("finder zero matches", func(t *testing.T) {
-		found, ok := findExpectedWorkloadContainer([]*runtimeapi.Container{
-			nil,
-			workloadTestExpectedContainer("bot-7"),
-		}, instance)
-		assert.False(t, ok)
-		assert.Nil(t, found)
-	})
-
-	t.Run("finder multiple matches", func(t *testing.T) {
-		first := workloadTestExpectedContainer(instance)
-		second := workloadTestExpectedContainer(instance)
-		found, ok := findExpectedWorkloadContainer([]*runtimeapi.Container{first, second}, instance)
-		assert.False(t, ok)
-		assert.Nil(t, found)
-	})
+func TestWorkloadSandboxName(t *testing.T) {
+	assert.Equal(t, "kairo-python", workloadSandboxName("kairo", "python"))
+	assert.Equal(t, "my-bot-dev-build", workloadSandboxName("My_Bot.Dev", "build"))
+	assert.Equal(t, strings.Repeat("x", 59)+"-cri", workloadSandboxName(strings.Repeat("x", 63), "cri"))
+	assert.Equal(t, strings.Repeat("x", 31)+"-"+strings.Repeat("y", 31),
+		workloadSandboxName(strings.Repeat("x", 63), strings.Repeat("y", 63)))
+	assert.Equal(t, "bot-build", workloadSandboxName("bot", "build"+strings.Repeat("-", 57)+"x"))
 }
 
 func TestWorkloadSandboxConfigMetadataUIDAndIsolation(t *testing.T) {
@@ -290,7 +306,7 @@ func TestWorkloadSandboxConfigMetadataUIDAndIsolation(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NotNil(t, first.Metadata)
-	assert.Equal(t, "shell-bot-42", first.Metadata.Name)
+	assert.Equal(t, "bot-42-cri", first.Metadata.Name)
 	assert.Equal(t, workloadNamespace, first.Metadata.Namespace)
 	assert.Equal(t, uint32(1), first.Metadata.Attempt)
 	assert.Regexp(t, workloadTestUIDPattern, first.Metadata.Uid)
@@ -300,7 +316,7 @@ func TestWorkloadSandboxConfigMetadataUIDAndIsolation(t *testing.T) {
 	assert.Regexp(t, workloadTestUIDPattern, second.Metadata.Uid)
 	assert.NotEqual(t, first.Metadata.Uid, second.Metadata.Uid)
 
-	assert.Equal(t, ownershipLabels("bot-42"), first.Labels)
+	assert.Equal(t, environmentLabels("bot-42", "cri"), first.Labels)
 	assert.Equal(t, map[string]string{sandboxSeccompKey: "RuntimeDefault"}, first.Annotations)
 	assert.Empty(t, first.Hostname)
 	assert.Empty(t, first.LogDirectory)
@@ -321,7 +337,7 @@ func TestWorkloadSandboxConfigMetadataUIDAndIsolation(t *testing.T) {
 	first.Labels[instanceLabelKey] = "tampered"
 	fresh, err := model.NewSandboxConfig("bot-42")
 	require.NoError(t, err)
-	assert.Equal(t, ownershipLabels("bot-42"), fresh.Labels)
+	assert.Equal(t, environmentLabels("bot-42", "cri"), fresh.Labels)
 	assert.Equal(t, map[string]string{sandboxSeccompKey: "RuntimeDefault"}, fresh.Annotations)
 	assert.NotEqual(t, fresh.Metadata.Uid, first.Metadata.Uid)
 
@@ -338,7 +354,7 @@ func TestWorkloadSandboxConfigMetadataUIDAndIsolation(t *testing.T) {
 	assert.Equal(t, "existing-uid", existing.Metadata.Uid)
 	assert.Equal(t, "existing-namespace", existing.Metadata.Namespace)
 	assert.Equal(t, uint32(3), existing.Metadata.Attempt)
-	assert.Equal(t, ownershipLabels("bot-42"), existing.Labels)
+	assert.Equal(t, environmentLabels("bot-42", "cri"), existing.Labels)
 	require.NotNil(t, existing.Linux)
 	require.NotNil(t, existing.Linux.SecurityContext)
 	require.NotNil(t, existing.Linux.SecurityContext.NamespaceOptions)
@@ -457,7 +473,7 @@ func TestEnsureImagePolicyMatrix(t *testing.T) {
 			name:            "unknown policy",
 			policy:          "Sometimes",
 			wantErr:         true,
-			wantContains:    []string{"shell.cri.imagePullPolicy", workloadImagePullPolicyIfNotPresent, workloadImagePullPolicyAlways, workloadImagePullPolicyNever, "Sometimes"},
+			wantContains:    []string{"shell.environments.cri.cri.imagePullPolicy", workloadImagePullPolicyIfNotPresent, workloadImagePullPolicyAlways, workloadImagePullPolicyNever, "Sometimes"},
 			wantStatusCalls: 0,
 			wantPullCalls:   0,
 		},
@@ -465,7 +481,7 @@ func TestEnsureImagePolicyMatrix(t *testing.T) {
 			name:            "empty policy",
 			policy:          "",
 			wantErr:         true,
-			wantContains:    []string{"shell.cri.imagePullPolicy", workloadImagePullPolicyIfNotPresent, workloadImagePullPolicyAlways, workloadImagePullPolicyNever},
+			wantContains:    []string{"shell.environments.cri.cri.imagePullPolicy", workloadImagePullPolicyIfNotPresent, workloadImagePullPolicyAlways, workloadImagePullPolicyNever},
 			wantStatusCalls: 0,
 			wantPullCalls:   0,
 		},
@@ -478,7 +494,7 @@ func TestEnsureImagePolicyMatrix(t *testing.T) {
 				statusErr: tc.statusErr,
 				pullErr:   tc.pullErr,
 			}
-			err := ensureImage(ctx, client, testImage, tc.policy)
+			err := ensureImage(ctx, client, "cri", testImage, tc.policy)
 			if tc.wantErr {
 				require.Error(t, err)
 				if tc.wantErrIs != nil {
@@ -512,7 +528,7 @@ func TestEnsureImagePolicyMatrix(t *testing.T) {
 
 	t.Run("canceled context is preserved and wrapped", func(t *testing.T) {
 		client := &workloadTestImageClient{statusErr: canceledErr}
-		err := ensureImage(statusCtx, client, testImage, workloadImagePullPolicyIfNotPresent)
+		err := ensureImage(statusCtx, client, "cri", testImage, workloadImagePullPolicyIfNotPresent)
 		require.Error(t, err)
 		assert.ErrorIs(t, err, context.Canceled)
 		require.Len(t, client.statusCtxs, 1)
@@ -521,7 +537,7 @@ func TestEnsureImagePolicyMatrix(t *testing.T) {
 	})
 
 	t.Run("nil client rejected", func(t *testing.T) {
-		err := ensureImage(ctx, nil, testImage, workloadImagePullPolicyIfNotPresent)
+		err := ensureImage(ctx, nil, "cri", testImage, workloadImagePullPolicyIfNotPresent)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "image client is not configured")
 	})
@@ -534,7 +550,7 @@ func TestWorkloadContainerConfigDefaultsAndResources(t *testing.T) {
 	require.NotNil(t, container.Metadata)
 	assert.Equal(t, containerName, container.Metadata.Name)
 	assert.Equal(t, uint32(1), container.Metadata.Attempt)
-	assert.Equal(t, ownershipLabels("bot-42"), container.Labels)
+	assert.Equal(t, environmentLabels("bot-42", "cri"), container.Labels)
 	assert.Equal(t, map[string]string{configHashAnnotationKey: model.ConfigHash()}, container.Annotations)
 	assert.Regexp(t, workloadTestHashPattern, model.ConfigHash())
 	assert.Equal(t, "example.test/shell:1", model.Image())
@@ -595,7 +611,7 @@ func TestWorkloadContainerConfigDefaultsAndResources(t *testing.T) {
 	container.Labels["extra"] = "tampered"
 	container.Annotations[configHashAnnotationKey] = "tampered"
 	fresh := model.NewContainerConfig("bot-42")
-	assert.Equal(t, ownershipLabels("bot-42"), fresh.Labels)
+	assert.Equal(t, environmentLabels("bot-42", "cri"), fresh.Labels)
 	assert.Equal(t, map[string]string{configHashAnnotationKey: model.ConfigHash()}, fresh.Annotations)
 
 	t.Run("resource limit mapping", func(t *testing.T) {
@@ -640,7 +656,7 @@ func TestWorkloadContainerConfigDefaultsAndResources(t *testing.T) {
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				model := workloadTestModelFromRaw(t, func(raw *config.ShellConfig) {
+				model := workloadTestModelFromRaw(t, func(raw *config.ShellEnvironmentConfig) {
 					if tc.cpu != "" {
 						raw.CRI.Resources.Limits.CPU = workloadTestStringPtr(tc.cpu)
 					}
@@ -704,7 +720,7 @@ func TestWorkloadContainerConfigCommandArgsWorkingDirEnv(t *testing.T) {
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				model := workloadTestModelFromRaw(t, func(raw *config.ShellConfig) {
+				model := workloadTestModelFromRaw(t, func(raw *config.ShellEnvironmentConfig) {
 					raw.CRI.Command = tc.command
 					raw.CRI.Args = tc.args
 				})
@@ -722,7 +738,7 @@ func TestWorkloadContainerConfigCommandArgsWorkingDirEnv(t *testing.T) {
 	})
 
 	t.Run("working dir mapping", func(t *testing.T) {
-		model := workloadTestModelFromRaw(t, func(raw *config.ShellConfig) {
+		model := workloadTestModelFromRaw(t, func(raw *config.ShellEnvironmentConfig) {
 			raw.CRI.WorkingDir = "/workspace/sub"
 		})
 		container := model.NewContainerConfig("bot-42")
@@ -734,7 +750,7 @@ func TestWorkloadContainerConfigCommandArgsWorkingDirEnv(t *testing.T) {
 		t.Setenv("SHELL_WORKLOAD_BOT_SECRET", sentinel)
 		t.Setenv("PATH", "/host/path/sentinel")
 
-		model := workloadTestModelFromRaw(t, func(raw *config.ShellConfig) {
+		model := workloadTestModelFromRaw(t, func(raw *config.ShellEnvironmentConfig) {
 			raw.CRI.Env = []config.ShellEnvVar{
 				{Name: "ZED", Value: "last"},
 				{Name: "ALPHA", Value: "first"},
@@ -786,7 +802,7 @@ func TestWorkloadContainerConfigCommandArgsWorkingDirEnv(t *testing.T) {
 
 func TestWorkloadContainerConfigSecurityContext(t *testing.T) {
 	t.Run("overrides and explicit capability if order", func(t *testing.T) {
-		model := workloadTestModelFromRaw(t, func(raw *config.ShellConfig) {
+		model := workloadTestModelFromRaw(t, func(raw *config.ShellEnvironmentConfig) {
 			raw.CRI.SecurityContext.RunAsUser = workloadTestInt64Ptr(1000)
 			raw.CRI.SecurityContext.RunAsGroup = workloadTestInt64Ptr(1000)
 			raw.CRI.SecurityContext.AllowPrivilegeEscalation = true
@@ -820,7 +836,7 @@ func TestWorkloadContainerConfigSecurityContext(t *testing.T) {
 	})
 
 	t.Run("zero user and group pointers are preserved", func(t *testing.T) {
-		model := workloadTestModelFromRaw(t, func(raw *config.ShellConfig) {
+		model := workloadTestModelFromRaw(t, func(raw *config.ShellEnvironmentConfig) {
 			raw.CRI.SecurityContext.RunAsUser = workloadTestInt64Ptr(0)
 			raw.CRI.SecurityContext.RunAsGroup = workloadTestInt64Ptr(0)
 		})
@@ -835,7 +851,7 @@ func TestWorkloadContainerConfigSecurityContext(t *testing.T) {
 	})
 
 	t.Run("user without group", func(t *testing.T) {
-		model := workloadTestModelFromRaw(t, func(raw *config.ShellConfig) {
+		model := workloadTestModelFromRaw(t, func(raw *config.ShellEnvironmentConfig) {
 			raw.CRI.SecurityContext.RunAsUser = workloadTestInt64Ptr(1000)
 		})
 		container := model.NewContainerConfig("bot-42")
@@ -847,7 +863,7 @@ func TestWorkloadContainerConfigSecurityContext(t *testing.T) {
 	})
 
 	t.Run("explicit empty drop list", func(t *testing.T) {
-		model := workloadTestModelFromRaw(t, func(raw *config.ShellConfig) {
+		model := workloadTestModelFromRaw(t, func(raw *config.ShellEnvironmentConfig) {
 			empty := []string{}
 			raw.CRI.SecurityContext.Capabilities.Drop = &empty
 		})
@@ -892,7 +908,7 @@ func TestWorkloadContainerConfigSecurityContext(t *testing.T) {
 }
 
 func TestWorkloadContainerConfigMounts(t *testing.T) {
-	model := workloadTestModelFromRaw(t, func(raw *config.ShellConfig) {
+	model := workloadTestModelFromRaw(t, func(raw *config.ShellEnvironmentConfig) {
 		raw.CRI.Volumes = []config.ShellVolume{
 			workloadTestVolume("data", "/host/data", workloadHostPathTypeDirectory),
 			workloadTestVolume("cache", "/host/cache", workloadHostPathTypeDirectoryOrCreate),
@@ -945,7 +961,7 @@ func TestConfigHashSensitivityExclusionsAndCanonicalization(t *testing.T) {
 		explicit := workloadTestEffective(t, nil)
 		assert.Equal(t, baseHash, workloadTestHash(t, explicit))
 
-		omitted := workloadTestEffective(t, func(raw *config.ShellConfig) {
+		omitted := workloadTestEffective(t, func(raw *config.ShellEnvironmentConfig) {
 			raw.CRI.Resources.Limits.CPU = nil
 			raw.CRI.Resources.Limits.Memory = nil
 			raw.CRI.SecurityContext.Capabilities.Drop = nil
@@ -954,13 +970,13 @@ func TestConfigHashSensitivityExclusionsAndCanonicalization(t *testing.T) {
 	})
 
 	t.Run("explicit zero and empty drop differ from defaults", func(t *testing.T) {
-		cpuZero := workloadTestModelFromRaw(t, func(raw *config.ShellConfig) {
+		cpuZero := workloadTestModelFromRaw(t, func(raw *config.ShellEnvironmentConfig) {
 			raw.CRI.Resources.Limits.CPU = workloadTestStringPtr("0")
 		})
-		memoryZero := workloadTestModelFromRaw(t, func(raw *config.ShellConfig) {
+		memoryZero := workloadTestModelFromRaw(t, func(raw *config.ShellEnvironmentConfig) {
 			raw.CRI.Resources.Limits.Memory = workloadTestStringPtr("0")
 		})
-		emptyDrop := workloadTestModelFromRaw(t, func(raw *config.ShellConfig) {
+		emptyDrop := workloadTestModelFromRaw(t, func(raw *config.ShellEnvironmentConfig) {
 			empty := []string{}
 			raw.CRI.SecurityContext.Capabilities.Drop = &empty
 		})
@@ -1266,7 +1282,7 @@ func TestWorkloadMetadataNoEnvLeakAndNoProvisioning(t *testing.T) {
 
 	base := t.TempDir()
 	volumePath := filepath.Join(base, "created", "nested")
-	effective := workloadTestEffective(t, func(raw *config.ShellConfig) {
+	effective := workloadTestEffective(t, func(raw *config.ShellEnvironmentConfig) {
 		raw.CRI.Env = []config.ShellEnvVar{{Name: "SECRET", Value: sentinel}}
 		raw.CRI.Volumes = []config.ShellVolume{
 			workloadTestVolume("data", volumePath, workloadHostPathTypeDirectoryOrCreate),
@@ -1286,9 +1302,9 @@ func TestWorkloadMetadataNoEnvLeakAndNoProvisioning(t *testing.T) {
 	require.NoError(t, err)
 	container := model.NewContainerConfig("bot-42")
 
-	assert.Equal(t, ownershipLabels("bot-42"), sandbox.Labels)
+	assert.Equal(t, environmentLabels("bot-42", "cri"), sandbox.Labels)
 	assert.Equal(t, map[string]string{sandboxSeccompKey: "RuntimeDefault"}, sandbox.Annotations)
-	assert.Equal(t, ownershipLabels("bot-42"), container.Labels)
+	assert.Equal(t, environmentLabels("bot-42", "cri"), container.Labels)
 	assert.Equal(t, map[string]string{configHashAnnotationKey: hash}, container.Annotations)
 
 	for _, metadata := range []struct {
@@ -1550,87 +1566,87 @@ func TestWorkloadValidationRejectsInvalidEffectiveConfig(t *testing.T) {
 		{
 			name:         "empty image",
 			mutate:       func(effective *config.ShellEffective) { effective.CRI.Image = "" },
-			wantContains: []string{"shell.cri.image", "empty"},
+			wantContains: []string{"shell.environments.cri.cri.image", "empty"},
 		},
 		{
 			name:         "image with NUL",
 			mutate:       func(effective *config.ShellEffective) { effective.CRI.Image = "bad\x00image" },
-			wantContains: []string{"shell.cri.image", "NUL"},
+			wantContains: []string{"shell.environments.cri.cri.image", "NUL"},
 		},
 		{
 			name:         "unknown pull policy",
 			mutate:       func(effective *config.ShellEffective) { effective.CRI.ImagePullPolicy = "Sometimes" },
-			wantContains: []string{"shell.cri.imagePullPolicy", workloadImagePullPolicyIfNotPresent, workloadImagePullPolicyAlways, workloadImagePullPolicyNever},
+			wantContains: []string{"shell.environments.cri.cri.imagePullPolicy", workloadImagePullPolicyIfNotPresent, workloadImagePullPolicyAlways, workloadImagePullPolicyNever},
 		},
 		{
 			name:         "empty pull policy",
 			mutate:       func(effective *config.ShellEffective) { effective.CRI.ImagePullPolicy = "" },
-			wantContains: []string{"shell.cri.imagePullPolicy"},
+			wantContains: []string{"shell.environments.cri.cri.imagePullPolicy"},
 		},
 		{
 			name:         "negative CPU limit",
 			mutate:       func(effective *config.ShellEffective) { effective.CRI.CPULimitMillis = -1 },
-			wantContains: []string{"shell.cri.resources.limits.cpu", "negative", "milli-CPU"},
+			wantContains: []string{"shell.environments.cri.cri.resources.limits.cpu", "negative", "milli-CPU"},
 		},
 		{
 			name: "CPU quota overflow",
 			mutate: func(effective *config.ShellEffective) {
 				effective.CRI.CPULimitMillis = math.MaxInt64/workloadCPUQuotaScale + 1
 			},
-			wantContains: []string{"shell.cri.resources.limits.cpu", "too large", "CRI CPU quota"},
+			wantContains: []string{"shell.environments.cri.cri.resources.limits.cpu", "too large", "CRI CPU quota"},
 		},
 		{
 			name:         "negative memory limit",
 			mutate:       func(effective *config.ShellEffective) { effective.CRI.MemoryLimitBytes = -1 },
-			wantContains: []string{"shell.cri.resources.limits.memory", "negative", "bytes"},
+			wantContains: []string{"shell.environments.cri.cri.resources.limits.memory", "negative", "bytes"},
 		},
 		{
 			name:         "relative working dir",
 			mutate:       func(effective *config.ShellEffective) { effective.CRI.WorkingDir = "workspace" },
-			wantContains: []string{"shell.cri.workingDir", "absolute"},
+			wantContains: []string{"shell.environments.cri.cri.workingDir", "absolute"},
 		},
 		{
 			name:         "working dir with NUL",
 			mutate:       func(effective *config.ShellEffective) { effective.CRI.WorkingDir = "/work\x00dir" },
-			wantContains: []string{"shell.cri.workingDir", "NUL"},
+			wantContains: []string{"shell.environments.cri.cri.workingDir", "NUL"},
 		},
 		{
 			name:         "command with NUL",
 			mutate:       func(effective *config.ShellEffective) { effective.CRI.Command = []string{"sh", "echo\x00"} },
-			wantContains: []string{"shell.cri.command[1]", "NUL"},
+			wantContains: []string{"shell.environments.cri.cri.command[1]", "NUL"},
 		},
 		{
 			name:         "args with NUL",
 			mutate:       func(effective *config.ShellEffective) { effective.CRI.Args = []string{"\x00"} },
-			wantContains: []string{"shell.cri.args[0]", "NUL"},
+			wantContains: []string{"shell.environments.cri.cri.args[0]", "NUL"},
 		},
 		{
 			name: "empty env name",
 			mutate: func(effective *config.ShellEffective) {
 				effective.CRI.Env = []config.ShellEnvVar{{Name: "", Value: "x"}}
 			},
-			wantContains: []string{"shell.cri.env[0].name", "empty"},
+			wantContains: []string{"shell.environments.cri.cri.env[0].name", "empty"},
 		},
 		{
 			name: "env name with equals",
 			mutate: func(effective *config.ShellEffective) {
 				effective.CRI.Env = []config.ShellEnvVar{{Name: "A=B", Value: "x"}}
 			},
-			wantContains: []string{"shell.cri.env[0].name", `"="`},
+			wantContains: []string{"shell.environments.cri.cri.env[0].name", `"="`},
 		},
 		{
 			name: "env name with NUL",
 			mutate: func(effective *config.ShellEffective) {
 				effective.CRI.Env = []config.ShellEnvVar{{Name: "A\x00B", Value: "x"}}
 			},
-			wantContains: []string{"shell.cri.env[0].name", "NUL"},
+			wantContains: []string{"shell.environments.cri.cri.env[0].name", "NUL"},
 		},
 		{
 			name: "env value with NUL",
 			mutate: func(effective *config.ShellEffective) {
 				effective.CRI.Env = []config.ShellEnvVar{{Name: "A", Value: "x\x00y"}}
 			},
-			wantContains: []string{"shell.cri.env[0].value", "NUL"},
+			wantContains: []string{"shell.environments.cri.cri.env[0].value", "NUL"},
 		},
 		{
 			name: "duplicate env name",
@@ -1640,35 +1656,35 @@ func TestWorkloadValidationRejectsInvalidEffectiveConfig(t *testing.T) {
 					{Name: "A", Value: "2"},
 				}
 			},
-			wantContains: []string{"shell.cri.env[1].name", "duplicates", "shell.cri.env[0].name"},
+			wantContains: []string{"shell.environments.cri.cri.env[1].name", "duplicates", "shell.environments.cri.cri.env[0].name"},
 		},
 		{
 			name: "empty drop capability",
 			mutate: func(effective *config.ShellEffective) {
 				effective.CRI.DropCapabilities = []string{""}
 			},
-			wantContains: []string{"shell.cri.securityContext.capabilities.drop[0]", "empty"},
+			wantContains: []string{"shell.environments.cri.cri.securityContext.capabilities.drop[0]", "empty"},
 		},
 		{
 			name: "drop capability with NUL",
 			mutate: func(effective *config.ShellEffective) {
 				effective.CRI.DropCapabilities = []string{"NET\x00RAW"}
 			},
-			wantContains: []string{"shell.cri.securityContext.capabilities.drop[0]", "NUL"},
+			wantContains: []string{"shell.environments.cri.cri.securityContext.capabilities.drop[0]", "NUL"},
 		},
 		{
 			name: "duplicate drop capability",
 			mutate: func(effective *config.ShellEffective) {
 				effective.CRI.DropCapabilities = []string{"ALL", "ALL"}
 			},
-			wantContains: []string{"shell.cri.securityContext.capabilities.drop[1]", "duplicates", "drop[0]"},
+			wantContains: []string{"shell.environments.cri.cri.securityContext.capabilities.drop[1]", "duplicates", "drop[0]"},
 		},
 		{
 			name: "negative run as user",
 			mutate: func(effective *config.ShellEffective) {
 				effective.CRI.RunAsUser = workloadTestInt64Ptr(-1)
 			},
-			wantContains: []string{"shell.cri.securityContext.runAsUser", "non-negative"},
+			wantContains: []string{"shell.environments.cri.cri.securityContext.runAsUser", "non-negative"},
 		},
 		{
 			name: "negative run as group",
@@ -1676,14 +1692,14 @@ func TestWorkloadValidationRejectsInvalidEffectiveConfig(t *testing.T) {
 				effective.CRI.RunAsUser = workloadTestInt64Ptr(1000)
 				effective.CRI.RunAsGroup = workloadTestInt64Ptr(-1)
 			},
-			wantContains: []string{"shell.cri.securityContext.runAsGroup", "non-negative"},
+			wantContains: []string{"shell.environments.cri.cri.securityContext.runAsGroup", "non-negative"},
 		},
 		{
 			name: "run as group without user",
 			mutate: func(effective *config.ShellEffective) {
 				effective.CRI.RunAsGroup = workloadTestInt64Ptr(1000)
 			},
-			wantContains: []string{"shell.cri.securityContext.runAsGroup", "requires", "runAsUser"},
+			wantContains: []string{"shell.environments.cri.cri.securityContext.runAsGroup", "requires", "runAsUser"},
 		},
 		{
 			name: "empty volume name",
@@ -1692,7 +1708,7 @@ func TestWorkloadValidationRejectsInvalidEffectiveConfig(t *testing.T) {
 					workloadTestVolume("", "/host/data", workloadHostPathTypeDirectory),
 				}
 			},
-			wantContains: []string{"shell.cri.volumes[0].name", "empty"},
+			wantContains: []string{"shell.environments.cri.cri.volumes[0].name", "empty"},
 		},
 		{
 			name: "volume name with NUL",
@@ -1701,7 +1717,7 @@ func TestWorkloadValidationRejectsInvalidEffectiveConfig(t *testing.T) {
 					workloadTestVolume("da\x00ta", "/host/data", workloadHostPathTypeDirectory),
 				}
 			},
-			wantContains: []string{"shell.cri.volumes[0].name", "NUL"},
+			wantContains: []string{"shell.environments.cri.cri.volumes[0].name", "NUL"},
 		},
 		{
 			name: "duplicate volume name",
@@ -1711,7 +1727,7 @@ func TestWorkloadValidationRejectsInvalidEffectiveConfig(t *testing.T) {
 					workloadTestVolume("data", "/host/b", workloadHostPathTypeDirectory),
 				}
 			},
-			wantContains: []string{"shell.cri.volumes[1].name", "duplicates", "shell.cri.volumes[0].name"},
+			wantContains: []string{"shell.environments.cri.cri.volumes[1].name", "duplicates", "shell.environments.cri.cri.volumes[0].name"},
 		},
 		{
 			name: "unsupported hostPath type",
@@ -1720,7 +1736,7 @@ func TestWorkloadValidationRejectsInvalidEffectiveConfig(t *testing.T) {
 					workloadTestVolume("data", "/host/data", "File"),
 				}
 			},
-			wantContains: []string{"shell.cri.volumes[0].hostPath.type", `"Directory"`, `"DirectoryOrCreate"`, `"File"`},
+			wantContains: []string{"shell.environments.cri.cri.volumes[0].hostPath.type", `"Directory"`, `"DirectoryOrCreate"`, `"File"`},
 		},
 		{
 			name: "relative hostPath",
@@ -1729,7 +1745,7 @@ func TestWorkloadValidationRejectsInvalidEffectiveConfig(t *testing.T) {
 					workloadTestVolume("data", "host/data", workloadHostPathTypeDirectory),
 				}
 			},
-			wantContains: []string{"shell.cri.volumes[0].hostPath.path", "absolute"},
+			wantContains: []string{"shell.environments.cri.cri.volumes[0].hostPath.path", "absolute"},
 		},
 		{
 			name: "hostPath with NUL",
@@ -1738,7 +1754,7 @@ func TestWorkloadValidationRejectsInvalidEffectiveConfig(t *testing.T) {
 					workloadTestVolume("data", "/host\x00data", workloadHostPathTypeDirectory),
 				}
 			},
-			wantContains: []string{"shell.cri.volumes[0].hostPath.path", "NUL"},
+			wantContains: []string{"shell.environments.cri.cri.volumes[0].hostPath.path", "NUL"},
 		},
 		{
 			name: "unreferenced invalid volume still rejected",
@@ -1747,7 +1763,7 @@ func TestWorkloadValidationRejectsInvalidEffectiveConfig(t *testing.T) {
 					workloadTestVolume("unused", "relative/path", workloadHostPathTypeDirectory),
 				}
 			},
-			wantContains: []string{"shell.cri.volumes[0].hostPath.path", "absolute"},
+			wantContains: []string{"shell.environments.cri.cri.volumes[0].hostPath.path", "absolute"},
 		},
 		{
 			name: "mount with empty name",
@@ -1756,7 +1772,7 @@ func TestWorkloadValidationRejectsInvalidEffectiveConfig(t *testing.T) {
 					workloadTestMount("", "/data", false),
 				}
 			},
-			wantContains: []string{"shell.cri.volumeMounts[0].name", "empty"},
+			wantContains: []string{"shell.environments.cri.cri.volumeMounts[0].name", "empty"},
 		},
 		{
 			name: "mount unknown volume",
@@ -1765,7 +1781,7 @@ func TestWorkloadValidationRejectsInvalidEffectiveConfig(t *testing.T) {
 					workloadTestMount("missing", "/data", false),
 				}
 			},
-			wantContains: []string{"shell.cri.volumeMounts[0].name", "unknown volume", `"missing"`, "shell.cri.volumes"},
+			wantContains: []string{"shell.environments.cri.cri.volumeMounts[0].name", "unknown volume", `"missing"`, "shell.environments.cri.cri.volumes"},
 		},
 		{
 			name: "relative mount path",
@@ -1777,7 +1793,7 @@ func TestWorkloadValidationRejectsInvalidEffectiveConfig(t *testing.T) {
 					workloadTestMount("data", "data", false),
 				}
 			},
-			wantContains: []string{"shell.cri.volumeMounts[0].mountPath", "absolute"},
+			wantContains: []string{"shell.environments.cri.cri.volumeMounts[0].mountPath", "absolute"},
 		},
 		{
 			name: "mount path with NUL",
@@ -1789,7 +1805,7 @@ func TestWorkloadValidationRejectsInvalidEffectiveConfig(t *testing.T) {
 					workloadTestMount("data", "/da\x00ta", false),
 				}
 			},
-			wantContains: []string{"shell.cri.volumeMounts[0].mountPath", "NUL"},
+			wantContains: []string{"shell.environments.cri.cri.volumeMounts[0].mountPath", "NUL"},
 		},
 		{
 			name: "duplicate mount path",
@@ -1802,7 +1818,7 @@ func TestWorkloadValidationRejectsInvalidEffectiveConfig(t *testing.T) {
 					workloadTestMount("data", "/data", true),
 				}
 			},
-			wantContains: []string{"shell.cri.volumeMounts[1].mountPath", "duplicates", "shell.cri.volumeMounts[0].mountPath"},
+			wantContains: []string{"shell.environments.cri.cri.volumeMounts[1].mountPath", "duplicates", "shell.environments.cri.cri.volumeMounts[0].mountPath"},
 		},
 	}
 
@@ -1854,7 +1870,7 @@ func TestWorkloadValidationRejectsInvalidEffectiveConfig(t *testing.T) {
 func TestWorkloadModelDoesNotReadBotEnvironment(t *testing.T) {
 	const sentinel = "environment-sentinel-4b9e"
 	t.Setenv("SHELL_WORKLOAD_BOT_SECRET", sentinel)
-	effective := workloadTestEffective(t, func(raw *config.ShellConfig) {
+	effective := workloadTestEffective(t, func(raw *config.ShellEnvironmentConfig) {
 		raw.CRI.Command = []string{"true"}
 	})
 	model, err := newWorkloadModel(effective)
@@ -1871,12 +1887,13 @@ func TestWorkloadModelDoesNotReadBotEnvironment(t *testing.T) {
 
 func TestWorkloadErrorMessagesAreActionable(t *testing.T) {
 	effective := workloadTestEffective(t, nil)
+	effective.Name = "development"
 	effective.CRI.Volumes = []config.ShellVolume{
 		workloadTestVolume("data", "relative/path", workloadHostPathTypeDirectory),
 	}
 	_, err := newWorkloadModel(effective)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "shell.cri.volumes[0].hostPath.path")
+	assert.Contains(t, err.Error(), "shell.environments.development.cri.volumes[0].hostPath.path")
 	assert.Contains(t, err.Error(), "absolute")
 	assert.Contains(t, err.Error(), fmt.Sprintf("%q", "relative/path"))
 
@@ -1896,49 +1913,49 @@ func TestWorkloadRejectsInvalidUTF8Strings(t *testing.T) {
 		{
 			name:         "image",
 			mutate:       func(effective *config.ShellEffective) { effective.CRI.Image = invalid },
-			wantContains: []string{"shell.cri.image", "UTF-8"},
+			wantContains: []string{"shell.environments.cri.cri.image", "UTF-8"},
 		},
 		{
 			name: "command",
 			mutate: func(effective *config.ShellEffective) {
 				effective.CRI.Command = []string{"echo", invalid}
 			},
-			wantContains: []string{"shell.cri.command[1]", "UTF-8"},
+			wantContains: []string{"shell.environments.cri.cri.command[1]", "UTF-8"},
 		},
 		{
 			name: "args",
 			mutate: func(effective *config.ShellEffective) {
 				effective.CRI.Args = []string{invalid}
 			},
-			wantContains: []string{"shell.cri.args[0]", "UTF-8"},
+			wantContains: []string{"shell.environments.cri.cri.args[0]", "UTF-8"},
 		},
 		{
 			name: "working dir",
 			mutate: func(effective *config.ShellEffective) {
 				effective.CRI.WorkingDir = string([]byte{'/', 'w', 'o', 'r', 'k', '/', 0xff})
 			},
-			wantContains: []string{"shell.cri.workingDir", "UTF-8"},
+			wantContains: []string{"shell.environments.cri.cri.workingDir", "UTF-8"},
 		},
 		{
 			name: "env name",
 			mutate: func(effective *config.ShellEffective) {
 				effective.CRI.Env = []config.ShellEnvVar{{Name: invalid, Value: "ok"}}
 			},
-			wantContains: []string{"shell.cri.env[0].name", "UTF-8"},
+			wantContains: []string{"shell.environments.cri.cri.env[0].name", "UTF-8"},
 		},
 		{
 			name: "env value",
 			mutate: func(effective *config.ShellEffective) {
 				effective.CRI.Env = []config.ShellEnvVar{{Name: "A", Value: invalid}}
 			},
-			wantContains: []string{"shell.cri.env[0].value", "UTF-8"},
+			wantContains: []string{"shell.environments.cri.cri.env[0].value", "UTF-8"},
 		},
 		{
 			name: "drop capability",
 			mutate: func(effective *config.ShellEffective) {
 				effective.CRI.DropCapabilities = []string{invalid}
 			},
-			wantContains: []string{"shell.cri.securityContext.capabilities.drop[0]", "UTF-8"},
+			wantContains: []string{"shell.environments.cri.cri.securityContext.capabilities.drop[0]", "UTF-8"},
 		},
 		{
 			name: "volume name",
@@ -1947,7 +1964,7 @@ func TestWorkloadRejectsInvalidUTF8Strings(t *testing.T) {
 					workloadTestVolume(invalid, "/host/data", workloadHostPathTypeDirectory),
 				}
 			},
-			wantContains: []string{"shell.cri.volumes[0].name", "UTF-8"},
+			wantContains: []string{"shell.environments.cri.cri.volumes[0].name", "UTF-8"},
 		},
 		{
 			name: "volume host path",
@@ -1956,7 +1973,7 @@ func TestWorkloadRejectsInvalidUTF8Strings(t *testing.T) {
 					workloadTestVolume("data", string([]byte{'/', 0xff}), workloadHostPathTypeDirectory),
 				}
 			},
-			wantContains: []string{"shell.cri.volumes[0].hostPath.path", "UTF-8"},
+			wantContains: []string{"shell.environments.cri.cri.volumes[0].hostPath.path", "UTF-8"},
 		},
 		{
 			name: "mount path",
@@ -1968,7 +1985,7 @@ func TestWorkloadRejectsInvalidUTF8Strings(t *testing.T) {
 					workloadTestMount("data", string([]byte{'/', 0xff}), false),
 				}
 			},
-			wantContains: []string{"shell.cri.volumeMounts[0].mountPath", "UTF-8"},
+			wantContains: []string{"shell.environments.cri.cri.volumeMounts[0].mountPath", "UTF-8"},
 		},
 	}
 
@@ -1991,7 +2008,7 @@ func TestWorkloadRejectsInvalidUTF8Strings(t *testing.T) {
 			effective.CRI.Env = []config.ShellEnvVar{{Name: "A", Value: raw}}
 			_, err := newWorkloadModel(effective)
 			require.Error(t, err)
-			assert.Contains(t, err.Error(), "shell.cri.env[0].value")
+			assert.Contains(t, err.Error(), "shell.environments.cri.cri.env[0].value")
 			assert.Contains(t, err.Error(), "UTF-8")
 			assert.NotContains(t, err.Error(), raw)
 		}

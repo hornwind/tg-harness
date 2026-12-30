@@ -17,13 +17,16 @@ import (
 
 type shellInfoTestMount struct {
 	Name                 string `json:"name"`
-	HostPath             string `json:"hostPath"`
-	MountPath            string `json:"mountPath"`
-	ReadOnly             bool   `json:"readOnly"`
-	FilesystemAccessible bool   `json:"filesystemAccessible"`
+	HostPath             string `json:"host_path"`
+	EmptyDir             bool   `json:"empty_dir"`
+	MountPath            string `json:"mount_path"`
+	ReadOnly             bool   `json:"read_only"`
+	FilesystemAccessible bool   `json:"filesystem_accessible"`
 }
 
 type shellInfoTestDocument struct {
+	Environment       string               `json:"environment"`
+	Description       string               `json:"description"`
 	Runtime           string               `json:"runtime"`
 	Shell             string               `json:"shell"`
 	Timeout           string               `json:"timeout"`
@@ -40,11 +43,12 @@ func TestShellInfoHostExactFieldsAndWorkingDirectory(t *testing.T) {
 	t.Run("default host fields", func(t *testing.T) {
 		effective := serviceTestHostEffective(t, nil)
 		service := serviceTestService(effective, &serviceTestRuntime{}, nil, nil)
-		output, err := service.ShellInfo(t.Context(), "{}")
+		output, err := service.ShellInfo(t.Context(), `{"environment":"default"}`)
 		require.NoError(t, err)
 		var raw map[string]any
 		require.NoError(t, json.Unmarshal([]byte(output), &raw))
-		assert.Len(t, raw, 5)
+		assert.Len(t, raw, 6)
+		assert.Equal(t, "host", raw["environment"])
 		assert.Equal(t, "host", raw["runtime"])
 		assert.Equal(t, "bash", raw["shell"])
 		assert.Equal(t, "60s", raw["timeout"])
@@ -65,12 +69,13 @@ func TestShellInfoHostExactFieldsAndWorkingDirectory(t *testing.T) {
 		criSpy := &serviceTestCRI{discovery: criDiscovery{Status: criStatusRunning}}
 		service := serviceTestService(effective, &serviceTestRuntime{}, criSpy, nil)
 
-		output, err := service.ShellInfo(t.Context(), "{}")
+		output, err := service.ShellInfo(t.Context(), `{"environment":"default"}`)
 		require.NoError(t, err)
 
 		var raw map[string]any
 		require.NoError(t, json.Unmarshal([]byte(output), &raw))
-		assert.Len(t, raw, 5)
+		assert.Len(t, raw, 6)
+		assert.Equal(t, "host", raw["environment"])
 		assert.Equal(t, "host", raw["runtime"])
 		assert.Equal(t, "sh", raw["shell"])
 		assert.Equal(t, "45s", raw["timeout"])
@@ -102,7 +107,7 @@ func TestShellInfoHostExactFieldsAndWorkingDirectory(t *testing.T) {
 					effective.Host.WorkingDir = tc.configured
 				})
 				service := serviceTestService(effective, &serviceTestRuntime{}, nil, nil)
-				output, err := service.ShellInfo(t.Context(), "{}")
+				output, err := service.ShellInfo(t.Context(), `{"environment":"default"}`)
 				require.NoError(t, err)
 				var decoded shellInfoTestDocument
 				require.NoError(t, json.Unmarshal([]byte(output), &decoded))
@@ -119,7 +124,7 @@ func TestShellInfoHostExactFieldsAndWorkingDirectory(t *testing.T) {
 			_, err := service.ShellInfo(t.Context(), input)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "shell_info")
-			assert.Contains(t, err.Error(), "retry")
+			assert.Contains(t, err.Error(), "environment")
 		}
 		assert.Zero(t, criSpy.discoverCalls.Load())
 
@@ -129,6 +134,27 @@ func TestShellInfoHostExactFieldsAndWorkingDirectory(t *testing.T) {
 		assert.Contains(t, err.Error(), "not available on this execution surface")
 		assert.NotContains(t, err.Error(), "takes no parameters")
 	})
+}
+
+func TestShellInfoOverviewHostWorkingDirUsesConfiguredValueOnly(t *testing.T) {
+	effective := serviceTestHostEffective(t, func(effective *config.ShellEffective) {
+		effective.Host.WorkingDir = ""
+	})
+	service := serviceTestService(effective, &serviceTestRuntime{}, nil, nil)
+
+	output, err := service.ShellInfo(t.Context(), "{}")
+	require.NoError(t, err)
+	var raw struct {
+		DefaultEnvironment string `json:"default_environment"`
+		Environments       map[string]struct {
+			WorkingDir string `json:"working_dir"`
+		} `json:"environments"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(output), &raw))
+	assert.Equal(t, "host", raw.DefaultEnvironment)
+	entry, ok := raw.Environments["host"]
+	require.True(t, ok)
+	assert.Empty(t, entry.WorkingDir, "overview must report the configured host working_dir, not an effective path")
 }
 
 func TestShellInfoCRIExactFieldsMountsAndOmissions(t *testing.T) {
@@ -176,12 +202,12 @@ func TestShellInfoCRIExactFieldsMountsAndOmissions(t *testing.T) {
 		filesystem.NewService([]string{allowedRoot}),
 	)
 
-	output, err := service.ShellInfo(t.Context(), "{}")
+	output, err := service.ShellInfo(t.Context(), `{"environment":"default"}`)
 	require.NoError(t, err)
 
 	var raw map[string]any
 	require.NoError(t, json.Unmarshal([]byte(output), &raw))
-	assert.Len(t, raw, 10)
+	assert.Len(t, raw, 11)
 
 	var document shellInfoTestDocument
 	require.NoError(t, json.Unmarshal([]byte(output), &document))
@@ -267,7 +293,7 @@ func TestShellInfoCRIStatusRecreationMatrix(t *testing.T) {
 			criFake := &serviceTestCRI{discovery: discovery}
 			service := serviceTestService(effective, criFake, criFake, nil)
 
-			output, err := service.ShellInfo(t.Context(), "{}")
+			output, err := service.ShellInfo(t.Context(), `{"environment":"default"}`)
 			require.NoError(t, err)
 
 			var document shellInfoTestDocument
@@ -359,7 +385,7 @@ func TestShellInfoCRIFilesystemAccessibleMatrix(t *testing.T) {
 			}
 			service := serviceTestService(effective, criFake, criFake, tc.fsService)
 
-			output, err := service.ShellInfo(t.Context(), "{}")
+			output, err := service.ShellInfo(t.Context(), `{"environment":"default"}`)
 			require.NoError(t, err)
 			var document shellInfoTestDocument
 			require.NoError(t, json.Unmarshal([]byte(output), &document))
@@ -390,7 +416,7 @@ func TestShellInfoCRIFilesystemAccessibleMatrix(t *testing.T) {
 			filesystem.NewService([]string{allowed}),
 		)
 
-		output, err := service.ShellInfo(t.Context(), "{}")
+		output, err := service.ShellInfo(t.Context(), `{"environment":"default"}`)
 		require.NoError(t, err)
 		var document shellInfoTestDocument
 		require.NoError(t, json.Unmarshal([]byte(output), &document))
@@ -411,11 +437,11 @@ func TestShellInfoCRIMissingIdentityValidationAndNoMounts(t *testing.T) {
 				filepath.Join(t.TempDir(), "missing.sock"),
 			)
 		})
-		service, err := NewService(ServiceOptions{Config: effective, BotID: 0})
+		service, err := NewService(ServiceOptions{Config: shellTestSnapshot(effective), BotID: 0})
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = service.Close() })
 
-		output, err := service.ShellInfo(t.Context(), "{}")
+		output, err := service.ShellInfo(t.Context(), `{"environment":"default"}`)
 		require.NoError(t, err)
 		var document shellInfoTestDocument
 		require.NoError(t, json.Unmarshal([]byte(output), &document))
@@ -437,7 +463,7 @@ func TestShellInfoCRIMissingIdentityValidationAndNoMounts(t *testing.T) {
 	t.Run("empty mounts serializes as an array", func(t *testing.T) {
 		criFake := &serviceTestCRI{discovery: criDiscovery{Status: criStatusRunning}}
 		service := serviceTestService(serviceTestCRIEffective(t, nil), criFake, criFake, nil)
-		output, err := service.ShellInfo(t.Context(), "{}")
+		output, err := service.ShellInfo(t.Context(), `{"environment":"default"}`)
 		require.NoError(t, err)
 		assert.Contains(t, output, `"mounts":[]`)
 	})
@@ -457,7 +483,7 @@ func TestShellInfoCRIMissingIdentityValidationAndNoMounts(t *testing.T) {
 		}
 		service := serviceTestService(effective, criFake, criFake, nil)
 
-		output, err := service.ShellInfo(t.Context(), "{}")
+		output, err := service.ShellInfo(t.Context(), `{"environment":"default"}`)
 		require.NoError(t, err)
 		assert.Contains(t, output, `"container_status":"unavailable"`)
 		assert.Contains(t, output, `"recreation_pending":false`)

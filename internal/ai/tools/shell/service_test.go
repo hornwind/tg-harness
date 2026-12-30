@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -20,6 +22,8 @@ import (
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap/zaptest/observer"
+	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
 
 type serviceTestRuntime struct {
@@ -88,22 +92,52 @@ func serviceTestService(
 	cri criRuntime,
 	filesystemService *filesystem.Service,
 ) *Service {
+	name := effective.Name
+	if name == "" {
+		name = "default"
+	}
+	executor := runtime
+	if effective.Runtime == shellRuntimeCRI && cri != nil {
+		executor = cri
+	}
+	if executor == nil && cri != nil {
+		executor = cri
+	}
+	snapshot := shellTestSnapshot(effective)
 	return &Service{
-		effective:  effective,
-		runtime:    runtime,
-		cri:        cri,
+		snapshot:   snapshot,
+		runtimes:   map[string]runtimeExecutor{name: executor},
 		authorizer: actorScopeAuthorizer{},
 		filesystem: filesystemService,
 	}
+}
+
+func shellTestSnapshot(effective config.ShellEffective) config.ShellSnapshot {
+	name := effective.Name
+	if name == "" {
+		name = "default"
+	}
+	snapshot := config.ShellSnapshot{
+		DefaultEnvironment: name,
+		Environments:       map[string]config.ShellEffective{name: effective},
+	}
+	if effective.Runtime == shellRuntimeCRI {
+		snapshot.CRI = &config.ShellGlobalCRI{
+			RuntimeEndpoint: effective.CRI.RuntimeEndpoint,
+			InstanceName:    effective.CRI.InstanceName,
+			EmptyDirRoot:    effective.CRI.EmptyDirRoot,
+		}
+	}
+	return snapshot
 }
 
 func serviceTestHostEffective(t *testing.T, mutate func(*config.ShellEffective)) config.ShellEffective {
 	t.Helper()
 	raw := config.DefaultShellConfig()
 	raw.Enabled = true
-	raw.Runtime = "host"
-	effective, err := raw.Effective()
+	snapshot, err := raw.Effective()
 	require.NoError(t, err)
+	effective := snapshot.Environments[snapshot.DefaultEnvironment]
 	if mutate != nil {
 		mutate(&effective)
 	}
@@ -223,7 +257,7 @@ func TestAuthorizationMatrixAllowsAndDeniesScopes(t *testing.T) {
 				infoCRI,
 				nil,
 			)
-			infoOutput, err := infoService.ShellInfo(tc.ctx(t), "{}")
+			infoOutput, err := infoService.ShellInfo(tc.ctx(t), `{"environment":"default"}`)
 			if tc.allowed {
 				require.NoError(t, err)
 				assert.Contains(t, infoOutput, `"container_status":"running"`)
@@ -237,7 +271,7 @@ func TestAuthorizationMatrixAllowsAndDeniesScopes(t *testing.T) {
 				_, extraErr := infoService.ShellInfo(tc.ctx(t), `{"extra":1}`)
 				require.Error(t, extraErr)
 				assert.Contains(t, extraErr.Error(), "not available on this execution surface")
-				assert.NotContains(t, extraErr.Error(), "takes no parameters")
+				assert.NotContains(t, extraErr.Error(), "only environment is allowed")
 				assert.Equal(t, int64(0), infoCRI.discoverCalls.Load())
 			}
 		})
@@ -295,6 +329,8 @@ func TestShellServiceExecuteCommandOrchestration(t *testing.T) {
 		"blank directory":     `{"command":"echo hi","directory":""}`,
 		"unknown field":       `{"command":"echo hi","extra":true}`,
 		"wrong background":    `{"command":"echo hi","background":"yes"}`,
+		"unknown environment": `{"command":"echo hi","environment":"missing"}`,
+		"wrong environment":   `{"command":"echo hi","environment":7}`,
 	}
 	for name, input := range invalidInputs {
 		t.Run(name, func(t *testing.T) {
@@ -357,19 +393,19 @@ func TestShellServiceExecuteCommandOrchestration(t *testing.T) {
 		})
 	}
 
-	t.Run("runtime error returned unchanged", func(t *testing.T) {
+	t.Run("runtime error is returned wrapped with the selected environment", func(t *testing.T) {
 		runtimeErr := errors.New("execute_command host launch stage failed: sentinel")
 		runtime := &serviceTestRuntime{err: runtimeErr}
 		service := serviceTestService(effective, runtime, nil, nil)
 		_, err := service.ExecuteCommand(ctx, `{"command":"echo hi"}`)
-		require.Error(t, err)
-		assert.Equal(t, runtimeErr, err)
+		require.ErrorIs(t, err, runtimeErr)
+		assert.Equal(t, fmt.Sprintf("environment %q: %s", effective.Name, runtimeErr), err.Error())
 		assert.Equal(t, 1, runtime.callCount())
 	})
 
 	t.Run("result JSON returned as string", func(t *testing.T) {
 		result := CompletedResult(7, "out", "err", 1250*time.Millisecond, true, "")
-		expected, err := result.JSON()
+		expected, err := result.environmentJSON(effective.Name)
 		require.NoError(t, err)
 		runtime := &serviceTestRuntime{result: result}
 		service := serviceTestService(effective, runtime, nil, nil)
@@ -377,6 +413,202 @@ func TestShellServiceExecuteCommandOrchestration(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, expected, output)
 	})
+}
+
+func TestShellServiceEnvironmentSelectionRoutingAndOverview(t *testing.T) {
+	workDir := t.TempDir()
+	raw := config.DefaultShellConfig()
+	raw.Enabled = true
+	raw.DefaultEnvironment = "zinc"
+	raw.CRI = &config.ShellGlobalCRIConfig{
+		RuntimeEndpoint: "unix:///run/cri-dockerd.sock",
+		InstanceName:    "inspection",
+	}
+	raw.Environments = map[string]config.ShellEnvironmentConfig{
+		"zinc": {
+			Runtime: "host",
+			Host:    config.ShellHostConfig{WorkingDir: workDir},
+		},
+		"amber": {
+			Runtime:        "host",
+			Description:    "Limited local shell",
+			Shell:          "sh",
+			Timeout:        "1s",
+			MaxOutputBytes: 4,
+			Host:           config.ShellHostConfig{WorkingDir: workDir},
+		},
+		"development": {
+			Runtime:     "cri",
+			Description: "Development workspace",
+			CRI: config.ShellCRIConfig{
+				Image:    "example/development:test",
+				Lifetime: "24h",
+			},
+		},
+	}
+	snapshot, err := raw.Effective()
+	require.NoError(t, err)
+	zincRuntime := &serviceTestRuntime{result: CompletedResult(0, "zinc", "", 0, false, "")}
+	amberRuntime := &serviceTestRuntime{result: CompletedResult(0, "amber", "", 0, false, "")}
+	developmentCRI := &serviceTestCRI{
+		discovery: criDiscovery{Status: criStatusRunning},
+		runtime: serviceTestRuntime{
+			result: CompletedResult(0, "development", "", 0, false, ""),
+		},
+	}
+	service := &Service{
+		snapshot: snapshot,
+		runtimes: map[string]runtimeExecutor{
+			"zinc":        zincRuntime,
+			"amber":       amberRuntime,
+			"development": developmentCRI,
+		},
+	}
+
+	overviewJSON := fmt.Sprintf(`{
+		"default_environment": "zinc",
+		"environments": {
+			"amber": {
+				"runtime": "host",
+				"description": "Limited local shell",
+				"shell": "sh",
+				"working_dir": %q
+			},
+			"development": {
+				"runtime": "cri",
+				"description": "Development workspace",
+				"shell": "bash",
+				"working_dir": "",
+				"image": "example/development:test"
+			},
+			"zinc": {
+				"runtime": "host",
+				"shell": "bash",
+				"working_dir": %q
+			}
+		}
+	}`, workDir, workDir)
+	for _, input := range []string{"{}", `{"environment":""}`} {
+		output, err := service.ShellInfo(t.Context(), input)
+		require.NoError(t, err)
+		require.JSONEq(t, overviewJSON, output)
+	}
+	assert.Equal(t, 0, zincRuntime.callCount())
+	assert.Equal(t, 0, amberRuntime.callCount())
+	assert.Zero(t, developmentCRI.discoverCalls.Load())
+
+	zincDetail, err := service.ShellInfo(t.Context(), `{"environment":"default"}`)
+	require.NoError(t, err)
+	require.JSONEq(t, fmt.Sprintf(`{
+		"environment": "zinc",
+		"runtime": "host",
+		"shell": "bash",
+		"timeout": "60s",
+		"max_output_bytes": 32768,
+		"working_dir": %q
+	}`, workDir), zincDetail)
+	sameZincDetail, err := service.ShellInfo(t.Context(), `{"environment":"zinc"}`)
+	require.NoError(t, err)
+	assert.Equal(t, zincDetail, sameZincDetail)
+
+	amberDetail, err := service.ShellInfo(t.Context(), `{"environment":"amber"}`)
+	require.NoError(t, err)
+	require.JSONEq(t, fmt.Sprintf(`{
+		"environment": "amber",
+		"description": "Limited local shell",
+		"runtime": "host",
+		"shell": "sh",
+		"timeout": "1s",
+		"max_output_bytes": 4,
+		"working_dir": %q
+	}`, workDir), amberDetail)
+
+	developmentDetail, err := service.ShellInfo(t.Context(), `{"environment":"development"}`)
+	require.NoError(t, err)
+	require.JSONEq(t, `{
+		"environment": "development",
+		"description": "Development workspace",
+		"runtime": "cri",
+		"shell": "bash",
+		"timeout": "60s",
+		"max_output_bytes": 32768,
+		"image": "example/development:test",
+		"working_dir": "",
+		"lifetime": "24h",
+		"container_status": "running",
+		"recreation_pending": false,
+		"mounts": []
+	}`, developmentDetail)
+	assert.Equal(t, int64(1), developmentCRI.discoverCalls.Load())
+	assert.Equal(t, 0, developmentCRI.runtime.callCount())
+
+	const unknown = `Unknown environment "unknown". Available environments: amber, development, zinc. Default: zinc.`
+	_, inspectErr := service.ShellInfo(t.Context(), `{"environment":"unknown"}`)
+	require.EqualError(t, inspectErr, unknown)
+	_, executeErr := service.ExecuteCommand(t.Context(), `{"environment":"unknown","command":"printf unexpected"}`)
+	require.EqualError(t, executeErr, unknown)
+	for _, invalid := range []string{
+		`{"command":"true","environment":"amber","timeout":"2s"}`,
+		`{"command":"true","environment":"amber","timeout":"100ms","background":true}`,
+		`{"command":"true","environment":"amber","directory":null}`,
+	} {
+		_, err := service.ExecuteCommand(t.Context(), invalid)
+		require.ErrorContains(t, err, `environment "amber"`)
+	}
+	assert.Equal(t, 0, zincRuntime.callCount())
+	assert.Equal(t, 0, amberRuntime.callCount())
+	assert.Equal(t, int64(1), developmentCRI.discoverCalls.Load())
+	assert.Equal(t, 0, developmentCRI.runtime.callCount())
+
+	for _, tc := range []struct {
+		name    string
+		input   string
+		runtime *serviceTestRuntime
+		env     string
+	}{
+		{name: "omitted environment", input: `{"command":"printf zinc"}`, runtime: zincRuntime, env: "zinc"},
+		{name: "empty environment", input: `{"command":"printf zinc","environment":""}`, runtime: zincRuntime, env: "zinc"},
+		{name: "default selector", input: `{"command":"printf zinc","environment":"default"}`, runtime: zincRuntime, env: "zinc"},
+		{name: "exact default name", input: `{"command":"printf zinc","environment":"zinc"}`, runtime: zincRuntime, env: "zinc"},
+		{name: "exact other name", input: `{"command":"printf amber","environment":"amber"}`, runtime: amberRuntime, env: "amber"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := tc.runtime.callCount()
+			output, err := service.ExecuteCommand(t.Context(), tc.input)
+			require.NoError(t, err)
+			assert.Contains(t, output, fmt.Sprintf(`"environment":%q`, tc.env))
+			assert.Equal(t, before+1, tc.runtime.callCount())
+			req := tc.runtime.lastRequest(t)
+			if tc.env == "amber" {
+				assert.Equal(t, "sh", req.Shell)
+				assert.Equal(t, time.Second, req.Timeout)
+			} else {
+				assert.Equal(t, "bash", req.Shell)
+				assert.Equal(t, 60*time.Second, req.Timeout)
+			}
+		})
+	}
+
+	validateTools := NewTools(service)
+	require.NoError(t, validateTools[0].ValidateParameters(map[string]any{
+		"command": "true", "environment": "amber", "timeout": "1s",
+	}))
+	validateErr := validateTools[0].ValidateParameters(map[string]any{
+		"command": "true", "environment": "amber", "timeout": "2s",
+	})
+	_, callErr := service.ExecuteCommand(t.Context(), `{"command":"true","environment":"amber","timeout":"2s"}`)
+	require.Error(t, validateErr)
+	require.Error(t, callErr)
+	assert.Equal(t, callErr.Error(), validateErr.Error())
+	unknownValidateErr := validateTools[1].ValidateParameters(map[string]any{"environment": "unknown"})
+	assert.EqualError(t, unknownValidateErr, unknown)
+
+	service.authorizer = &serviceTestAuthorizer{err: errors.New("denied before selection")}
+	_, err = service.ExecuteCommand(t.Context(), `{"command":"true","environment":"unknown"}`)
+	require.EqualError(t, err, "denied before selection")
+	_, err = service.ShellInfo(t.Context(), `{"environment":"unknown"}`)
+	require.EqualError(t, err, "denied before selection")
+	assert.Equal(t, 1, amberRuntime.callCount())
 }
 
 func serviceTestCRIStreamTool(
@@ -387,7 +619,7 @@ func serviceTestCRIStreamTool(
 	t.Helper()
 	effective := serviceTestCRIEffective(t, mutate)
 	client := &criLifecycleTestClient{}
-	executor, err := newCRIExecutor(effective, client, "bot-123")
+	executor, err := newCRIExecutor(effective, client, "bot-123", criHostPaths(map[string]config.ShellEffective{effective.Name: effective}, effective.CRI.RuntimeEndpoint))
 	require.NoError(t, err)
 	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
 	executor.clock = func() time.Time { return now }
@@ -553,6 +785,15 @@ func TestShellServiceConcurrentCallsAreStateless(t *testing.T) {
 }
 
 func TestShellServiceStartupAndClose(t *testing.T) {
+	t.Run("close before startup prevents inventory and prewarm", func(t *testing.T) {
+		client := &criLifecycleTestClient{}
+		service, err := newService(serviceTestMultiSnapshot(t, nil), client)
+		require.NoError(t, err)
+		require.NoError(t, service.Close())
+		require.ErrorContains(t, service.Startup(t.Context()), "closed")
+		assert.Equal(t, []string{"Close"}, client.methodNames())
+	})
+
 	t.Run("host startup and close are no-ops", func(t *testing.T) {
 		criSpy := &serviceTestCRI{
 			startupErr: errors.New("host must not start CRI"),
@@ -571,39 +812,53 @@ func TestShellServiceStartupAndClose(t *testing.T) {
 	})
 
 	t.Run("cri startup and close propagate errors and close is idempotent", func(t *testing.T) {
-		startupErr := errors.New("CRI start stage failed: sentinel")
+		startupErr := errors.New("CRI inventory stage failed: sentinel")
 		closeErr := errors.New("CRI close stage failed: sentinel")
-		criFake := &serviceTestCRI{startupErr: startupErr, closeErr: closeErr}
-		service := serviceTestService(serviceTestCRIEffective(t, nil), criFake, criFake, nil)
+		effective := serviceTestCRIEffective(t, func(effective *config.ShellEffective) {
+			effective.CRI.InstanceName = "instance"
+		})
+		client := &criLifecycleTestClient{
+			listPodSandboxes: func(context.Context, map[string]string) ([]*runtimeapi.PodSandbox, error) {
+				return nil, startupErr
+			},
+			close: func() error { return closeErr },
+		}
+		service, err := newService(shellTestSnapshot(effective), client)
+		require.NoError(t, err)
 
-		err := service.Startup(t.Context())
+		err = service.Startup(t.Context())
 		require.ErrorIs(t, err, startupErr)
-		assert.Equal(t, int64(1), criFake.startupCalls.Load())
+		assert.Equal(t, 1, client.callCount("ListPodSandboxes"))
 
 		err = service.Close()
 		require.ErrorIs(t, err, closeErr)
-		assert.Equal(t, int64(1), criFake.closeCalls.Load())
+		assert.Equal(t, 1, client.callCount("Close"))
 
 		err = service.Close()
 		require.ErrorIs(t, err, closeErr)
-		assert.Equal(t, int64(1), criFake.closeCalls.Load())
+		assert.Equal(t, 1, client.callCount("Close"))
 	})
 
-	t.Run("cri startup success returns nil after calling StartupEnsure", func(t *testing.T) {
-		criFake := &serviceTestCRI{}
-		service := serviceTestService(serviceTestCRIEffective(t, nil), criFake, criFake, nil)
+	t.Run("cri startup success prepares CRI and closes once", func(t *testing.T) {
+		effective := serviceTestCRIEffective(t, func(effective *config.ShellEffective) {
+			effective.CRI.InstanceName = "instance"
+		})
+		client := &criLifecycleTestClient{}
+		service, err := newService(shellTestSnapshot(effective), client)
+		require.NoError(t, err)
 		require.NoError(t, service.Startup(t.Context()))
-		assert.Equal(t, int64(1), criFake.startupCalls.Load())
+		assert.Equal(t, 1, client.callCount("ListPodSandboxes"))
+		require.NoError(t, service.Close())
+		assert.Equal(t, 1, client.callCount("Close"))
 	})
 }
-
 func TestShellServiceMissingIdentityStartupAndInfo(t *testing.T) {
 	_ = criLifecycleTestCaptureLogs(t)
 	effective := serviceTestCRIEffective(t, func(effective *config.ShellEffective) {
 		effective.CRI.InstanceName = ""
 	})
 	client := &criLifecycleTestClient{}
-	executor, err := newCRIExecutor(effective, client, "")
+	executor, err := newCRIExecutor(effective, client, "", criHostPaths(map[string]config.ShellEffective{effective.Name: effective}, effective.CRI.RuntimeEndpoint))
 	require.NoError(t, err)
 	service := serviceTestService(effective, executor, executor, nil)
 
@@ -612,7 +867,7 @@ func TestShellServiceMissingIdentityStartupAndInfo(t *testing.T) {
 	assert.Contains(t, startupErr.Error(), "instance identity is unavailable")
 	assert.Empty(t, client.callsSnapshot(), "identity failure must not contact CRI")
 
-	output, err := service.ShellInfo(t.Context(), "{}")
+	output, err := service.ShellInfo(t.Context(), `{"environment":"default"}`)
 	require.NoError(t, err)
 	var document struct {
 		ContainerStatus   string `json:"container_status"`
@@ -631,13 +886,14 @@ func TestShellServiceNewServiceConstructsSnapshotsAndRejectsUnknownRuntime(t *te
 			effective.Host.InheritEnv = []string{"PATH", "HOME"}
 			effective.CRI.Command = []string{"sleep"}
 		})
-		service, err := NewService(ServiceOptions{Config: effective, BotID: 0})
+		service, err := NewService(ServiceOptions{Config: shellTestSnapshot(effective), BotID: 0})
 		require.NoError(t, err)
 
 		effective.Host.InheritEnv[0] = "MUTATED"
 		effective.CRI.Command[0] = "MUTATED"
-		assert.Equal(t, "PATH", service.effective.Host.InheritEnv[0])
-		assert.Equal(t, "sleep", service.effective.CRI.Command[0])
+		stored := service.snapshot.Environments[service.snapshot.DefaultEnvironment]
+		assert.Equal(t, "PATH", stored.Host.InheritEnv[0])
+		assert.Equal(t, "sleep", stored.CRI.Command[0])
 	})
 
 	t.Run("cri NewService uses configured instance name without bot id", func(t *testing.T) {
@@ -648,10 +904,10 @@ func TestShellServiceNewServiceConstructsSnapshotsAndRejectsUnknownRuntime(t *te
 			)
 			effective.CRI.InstanceName = "configured-instance"
 		})
-		service, err := NewService(ServiceOptions{Config: effective, BotID: 0})
+		service, err := NewService(ServiceOptions{Config: shellTestSnapshot(effective), BotID: 0})
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = service.Close() })
-		executor, ok := service.cri.(*criExecutor)
+		executor, ok := service.runtimes[service.snapshot.DefaultEnvironment].(*criExecutor)
 		require.True(t, ok)
 		assert.Equal(t, "configured-instance", executor.instanceName)
 	})
@@ -664,10 +920,10 @@ func TestShellServiceNewServiceConstructsSnapshotsAndRejectsUnknownRuntime(t *te
 			)
 			effective.CRI.InstanceName = ""
 		})
-		service, err := NewService(ServiceOptions{Config: effective, BotID: 42})
+		service, err := NewService(ServiceOptions{Config: shellTestSnapshot(effective), BotID: 42})
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = service.Close() })
-		executor, ok := service.cri.(*criExecutor)
+		executor, ok := service.runtimes[service.snapshot.DefaultEnvironment].(*criExecutor)
 		require.True(t, ok)
 		assert.Equal(t, "bot-42", executor.instanceName)
 	})
@@ -676,7 +932,7 @@ func TestShellServiceNewServiceConstructsSnapshotsAndRejectsUnknownRuntime(t *te
 		effective := serviceTestCRIEffective(t, func(effective *config.ShellEffective) {
 			effective.CRI.RuntimeEndpoint = "not-a-unix-endpoint"
 		})
-		_, err := NewService(ServiceOptions{Config: effective})
+		_, err := NewService(ServiceOptions{Config: shellTestSnapshot(effective)})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "shell.cri.runtimeEndpoint")
 	})
@@ -685,8 +941,625 @@ func TestShellServiceNewServiceConstructsSnapshotsAndRejectsUnknownRuntime(t *te
 		effective := serviceTestHostEffective(t, func(effective *config.ShellEffective) {
 			effective.Runtime = "container"
 		})
-		_, err := NewService(ServiceOptions{Config: effective})
+		_, err := NewService(ServiceOptions{Config: shellTestSnapshot(effective)})
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "shell.runtime")
+		assert.Contains(t, err.Error(), fmt.Sprintf("shell.environments.%s.runtime", effective.Name))
 	})
+}
+
+func serviceTestMultiSnapshot(t *testing.T, mutate func(*config.ShellConfig)) config.ShellSnapshot {
+	t.Helper()
+	raw := config.DefaultShellConfig()
+	raw.Enabled = true
+	raw.DefaultEnvironment = "warm"
+	raw.CRI = &config.ShellGlobalCRIConfig{
+		RuntimeEndpoint: "unix:///run/cri-dockerd.sock",
+		InstanceName:    "workspace",
+	}
+	raw.Environments = map[string]config.ShellEnvironmentConfig{
+		"warm": {
+			Runtime: "cri",
+			CRI: config.ShellCRIConfig{
+				Prewarm:         true,
+				Image:           "example/warm:test",
+				ImagePullPolicy: "Always",
+			},
+		},
+		"lazy": {
+			Runtime: "cri",
+			CRI: config.ShellCRIConfig{
+				Image:           "example/lazy:test",
+				ImagePullPolicy: "Always",
+			},
+		},
+		"local": {Runtime: "host"},
+	}
+	if mutate != nil {
+		mutate(&raw)
+	}
+	snapshot, err := raw.Effective()
+	require.NoError(t, err)
+	return snapshot
+}
+
+func serviceTestInstallRuntime(service *Service, client *criLifecycleTestClient) *criLifecycleTestStreamRecorder {
+	client.runPodSandbox = func(_ context.Context, cfg *runtimeapi.PodSandboxConfig) (string, error) {
+		return cfg.GetMetadata().GetName(), nil
+	}
+	client.createContainer = func(_ context.Context, sandbox string, _ *runtimeapi.ContainerConfig, _ *runtimeapi.PodSandboxConfig) (string, error) {
+		return fmt.Sprintf("%s-container", sandbox), nil
+	}
+	client.listPodSandboxes = func(_ context.Context, selector map[string]string) ([]*runtimeapi.PodSandbox, error) {
+		var sandboxes []*runtimeapi.PodSandbox
+		for _, call := range client.callsByName("RunPodSandbox") {
+			cfg := call.RunSandboxConfig
+			if matchesOwnership(cfg.Labels, selector) {
+				sandboxes = append(sandboxes, &runtimeapi.PodSandbox{
+					Id: cfg.GetMetadata().GetName(), Labels: cfg.Labels, Metadata: cfg.Metadata, Annotations: cfg.Annotations,
+				})
+			}
+		}
+		return sandboxes, nil
+	}
+	client.podSandboxStatus = func(_ context.Context, id string) (*runtimeapi.PodSandboxStatus, error) {
+		return &runtimeapi.PodSandboxStatus{Id: id, State: runtimeapi.PodSandboxState_SANDBOX_READY}, nil
+	}
+	client.listContainers = func(_ context.Context, sandbox string) ([]*runtimeapi.Container, error) {
+		var containers []*runtimeapi.Container
+		for _, call := range client.callsByName("CreateContainer") {
+			if call.SandboxID == sandbox {
+				cfg := call.ContainerConfig
+				containers = append(containers, &runtimeapi.Container{
+					Id: fmt.Sprintf("%s-container", sandbox), PodSandboxId: sandbox, Labels: cfg.Labels, Metadata: cfg.Metadata,
+					Annotations: cfg.Annotations,
+				})
+			}
+		}
+		return containers, nil
+	}
+	client.containerStatus = func(_ context.Context, id string) (*runtimeapi.ContainerStatus, error) {
+		for _, call := range client.callsByName("CreateContainer") {
+			if id == fmt.Sprintf("%s-container", call.SandboxID) {
+				return &runtimeapi.ContainerStatus{
+					Id: id, State: runtimeapi.ContainerState_CONTAINER_RUNNING, StartedAt: time.Now().UnixNano(),
+					Labels: call.ContainerConfig.Labels, Annotations: call.ContainerConfig.Annotations,
+				}, nil
+			}
+		}
+		return nil, fmt.Errorf("unexpected container ID %q", id)
+	}
+	recorder := newCRILifecycleTestStreamRecorder()
+	for _, executor := range service.runtimes {
+		if cri, ok := executor.(*criExecutor); ok {
+			recorder.install(cri)
+		}
+	}
+	return recorder
+}
+
+func TestShellServicePerEnvironmentConstructionAndSharedClient(t *testing.T) {
+	t.Run("builds one executor per environment with one shared client and protected-path inventory", func(t *testing.T) {
+		root := t.TempDir()
+		require.NoError(t, os.Chmod(root, 0o700))
+		hostData := t.TempDir()
+		snapshot := serviceTestMultiSnapshot(t, func(raw *config.ShellConfig) {
+			raw.CRI.EmptyDirRoot = root
+			raw.Environments["warm"] = config.ShellEnvironmentConfig{
+				Runtime: "cri",
+				CRI: config.ShellCRIConfig{
+					Prewarm:         true,
+					Image:           "example/warm:test",
+					ImagePullPolicy: "Always",
+					SecurityContext: config.ShellSecurityContextConfig{
+						SeccompProfile: &config.ShellSeccompProfile{
+							Type:             "Localhost",
+							LocalhostProfile: "/etc/seccomp/warm.json",
+						},
+					},
+					Volumes: []config.ShellVolume{{
+						Name:     "data",
+						HostPath: config.ShellHostPath{Path: hostData, Type: "Directory"},
+					}},
+					VolumeMounts: []config.ShellVolumeMount{{Name: "data", MountPath: "/data"}},
+				},
+			}
+			raw.Environments["lazy"] = config.ShellEnvironmentConfig{
+				Runtime: "cri",
+				CRI: config.ShellCRIConfig{
+					Image:           "example/lazy:test",
+					ImagePullPolicy: "Always",
+					Volumes:         []config.ShellVolume{{Name: "tmp", EmptyDir: &config.ShellEmptyDir{}}},
+					VolumeMounts:    []config.ShellVolumeMount{{Name: "tmp", MountPath: "/tmp"}},
+				},
+			}
+		})
+		client := &criLifecycleTestClient{}
+		service, err := newService(snapshot, client)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, service.Close()) })
+
+		require.Len(t, service.runtimes, 3)
+		_, hostOK := service.runtimes["local"].(*hostExecutor)
+		assert.True(t, hostOK)
+		warm, warmOK := service.runtimes["warm"].(*criExecutor)
+		lazy, lazyOK := service.runtimes["lazy"].(*criExecutor)
+		require.True(t, warmOK)
+		require.True(t, lazyOK)
+		assert.Same(t, client, warm.client)
+		assert.Same(t, client, lazy.client)
+		assert.Same(t, client, service.client)
+		assert.Equal(t, "workspace", service.snapshot.CRI.InstanceName)
+		assert.Equal(t, "workspace", warm.instanceName)
+		assert.Equal(t, "workspace", lazy.instanceName)
+
+		configPaths := make([]string, 0, len(service.hostPaths))
+		for _, entry := range service.hostPaths {
+			configPaths = append(configPaths, entry.configPath)
+		}
+		assert.Contains(t, configPaths, "shell.environments.warm.cri.volumes[0].hostPath.path")
+		assert.Contains(t, configPaths, "shell.environments.warm.cri.securityContext.seccompProfile.localhostProfile")
+		assert.Contains(t, configPaths, "shell.cri.runtimeEndpoint")
+		endpointCount := 0
+		for _, path := range configPaths {
+			if path == "shell.cri.runtimeEndpoint" {
+				endpointCount++
+			}
+		}
+		assert.Equal(t, 1, endpointCount)
+	})
+
+	t.Run("construction failure returns environment-scoped error and closes shared client once", func(t *testing.T) {
+		client := &criLifecycleTestClient{}
+		snapshot := serviceTestMultiSnapshot(t, func(raw *config.ShellConfig) {
+			raw.Environments["lazy"] = config.ShellEnvironmentConfig{
+				Runtime: "cri",
+				CRI:     config.ShellCRIConfig{Image: ""},
+			}
+		})
+		snapshot.Environments["lazy"] = func() config.ShellEffective {
+			env := snapshot.Environments["lazy"]
+			env.CRI.Image = ""
+			return env
+		}()
+		service, err := newService(snapshot, client)
+		require.Error(t, err)
+		assert.Nil(t, service)
+		assert.Contains(t, err.Error(), `environment "lazy"`)
+		assert.Contains(t, err.Error(), "cri.image")
+		assert.Equal(t, 1, client.callCount("Close"))
+	})
+
+	t.Run("unsupported runtime returns environment-scoped error and closes shared client once", func(t *testing.T) {
+		client := &criLifecycleTestClient{}
+		snapshot := serviceTestMultiSnapshot(t, nil)
+		snapshot.Environments["lazy"] = func() config.ShellEffective {
+			env := snapshot.Environments["lazy"]
+			env.Runtime = "container"
+			return env
+		}()
+		scene, err := newService(snapshot, client)
+		require.Error(t, err)
+		assert.Nil(t, scene)
+		assert.Contains(t, err.Error(), `environment "lazy"`)
+		assert.Contains(t, err.Error(), "shell.environments.lazy.runtime")
+		assert.Equal(t, 1, client.callCount("Close"))
+	})
+}
+
+func TestShellServiceStartupWarningsPerEnvironment(t *testing.T) {
+	logs := criLifecycleTestCaptureLogs(t)
+	snapshot := serviceTestMultiSnapshot(t, nil)
+	warm := snapshot.Environments["warm"]
+	warm.CRI.RunAsUser = nil
+	warm.CRI.SeccompProfile = config.ShellSeccompProfile{Type: "Unconfined"}
+	snapshot.Environments["warm"] = warm
+	lazy := snapshot.Environments["lazy"]
+	lazy.CRI.RunAsUser = nil
+	lazy.CRI.SeccompProfile = config.ShellSeccompProfile{Type: "RuntimeDefault"}
+	snapshot.Environments["lazy"] = lazy
+	client := &criLifecycleTestClient{}
+	service, err := newService(snapshot, client)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, service.Close()) })
+	require.NoError(t, service.Startup(t.Context()))
+	require.NoError(t, service.Startup(t.Context()))
+
+	warnings := securityTestStartupWarnings(logs)
+	require.Len(t, warnings, 3)
+	byEnvironment := make(map[string][]string)
+	for _, entry := range warnings {
+		fields := entry.ContextMap()
+		environment := fmt.Sprint(fields["environment"])
+		byEnvironment[environment] = append(byEnvironment[environment], fmt.Sprint(fields["config_path"]))
+	}
+	assert.Contains(t, byEnvironment["warm"], "shell.environments.warm.cri.securityContext.runAsUser")
+	assert.Contains(t, byEnvironment["warm"], "shell.environments.warm.cri.securityContext.seccompProfile.type")
+	assert.Contains(t, byEnvironment["lazy"], "shell.environments.lazy.cri.securityContext.runAsUser")
+	assert.NotContains(t, byEnvironment["warm"], "shell.environments.lazy.cri.securityContext.runAsUser")
+}
+
+func TestShellServiceStartupPreparationFailureLogsAndContinues(t *testing.T) {
+	logs := criLifecycleTestCaptureLogs(t)
+	snapshot := serviceTestMultiSnapshot(t, func(raw *config.ShellConfig) {
+		raw.DefaultEnvironment = "local"
+		raw.CRI.InstanceName = "workspace"
+		raw.CRI.EmptyDirRoot = "/secret/empty-root"
+	})
+	require.True(t, snapshot.Environments["warm"].Prewarm)
+	secretEndpoint := snapshot.CRI.RuntimeEndpoint
+	inventoryErr := errors.New("test runtime unavailable")
+	client := &criLifecycleTestClient{}
+	client.listPodSandboxes = func(context.Context, map[string]string) ([]*runtimeapi.PodSandbox, error) {
+		return nil, fmt.Errorf("dial %s failed: %w", secretEndpoint, inventoryErr)
+	}
+	service, err := newService(snapshot, client)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, service.Close()) })
+
+	startupErr := service.Startup(t.Context())
+	require.ErrorIs(t, startupErr, inventoryErr)
+	assert.Equal(t, 1, client.callCount("ListPodSandboxes"))
+	assert.Zero(t, client.callCount("PullImage"))
+	assert.Zero(t, client.callCount("RunPodSandbox"))
+	assert.Zero(t, client.callCount("CreateContainer"))
+	assert.Zero(t, client.callCount("StartContainer"))
+
+	logText := criPruneTestLogText(logs)
+	assert.Contains(t, logText, "startup preparation failed")
+	assert.Contains(t, logText, "stage")
+	assert.Contains(t, logText, "preparation")
+	assert.Contains(t, logText, "outcome")
+	assert.Contains(t, logText, "failed")
+	assert.Contains(t, logText, "warm")
+	assert.Contains(t, logText, "lazy")
+	assert.NotContains(t, logText, secretEndpoint)
+	assert.NotContains(t, logText, "/secret/empty-root")
+
+	output, err := service.ExecuteCommand(t.Context(), `{"command":"true"}`)
+	require.NoError(t, err)
+	assert.NotEmpty(t, output)
+	assert.Equal(t, 1, client.callCount("ListPodSandboxes"), "host commands must not retry CRI preparation or prune")
+
+	require.Same(t, startupErr, service.Startup(t.Context()))
+	assert.Equal(t, 1, client.callCount("ListPodSandboxes"))
+}
+
+func TestShellServiceStartupPreparationMissingIdentity(t *testing.T) {
+	logs := criLifecycleTestCaptureLogs(t)
+	snapshot := serviceTestMultiSnapshot(t, func(raw *config.ShellConfig) {
+		raw.DefaultEnvironment = "local"
+		raw.CRI.InstanceName = ""
+	})
+	client := &criLifecycleTestClient{}
+	service, err := newService(snapshot, client)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, service.Close()) })
+
+	err = service.Startup(t.Context())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "instance identity is unavailable")
+	assert.NotContains(t, err.Error(), "bot-0")
+	assert.Empty(t, client.callsSnapshot())
+	assert.Contains(t, criPruneTestLogText(logs), "startup preparation failed")
+
+	output, err := service.ExecuteCommand(t.Context(), `{"command":"true"}`)
+	require.NoError(t, err)
+	assert.NotEmpty(t, output)
+}
+
+func TestShellServiceHostOnlyGlobalCRIPrunePolicy(t *testing.T) {
+	t.Run("prune disabled warns and leaves unconfigured sandboxes", func(t *testing.T) {
+		logs := criLifecycleTestCaptureLogs(t)
+		snapshot := serviceTestMultiSnapshot(t, func(raw *config.ShellConfig) {
+			raw.DefaultEnvironment = "local"
+			raw.CRI.InstanceName = "workspace"
+			raw.Environments = map[string]config.ShellEnvironmentConfig{"local": {Runtime: "host"}}
+		})
+		client := &criLifecycleTestClient{}
+		client.listPodSandboxes = func(context.Context, map[string]string) ([]*runtimeapi.PodSandbox, error) {
+			return []*runtimeapi.PodSandbox{{Id: "retired", Labels: environmentLabels("workspace", "retired")}}, nil
+		}
+		service, err := newService(snapshot, client)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, service.Close()) })
+		require.NoError(t, service.Startup(t.Context()))
+		assert.Zero(t, client.callCount("RemovePodSandbox"))
+		text := criPruneTestLogText(logs)
+		assert.Contains(t, text, "retired")
+		assert.Contains(t, text, "pruneUnconfiguredEnvironments")
+	})
+
+	t.Run("prune enabled removes unconfigured sandbox", func(t *testing.T) {
+		snapshot := serviceTestMultiSnapshot(t, func(raw *config.ShellConfig) {
+			raw.DefaultEnvironment = "local"
+			raw.CRI.InstanceName = "workspace"
+			raw.CRI.PruneUnconfiguredEnvironments = true
+			raw.Environments = map[string]config.ShellEnvironmentConfig{"local": {Runtime: "host"}}
+		})
+		client := &criLifecycleTestClient{}
+		client.listPodSandboxes = func(context.Context, map[string]string) ([]*runtimeapi.PodSandbox, error) {
+			return []*runtimeapi.PodSandbox{{Id: "retired", Labels: environmentLabels("workspace", "retired")}}, nil
+		}
+		service, err := newService(snapshot, client)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, service.Close()) })
+		require.NoError(t, service.Startup(t.Context()))
+		require.NoError(t, service.Startup(t.Context()))
+		assert.Equal(t, 1, client.callCount("RemovePodSandbox"))
+		removed := client.callsByName("RemovePodSandbox")
+		require.Len(t, removed, 1)
+		assert.Equal(t, "retired", removed[0].SandboxID)
+	})
+}
+
+func TestShellServicePrewarmAndConcurrentExecution(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	snapshot := serviceTestMultiSnapshot(t, nil)
+	client := &criLifecycleTestClient{}
+	service, err := newService(snapshot, client)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, service.Close()) })
+	recorder := serviceTestInstallRuntime(service, client)
+
+	inventoryStarted, inventoryRelease := make(chan struct{}), make(chan struct{})
+	warmPullStarted, warmPullRelease := make(chan struct{}), make(chan struct{})
+	baseList := client.listPodSandboxes
+	client.listPodSandboxes = func(ctx context.Context, selector map[string]string) ([]*runtimeapi.PodSandbox, error) {
+		if selector[environmentLabelKey] == "" {
+			close(inventoryStarted)
+			select {
+			case <-inventoryRelease:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return baseList(ctx, selector)
+	}
+	client.pullImage = func(ctx context.Context, image string) (string, error) {
+		if image == "example/warm:test" {
+			close(warmPullStarted)
+			select {
+			case <-warmPullRelease:
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		}
+		return image, nil
+	}
+	warmExecutor := service.runtimes["warm"].(*criExecutor)
+	guardWait := make(chan struct{})
+	var guardWaitOnce sync.Once
+	warmExecutor.guardWaitHook = func() {
+		guardWaitOnce.Do(func() { close(guardWait) })
+	}
+	recorder.setStreamHook(func(_ context.Context, open criLifecycleTestOpenCall, stdout, _ io.Writer) StreamOutcome {
+		switch open.command() {
+		case "printf warm-ok":
+			_, _ = io.WriteString(stdout, "warm-ok")
+		case "printf lazy-ok":
+			_, _ = io.WriteString(stdout, "lazy-ok")
+		}
+		return StreamOutcome{Established: true}
+	})
+
+	startup := make(chan error, 1)
+	go func() { startup <- service.Startup(ctx) }()
+	criLifecycleTestWaitClosed(t, inventoryStarted, "startup inventory")
+	require.Equal(t, []string{"ListPodSandboxes"}, client.methodNames())
+	select {
+	case err := <-startup:
+		t.Fatalf("startup returned before inventory completed: %v", err)
+	default:
+	}
+	close(inventoryRelease)
+	require.NoError(t, criLifecycleTestWaitValue(t, startup))
+	criLifecycleTestWaitClosed(t, warmPullStarted, "prewarm pull")
+	require.Zero(t, client.callCount("RunPodSandbox"))
+	require.Equal(t, "example/warm:test", client.callsByName("PullImage")[0].Image)
+
+	warmUse := make(chan string, 1)
+	go func() {
+		output, err := service.ExecuteCommand(ctx, `{"command":"printf warm-ok"}`)
+		if err != nil {
+			warmUse <- err.Error()
+			return
+		}
+		warmUse <- output
+	}()
+	criLifecycleTestWaitClosed(t, guardWait, "warm command to wait on prewarm")
+
+	lazyExecutor := service.runtimes["lazy"].(*criExecutor)
+	lazyOutput, err := lazyExecutor.Execute(ctx, Request{
+		Command: "printf lazy-ok",
+		Shell:   snapshot.Environments["lazy"].Shell,
+		Timeout: snapshot.Environments["lazy"].Timeout,
+	})
+	require.NoError(t, err)
+	lazyJSON, err := lazyOutput.JSON()
+	require.NoError(t, err)
+	require.Contains(t, lazyJSON, `"stdout":"lazy-ok"`)
+	assert.Equal(t, 1, client.callCount("RunPodSandbox"))
+
+	close(warmPullRelease)
+	output := criLifecycleTestWaitValue(t, warmUse)
+	require.Contains(t, output, `"stdout":"warm-ok"`)
+	assert.Equal(t, 2, client.callCount("PullImage"))
+	assert.Equal(t, 2, client.callCount("RunPodSandbox"))
+	assert.Equal(t, 2, client.callCount("CreateContainer"))
+	assert.Equal(t, 2, client.callCount("StartContainer"))
+}
+
+func TestShellServiceCloseWaitsForPrewarmAndClosesSharedClientOnce(t *testing.T) {
+	started, canceled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	snapshot := serviceTestMultiSnapshot(t, nil)
+	client := &criLifecycleTestClient{}
+	client.pullImage = func(ctx context.Context, _ string) (string, error) {
+		close(started)
+		<-ctx.Done()
+		close(canceled)
+		<-release
+		return "", ctx.Err()
+	}
+	service, err := newService(snapshot, client)
+	require.NoError(t, err)
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+	require.NoError(t, service.Startup(t.Context()))
+	criLifecycleTestWaitClosed(t, started, "prewarm pull")
+	require.NoError(t, service.Startup(t.Context()))
+
+	closed := make(chan error, 1)
+	go func() { closed <- service.Close() }()
+	criLifecycleTestWaitClosed(t, canceled, "prewarm cancellation")
+	require.Zero(t, client.callCount("Close"))
+	unblock()
+	require.NoError(t, criLifecycleTestWaitValue(t, closed))
+	require.NoError(t, service.Close())
+	assert.Equal(t, 1, client.callCount("Close"))
+	assert.Zero(t, client.callCount("RemovePodSandbox"))
+	assert.Zero(t, client.callCount("RemoveContainer"))
+
+	_, err = service.ExecuteCommand(t.Context(), `{"command":"true"}`)
+	require.ErrorContains(t, err, "service closed")
+	_, err = service.ShellInfo(t.Context(), "{}")
+	require.ErrorContains(t, err, "service closed")
+}
+
+func TestShellServiceCloseDrainsActiveCalls(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	blocking := &serviceTestBlockingRuntime{started: started, release: release}
+	service := serviceTestService(serviceTestHostEffective(t, nil), blocking, nil, nil)
+	result := make(chan string, 1)
+	go func() {
+		output, _ := service.ExecuteCommand(t.Context(), `{"command":"echo hi"}`)
+		result <- output
+	}()
+	criLifecycleTestWaitClosed(t, started, "active command")
+
+	closed := make(chan error, 1)
+	go func() { closed <- service.Close() }()
+	time.Sleep(20 * time.Millisecond)
+	select {
+	case err := <-closed:
+		t.Fatalf("close returned before active call drained: %v", err)
+	default:
+	}
+	close(release)
+	require.NotEmpty(t, criLifecycleTestWaitValue(t, result))
+	require.NoError(t, criLifecycleTestWaitValue(t, closed))
+	assert.Equal(t, 1, blocking.calls)
+
+	_, err := service.ExecuteCommand(t.Context(), `{"command":"echo hi"}`)
+	require.ErrorContains(t, err, "service closed")
+	assert.Equal(t, 1, blocking.calls)
+}
+
+type serviceTestBlockingRuntime struct {
+	started chan struct{}
+	release chan struct{}
+	calls   int
+}
+
+func (r *serviceTestBlockingRuntime) Execute(_ context.Context, _ Request) (Result, error) {
+	r.calls++
+	close(r.started)
+	<-r.release
+	return CompletedResult(0, "ok", "", 0, false, ""), nil
+}
+
+func TestShellServicePrewarmFailureLogsAndCommandRetries(t *testing.T) {
+	logs := criLifecycleTestCaptureLogs(t)
+	snapshot := serviceTestMultiSnapshot(t, nil)
+	client := &criLifecycleTestClient{}
+	service, err := newService(snapshot, client)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, service.Close()) })
+	serviceTestInstallRuntime(service, client)
+
+	failed := make(chan struct{})
+	var pulls atomic.Int32
+	client.pullImage = func(_ context.Context, image string) (string, error) {
+		if pulls.Add(1) == 1 {
+			close(failed)
+			return "", errors.New("test initial pull failure")
+		}
+		return image, nil
+	}
+	require.NoError(t, service.Startup(t.Context()))
+	criLifecycleTestWaitClosed(t, failed, "first prewarm pull")
+	deadline := time.Now().Add(3 * time.Second)
+	for !criLifecycleTestLogHasStageOutcome(logs, "prewarm", "failed") {
+		if time.Now().After(deadline) {
+			t.Fatal("prewarm failure was not logged with a stage and outcome")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	assert.Equal(t, "warm", fmt.Sprint(serviceTestLastStageLogs(logs, "prewarm")["environment"]))
+
+	output, err := service.ExecuteCommand(t.Context(), `{"command":"true"}`)
+	require.NoError(t, err)
+	assert.NotEmpty(t, output)
+	assert.Equal(t, int32(2), pulls.Load())
+	assert.Equal(t, 1, client.callCount("RunPodSandbox"))
+}
+
+func serviceTestLastStageLogs(logs *observer.ObservedLogs, stage string) map[string]any {
+	var result map[string]any
+	for _, entry := range logs.All() {
+		fields := entry.ContextMap()
+		if fmt.Sprint(fields["stage"]) == stage {
+			result = fields
+		}
+	}
+	return result
+}
+
+func TestShellServiceDefaultChangeDoesNotRecreateExistingWorkload(t *testing.T) {
+	snapshot := serviceTestMultiSnapshot(t, nil)
+	client := &criLifecycleTestClient{}
+	first, err := newService(snapshot, client)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, first.Close()) })
+	serviceTestInstallRuntime(first, client)
+	require.NoError(t, first.Startup(t.Context()))
+
+	deadline := time.Now().Add(3 * time.Second)
+	for client.callCount("RunPodSandbox") == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("warm prewarm did not create a workload")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	// Wait for the warm prewarm attempt to finish and verify the workload.
+	for {
+		_, err := first.ExecuteCommand(t.Context(), `{"command":"true"}`)
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("warm workload did not become ready: %v", err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	require.Equal(t, 1, client.callCount("RunPodSandbox"))
+
+	changed := snapshot
+	changed.DefaultEnvironment = "lazy"
+	second, err := newService(changed, client)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, second.Close()) })
+	serviceTestInstallRuntime(second, client)
+	require.NoError(t, second.Startup(t.Context()))
+	output, err := second.ExecuteCommand(t.Context(), `{"command":"true"}`)
+	require.NoError(t, err)
+	assert.NotEmpty(t, output)
+	assert.Equal(t, 2, client.callCount("RunPodSandbox"))
+	assert.Zero(t, client.callCount("RemovePodSandbox"))
+	assert.Zero(t, client.callCount("RemoveContainer"))
+	runs := client.callsByName("RunPodSandbox")
+	require.Len(t, runs, 2)
+	assert.Equal(t, "warm", runs[0].RunSandboxConfig.Labels[environmentLabelKey])
+	assert.Equal(t, "lazy", runs[1].RunSandboxConfig.Labels[environmentLabelKey])
 }

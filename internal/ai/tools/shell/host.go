@@ -40,7 +40,7 @@ func (e *hostExecutor) Execute(ctx context.Context, req Request) (Result, error)
 	if err != nil {
 		return Result{}, err
 	}
-	if err := validateHostDirectory(workDir); err != nil {
+	if err := validateHostDirectory(workDir, e.effective.Name); err != nil {
 		return Result{}, err
 	}
 
@@ -91,19 +91,21 @@ func (e *hostExecutor) resolveHostDirectory(override string) (string, error) {
 	return filepath.Join(base, override), nil
 }
 
-func validateHostDirectory(dir string) error {
+func validateHostDirectory(dir, environment string) error {
 	info, err := os.Stat(dir)
 	if err != nil {
 		return fmt.Errorf(
-			"host working directory %q is not accessible: %w; create the directory, correct shell.host.workingDir or the execute_command directory argument, or fix permissions, then retry",
+			"host working directory %q is not accessible: %w; create the directory, correct shell.environments.%s.host.workingDir or the execute_command directory argument, or fix permissions, then retry",
 			dir,
 			err,
+			environment,
 		)
 	}
 	if !info.IsDir() {
 		return fmt.Errorf(
-			"host working directory %q is not a directory; correct shell.host.workingDir or the execute_command directory argument to point to an existing directory and retry",
+			"host working directory %q is not a directory; correct shell.environments.%s.host.workingDir or the execute_command directory argument to point to an existing directory and retry",
 			dir,
+			environment,
 		)
 	}
 	if err := syscall.Access(dir, hostDirExecuteOK); err != nil {

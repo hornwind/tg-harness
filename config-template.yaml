@@ -303,9 +303,10 @@ filesystem:
 
 # Embedded shell tools (optional - disabled by default)
 # Explicit opt-in for the native execute_command and shell_info tools, running
-# either on the host or in one long-lived CRI v1 workload container. A disabled
-# section is a complete no-op: no validation, CRI connection, probe, or tool
-# registration. Changing enabled or runtime requires a restart.
+# commands in named environments on the host or in long-lived CRI v1 workload
+# containers. A disabled section is a complete no-op: no validation, CRI
+# connection, inventory, prune, prewarm, probe, or tool registration. Changing
+# enabled, default_environment, environments, or cri requires a restart.
 #
 # Shell configuration is YAML-only. There are no supported environment-variable
 # aliases: underscore names (TG_BOT_SHELL_*) never resolve, and dotted
@@ -313,23 +314,59 @@ filesystem:
 # incidentally resolve are unsupported and unstable. Config.String() does not
 # render this section.
 #
-# Set runtime: "cri" to run commands in a container. See docs/cri-dockerd.md.
-# The cri block alone does not select CRI. Only the selected runtime block is
-# validated. CRI failures never trigger a fallback to the host.
-# Runtime, shell, image, mounts, identity, environment, and resources are
-# operator-only and cannot be selected by the model.
+# The model can select only a configured environment name per call. Runtime,
+# shell, image, mounts, identity, environment names, resources, and security
+# settings are operator-only. A minimal enabled configuration containing only
+# enabled: true provides the single built-in host environment "host". An
+# explicit environments mapping replaces the entire built-in set; only
+# declared host entries can execute on the host. A CRI entry requires a
+# non-empty global cri block and a workload image. Host-only configurations
+# may keep the global cri block for inspection and cleanup of retired CRI
+# workloads. A CRI failure never falls back to a host environment.
 #
-# CRI workload and security warnings: one workload serves all admitted chats
-# and groups, so files, processes, logs, network access, and capacity are
-# shared. Each call starts a fresh shell. The container shares the kernel, may
-# run as root under image defaults (startup warns when runAsUser is omitted;
-# set it explicitly), and can modify any writable bind mount. Seccomp defaults
-# to RuntimeDefault for the sandbox and workload; Unconfined logs a startup
+# Environment names are mapping keys under shell.environments. Viper lowercases
+# mapping keys recursively before decoding, so use lowercase DNS-1123 label
+# names (1-63 characters, lowercase letters, digits, hyphens, beginning and
+# ending alphanumeric). Reserve "default" for tool selectors and use "host"
+# only for a host runtime; multiple host entries are allowed. Quote
+# numeric-looking names such as "123" in YAML. default_environment values are
+# not lowercased by Viper and must be written lowercase to match exactly.
+# Explicit empty or null environments or global cri blocks are rejected. Old
+# single-runtime keys (shell.runtime, shell.host.*, and global workload keys
+# such as shell.cri.image, shell.cri.lifetime, or shell.cri.volumes) are
+# rejected without compatibility aliases or automatic migration.
+#
+# Every environment has a separate executor; CRI environments share one CRI
+# client but own separate sandboxes, containers, lifetimes, and emptyDir
+# parents. All admitted chats and groups share each configured environment, so
+# files, processes, logs, network access, and capacity are shared within that
+# environment; there is no per-chat isolation. Each call starts a fresh shell.
+# Containers share the kernel, may run as root under image defaults (startup
+# logs per-environment warnings when runAsUser is omitted; set it explicitly),
+# and can modify any writable bind mount. Seccomp defaults to RuntimeDefault
+# for each sandbox and workload; Unconfined logs a per-environment startup
 # warning. Host paths must be clean absolute paths without symlinks, must not
-# be "/", and must not overlap the CRI runtime endpoint or shell.cri.emptyDirRoot.
-# Keep the CRI management socket outside all workload mounts and Localhost profiles
-# outside writable mounts and filesystem tool write grants. Filesystem tool
-# roots and shell mounts are independent grants.
+# be "/", and hostPath mounts must not overlap the CRI runtime endpoint socket,
+# shell.cri.emptyDirRoot, or that environment's Localhost seccomp profile.
+# Keep the CRI management socket outside all workload mounts and Localhost
+# profiles outside writable mounts and filesystem tool write grants.
+# Filesystem tool roots and shell mounts are independent grants. Across all
+# environments, the protected-path inventory covers every hostPath source, the
+# runtime endpoint, and every configured Localhost profile; emptyDir storage is
+# checked for separation from all of them.
+#
+# Startup preparation with a global cri block runs synchronously before tools
+# serve calls or prewarm starts: it inventories this instance's sandboxes,
+# checks filesystem safeguards, and then warns about or prunes retired
+# workloads. Preparation failures are logged and startup continues
+# with tools registered, host environments usable, prewarm skipped, and prune
+# not retried until restart; the next authorized valid command retries that
+# CRI environment. Configuration/construction failures abort registration.
+# pruneUnconfiguredEnvironments defaults false (warn only); true removes
+# retired sandboxes including foreign containers inside them, never deletes
+# hostPath data, and has no rollback. instanceName is optional and falls back
+# to bot-<telegram_bot_id>; use distinct instance names for concurrent
+# installations sharing one runtime. See docs/configuration.md for details.
 #
 # Using CRI with Docker requires Docker Engine with cri-dockerd v0.4.11 configured
 # with --streaming-bind-addr=127.0.0.1 (or another loopback address reachable
@@ -337,70 +374,99 @@ filesystem:
 # the bot's loopback-only stream URL check.
 #
 # Legacy migration: retire the external MCP shell server; it is not aliased.
-# A still-configured external MCP shell server can expose its own tools
-# independently; startup logs a structured warning when legacy shell tool names
-# remain registered. Review and remove stale tool_search overrides as well.
+# Old single-runtime workloads lack tg-harness.io/environment and appear as
+# unconfigured (warned about or pruned by policy); old emptyDir generations
+# lack tg-harness.io/empty-dir-root and require manual cleanup. A still-configured
+# external MCP shell server can expose its own tools independently; startup
+# logs a structured warning when legacy shell tool names remain registered.
+# Review and remove stale tool_search overrides as well.
 #
-# The shape below matches the Combined configuration example documented in
-# docs/configuration.md. For host execution, uncomment shell and set enabled
-# to true. For CRI, also set runtime to "cri" and configure the cri block.
+# The commented mixed example below mirrors docs/configuration.md.
+# Keep the entire shell section commented to leave shell disabled.
 #
 # shell:
-#   # WARNING: Enabling shell access runs commands on the host by default,
-#   # with the bot process's permissions, including access to files and sockets.
+#   # WARNING: Enabling shell access with host environments runs commands on
+#   # the host by default, with the bot process's permissions, including access
+#   # to files and sockets.
 #   enabled: false
-#   runtime: "host"             # "host" (default) or "cri"
-#   shell: "bash"               # "sh", "bash" (default); "zsh" parsing is experimental
-#   timeout: "60s"              # Positive Go duration; foreground default and per-call maximum
+#   default_environment: development
+#   shell: "bash"               # Shared default: "sh", "bash" (default); "zsh" parsing is experimental
+#   timeout: "60s"              # Positive Go duration; shared foreground default and per-call maximum
 #   max_output_bytes: 32768     # Positive shared stdout/stderr capture budget
-#   host:
-#     inheritEnv: [PATH, HOME, LANG, USER, TZ]  # Omit for these defaults; [] inherits nothing
-#     env: []                   # Static {name, value} entries; no expansion
-#     workingDir: ""            # Relative to bot cwd; empty uses bot cwd
 #   cri:
 #     runtimeEndpoint: "unix:///run/cri-dockerd.sock"  # unix:// URL, empty host, absolute path
-#     instanceName: ""          # Valid Kubernetes label value; empty uses bot-<telegram_bot_id>
-#     emptyDirRoot: "/srv/bot/emptydir"  # Create as the bot user with mode 0700 for the scratch volume below
-#     lifetime: "0"             # Non-negative Go duration; "0" unlimited; absolute age from start
-#     conflictPolicy: "Error"   # "Error" (default) or "Recreate" (removes conflicts incl. foreign members)
-#     image: ""                 # Required for CRI; e.g. "python:3.13-slim"; must provide shell and live startup
-#     imagePullPolicy: "IfNotPresent"  # "IfNotPresent", "Always", or "Never"; applied at creation/recovery
-#     command: []               # Kubernetes override semantics; empty keeps image entrypoint
-#     args: []                  # Empty keeps image args; no keepalive is injected
-#     workingDir: ""            # Absolute container path; empty uses image WORKDIR
-#     env: []                   # Static {name, value}; overrides image env; no bot env copy/expansion
-#     resources:
-#       limits:
-#         cpu: "1000m"          # Kubernetes quantity; positive minimum 1m; "0" disables the limit
-#         memory: "1Gi"         # Kubernetes quantity; positive minimum 1B; "0" disables; positive disables extra swap
-#     securityContext:
-#       # runAsUser: 1000        # Recommended explicit non-negative integer ID; omitted uses image identity (often root/0) and logs a startup warning; 0 is explicit root
-#       # runAsGroup: 1000       # Optional non-negative integer ID; requires runAsUser
-#       allowPrivilegeEscalation: false  # false (default) maps to no-new-privileges
-#       readOnlyRootFilesystem: false    # Read-only root; with emptyDirRoot set, a writable emptyDir is mounted at /tmp automatically unless an explicit /tmp mount exists
-#       seccompProfile:
-#         type: "RuntimeDefault"   # "RuntimeDefault" (default), "Localhost", or "Unconfined"; sandbox always uses RuntimeDefault
-#         # localhostProfile: "/etc/seccomp/shell.json"  # Clean absolute runtime-host path; required for Localhost, forbidden otherwise
-#       capabilities:
-#         drop: ["ALL"]         # Omit for ALL; [] drops none; capabilities.add and privileged are unsupported
-#     volumes:
-#       - name: workspace
-#         hostPath:
-#           path: "/srv/bot/workspace"  # Clean absolute host path; not "/"; no symlinks; no overlap with endpoint/emptyDirRoot
-#           type: Directory            # "Directory" or "DirectoryOrCreate" only
-#       - name: scratch
-#         emptyDir: {}                # Disk-backed emptyDir; requires emptyDirRoot; no medium/sizeLimit
-#       - name: cache
-#         hostPath:
-#           path: "/srv/bot/cache"
-#           type: DirectoryOrCreate     # Creates missing directory and parents with mode 0755
-#     volumeMounts:
-#       - name: workspace
-#         mountPath: /workspace         # Absolute container path
-#         readOnly: true                # Protect workspace files; use /scratch for temporary writes
-#       - name: scratch
-#         mountPath: /scratch
-#         readOnly: false               # Writable scratch space for the lifetime of the container
+#     instanceName: "my-workspace"  # Optional; empty uses bot-<telegram_bot_id>
+#     emptyDirRoot: "/var/lib/tg-harness"  # Required for emptyDir/implicit /tmp; created if permitted (bot-owned, mode 0700)
+#     pruneUnconfiguredEnvironments: false  # false warns only; true removes retired sandboxes and their containers
+#   environments:
+#     host:
+#       runtime: host
+#       description: Local project files
+#       host:
+#         inheritEnv: [PATH, HOME, LANG, USER, TZ]  # Omit for these defaults; [] inherits nothing
+#         env: []             # Static {name, value} entries; no expansion
+#         workingDir: "."     # Relative to bot cwd; empty uses bot cwd
+#     development:
+#       runtime: cri
+#       description: Debian shell with a temporary workspace
+#       timeout: "300s"       # Optional per-environment override (environment > shared > built-in)
+#       max_output_bytes: 131072
+#       cri:
+#         prewarm: true         # false default; startup scheduling only
+#         lifetime: "24h"       # Non-negative Go duration; "0" unlimited; absolute age from container start
+#         conflictPolicy: "Error"  # "Error" (default) or "Recreate" (removes conflicting sandboxes incl. foreign members)
+#         image: "docker.io/library/debian:bookworm-slim"  # Required; must provide shell and live startup
+#         imagePullPolicy: "IfNotPresent"  # "IfNotPresent", "Always", or "Never"; applied at creation/recovery
+#         command: ["sleep"]    # Kubernetes override semantics; empty keeps image entrypoint
+#         args: ["infinity"]    # Empty keeps image args; no keepalive is injected
+#         workingDir: "/workspace"  # Absolute container path; empty uses image WORKDIR
+#         env: []               # Static {name, value}; overrides image env; no bot env copy/expansion
+#         resources:
+#           limits:
+#             cpu: "1000m"      # Kubernetes quantity; positive minimum 1m; "0" disables the limit
+#             memory: "1Gi"     # Kubernetes quantity; positive minimum 1B; "0" disables; positive disables extra swap
+#         securityContext:
+#           # runAsUser: 1000    # Recommended explicit non-negative integer ID; omitted uses image identity (often root/0) and logs a startup warning; 0 is explicit root
+#           # runAsGroup: 1000   # Optional non-negative integer ID; requires runAsUser
+#           allowPrivilegeEscalation: false  # false (default) maps to no-new-privileges
+#           readOnlyRootFilesystem: false    # With emptyDirRoot set, implicit writable emptyDir mounted at /tmp unless an explicit mount path cleans to /tmp
+#           seccompProfile:
+#             type: "RuntimeDefault"   # "RuntimeDefault" (default), "Localhost", or "Unconfined"; sandbox always uses RuntimeDefault
+#             # localhostProfile: "/etc/seccomp/shell.json"  # Clean absolute runtime-host path; required for Localhost, forbidden otherwise
+#           capabilities:
+#             drop: ["ALL"]     # Omit for ALL; [] drops none; capabilities.add and privileged are unsupported
+#         volumes:
+#           - name: workspace
+#             emptyDir: {}  # Disk-backed emptyDir; requires global emptyDirRoot; no medium/sizeLimit
+#           # - name: project
+#           #   hostPath:
+#           #     path: "/srv/bot/project"  # Clean absolute host path; not "/"; no symlinks; no overlap with endpoint/emptyDirRoot/Localhost profiles
+#           #     type: Directory            # Existing directory
+#           #     # type: DirectoryOrCreate  # Alternative: create a missing directory and parents
+#         volumeMounts:
+#           - name: workspace
+#             mountPath: /workspace
+#             readOnly: false
+#           # - name: project
+#           #   mountPath: /workspace/project
+#           #   readOnly: true
+#
+# Minimal host-only alternative (replaces the built-in host environment):
+#   environments:
+#     local:
+#       runtime: host
+#       host:
+#         workingDir: "."
+#
+# Minimal CRI-only alternative (requires the global cri block):
+#   environments:
+#     development:
+#       runtime: cri
+#       cri:
+#         image: "docker.io/library/debian:bookworm-slim"
+#         command: ["sleep"]
+#         args: ["infinity"]
+#         workingDir: "/tmp"
 
 # Always-loaded skills (optional - default: empty list)
 # Skill names whose full body is injected into every conversation as a

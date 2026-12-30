@@ -30,11 +30,15 @@ func newShellActorTestExecutor(t *testing.T) (*ToolExecutor, map[string]LangChai
 	workingDir := t.TempDir()
 	raw := config.DefaultShellConfig()
 	raw.Enabled = true
-	raw.Runtime = "host"
 	raw.Shell = "sh"
 	raw.Timeout = "10s"
 	raw.MaxOutputBytes = 4096
-	raw.Host.WorkingDir = workingDir
+	raw.Environments = map[string]config.ShellEnvironmentConfig{
+		"host": {
+			Runtime: "host",
+			Host:    config.ShellHostConfig{WorkingDir: workingDir},
+		},
+	}
 	setShellRegistrationConfig(t, &config.Config{Shell: raw})
 
 	executor, err := NewToolExecutor(newMockRepository())
@@ -180,8 +184,22 @@ func TestShellActorSurfacesAuthorizationMatrix(t *testing.T) {
 					if scope.allowed {
 						out, err := path.call(t, ctx, "shell_info", "{}")
 						require.NoError(t, err)
+						var overview map[string]any
+						require.NoError(t, json.Unmarshal([]byte(out), &overview))
+						assert.Equal(t, "host", overview["default_environment"])
+						environments, ok := overview["environments"].(map[string]any)
+						require.True(t, ok)
+						hostSummary, ok := environments["host"].(map[string]any)
+						require.True(t, ok)
+						assert.Equal(t, "host", hostSummary["runtime"])
+						assert.Equal(t, "sh", hostSummary["shell"])
+						assert.Equal(t, workingDir, hostSummary["working_dir"])
+
+						out, err = path.call(t, ctx, "shell_info", `{"environment":"default"}`)
+						require.NoError(t, err)
 						var info map[string]any
 						require.NoError(t, json.Unmarshal([]byte(out), &info))
+						assert.Equal(t, "host", info["environment"])
 						assert.Equal(t, "host", info["runtime"])
 						assert.Equal(t, "sh", info["shell"])
 						assert.Equal(t, workingDir, info["working_dir"])
@@ -210,13 +228,13 @@ func TestShellActorSurfacesAuthorizationMatrix(t *testing.T) {
 							label:          "shell_info extra args",
 							tool:           "shell_info",
 							input:          `{"extra":1}`,
-							forbidContains: "takes no parameters",
+							forbidContains: "only environment is allowed",
 						},
 						{
 							label:          "shell_info valid object",
 							tool:           "shell_info",
 							input:          "{}",
-							forbidContains: "working_dir",
+							forbidContains: "default_environment",
 						},
 					}
 					for _, denied := range deniedInputs {
@@ -299,7 +317,7 @@ func TestShellActorSurfacesKeepAccess(t *testing.T) {
 		Type: "function",
 		FunctionCall: &llms.FunctionCall{
 			Name:      "shell_info",
-			Arguments: "{}",
+			Arguments: `{"environment":"default"}`,
 		},
 	})
 	require.NoError(t, err)
@@ -309,7 +327,7 @@ func TestShellActorSurfacesKeepAccess(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(text), &info))
 	assert.Equal(t, "host", info["runtime"])
 
-	out, err := adapters["shell_info"].Call(leafCtx, "{}")
+	out, err := adapters["shell_info"].Call(leafCtx, `{"environment":"default"}`)
 	require.NoError(t, err)
 	var directInfo map[string]any
 	require.NoError(t, json.Unmarshal([]byte(out), &directInfo))
