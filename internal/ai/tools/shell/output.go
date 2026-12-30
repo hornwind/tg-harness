@@ -165,28 +165,31 @@ type Result struct {
 }
 
 type completedResultJSON struct {
-	Status     string `json:"status"`
-	ExitCode   int    `json:"exit_code"`
-	Stdout     string `json:"stdout"`
-	Stderr     string `json:"stderr"`
-	DurationMS int64  `json:"duration_ms"`
-	Truncated  bool   `json:"truncated"`
-	Message    string `json:"message,omitempty"`
+	Environment string `json:"environment,omitempty"`
+	Status      string `json:"status"`
+	ExitCode    int    `json:"exit_code"`
+	Stdout      string `json:"stdout"`
+	Stderr      string `json:"stderr"`
+	DurationMS  int64  `json:"duration_ms"`
+	Truncated   bool   `json:"truncated"`
+	Message     string `json:"message,omitempty"`
 }
 
 type timeoutResultJSON struct {
-	Status     string `json:"status"`
-	Stdout     string `json:"stdout"`
-	Stderr     string `json:"stderr"`
-	DurationMS int64  `json:"duration_ms"`
-	Truncated  bool   `json:"truncated"`
-	Message    string `json:"message"`
+	Environment string `json:"environment,omitempty"`
+	Status      string `json:"status"`
+	Stdout      string `json:"stdout"`
+	Stderr      string `json:"stderr"`
+	DurationMS  int64  `json:"duration_ms"`
+	Truncated   bool   `json:"truncated"`
+	Message     string `json:"message"`
 }
 
 type startedResultJSON struct {
-	Status  string `json:"status"`
-	PID     int    `json:"pid"`
-	LogFile string `json:"log_file"`
+	Environment string `json:"environment,omitempty"`
+	Status      string `json:"status"`
+	PID         int    `json:"pid"`
+	LogFile     string `json:"log_file"`
 }
 
 // CompletedResult builds a completed-command result. A non-empty message is
@@ -230,6 +233,23 @@ func StartedResult(pid int, logFile string) Result {
 			LogFile: logFile,
 		},
 	}
+}
+
+func (r Result) environmentJSON(name string) (string, error) {
+	switch v := r.payload.(type) {
+	case completedResultJSON:
+		v.Environment = name
+		r.payload = v
+	case timeoutResultJSON:
+		v.Environment = name
+		r.payload = v
+	case startedResultJSON:
+		v.Environment = name
+		r.payload = v
+	default:
+		return "", fmt.Errorf("environment %q: unexpected command result", name)
+	}
+	return r.JSON()
 }
 
 // JSON serializes the result into one JSON object string.

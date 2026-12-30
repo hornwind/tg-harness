@@ -52,7 +52,7 @@ func (e *criExecutor) executeForeground(ctx context.Context, req Request, contai
 	duration := time.Since(startedAt)
 
 	if stage := scanner.Stage(); stage != launcherMarkerNone {
-		return Result{}, newLauncherMarkerError(stage, false, req.WorkingDir, "")
+		return Result{}, newLauncherMarkerError(stage, false, req.WorkingDir, "", e.effective.Name)
 	}
 	return e.classifyForegroundOutcome(ctx, execCtx, capture, outcome, duration, timeout)
 }
@@ -199,7 +199,7 @@ func (e *criExecutor) foregroundPreEstablishmentError(
 			outcome.Err,
 		)
 	}
-	reason := criTransportFailureDescription(outcome.Err)
+	reason := e.criTransportFailureDescription(outcome.Err)
 	message := fmt.Sprintf(
 		"CRI launch stage failed before the command stream was established: %s before a switched-protocol upgrade was observed; the command was not confirmed started and was not replayed; ensure the CRI adapter streaming listener is bound to loopback (for cri-dockerd use --streaming-bind-addr=127.0.0.1) and reachable from the bot, then retry",
 		reason,
@@ -221,7 +221,7 @@ func (e *criExecutor) foregroundCancellationError(parentErr error) error {
 }
 
 func (e *criExecutor) foregroundUnknownOutcomeError(outcome StreamOutcome) error {
-	reason := criTransportFailureDescription(outcome.Err)
+	reason := e.criTransportFailureDescription(outcome.Err)
 	message := fmt.Sprintf(
 		"CRI stream stage failed after the command stream was established: %s; the command may have run or may still be running in the shared container and the outcome is unknown; the command was not replayed; inspect the shared workload before deciding whether to retry because retrying may run the command again",
 		reason,
@@ -229,7 +229,7 @@ func (e *criExecutor) foregroundUnknownOutcomeError(outcome StreamOutcome) error
 	return criErrorWithCause(message, outcome.Err)
 }
 
-func criTransportFailureDescription(err error) string {
+func (e *criExecutor) criTransportFailureDescription(err error) string {
 	reason := criTransportReasonFor(err)
 	switch reason {
 	case criTransportReasonConnectionRefused:
@@ -251,7 +251,7 @@ func criTransportFailureDescription(err error) string {
 	case criTransportReasonUnsupportedProtocol:
 		return criUnsupportedProtocolReason
 	case criTransportReasonExecutableNotFound:
-		return "the configured shell executable could not be launched: executable file not found in the image; check the configured shell and shell.cri.image"
+		return fmt.Sprintf("the configured shell executable could not be launched: executable file not found in the image; check the configured shell and shell.environments.%s.cri.image", e.effective.Name)
 	default:
 		if err != nil && errors.Is(err, context.Canceled) {
 			return "the command stream was canceled before completion"
@@ -291,7 +291,7 @@ func (e *criExecutor) executeBackground(ctx context.Context, req Request, contai
 	control.finish()
 
 	if stage := control.stage(); stage != launcherMarkerNone {
-		return Result{}, newLauncherMarkerError(stage, true, req.WorkingDir, logPath)
+		return Result{}, newLauncherMarkerError(stage, true, req.WorkingDir, logPath, e.effective.Name)
 	}
 
 	if exitCode, completed := ClassifyStreamError(outcome.Err); completed {

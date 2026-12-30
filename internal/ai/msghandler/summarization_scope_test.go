@@ -107,11 +107,15 @@ func newSummarizationScopeHandler(t *testing.T) (*MessageHandler, *tools.ToolExe
 
 	rawShell := config.DefaultShellConfig()
 	rawShell.Enabled = true
-	rawShell.Runtime = "host"
 	rawShell.Shell = "sh"
 	rawShell.Timeout = "10s"
 	rawShell.MaxOutputBytes = 4096
-	rawShell.Host.WorkingDir = t.TempDir()
+	rawShell.Environments = map[string]config.ShellEnvironmentConfig{
+		"host": {
+			Runtime: "host",
+			Host:    config.ShellHostConfig{WorkingDir: t.TempDir()},
+		},
+	}
 
 	prevCfg := config.GetConfig()
 	config.SetConfig(&config.Config{

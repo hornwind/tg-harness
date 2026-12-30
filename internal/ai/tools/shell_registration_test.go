@@ -104,28 +104,37 @@ func shellRegistrationStartupFailureEntries(logs *observer.ObservedLogs) []obser
 func TestShellRegistrationDisabled(t *testing.T) {
 	malformed := config.DefaultShellConfig()
 	malformed.Enabled = false
-	malformed.Runtime = "unsupported-runtime"
+	malformed.DefaultEnvironment = "missing"
 	malformed.Shell = "fish"
 	malformed.Timeout = "not-a-duration"
 	malformed.MaxOutputBytes = -9
-	malformed.Host.WorkingDir = "bad\x00dir"
 	badInherit := []string{""}
-	malformed.Host.InheritEnv = &badInherit
-	malformed.CRI.RuntimeEndpoint = "not-a-unix-url"
-	malformed.CRI.InstanceName = "invalid instance name!"
-	malformed.CRI.Lifetime = "not-a-lifetime"
-	malformed.CRI.ConflictPolicy = "UnknownPolicy"
-	malformed.CRI.Image = ""
-	malformed.CRI.ImagePullPolicy = "Sometimes"
-	malformed.CRI.WorkingDir = "relative-container-dir"
-	malformed.CRI.VolumeMounts = []config.ShellVolumeMount{
-		{Name: "missing-volume", MountPath: "relative-mount"},
+	malformed.CRI = &config.ShellGlobalCRIConfig{
+		RuntimeEndpoint: "not-a-unix-url",
+		InstanceName:    "invalid instance name!",
+		EmptyDirRoot:    "relative-root",
+	}
+	malformed.Environments = map[string]config.ShellEnvironmentConfig{
+		"bad": {
+			Runtime: "unsupported-runtime",
+			Host: config.ShellHostConfig{
+				WorkingDir: "bad\x00dir",
+				InheritEnv: &badInherit,
+			},
+			CRI: config.ShellCRIConfig{
+				Lifetime:        "not-a-lifetime",
+				ConflictPolicy:  "UnknownPolicy",
+				ImagePullPolicy: "Sometimes",
+				WorkingDir:      "relative-container-dir",
+				VolumeMounts: []config.ShellVolumeMount{
+					{Name: "missing-volume", MountPath: "relative-mount"},
+				},
+			},
+		},
 	}
 
 	disabledHost := malformed
-	disabledHost.Runtime = "host"
 	disabledCRI := malformed
-	disabledCRI.Runtime = "cri"
 
 	cases := []struct {
 		name string
@@ -192,11 +201,15 @@ func TestShellRegistrationEnabledHost(t *testing.T) {
 	workingDir := t.TempDir()
 	raw := config.DefaultShellConfig()
 	raw.Enabled = true
-	raw.Runtime = "host"
 	raw.Shell = "sh"
 	raw.Timeout = "10s"
 	raw.MaxOutputBytes = 4096
-	raw.Host.WorkingDir = workingDir
+	raw.Environments = map[string]config.ShellEnvironmentConfig{
+		"host": {
+			Runtime: "host",
+			Host:    config.ShellHostConfig{WorkingDir: workingDir},
+		},
+	}
 	setShellRegistrationConfig(t, &config.Config{Shell: raw})
 	logs := shellRegistrationCaptureLogs(t)
 
@@ -232,16 +245,19 @@ func TestShellRegistrationEnabledHost(t *testing.T) {
 		assert.Equal(t, "object", params["type"])
 		properties, ok := params["properties"].(map[string]any)
 		require.True(t, ok)
+		assert.Equal(t, false, params["additionalProperties"])
 		if name == "execute_command" {
-			assert.Len(t, properties, 4)
+			assert.Len(t, properties, 5)
+			assert.Contains(t, properties, "environment")
 			assert.Equal(t, []string{"command"}, params["required"])
 		} else {
-			assert.Empty(t, properties)
+			assert.Len(t, properties, 1)
+			assert.Contains(t, properties, "environment")
 		}
 	}
 
-	infoResult, err := executor.ProcessToolCall(t.Context(), llms.ToolCall{
-		ID:   "shell_info",
+	overviewResult, err := executor.ProcessToolCall(t.Context(), llms.ToolCall{
+		ID:   "shell_info_overview",
 		Type: "function",
 		FunctionCall: &llms.FunctionCall{
 			Name:      "shell_info",
@@ -249,9 +265,30 @@ func TestShellRegistrationEnabledHost(t *testing.T) {
 		},
 	})
 	require.NoError(t, err)
+	overviewMap, ok := overviewResult.(map[string]any)
+	require.True(t, ok, "shell_info overview must decode to a JSON object")
+	assert.Equal(t, "host", overviewMap["default_environment"])
+	environments, ok := overviewMap["environments"].(map[string]any)
+	require.True(t, ok)
+	hostSummary, ok := environments["host"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "host", hostSummary["runtime"])
+	assert.Equal(t, "sh", hostSummary["shell"])
+	assert.Equal(t, workingDir, hostSummary["working_dir"])
+
+	infoResult, err := executor.ProcessToolCall(t.Context(), llms.ToolCall{
+		ID:   "shell_info",
+		Type: "function",
+		FunctionCall: &llms.FunctionCall{
+			Name:      "shell_info",
+			Arguments: `{"environment":"default"}`,
+		},
+	})
+	require.NoError(t, err)
 	infoMap, ok := infoResult.(map[string]any)
 	require.True(t, ok, "shell_info result must decode to a JSON object")
-	assert.Len(t, infoMap, 5)
+	assert.Len(t, infoMap, 6)
+	assert.Equal(t, "host", infoMap["environment"])
 	assert.Equal(t, "host", infoMap["runtime"])
 	assert.Equal(t, "sh", infoMap["shell"])
 	assert.Equal(t, "10s", infoMap["timeout"])
@@ -269,6 +306,7 @@ func TestShellRegistrationEnabledHost(t *testing.T) {
 	require.NoError(t, err)
 	executeMap, ok := executeResult.(map[string]any)
 	require.True(t, ok, "execute_command result must decode to a JSON object")
+	assert.Equal(t, "host", executeMap["environment"])
 	assert.Equal(t, "completed", executeMap["status"])
 	assert.Equal(t, json.Number("0"), executeMap["exit_code"])
 	assert.Equal(t, "shell-ok", executeMap["stdout"])
@@ -317,11 +355,15 @@ func TestShellRegistrationShellInfoReportsExactMaxOutputBytes(t *testing.T) {
 	const maxOutputBytes = 9007199254740993
 	raw := config.DefaultShellConfig()
 	raw.Enabled = true
-	raw.Runtime = "host"
 	raw.Shell = "sh"
 	raw.Timeout = "10s"
 	raw.MaxOutputBytes = maxOutputBytes
-	raw.Host.WorkingDir = t.TempDir()
+	raw.Environments = map[string]config.ShellEnvironmentConfig{
+		"host": {
+			Runtime: "host",
+			Host:    config.ShellHostConfig{WorkingDir: t.TempDir()},
+		},
+	}
 	setShellRegistrationConfig(t, &config.Config{Shell: raw})
 
 	executor, err := NewToolExecutor(newMockRepository())
@@ -333,7 +375,7 @@ func TestShellRegistrationShellInfoReportsExactMaxOutputBytes(t *testing.T) {
 		Type: "function",
 		FunctionCall: &llms.FunctionCall{
 			Name:      "shell_info",
-			Arguments: "{}",
+			Arguments: `{"environment":"default"}`,
 		},
 	})
 	require.NoError(t, err)
@@ -352,7 +394,7 @@ func countShellRegistrationName(names []string, want string) int {
 	return count
 }
 
-func TestShellRegistrationHostIgnoresMalformedUnselectedCRIFromLoadedConfig(t *testing.T) {
+func TestShellRegistrationHostWithUnusedCRIEnvironmentFromLoadedConfig(t *testing.T) {
 	clearShellRegistrations(t)
 	isolateBotIDProvider(t)
 
@@ -360,27 +402,28 @@ func TestShellRegistrationHostIgnoresMalformedUnselectedCRIFromLoadedConfig(t *t
 	cfg := loadShellRegistrationConfig(t, fmt.Sprintf(`tg_token: token
 shell:
   enabled: true
-  runtime: host
+  default_environment: host
   shell: sh
   timeout: "10s"
   max_output_bytes: 4096
-  host:
-    workingDir: %q
   cri:
-    runtimeEndpoint: "http:///bad"
-    lifetime: invalid
-    resources:
-      limits:
-        cpu: bad
-        memory: bad
-    securityContext:
-      runAsUser: -0.5
+    runtimeEndpoint: "unix:///run/cri-dockerd.sock"
+  environments:
+    host:
+      runtime: host
+      host:
+        workingDir: %q
+    lazy:
+      runtime: cri
+      cri:
+        image: example/shell:test
 `, workingDir))
 	require.True(t, cfg.Shell.Enabled)
-	require.Equal(t, "host", cfg.Shell.Runtime)
+	require.Equal(t, "host", cfg.Shell.DefaultEnvironment)
+	require.Equal(t, "host", cfg.Shell.Environments["host"].Runtime)
 
 	executor, err := NewToolExecutor(newMockRepository())
-	require.NoError(t, err, "malformed unselected CRI settings must not fail registration")
+	require.NoError(t, err, "a valid unused CRI environment must not fail host registration")
 	t.Cleanup(func() { _ = executor.Close() })
 
 	require.NotNil(t, executor.shellCloser)
@@ -390,9 +433,10 @@ shell:
 
 	infoTool, err := executor.GetTool("shell_info")
 	require.NoError(t, err)
-	infoOutput, err := infoTool.Call(t.Context(), "{}")
+	infoOutput, err := infoTool.Call(t.Context(), `{"environment":"default"}`)
 	require.NoError(t, err)
 	var infoDocument struct {
+		Environment    string `json:"environment"`
 		Runtime        string `json:"runtime"`
 		Shell          string `json:"shell"`
 		Timeout        string `json:"timeout"`
@@ -400,6 +444,7 @@ shell:
 		WorkingDir     string `json:"working_dir"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(infoOutput), &infoDocument))
+	assert.Equal(t, "host", infoDocument.Environment)
 	assert.Equal(t, "host", infoDocument.Runtime)
 	assert.Equal(t, "sh", infoDocument.Shell)
 	assert.Equal(t, "10s", infoDocument.Timeout)
@@ -416,9 +461,9 @@ shell:
   enabled: false
   max_output_bytes: notanint
   cri:
-    lifetime: [bad]
-    securityContext:
-      runAsUser: bad
+    runtimeEndpoint: [bad]
+  environments:
+    bad: [bad]
 `)
 	require.False(t, cfg.Shell.Enabled)
 
@@ -443,23 +488,31 @@ func TestShellRegistrationMissingIdentityDegrades(t *testing.T) {
 
 	raw := config.DefaultShellConfig()
 	raw.Enabled = true
-	raw.Runtime = "cri"
-	raw.CRI.Image = "example/shell:test"
-	raw.CRI.InstanceName = ""
-	raw.CRI.RuntimeEndpoint = fmt.Sprintf(
-		"unix://%s",
-		filepath.Join(t.TempDir(), "missing.sock"),
-	)
-	raw.CRI.Lifetime = "1h"
-	raw.CRI.WorkingDir = "/workspace"
-	raw.CRI.Volumes = []config.ShellVolume{
-		{
-			Name:     "workspace",
-			HostPath: config.ShellHostPath{Path: workspace, Type: "Directory"},
-		},
+	raw.CRI = &config.ShellGlobalCRIConfig{
+		InstanceName: "",
+		RuntimeEndpoint: fmt.Sprintf(
+			"unix://%s",
+			filepath.Join(t.TempDir(), "missing.sock"),
+		),
 	}
-	raw.CRI.VolumeMounts = []config.ShellVolumeMount{
-		{Name: "workspace", MountPath: "/workspace"},
+	raw.Environments = map[string]config.ShellEnvironmentConfig{
+		"cri": {
+			Runtime: "cri",
+			CRI: config.ShellCRIConfig{
+				Image:      "example/shell:test",
+				Lifetime:   "1h",
+				WorkingDir: "/workspace",
+				Volumes: []config.ShellVolume{
+					{
+						Name:     "workspace",
+						HostPath: config.ShellHostPath{Path: workspace, Type: "Directory"},
+					},
+				},
+				VolumeMounts: []config.ShellVolumeMount{
+					{Name: "workspace", MountPath: "/workspace"},
+				},
+			},
+		},
 	}
 	setShellRegistrationConfig(t, &config.Config{
 		Shell: raw,
@@ -498,11 +551,12 @@ func TestShellRegistrationMissingIdentityDegrades(t *testing.T) {
 
 	infoTool, err := executor.GetTool("shell_info")
 	require.NoError(t, err)
-	infoOutput, err := infoTool.Call(t.Context(), "{}")
+	infoOutput, err := infoTool.Call(t.Context(), `{"environment":"default"}`)
 	require.NoError(t, err)
 	assert.NotContains(t, infoOutput, "bot-0")
 
 	var infoDocument struct {
+		Environment       string `json:"environment"`
 		Runtime           string `json:"runtime"`
 		Shell             string `json:"shell"`
 		Timeout           string `json:"timeout"`
@@ -514,13 +568,14 @@ func TestShellRegistrationMissingIdentityDegrades(t *testing.T) {
 		RecreationPending bool   `json:"recreation_pending"`
 		Mounts            []struct {
 			Name                 string `json:"name"`
-			HostPath             string `json:"hostPath"`
-			MountPath            string `json:"mountPath"`
-			ReadOnly             bool   `json:"readOnly"`
-			FilesystemAccessible bool   `json:"filesystemAccessible"`
+			HostPath             string `json:"host_path"`
+			MountPath            string `json:"mount_path"`
+			ReadOnly             bool   `json:"read_only"`
+			FilesystemAccessible bool   `json:"filesystem_accessible"`
 		} `json:"mounts"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(infoOutput), &infoDocument))
+	assert.Equal(t, "cri", infoDocument.Environment)
 	assert.Equal(t, "cri", infoDocument.Runtime)
 	assert.Equal(t, "bash", infoDocument.Shell)
 	assert.Equal(t, "60s", infoDocument.Timeout)

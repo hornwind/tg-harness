@@ -136,14 +136,26 @@ func TestValidateExecuteCommandValid(t *testing.T) {
 	t.Run("exact field names accepted together", func(t *testing.T) {
 		req, err := ValidateExecuteCommand(
 			ctx,
-			`{"command":"echo ok","directory":"/tmp","timeout":"30s","background":false}`,
+			`{"command":"echo ok","directory":"/tmp","timeout":"30s","background":false,"environment":"amber"}`,
 			defaultCfg,
 		)
 		require.NoError(t, err)
-		assert.Equal(t, "echo ok", req.Command)
-		assert.Equal(t, "/tmp", req.WorkingDir)
-		assert.Equal(t, 30*time.Second, req.Timeout)
-		assert.False(t, req.Background)
+		assert.Equal(t, Request{
+			Command:    "echo ok",
+			WorkingDir: "/tmp",
+			Shell:      "bash",
+			Dialect:    syntax.LangBash,
+			Timeout:    30 * time.Second,
+		}, req)
+	})
+
+	t.Run("environment values are accepted by request validation", func(t *testing.T) {
+		for _, environment := range []string{"", "default", "amber"} {
+			input := commandArgsJSON(t, map[string]any{"command": "true", "environment": environment})
+			req, err := ValidateExecuteCommand(ctx, input, defaultCfg)
+			require.NoError(t, err)
+			assert.Equal(t, "true", req.Command)
+		}
 	})
 }
 
@@ -239,25 +251,25 @@ func TestValidateExecuteCommandInvalid(t *testing.T) {
 			name:  "unknown property",
 			input: `{"command":"true","extra":1}`,
 			cfg:   defaultCfg,
-			want:  []string{"execute_command", "extra", "command, directory, timeout, and background"},
+			want:  []string{"execute_command", "extra", "command, directory, timeout, background, and environment"},
 		},
 		{
 			name:  "uppercase property name",
 			input: `{"COMMAND":"true"}`,
 			cfg:   defaultCfg,
-			want:  []string{"execute_command", "COMMAND", "command", "exact lowercase", "command, directory, timeout, and background"},
+			want:  []string{"execute_command", "COMMAND", "command", "exact lowercase", "command, directory, timeout, background, and environment"},
 		},
 		{
 			name:  "mixed case property name",
 			input: `{"command":"true","Background":true}`,
 			cfg:   defaultCfg,
-			want:  []string{"execute_command", "Background", "background", "exact lowercase", "command, directory, timeout, and background"},
+			want:  []string{"execute_command", "Background", "background", "exact lowercase", "command, directory, timeout, background, and environment"},
 		},
 		{
 			name:  "duplicate property first invalid second valid",
 			input: `{"command":false,"command":"true"}`,
 			cfg:   defaultCfg,
-			want:  []string{"execute_command", "duplicate", "command", "command, directory, timeout, and background"},
+			want:  []string{"execute_command", "duplicate", "command", "command, directory, timeout, background, and environment"},
 		},
 		{
 			name:  "duplicate property both valid",
@@ -446,6 +458,30 @@ func TestValidateExecuteCommandInvalid(t *testing.T) {
 			want:  []string{"timeout", "background", "foreground"},
 		},
 		{
+			name:  "environment wrong type null",
+			input: `{"command":"true","environment":null}`,
+			cfg:   defaultCfg,
+			want:  []string{"execute_command", "environment", "string"},
+		},
+		{
+			name:  "environment wrong type number",
+			input: `{"command":"true","environment":5}`,
+			cfg:   defaultCfg,
+			want:  []string{"execute_command", "environment", "string"},
+		},
+		{
+			name:  "uppercase environment property",
+			input: `{"command":"true","Environment":"amber"}`,
+			cfg:   defaultCfg,
+			want:  []string{"execute_command", "Environment", "environment", "exact lowercase"},
+		},
+		{
+			name:  "duplicate environment property",
+			input: `{"command":"true","environment":"amber","environment":"host"}`,
+			cfg:   defaultCfg,
+			want:  []string{"execute_command", "duplicate", "environment"},
+		},
+		{
 			name:  "unsupported configured shell",
 			input: `{"command":"true"}`,
 			cfg:   CommandConfig{Shell: "fish", DefaultTimeout: time.Minute},
@@ -466,9 +502,32 @@ func TestValidateExecuteCommandInvalid(t *testing.T) {
 }
 
 func TestValidateShellInfoArgsValid(t *testing.T) {
-	for _, input := range []string{"{}", " { } ", "{}\n", "{\t}\n"} {
+	for _, input := range []string{
+		"{}", " { } ", "{}\n", "{\t}\n",
+		`{"environment":"default"}`,
+		`{"environment":"cri"}`,
+		` { "environment" : "host" } `,
+	} {
 		t.Run(input, func(t *testing.T) {
 			require.NoError(t, ValidateShellInfoArgs(input))
+		})
+	}
+}
+
+func TestDecodeShellInfoArgsSelector(t *testing.T) {
+	for _, tc := range []struct {
+		input string
+		want  string
+	}{
+		{input: "{}", want: ""},
+		{input: `{"environment":""}`, want: ""},
+		{input: `{"environment":"default"}`, want: "default"},
+		{input: `{"environment":" my-shell "}`, want: " my-shell "},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			selector, err := decodeShellInfoArgs(tc.input)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, selector)
 		})
 	}
 }
@@ -479,40 +538,70 @@ func TestValidateShellInfoArgsInvalid(t *testing.T) {
 		input string
 		want  []string
 	}{
-		{name: "empty", input: "", want: []string{"shell_info", "no parameters", "{}"}},
-		{name: "whitespace only", input: "   ", want: []string{"shell_info", "no parameters", "{}"}},
-		{name: "malformed", input: "{", want: []string{"shell_info", "no parameters"}},
-		{name: "array", input: "[]", want: []string{"shell_info", "no parameters"}},
-		{name: "null", input: "null", want: []string{"shell_info", "no parameters"}},
-		{name: "string", input: `"text"`, want: []string{"shell_info", "no parameters"}},
-		{name: "number", input: "5", want: []string{"shell_info", "no parameters"}},
-		{name: "boolean", input: "true", want: []string{"shell_info", "no parameters"}},
+		{name: "empty", input: "", want: []string{"shell_info", "could not parse", "only environment"}},
+		{name: "whitespace only", input: "   ", want: []string{"shell_info", "could not parse", "only environment"}},
+		{name: "malformed", input: "{", want: []string{"shell_info", "could not parse", "only environment"}},
+		{name: "array", input: "[]", want: []string{"shell_info", "JSON object", "array", "environment"}},
+		{name: "null", input: "null", want: []string{"shell_info", "JSON object", "null", "environment"}},
+		{name: "string", input: `"text"`, want: []string{"shell_info", "JSON object", "string", "environment"}},
+		{name: "number", input: "5", want: []string{"shell_info", "JSON object", "number", "environment"}},
+		{name: "boolean", input: "true", want: []string{"shell_info", "JSON object", "boolean", "environment"}},
 		{
 			name:  "extra property",
 			input: `{"command":"true"}`,
-			want:  []string{"shell_info", "no parameters", "command"},
+			want:  []string{"shell_info", "unknown argument", "command", "only environment"},
 		},
 		{
 			name:  "multiple extra properties",
 			input: `{"b":2,"a":1}`,
-			want:  []string{"shell_info", "no parameters", "a", "b"},
+			want:  []string{"shell_info", "unknown argument", "only environment"},
 		},
-		{name: "trailing object", input: "{}{}", want: []string{"shell_info", "no parameters", "trailing"}},
-		{name: "trailing scalar", input: "{} 1", want: []string{"shell_info", "no parameters", "trailing"}},
-		{name: "trailing garbage", input: "{} trailing", want: []string{"shell_info", "no parameters"}},
+		{
+			name:  "uppercase environment property",
+			input: `{"Environment":"cri"}`,
+			want:  []string{"shell_info", "unknown argument", "Environment", "only environment"},
+		},
+		{
+			name:  "duplicate environment property",
+			input: `{"environment":"cri","environment":"host"}`,
+			want:  []string{"shell_info", "duplicate argument", "environment"},
+		},
+		{
+			name:  "environment wrong type number",
+			input: `{"environment":5}`,
+			want:  []string{"environment", "must be a string"},
+		},
+		{
+			name:  "environment wrong type null",
+			input: `{"environment":null}`,
+			want:  []string{"environment", "must be a string"},
+		},
+		{
+			name:  "environment wrong type boolean",
+			input: `{"environment":true}`,
+			want:  []string{"environment", "must be a string"},
+		},
+		{
+			name:  "environment wrong type array",
+			input: `{"environment":["cri"]}`,
+			want:  []string{"environment", "must be a string"},
+		},
+		{name: "trailing object", input: "{}{}", want: []string{"shell_info", "trailing", "only environment"}},
+		{name: "trailing scalar", input: "{} 1", want: []string{"shell_info", "trailing", "only environment"}},
+		{name: "trailing garbage", input: "{} trailing", want: []string{"shell_info", "trailing", "only environment"}},
 		{
 			name:  "vertical tab around object",
 			input: "\v{}\v",
-			want:  []string{"shell_info", "no parameters"},
+			want:  []string{"shell_info", "could not parse", "only environment"},
 		},
 		{
 			name:  "trailing vertical tab",
 			input: "{}\v",
-			want:  []string{"shell_info", "trailing", "no parameters"},
+			want:  []string{"shell_info", "trailing", "only environment"},
 		},
 		{
 			name:  "invalid utf8 inside string",
-			input: "{\"a\":\"bad\xff\"}",
+			input: "{\"environment\":\"bad\xff\"}",
 			want:  []string{"shell_info", "valid UTF-8"},
 		},
 	}
@@ -527,7 +616,6 @@ func TestValidateShellInfoArgsInvalid(t *testing.T) {
 		})
 	}
 }
-
 func TestValidateRejectsInvalidUTF8WithoutEchoingInput(t *testing.T) {
 	const sentinel = "secret-SENTINEL"
 

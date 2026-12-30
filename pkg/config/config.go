@@ -762,38 +762,14 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("filesystem.enabled", defaultConfig.Filesystem.Enabled)
 	v.SetDefault("filesystem.allowed_directories", defaultConfig.Filesystem.AllowedDirectories)
 
-	// shell defaults. Shell configuration is YAML-only; each leaf gets a
-	// default so the nested decode preserves presence distinctions for
-	// explicit empty lists and zero values.
+	// shell defaults. Shell configuration is YAML-only; keep defaults only
+	// for the shared leaves so the whole-struct decode preserves explicit
+	// empty lists and does not inject old single-runtime keys.
 	shellDefaults := defaultConfig.Shell
 	v.SetDefault("shell.enabled", shellDefaults.Enabled)
-	v.SetDefault("shell.runtime", shellDefaults.Runtime)
 	v.SetDefault("shell.shell", shellDefaults.Shell)
 	v.SetDefault("shell.timeout", shellDefaults.Timeout)
 	v.SetDefault("shell.max_output_bytes", shellDefaults.MaxOutputBytes)
-	v.SetDefault("shell.host.inheritEnv", *shellDefaults.Host.InheritEnv)
-	v.SetDefault("shell.host.env", shellDefaults.Host.Env)
-	v.SetDefault("shell.host.workingDir", shellDefaults.Host.WorkingDir)
-	v.SetDefault("shell.cri.runtimeEndpoint", shellDefaults.CRI.RuntimeEndpoint)
-	v.SetDefault("shell.cri.instanceName", shellDefaults.CRI.InstanceName)
-	v.SetDefault("shell.cri.emptyDirRoot", shellDefaults.CRI.EmptyDirRoot)
-	v.SetDefault("shell.cri.lifetime", shellDefaults.CRI.Lifetime)
-	v.SetDefault("shell.cri.conflictPolicy", shellDefaults.CRI.ConflictPolicy)
-	v.SetDefault("shell.cri.image", shellDefaults.CRI.Image)
-	v.SetDefault("shell.cri.imagePullPolicy", shellDefaults.CRI.ImagePullPolicy)
-	v.SetDefault("shell.cri.command", shellDefaults.CRI.Command)
-	v.SetDefault("shell.cri.args", shellDefaults.CRI.Args)
-	v.SetDefault("shell.cri.workingDir", shellDefaults.CRI.WorkingDir)
-	v.SetDefault("shell.cri.env", shellDefaults.CRI.Env)
-	v.SetDefault("shell.cri.resources.limits.cpu", *shellDefaults.CRI.Resources.Limits.CPU)
-	v.SetDefault("shell.cri.resources.limits.memory", *shellDefaults.CRI.Resources.Limits.Memory)
-	v.SetDefault("shell.cri.securityContext.allowPrivilegeEscalation", shellDefaults.CRI.SecurityContext.AllowPrivilegeEscalation)
-	v.SetDefault("shell.cri.securityContext.readOnlyRootFilesystem", shellDefaults.CRI.SecurityContext.ReadOnlyRootFilesystem)
-	v.SetDefault("shell.cri.securityContext.capabilities.drop", *shellDefaults.CRI.SecurityContext.Capabilities.Drop)
-	v.SetDefault("shell.cri.securityContext.seccompProfile.type", shellDefaults.CRI.SecurityContext.SeccompProfile.Type)
-	v.SetDefault("shell.cri.securityContext.seccompProfile.localhostProfile", shellDefaults.CRI.SecurityContext.SeccompProfile.LocalhostProfile)
-	v.SetDefault("shell.cri.volumes", shellDefaults.CRI.Volumes)
-	v.SetDefault("shell.cri.volumeMounts", shellDefaults.CRI.VolumeMounts)
 }
 
 func SetFlags(cmd *cobra.Command) {
@@ -1202,8 +1178,8 @@ func (c *Config) validate() error {
 		return err
 	}
 
-	// Shell validation is enabled-gated and inspects only the selected
-	// runtime block.
+	// Shell validation is enabled-gated and validates shared settings and
+	// every configured environment with environment-scoped paths.
 	if err := c.Shell.validate(); err != nil {
 		return err
 	}

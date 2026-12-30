@@ -346,7 +346,7 @@ func (o *criBackgroundControlOutput) pid() (int, bool) {
 	return value, true
 }
 
-func newLauncherMarkerError(stage launcherMarkerStage, background bool, directoryArg, logPath string) error {
+func newLauncherMarkerError(stage launcherMarkerStage, background bool, directoryArg, logPath, environment string) error {
 	switch stage {
 	case launcherMarkerDirError:
 		scope := "foreground command"
@@ -354,9 +354,8 @@ func newLauncherMarkerError(stage launcherMarkerStage, background bool, director
 			scope = "background command"
 		}
 		message := fmt.Sprintf(
-			"CRI command launch failed in the directory stage: the configured working directory %q is not accessible inside the shared workload container, so the %s was not started and was not replayed; verify the directory exists and is accessible to the workload user, correct the execute_command directory argument or shell.cri.workingDir, and then retry",
-			directoryArg,
-			scope,
+			"CRI command launch failed in the directory stage: the configured working directory %q is not accessible inside the shared workload container, so the %s was not started and was not replayed; verify the directory exists and is accessible to the workload user, correct the execute_command directory argument or shell.environments.%s.cri.workingDir, and then retry",
+			directoryArg, scope, environment,
 		)
 		return errors.New(message)
 	case launcherMarkerLogError:

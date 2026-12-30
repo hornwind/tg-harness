@@ -289,9 +289,13 @@ func TestLegacyShellWarningStartup(t *testing.T) {
 
 			raw := config.DefaultShellConfig()
 			raw.Enabled = tc.shellEnabled
-			raw.Runtime = "host"
 			raw.Shell = "sh"
-			raw.Host.WorkingDir = t.TempDir()
+			raw.Environments = map[string]config.ShellEnvironmentConfig{
+				"host": {
+					Runtime: "host",
+					Host:    config.ShellHostConfig{WorkingDir: t.TempDir()},
+				},
+			}
 			setShellRegistrationConfig(t, &config.Config{Shell: raw})
 
 			registry := GetLangChainToolRegistry()

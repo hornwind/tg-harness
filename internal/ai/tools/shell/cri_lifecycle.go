@@ -33,22 +33,23 @@ const (
 )
 
 type criDiscovery struct {
-	Status             criStatus
-	RecreationPending  bool
-	ContainerID        string
-	SandboxID          string
-	SandboxMetadata    *runtimeapi.PodSandboxMetadata
-	StartedAt          time.Time
-	HasStartTimestamp  bool
-	StoredConfigHash   string
-	emptyDirGeneration string
-	Details            string
-	Err                error
+	Status            criStatus
+	RecreationPending bool
+	ContainerID       string
+	SandboxID         string
+	SandboxMetadata   *runtimeapi.PodSandboxMetadata
+	StartedAt         time.Time
+	HasStartTimestamp bool
+	StoredConfigHash  string
+	emptyDir          emptyDirEvidence
+	Details           string
+	Err               error
 }
 
 type criDiscoveryState struct {
 	discovery       criDiscovery
 	ownedSandboxIDs []string
+	containers      []*runtimeapi.Container
 }
 
 type criExecSessionOpener func(context.Context, criClient, string, []string) (*execSession, error)
@@ -60,6 +61,7 @@ type criExecutor struct {
 	model        workloadModel
 	client       criClient
 	instanceName string
+	hostPaths    []criHostPath
 
 	guard         chan struct{}
 	guardWaitHook func()
@@ -72,19 +74,16 @@ type criExecutor struct {
 
 	openSession   criExecSessionOpener
 	streamSession criExecSessionStreamer
-
-	closeOnce sync.Once
-	closeErr  error
 }
 
-func newCRIExecutor(effective config.ShellEffective, client criClient, instanceName string) (*criExecutor, error) {
+func newCRIExecutor(effective config.ShellEffective, client criClient, instanceName string, paths []criHostPath) (*criExecutor, error) {
 	redactor := newCRIErrorRedactor(effective, instanceName)
 
-	model, err := newWorkloadModel(effective)
+	model, err := newWorkloadModel(effective, paths...)
 	if err != nil {
 		message := fmt.Sprintf(
-			"CRI config stage failed: %s; correct the shell.cri configuration and retry",
-			redactor.Redact(err.Error()),
+			"CRI config stage failed: %s; correct shell.environments.%s.cri and retry",
+			redactor.Redact(err.Error()), effective.Name,
 		)
 		return nil, criErrorWithCause(message, err)
 	}
@@ -99,6 +98,7 @@ func newCRIExecutor(effective config.ShellEffective, client criClient, instanceN
 		model:        model,
 		client:       client,
 		instanceName: instanceName,
+		hostPaths:    paths,
 		guard:        make(chan struct{}, 1),
 		clock:        time.Now,
 		random:       rand.Reader,
@@ -182,8 +182,12 @@ func criLifecycleLogger(stage, outcome string) *logging.Logger {
 		WithString("outcome", outcome)
 }
 
+func (e *criExecutor) lifecycleLogger(stage, outcome string) *logging.Logger {
+	return criLifecycleLogger(stage, outcome).WithString("environment", e.effective.Name)
+}
+
 func (e *criExecutor) logStageSuccess(stage string, status criStatus) {
-	logger := criLifecycleLogger(stage, "success")
+	logger := e.lifecycleLogger(stage, "success")
 	if status != "" {
 		logger = logger.WithString("status", string(status))
 	}
@@ -191,7 +195,7 @@ func (e *criExecutor) logStageSuccess(stage string, status criStatus) {
 }
 
 func (e *criExecutor) logStageFailure(stage string, status criStatus, err error) {
-	logger := criLifecycleLogger(stage, "failed")
+	logger := e.lifecycleLogger(stage, "failed")
 	if status != "" {
 		logger = logger.WithString("status", string(status))
 	}
@@ -232,6 +236,9 @@ func (e *criExecutor) streamSessionFunc() criExecSessionStreamer {
 }
 
 func (e *criExecutor) identityError() error {
+	if e.effective.Name == "" {
+		return errors.New("CRI discovery stage failed: the shell environment identity is unavailable")
+	}
 	return errors.New(
 		"CRI config/discovery stage failed: the shell instance identity is unavailable because shell.cri.instanceName is empty and no Telegram bot ID was provided; configure shell.cri.instanceName or start the bot through the router with a valid bot identity, then retry",
 	)
@@ -299,19 +306,6 @@ func (e *criExecutor) guardContextError(ctxErr error) error {
 	return criErrorWithCause(message, ctxErr)
 }
 
-func (e *criExecutor) Close() error {
-	if e == nil {
-		return nil
-	}
-	e.closeOnce.Do(func() {
-		if e.client == nil {
-			return
-		}
-		e.closeErr = e.client.Close()
-	})
-	return e.closeErr
-}
-
 func (e *criExecutor) StartupEnsure(ctx context.Context) error {
 	attemptCtx, cancel := context.WithTimeout(ctx, criStartupAttemptTimeout)
 	defer cancel()
@@ -329,7 +323,7 @@ func (e *criExecutor) StartupEnsure(ctx context.Context) error {
 }
 
 func (e *criExecutor) ensure(ctx context.Context) (string, criStatus, error) {
-	if e.instanceName == "" {
+	if e.instanceName == "" || e.effective.Name == "" {
 		err := e.identityError()
 		e.logStageFailure("recovery", criStatusUnavailable, err)
 		return "", criStatusUnavailable, err
@@ -375,7 +369,7 @@ func (e *criExecutor) ensureLocked(ctx context.Context) (string, criStatus, erro
 			return "", status, e.wrapError("CRI mount isolation check failed before reuse", "correct the configured host paths before executing commands", err)
 		}
 		if e.isVerified(discovery.ContainerID) {
-			criLifecycleLogger("probe", "skipped").
+			e.lifecycleLogger("probe", "skipped").
 				WithString("status", string(criStatusRunning)).
 				Info("CRI shell readiness probe skipped for verified workload")
 			return discovery.ContainerID, status, nil
@@ -403,7 +397,7 @@ func (e *criExecutor) ensureLocked(ctx context.Context) (string, criStatus, erro
 		if err := e.prepareWorkload(ctx); err != nil {
 			return "", status, err
 		}
-		if err := e.removePodSandbox(ctx, discovery.SandboxID, status); err != nil {
+		if err := e.removePodSandbox(ctx, discovery.SandboxID, status, state.containers); err != nil {
 			return "", status, err
 		}
 		containerID, err := e.createFreshSandboxWorkload(ctx)
@@ -412,7 +406,7 @@ func (e *criExecutor) ensureLocked(ctx context.Context) (string, criStatus, erro
 	case criStatusStopped, criStatusOutdated, criStatusExpired:
 		e.clearVerified()
 		if status == criStatusExpired {
-			criLifecycleLogger("recovery", "expired").
+			e.lifecycleLogger("recovery", "expired").
 				WithString("status", string(criStatusExpired)).
 				Info("CRI shell workload lifetime elapsed; recreating workload")
 		}
@@ -422,19 +416,19 @@ func (e *criExecutor) ensureLocked(ctx context.Context) (string, criStatus, erro
 		if err := e.removeWorkloadContainer(ctx, discovery.ContainerID, status); err != nil {
 			return "", status, err
 		}
-		e.retireEmptyDirs(discovery.emptyDirGeneration)
+		_ = e.emptyDirs().retire(discovery.emptyDir, e.hostPaths, e.lifecycleLogger("recovery", "removed").WithString("container", discovery.ContainerID))
 		containerID, err := e.createWorkloadInReadySandbox(ctx, discovery.SandboxID, discovery.SandboxMetadata)
 		return containerID, status, err
 
 	case criStatusConflict:
 		e.clearVerified()
-		criLifecycleLogger("conflict", "detected").
+		e.lifecycleLogger("conflict", "detected").
 			WithString("status", string(criStatusConflict)).
 			WithString("policy", e.effective.CRI.ConflictPolicy).
 			WithInt("count", len(state.ownedSandboxIDs)).
 			Warn("CRI shell workload conflict detected")
 		if e.effective.CRI.ConflictPolicy != criConflictPolicyRecreate {
-			criLifecycleLogger("conflict", "blocked").
+			e.lifecycleLogger("conflict", "blocked").
 				WithString("status", string(criStatusConflict)).
 				WithString("policy", e.effective.CRI.ConflictPolicy).
 				Warn("CRI shell workload conflict blocked recovery")
@@ -444,11 +438,23 @@ func (e *criExecutor) ensureLocked(ctx context.Context) (string, criStatus, erro
 			return "", status, err
 		}
 		for _, sandboxID := range state.ownedSandboxIDs {
-			if err := e.removeConflictingSandbox(ctx, sandboxID); err != nil {
+			containers := state.containers
+			if len(state.ownedSandboxIDs) > 1 {
+				var err error
+				containers, err = e.client.ListContainers(ctx, sandboxID)
+				if err != nil {
+					containers = nil
+					e.lifecycleLogger("recovery", "cleanup-unconfirmed").
+						WithString("sandbox", sandboxID).
+						WithString("error", e.redactDetail(err.Error())).
+						Warn("could not inspect retired emptyDir annotations; check the original shell.cri.emptyDirRoot for manual cleanup")
+				}
+			}
+			if err := e.removePodSandbox(ctx, sandboxID, status, containers); err != nil {
 				return "", status, err
 			}
 		}
-		criLifecycleLogger("conflict", "resolved").
+		e.lifecycleLogger("conflict", "resolved").
 			WithString("status", string(criStatusConflict)).
 			WithString("policy", e.effective.CRI.ConflictPolicy).
 			WithInt("count", len(state.ownedSandboxIDs)).
@@ -468,8 +474,8 @@ func (e *criExecutor) ensureLocked(ctx context.Context) (string, criStatus, erro
 
 func (e *criExecutor) conflictError(details string) error {
 	message := fmt.Sprintf(
-		"CRI conflict stage failed: %s; resolve the duplicate or unexpected resources manually, or set shell.cri.conflictPolicy to %q to remove the owned conflicting sandboxes (including any foreign members) and recreate one workload, then retry; no resources were deleted or created",
-		details,
+		"CRI conflict stage failed: %s; resolve the duplicate or unexpected resources manually, or set shell.environments.%s.cri.conflictPolicy to %q to remove the owned conflicting sandboxes (including any foreign members) and recreate one workload, then retry; no resources were deleted or created",
+		details, e.effective.Name,
 		criConflictPolicyRecreate,
 	)
 	return errors.New(message)
@@ -487,15 +493,15 @@ func (e *criExecutor) prepareWorkload(ctx context.Context) error {
 		)
 	}
 	if err := e.checkEmptyDirRoot(); err != nil {
-		return e.wrapError("CRI emptyDir preparation failed", "provide an existing private shell.cri.emptyDirRoot writable by the bot user; no workload changes were attempted", err)
+		return e.wrapError("CRI emptyDir preparation failed", "allow the bot user to create shell.cri.emptyDirRoot or provide a private directory owned by it (mode 0700); no workload changes were attempted", err)
 	}
 	if err := e.ensureContextActive(ctx, "before acquiring the workload image"); err != nil {
 		return err
 	}
-	if err := ensureImage(ctx, e.client, e.model.Image(), e.model.ImagePullPolicy()); err != nil {
+	if err := ensureImage(ctx, e.client, e.effective.Name, e.model.Image(), e.model.ImagePullPolicy()); err != nil {
 		return e.wrapError(
 			"CRI image stage failed while acquiring the configured shell image",
-			"existing workload resources were left untouched; check shell.cri.image, shell.cri.imagePullPolicy, image availability, and CRI runtime connectivity, then retry",
+			fmt.Sprintf("existing workload resources were left untouched; check shell.environments.%[1]s.cri.image and shell.environments.%[1]s.cri.imagePullPolicy, image availability, and CRI runtime connectivity, then retry", e.effective.Name),
 			err,
 		)
 	}
@@ -603,6 +609,9 @@ func (e *criExecutor) createContainerInSandbox(
 	if err := e.model.checkProvisionedMounts(); err != nil {
 		return "", e.wrapError("CRI mount isolation check failed before creation", "verify the host paths and retry", err)
 	}
+	if err := checkVolumeSeparation(e.effective.CRI.EmptyDirRoot, e.hostPaths); err != nil {
+		return "", err
+	}
 	cfg := e.model.NewContainerConfig(e.instanceName)
 	if err := e.mountEmptyDirs(cfg); err != nil {
 		return "", e.wrapError("CRI emptyDir creation failed", "check free space and permissions under shell.cri.emptyDirRoot", err)
@@ -611,7 +620,7 @@ func (e *criExecutor) createContainerInSandbox(
 	if err != nil {
 		return "", e.wrapError(
 			"CRI workload stage failed while creating the workload container",
-			"no speculative cleanup was attempted and the next valid command will rediscover the runtime state; check shell.cri.image, command/args, mounts, resources, securityContext, and CRI runtime availability, then retry",
+			fmt.Sprintf("no speculative cleanup was attempted and the next valid command will rediscover the runtime state; check the image, command, args, mounts, resources and security settings under shell.environments.%s.cri and CRI runtime availability, then retry", e.effective.Name),
 			err,
 		)
 	}
@@ -630,49 +639,53 @@ func (e *criExecutor) startContainer(ctx context.Context, containerID string) er
 	if err := e.client.StartContainer(ctx, containerID); err != nil {
 		return e.wrapError(
 			"CRI workload stage failed while starting the workload container",
-			"no speculative cleanup was attempted and the next valid command will rediscover the runtime state; ensure shell.cri.command and shell.cri.args keep the container startup process running, check the image and CRI runtime, then retry",
+			fmt.Sprintf("no speculative cleanup was attempted and the next valid command will rediscover the runtime state; ensure shell.environments.%[1]s.cri.command and shell.environments.%[1]s.cri.args keep the container startup process running, check the image and CRI runtime, then retry", e.effective.Name),
 			err,
 		)
 	}
 	return nil
 }
 
-func (e *criExecutor) removePodSandbox(ctx context.Context, sandboxID string, reason criStatus) error {
+func (e *criExecutor) removePodSandbox(ctx context.Context, sandboxID string, reason criStatus, containers []*runtimeapi.Container) error {
 	if err := e.ensureContextActive(ctx, "before removing the owned sandbox"); err != nil {
 		return err
 	}
+	if err := checkVolumeSeparation(e.effective.CRI.EmptyDirRoot, e.hostPaths); err != nil {
+		return err
+	}
+	logger := e.lifecycleLogger("recovery", "cleanup").
+		WithString("sandbox", sandboxID).
+		WithString("status", string(reason))
+	evidence := sandboxEmptyDirs(ctx, e.client, containers, sandboxID, e.instanceName, e.effective.Name, logger)
 	if err := e.client.RemovePodSandbox(ctx, sandboxID); err != nil {
+		if reason == criStatusConflict {
+			return e.wrapError(
+				"CRI conflict cleanup stage failed while removing an owned conflicting sandbox",
+				"no new sandbox or workload was created and the next valid command will rediscover the runtime state; check CRI runtime availability and retry",
+				err,
+			)
+		}
 		return e.wrapError(
 			"CRI sandbox cleanup stage failed while removing the owned sandbox",
 			"no new sandbox or workload was created and the next valid command will rediscover the runtime state; check CRI runtime availability and retry",
 			err,
 		)
 	}
-	criLifecycleLogger("recovery", "removed").
+	e.lifecycleLogger("recovery", "removed").
+		WithString("sandbox", sandboxID).
 		WithString("status", string(reason)).
 		Info("CRI shell owned sandbox removed")
-	return nil
-}
-
-func (e *criExecutor) removeConflictingSandbox(ctx context.Context, sandboxID string) error {
-	if err := e.ensureContextActive(ctx, "before removing a conflicting sandbox"); err != nil {
-		return err
+	for _, generation := range evidence {
+		_ = e.emptyDirs().retire(generation, e.hostPaths, logger)
 	}
-	if err := e.client.RemovePodSandbox(ctx, sandboxID); err != nil {
-		return e.wrapError(
-			"CRI conflict cleanup stage failed while removing an owned conflicting sandbox",
-			"no new sandbox or workload was created and the next valid command will rediscover the runtime state; check CRI runtime availability and retry",
-			err,
-		)
-	}
-	criLifecycleLogger("recovery", "removed").
-		WithString("status", string(criStatusConflict)).
-		Info("CRI shell owned conflicting sandbox removed")
 	return nil
 }
 
 func (e *criExecutor) removeWorkloadContainer(ctx context.Context, containerID string, reason criStatus) error {
 	if err := e.ensureContextActive(ctx, "before removing the existing workload container"); err != nil {
+		return err
+	}
+	if err := checkVolumeSeparation(e.effective.CRI.EmptyDirRoot, e.hostPaths); err != nil {
 		return err
 	}
 	if err := e.client.RemoveContainer(ctx, containerID); err != nil {
@@ -682,14 +695,14 @@ func (e *criExecutor) removeWorkloadContainer(ctx context.Context, containerID s
 			err,
 		)
 	}
-	criLifecycleLogger("recovery", "removed").
+	e.lifecycleLogger("recovery", "removed").
 		WithString("status", string(reason)).
 		Info("CRI shell existing workload container removed")
 	return nil
 }
 
 func (e *criExecutor) logRecreatedWorkload() {
-	criLifecycleLogger("recovery", "recreated").
+	e.lifecycleLogger("recovery", "recreated").
 		Info("CRI shell workload container started")
 }
 
@@ -698,7 +711,7 @@ func (e *criExecutor) Discover(ctx context.Context) criDiscovery {
 }
 
 func (e *criExecutor) discover(ctx context.Context) criDiscoveryState {
-	if e.instanceName == "" {
+	if e.instanceName == "" || e.effective.Name == "" {
 		err := e.identityError()
 		return criDiscoveryState{discovery: criDiscovery{
 			Status:            criStatusUnavailable,
@@ -708,7 +721,8 @@ func (e *criExecutor) discover(ctx context.Context) criDiscoveryState {
 		}}
 	}
 
-	sandboxes, err := e.client.ListPodSandboxes(ctx, ownershipLabels(e.instanceName))
+	labels := environmentLabels(e.instanceName, e.effective.Name)
+	listed, err := e.client.ListPodSandboxes(ctx, labels)
 	if err != nil {
 		err = e.wrapError(
 			"CRI connect/discovery stage failed while listing owned shell sandboxes",
@@ -718,11 +732,16 @@ func (e *criExecutor) discover(ctx context.Context) criDiscoveryState {
 		return e.unavailableDiscovery("", "", "CRI shell sandbox discovery failed; runtime state is unknown and no mutation was attempted", err)
 	}
 
-	ownedSandboxIDs := make([]string, 0, len(sandboxes))
-	for _, sandbox := range sandboxes {
-		if !isOwnedShellSandbox(sandbox, e.instanceName) {
+	counts := sandboxIDCounts(listed)
+	var sandboxes []*runtimeapi.PodSandbox
+	var ownedSandboxIDs []string
+	for _, sandbox := range listed {
+		if sandbox != nil && !matchesOwnership(sandbox.GetLabels(), labels) {
+			continue
+		}
+		if sandbox.GetId() == "" || counts[sandbox.GetId()] != 1 {
 			err = errors.New(
-				"CRI connect/discovery stage failed while validating owned shell sandboxes: the CRI runtime returned an entry that is nil, has an empty ID, or does not carry the expected ownership labels for this shell instance; runtime state is unknown and no mutation was attempted; verify the CRI adapter response and shell.cri.instanceName configuration, then retry",
+				"CRI connect/discovery stage failed while validating owned shell sandboxes: the CRI runtime returned a nil entry or an empty or ambiguous ID for the expected ownership labels; runtime state is unknown and no mutation was attempted; verify the CRI adapter response and shell.cri.instanceName configuration, then retry",
 			)
 			return e.unavailableDiscovery(
 				"",
@@ -731,6 +750,7 @@ func (e *criExecutor) discover(ctx context.Context) criDiscoveryState {
 				err,
 			)
 		}
+		sandboxes = append(sandboxes, sandbox)
 		ownedSandboxIDs = append(ownedSandboxIDs, sandbox.GetId())
 	}
 
@@ -739,7 +759,7 @@ func (e *criExecutor) discover(ctx context.Context) criDiscoveryState {
 			discovery: criDiscovery{
 				Status:            criStatusMissing,
 				RecreationPending: true,
-				Details:           "no owned shell sandbox exists for the configured instance",
+				Details:           "no owned shell sandbox exists for the configured environment",
 			},
 			ownedSandboxIDs: ownedSandboxIDs,
 		}
@@ -747,7 +767,7 @@ func (e *criExecutor) discover(ctx context.Context) criDiscoveryState {
 
 	if len(sandboxes) > 1 {
 		details := fmt.Sprintf(
-			"found %d owned shell sandboxes for this instance (duplicate resources; exactly one is required)",
+			"found %d owned shell sandboxes for this environment (duplicate resources; exactly one is required)",
 			len(sandboxes),
 		)
 		if len(ownedSandboxIDs) > 0 {
@@ -795,6 +815,10 @@ func (e *criExecutor) discover(ctx context.Context) criDiscoveryState {
 			err,
 		)
 	}
+	if len(sandboxStatus.GetLabels()) > 0 && !matchesOwnership(sandboxStatus.GetLabels(), labels) {
+		err = errors.New("CRI discovery stage failed: the listed sandbox and its status disagree on environment ownership")
+		return e.unavailableDiscovery("", sandboxID, err.Error(), err)
+	}
 	if criSandboxMetadataConflicts(sandboxStatus.GetMetadata(), sandbox.GetMetadata()) {
 		err = errors.New(
 			"CRI connect/discovery stage failed: the listing and PodSandboxStatus returned conflicting immutable sandbox metadata (name, UID, namespace, or attempt); the existing sandbox cannot be reused safely and no mutation was attempted; verify the CRI adapter response and retry",
@@ -835,7 +859,7 @@ func (e *criExecutor) discover(ctx context.Context) criDiscoveryState {
 	expected := make([]*runtimeapi.Container, 0, 1)
 	unexpected := 0
 	for _, container := range containers {
-		if isExpectedWorkloadContainer(container, e.instanceName) {
+		if isExpectedWorkloadContainer(container, e.instanceName, e.effective.Name) {
 			expected = append(expected, container)
 			continue
 		}
@@ -856,6 +880,7 @@ func (e *criExecutor) discover(ctx context.Context) criDiscoveryState {
 				Details:           membershipConflictDetails(sandboxID, len(containers), len(expected), unexpected),
 			},
 			ownedSandboxIDs: ownedSandboxIDs,
+			containers:      containers,
 		}
 	}
 
@@ -885,6 +910,7 @@ func (e *criExecutor) discover(ctx context.Context) criDiscoveryState {
 				Details:           details,
 			},
 			ownedSandboxIDs: ownedSandboxIDs,
+			containers:      containers,
 		}
 	}
 
@@ -900,6 +926,7 @@ func (e *criExecutor) discover(ctx context.Context) criDiscoveryState {
 				Details:           "owned sandbox is not ready",
 			},
 			ownedSandboxIDs: ownedSandboxIDs,
+			containers:      containers,
 		}
 	}
 
@@ -930,6 +957,11 @@ func (e *criExecutor) discover(ctx context.Context) criDiscoveryState {
 		)
 	}
 
+	if len(containerStatus.GetLabels()) > 0 && !matchesOwnership(containerStatus.GetLabels(), labels) {
+		err = errors.New("CRI discovery stage failed: the listed workload and its status disagree on environment ownership")
+		return e.unavailableDiscovery(containerID, sandboxID, err.Error(), err)
+	}
+
 	storedHash := containerStatus.GetAnnotations()[configHashAnnotationKey]
 	if storedHash == "" {
 		storedHash = container.GetAnnotations()[configHashAnnotationKey]
@@ -937,15 +969,22 @@ func (e *criExecutor) discover(ctx context.Context) criDiscoveryState {
 	startedAt, hasStart := criStartedAt(containerStatus.StartedAt)
 
 	base := criDiscovery{
-		ContainerID:        containerID,
-		SandboxID:          sandboxID,
-		StartedAt:          startedAt,
-		HasStartTimestamp:  hasStart,
-		StoredConfigHash:   storedHash,
-		emptyDirGeneration: containerStatus.GetAnnotations()[emptyDirAnnotationKey],
+		ContainerID:       containerID,
+		SandboxID:         sandboxID,
+		StartedAt:         startedAt,
+		HasStartTimestamp: hasStart,
+		StoredConfigHash:  storedHash,
+		emptyDir:          emptyDirAnnotations(container.GetAnnotations()),
 	}
-	if base.emptyDirGeneration == "" {
-		base.emptyDirGeneration = container.GetAnnotations()[emptyDirAnnotationKey]
+
+	statusEmptyDir := emptyDirAnnotations(containerStatus.GetAnnotations())
+	if statusEmptyDir != (emptyDirEvidence{}) {
+		if base.emptyDir == (emptyDirEvidence{}) {
+			base.emptyDir = statusEmptyDir
+		} else if base.emptyDir != statusEmptyDir {
+			// A mismatched annotation pair cannot establish cleanup ownership.
+			base.emptyDir.fingerprint = ""
+		}
 	}
 
 	if containerStatus.State != runtimeapi.ContainerState_CONTAINER_RUNNING {
@@ -1071,7 +1110,7 @@ func (e *criExecutor) recreationPending(status criStatus) bool {
 func membershipConflictDetails(sandboxID string, total, expectedCount, unexpected int) string {
 	if expectedCount > 1 {
 		return fmt.Sprintf(
-			"owned sandbox %q contains %d container(s), including %d expected workload container(s) (multiple expected workload containers) and %d unexpected or foreign container(s); expected exactly one container with all three ownership labels and metadata name %q",
+			"owned sandbox %q contains %d container(s), including %d expected workload container(s) (multiple expected workload containers) and %d unexpected or foreign container(s); expected exactly one container with all four ownership labels and metadata name %q",
 			sandboxID,
 			total,
 			expectedCount,
@@ -1080,26 +1119,13 @@ func membershipConflictDetails(sandboxID string, total, expectedCount, unexpecte
 		)
 	}
 	return fmt.Sprintf(
-		"owned sandbox %q contains %d container(s), including %d unexpected or foreign container(s) and %d expected workload container(s); expected exactly one container with all three ownership labels and metadata name %q",
+		"owned sandbox %q contains %d container(s), including %d unexpected or foreign container(s) and %d expected workload container(s); expected exactly one container with all four ownership labels and metadata name %q",
 		sandboxID,
 		total,
 		unexpected,
 		expectedCount,
 		containerName,
 	)
-}
-
-func isOwnedShellSandbox(sandbox *runtimeapi.PodSandbox, instanceName string) bool {
-	if sandbox == nil || sandbox.GetId() == "" {
-		return false
-	}
-	labels := sandbox.GetLabels()
-	for key, value := range ownershipLabels(instanceName) {
-		if actual, ok := labels[key]; !ok || actual != value {
-			return false
-		}
-	}
-	return true
 }
 
 func criStartedAt(nanoseconds int64) (time.Time, bool) {
@@ -1216,7 +1242,7 @@ func (e *criExecutor) probeOpenGenericError(
 	openErr error,
 ) error {
 	transportReason := criTransportReasonFor(openErr)
-	reason := criTransportFailureDescription(openErr)
+	reason := e.criTransportFailureDescription(openErr)
 	prefix := fmt.Sprintf(
 		"CRI probe stage failed while negotiating an exec session for the readiness probe (%s)",
 		reason,
@@ -1224,8 +1250,8 @@ func (e *criExecutor) probeOpenGenericError(
 	runningGuidance := "the workload container remains running and was not stopped or removed; verify the configured shell exists in the image, ensure the CRI adapter is reachable through shell.cri.runtimeEndpoint, and ensure its streaming listener is bound to loopback (for cri-dockerd use --streaming-bind-addr=127.0.0.1) and reachable, then retry"
 	unknownGuidance := "the workload container was not stopped or removed; verify the workload container state through shell.cri.runtimeEndpoint, verify the configured shell exists in the image, and ensure the CRI adapter and its loopback streaming listener (for cri-dockerd use --streaming-bind-addr=127.0.0.1) are reachable, then retry"
 	if transportReason == criTransportReasonExecutableNotFound {
-		runningGuidance = criExecutableNotFoundRunningGuidance
-		unknownGuidance = criExecutableNotFoundUnknownGuidance
+		runningGuidance = fmt.Sprintf(criExecutableNotFoundRunningGuidance, e.effective.Name)
+		unknownGuidance = fmt.Sprintf(criExecutableNotFoundUnknownGuidance, e.effective.Name)
 	}
 
 	running, observed, absent := false, false, false
@@ -1256,8 +1282,8 @@ func (e *criExecutor) probeOpenGenericError(
 }
 
 const (
-	criExecutableNotFoundRunningGuidance = "the workload container remains running and was not stopped or removed; verify that the configured shell exists in the image and check shell.cri.image and the configured shell, then retry"
-	criExecutableNotFoundUnknownGuidance = "the workload container was not stopped or removed; verify the workload container state through shell.cri.runtimeEndpoint, verify that the configured shell exists in the image, and check shell.cri.image and the configured shell, then retry"
+	criExecutableNotFoundRunningGuidance = "the workload container remains running and was not stopped or removed; verify that the configured shell exists in the image and check shell.environments.%s.cri.image and the configured shell, then retry"
+	criExecutableNotFoundUnknownGuidance = "the workload container was not stopped or removed; verify the workload container state through shell.cri.runtimeEndpoint, verify that the configured shell exists in the image, and check shell.environments.%s.cri.image and the configured shell, then retry"
 )
 
 func (e *criExecutor) classifyProbeOutcome(ctx, probeCtx context.Context, outcome StreamOutcome, containerID string) error {
@@ -1299,7 +1325,7 @@ func (e *criExecutor) probeGenericOutcomeError(
 	commandStarted bool,
 ) error {
 	transportReason := criTransportReasonFor(outcome.Err)
-	reason := criTransportFailureDescription(outcome.Err)
+	reason := e.criTransportFailureDescription(outcome.Err)
 	prefix := fmt.Sprintf(
 		"CRI probe stage failed before the readiness command stream was established: no switched-protocol upgrade was observed (%s)",
 		reason,
@@ -1322,11 +1348,11 @@ func (e *criExecutor) probeGenericOutcomeError(
 	}
 	if transportReason == criTransportReasonExecutableNotFound {
 		if commandStarted {
-			runningGuidance = fmt.Sprintf("%s; %s", criExecutableNotFoundRunningGuidance, criUnknownOutcomeWarning)
-			unknownGuidance = fmt.Sprintf("%s; %s", criExecutableNotFoundUnknownGuidance, criUnknownOutcomeWarning)
+			runningGuidance = fmt.Sprintf("%s; %s", fmt.Sprintf(criExecutableNotFoundRunningGuidance, e.effective.Name), criUnknownOutcomeWarning)
+			unknownGuidance = fmt.Sprintf("%s; %s", fmt.Sprintf(criExecutableNotFoundUnknownGuidance, e.effective.Name), criUnknownOutcomeWarning)
 		} else {
-			runningGuidance = criExecutableNotFoundRunningGuidance
-			unknownGuidance = criExecutableNotFoundUnknownGuidance
+			runningGuidance = fmt.Sprintf(criExecutableNotFoundRunningGuidance, e.effective.Name)
+			unknownGuidance = fmt.Sprintf(criExecutableNotFoundUnknownGuidance, e.effective.Name)
 		}
 	}
 
@@ -1377,32 +1403,32 @@ func (e *criExecutor) probeExitError(ctx context.Context, cause error, container
 	if observed && running {
 		if exitCode == 127 {
 			message := fmt.Sprintf(
-				"CRI probe stage failed: the readiness probe exited with status 127 while the workload container is still running; exit status 127 typically means the configured shell %q could not be found or executed; verify that the configured shell exists in the image and that shell.cri.command and shell.cri.args keep the startup process running, then retry; the workload container remains running and was not stopped or removed",
-				shellName,
+				"CRI probe stage failed: the readiness probe exited with status 127 while the workload container is still running; exit status 127 typically means the configured shell %q could not be found or executed; verify that the configured shell exists in the image and that shell.environments.%[2]s.cri.command and shell.environments.%[2]s.cri.args keep the startup process running, then retry; the workload container remains running and was not stopped or removed",
+				shellName, e.effective.Name,
 			)
 			return criErrorWithCause(message, cause)
 		}
 		message := fmt.Sprintf(
-			"CRI probe stage failed: the readiness probe exited with status %d while the workload container is still running; this is an observation rather than a confirmed cause; check the configured shell %q, shell.cri.command, shell.cri.args, image entrypoint, mounts, and securityContext for conditions that make the probe exit nonzero, then retry; the workload container remains running and was not stopped or removed",
+			"CRI probe stage failed: the readiness probe exited with status %d while the workload container is still running; this is an observation rather than a confirmed cause; check the configured shell %q, shell.environments.%[3]s.cri.command, shell.environments.%[3]s.cri.args, image entrypoint, mounts, and securityContext for conditions that make the probe exit nonzero, then retry; the workload container remains running and was not stopped or removed",
 			exitCode,
-			shellName,
+			shellName, e.effective.Name,
 		)
 		return criErrorWithCause(message, cause)
 	}
 	message := fmt.Sprintf(
-		"CRI probe stage failed: the readiness probe exited with status %d and the workload container state could not be verified; check shell.cri.command, shell.cri.args, and shell.cri.image so the startup process stays running, verify the configured shell %q exists in the image, and ensure the CRI runtime is reachable through shell.cri.runtimeEndpoint, then retry; the workload container was not stopped or removed",
+		"CRI probe stage failed: the readiness probe exited with status %d and the workload container state could not be verified; check shell.environments.%[3]s.cri.command, shell.environments.%[3]s.cri.args, and shell.environments.%[3]s.cri.image so the startup process stays running, verify the configured shell %[2]q exists in the image, and ensure the CRI runtime is reachable through shell.cri.runtimeEndpoint, then retry; the workload container was not stopped or removed",
 		exitCode,
-		shellName,
+		shellName, e.effective.Name,
 	)
 	return criErrorWithCause(message, cause)
 }
 
 func (e *criExecutor) probeExitedStartupError(exitCode int, cause error) error {
 	if exitCode == 127 {
-		message := "CRI probe stage failed: the readiness probe exited with status 127 and the workload container is no longer running; exit status 127 may indicate the configured shell could not be found or launched, and the workload container likely exited because the startup process ended; ensure the configured shell exists in the image and that shell.cri.command and shell.cri.args keep the container's main process running, then retry; the workload container was not stopped or removed and the next valid command will rediscover the runtime state"
+		message := fmt.Sprintf("CRI probe stage failed: the readiness probe exited with status 127 and the workload container is no longer running; exit status 127 may indicate the configured shell could not be found or launched, and the workload container likely exited because the startup process ended; ensure the configured shell exists in the image and that shell.environments.%[1]s.cri.command and shell.environments.%[1]s.cri.args keep the container's main process running, then retry; the workload container was not stopped or removed and the next valid command will rediscover the runtime state", e.effective.Name)
 		return criErrorWithCause(message, cause)
 	}
-	message := "CRI probe stage failed: the workload container is no longer running, so the readiness probe could not run or complete; the configured startup process likely exited immediately; ensure shell.cri.command and shell.cri.args keep the container's main process running (and that the image entrypoint stays running), then retry; the workload container was not stopped or removed and the next valid command will rediscover the runtime state"
+	message := fmt.Sprintf("CRI probe stage failed: the workload container is no longer running, so the readiness probe could not run or complete; the configured startup process likely exited immediately; ensure shell.environments.%[1]s.cri.command and shell.environments.%[1]s.cri.args keep the container's main process running (and that the image entrypoint stays running), then retry; the workload container was not stopped or removed and the next valid command will rediscover the runtime state", e.effective.Name)
 	return criErrorWithCause(message, cause)
 }
 

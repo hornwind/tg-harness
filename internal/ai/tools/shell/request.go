@@ -7,8 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
-	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -37,23 +35,35 @@ type Request struct {
 }
 
 type executeCommandArgs struct {
-	Command    json.RawMessage `json:"command"`
-	Directory  json.RawMessage `json:"directory"`
-	Timeout    json.RawMessage `json:"timeout"`
-	Background json.RawMessage `json:"background"`
+	Environment string
+	Command     json.RawMessage `json:"command"`
+	Directory   json.RawMessage `json:"directory"`
+	Timeout     json.RawMessage `json:"timeout"`
+	Background  json.RawMessage `json:"background"`
 }
 
-const executeCommandAllowedFields = "command, directory, timeout, and background"
+const executeCommandAllowedFields = "command, directory, timeout, background, and environment"
 
 // ValidateExecuteCommand validates execute_command JSON arguments, parses the
 // command once in the configured dialect, builds Request, and runs the fixed
 // filter chain. No side effects occur before every check passes.
 func ValidateExecuteCommand(ctx context.Context, input string, cfg CommandConfig) (Request, error) {
-	args, err := decodeExecuteCommandArgs(input)
+	args, err := decodeToolArgs("execute_command", input)
 	if err != nil {
 		return Request{}, err
 	}
+	return args.validate(ctx, cfg)
+}
 
+// ValidateShellInfoArgs validates shell_info JSON arguments, accepting only
+// an optional environment selector string. Environment resolution happens in
+// the service against its configured snapshot.
+func ValidateShellInfoArgs(input string) error {
+	_, err := decodeShellInfoArgs(input)
+	return err
+}
+
+func (args executeCommandArgs) validate(ctx context.Context, cfg CommandConfig) (Request, error) {
 	command, err := decodeRequiredCommand(args.Command)
 	if err != nil {
 		return Request{}, err
@@ -106,123 +116,61 @@ func ValidateExecuteCommand(ctx context.Context, input string, cfg CommandConfig
 	return req, nil
 }
 
-// ValidateShellInfoArgs accepts only an empty JSON object and rejects
-// malformed JSON, non-object values, and any parameter.
-func ValidateShellInfoArgs(input string) error {
-	if !utf8.ValidString(input) {
-		return fmt.Errorf(
-			"shell_info arguments must be valid UTF-8 JSON text; shell_info takes no parameters, so resend an empty JSON object {} encoded as valid UTF-8 and retry",
-		)
-	}
-	trimmed := trimJSONSpace([]byte(input))
-	if len(trimmed) == 0 {
-		return fmt.Errorf(
-			"shell_info received empty arguments; shell_info takes no parameters, so pass an empty JSON object {} and retry",
-		)
-	}
-
-	decoder := json.NewDecoder(bytes.NewReader(trimmed))
-	var params map[string]json.RawMessage
-	if err := decoder.Decode(&params); err != nil {
-		return fmt.Errorf(
-			"shell_info could not parse its JSON arguments: %v; shell_info takes no parameters, so pass an empty JSON object {} and retry",
-			err,
-		)
-	}
-	if params == nil {
-		return fmt.Errorf(
-			"shell_info arguments must be an empty JSON object {}; shell_info takes no parameters, so pass {} and retry",
-		)
-	}
-	if len(params) > 0 {
-		keys := slices.Sorted(maps.Keys(params))
-		return fmt.Errorf(
-			"shell_info takes no parameters, but got %q; remove all parameters and pass an empty JSON object {} and retry",
-			keys,
-		)
-	}
-
-	var trailing any
-	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
-		if err == nil {
-			return fmt.Errorf(
-				"shell_info received unexpected trailing data after its JSON object; shell_info takes no parameters, so pass exactly one empty JSON object {} and retry",
-			)
-		}
-		return fmt.Errorf(
-			"shell_info received invalid trailing data after its JSON object: %v; shell_info takes no parameters, so pass exactly one empty JSON object {} and retry",
-			err,
-		)
-	}
-	return nil
+func decodeShellInfoArgs(input string) (string, error) {
+	args, err := decodeToolArgs("shell_info", input)
+	return args.Environment, err
 }
 
-func decodeExecuteCommandArgs(input string) (executeCommandArgs, error) {
-	if !utf8.ValidString(input) {
-		return executeCommandArgs{}, fmt.Errorf(
-			"execute_command arguments must be valid UTF-8 JSON text; resend the JSON arguments encoded as valid UTF-8 and retry",
-		)
-	}
-	trimmed := trimJSONSpace([]byte(input))
-	if len(trimmed) == 0 {
-		return executeCommandArgs{}, fmt.Errorf(
-			"execute_command received empty arguments; pass one JSON object with the required \"command\" string and optional directory, timeout, and background fields and retry",
-		)
-	}
-	if trimmed[0] != '{' {
-		var value any
-		if err := json.Unmarshal(trimmed, &value); err != nil {
-			return executeCommandArgs{}, fmt.Errorf(
-				"execute_command could not parse its JSON arguments: %v; pass one JSON object with the required \"command\" field and retry",
-				err,
-			)
-		}
-		return executeCommandArgs{}, fmt.Errorf(
-			"execute_command arguments must be a JSON object, got %s; pass one JSON object with the required \"command\" field and retry",
-			jsonValueKind(trimmed),
-		)
-	}
-
-	decoder := json.NewDecoder(bytes.NewReader(trimmed))
-	openToken, err := decoder.Token()
-	if err != nil {
-		return executeCommandArgs{}, executeCommandJSONParseError(err)
-	}
-	if openToken != json.Delim('{') {
-		return executeCommandArgs{}, fmt.Errorf(
-			"execute_command arguments must be a JSON object; pass one JSON object with the required \"command\" field and retry",
-		)
-	}
-
+// Decode keys individually so duplicate selectors and case variants cannot change routing.
+func decodeToolArgs(tool, input string) (executeCommandArgs, error) {
 	var args executeCommandArgs
-	seen := make(map[string]bool, 4)
+	allowed := executeCommandAllowedFields
+	if tool == "shell_info" {
+		allowed = "environment"
+	}
+	if !utf8.ValidString(input) {
+		return args, fmt.Errorf("%s arguments must be valid UTF-8 JSON text; pass one JSON object with only %s", tool, allowed)
+	}
+	decoder := json.NewDecoder(strings.NewReader(input))
+	parseError := func(err error) error {
+		return fmt.Errorf("%s could not parse arguments: %v; pass one JSON object with only %s", tool, err, allowed)
+	}
+	token, err := decoder.Token()
+	if err != nil {
+		return args, parseError(err)
+	}
+	if token != json.Delim('{') {
+		return args, fmt.Errorf(
+			"%s arguments must be a JSON object, got %s; allowed fields are %s",
+			tool, jsonValueKind(trimJSONSpace([]byte(input))), allowed,
+		)
+	}
+	seen := make(map[string]bool)
 	for decoder.More() {
 		keyToken, err := decoder.Token()
 		if err != nil {
-			return executeCommandArgs{}, executeCommandJSONParseError(err)
+			return args, parseError(err)
 		}
 		key, ok := keyToken.(string)
 		if !ok {
-			return executeCommandArgs{}, fmt.Errorf(
-				"execute_command could not parse its JSON arguments: expected an object property name; pass one JSON object with only %s fields and retry",
-				executeCommandAllowedFields,
-			)
+			return args, fmt.Errorf("%s expected a property name", tool)
 		}
-		var raw json.RawMessage
-		if err := decoder.Decode(&raw); err != nil {
-			return executeCommandArgs{}, executeCommandJSONParseError(err)
-		}
-		if err := checkExecuteCommandFieldName(key); err != nil {
-			return executeCommandArgs{}, err
+		if tool == "shell_info" && key != "environment" {
+			return args, fmt.Errorf("shell_info received unknown argument %q; only environment is allowed", key)
 		}
 		if seen[key] {
-			return executeCommandArgs{}, fmt.Errorf(
-				"execute_command received duplicate argument %q; pass each of %s at most once and retry",
-				key, executeCommandAllowedFields,
-			)
+			return args, fmt.Errorf("%s received duplicate argument %q; pass each of %s at most once", tool, key, allowed)
 		}
 		seen[key] = true
+		var raw json.RawMessage
+		if err := decoder.Decode(&raw); err != nil {
+			return args, parseError(err)
+		}
 		switch key {
+		case "environment":
+			if jsonValueKind(raw) != "string" || json.Unmarshal(raw, &args.Environment) != nil {
+				return args, fmt.Errorf("%s argument environment must be a string", tool)
+			}
 		case "command":
 			args.Command = raw
 		case "directory":
@@ -231,48 +179,21 @@ func decodeExecuteCommandArgs(input string) (executeCommandArgs, error) {
 			args.Timeout = raw
 		case "background":
 			args.Background = raw
+		default:
+			return args, unknownCommandField(key)
 		}
 	}
-	closeToken, err := decoder.Token()
-	if err != nil {
-		return executeCommandArgs{}, executeCommandJSONParseError(err)
+	if _, err := decoder.Token(); err != nil {
+		return args, parseError(err)
 	}
-	if closeToken != json.Delim('}') {
-		return executeCommandArgs{}, fmt.Errorf(
-			"execute_command could not parse its JSON arguments: expected the JSON object to end; pass one JSON object with only %s fields and retry",
-			executeCommandAllowedFields,
-		)
-	}
-
-	var trailing any
-	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
-		if err == nil {
-			return executeCommandArgs{}, fmt.Errorf(
-				"execute_command received unexpected trailing data after its JSON object; pass exactly one JSON object and retry",
-			)
-		}
-		return executeCommandArgs{}, fmt.Errorf(
-			"execute_command received invalid trailing data after its JSON object: %v; pass exactly one JSON object and retry",
-			err,
-		)
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return args, fmt.Errorf("%s received trailing data; pass exactly one JSON object with only %s", tool, allowed)
 	}
 	return args, nil
 }
 
-func executeCommandJSONParseError(err error) error {
-	return fmt.Errorf(
-		"execute_command could not parse its JSON arguments: %v; pass one JSON object with only %s fields and retry",
-		err,
-		executeCommandAllowedFields,
-	)
-}
-
-func checkExecuteCommandFieldName(key string) error {
-	switch key {
-	case "command", "directory", "timeout", "background":
-		return nil
-	}
-	for _, allowed := range [...]string{"command", "directory", "timeout", "background"} {
+func unknownCommandField(key string) error {
+	for _, allowed := range [...]string{"command", "directory", "timeout", "background", "environment"} {
 		if strings.EqualFold(key, allowed) {
 			return fmt.Errorf(
 				"execute_command argument %q must use the exact lowercase property name %q; allowed fields are %s; fix the property name and retry",

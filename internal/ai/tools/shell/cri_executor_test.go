@@ -747,7 +747,7 @@ func TestCRIExecutorForegroundTimeoutCancelAndUnknownOutcomes(t *testing.T) {
 		assert.Contains(t, err.Error(), "the configured shell executable could not be launched")
 		assert.Contains(t, err.Error(), "executable file not found in the image")
 		assert.Contains(t, err.Error(), "configured shell")
-		assert.Contains(t, err.Error(), "shell.cri.image")
+		assert.Contains(t, err.Error(), "shell.environments.cri.cri.image")
 		assert.Contains(t, err.Error(), "the command may have run or may still be running in the shared container and the outcome is unknown")
 		assert.Contains(t, err.Error(), "not replayed")
 		assert.NotContains(t, err.Error(), "OCI runtime")

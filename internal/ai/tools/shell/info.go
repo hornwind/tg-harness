@@ -14,7 +14,40 @@ const (
 	shellRuntimeCRI  = "cri"
 )
 
+type environmentSummary struct {
+	Runtime     string `json:"runtime"`
+	Description string `json:"description,omitempty"`
+	Shell       string `json:"shell"`
+	WorkingDir  string `json:"working_dir"`
+	Image       string `json:"image,omitempty"`
+}
+
+type overviewDocument struct {
+	DefaultEnvironment string                        `json:"default_environment"`
+	Environments       map[string]environmentSummary `json:"environments"`
+}
+
+func overview(snapshot config.ShellSnapshot) overviewDocument {
+	entries := make(map[string]environmentSummary, len(snapshot.Environments))
+	for name, env := range snapshot.Environments {
+		summary := environmentSummary{
+			Runtime:     env.Runtime,
+			Description: env.Description,
+			Shell:       env.Shell,
+			WorkingDir:  env.Host.WorkingDir,
+		}
+		if env.Runtime == shellRuntimeCRI {
+			summary.Image = env.CRI.Image
+			summary.WorkingDir = env.CRI.WorkingDir
+		}
+		entries[name] = summary
+	}
+	return overviewDocument{DefaultEnvironment: snapshot.DefaultEnvironment, Environments: entries}
+}
+
 type hostInfoDocument struct {
+	Environment    string `json:"environment"`
+	Description    string `json:"description,omitempty"`
 	Runtime        string `json:"runtime"`
 	Shell          string `json:"shell"`
 	Timeout        string `json:"timeout"`
@@ -23,6 +56,8 @@ type hostInfoDocument struct {
 }
 
 type criInfoDocument struct {
+	Environment       string              `json:"environment"`
+	Description       string              `json:"description,omitempty"`
 	Runtime           string              `json:"runtime"`
 	Shell             string              `json:"shell"`
 	Timeout           string              `json:"timeout"`
@@ -37,19 +72,21 @@ type criInfoDocument struct {
 
 type mountInfoDocument struct {
 	Name                 string `json:"name"`
-	HostPath             string `json:"hostPath,omitempty"`
-	EmptyDir             bool   `json:"emptyDir,omitempty"`
-	MountPath            string `json:"mountPath"`
-	ReadOnly             bool   `json:"readOnly"`
-	FilesystemAccessible bool   `json:"filesystemAccessible"`
+	HostPath             string `json:"host_path,omitempty"`
+	EmptyDir             bool   `json:"empty_dir,omitempty"`
+	MountPath            string `json:"mount_path"`
+	ReadOnly             bool   `json:"read_only"`
+	FilesystemAccessible bool   `json:"filesystem_accessible"`
 }
 
 func buildHostInfoDocument(effective config.ShellEffective) (hostInfoDocument, error) {
-	workingDir, err := effectiveHostWorkingDir(effective.Host.WorkingDir)
+	workingDir, err := effectiveHostWorkingDir(effective.Name, effective.Host.WorkingDir)
 	if err != nil {
 		return hostInfoDocument{}, err
 	}
 	return hostInfoDocument{
+		Environment:    effective.Name,
+		Description:    effective.Description,
 		Runtime:        shellRuntimeHost,
 		Shell:          effective.Shell,
 		Timeout:        effective.TimeoutText,
@@ -58,14 +95,15 @@ func buildHostInfoDocument(effective config.ShellEffective) (hostInfoDocument, e
 	}, nil
 }
 
-func effectiveHostWorkingDir(configured string) (string, error) {
+func effectiveHostWorkingDir(environment, configured string) (string, error) {
 	if configured != "" && filepath.IsAbs(configured) {
 		return filepath.Clean(configured), nil
 	}
 	cwd, err := os.Getwd()
 	if err != nil {
 		return "", fmt.Errorf(
-			"shell_info could not determine the bot process working directory for shell.host.workingDir: %v; ensure the bot process working directory exists and is accessible, then retry",
+			"shell_info could not determine the bot process working directory for shell.environments.%s.host.workingDir: %v; ensure the bot process working directory exists and is accessible, then retry",
+			environment,
 			err,
 		)
 	}
@@ -90,8 +128,8 @@ func buildCRIInfoDocument(
 		volume, ok := volumes[mount.Name]
 		if !ok {
 			return criInfoDocument{}, fmt.Errorf(
-				"shell_info could not resolve shell.cri.volumeMounts[%d].name %q to a volume under shell.cri.volumes; fix the shell configuration and restart",
-				i, mount.Name,
+				"shell_info could not resolve shell.environments.%s.cri.volumeMounts[%d].name %q to a volume under shell.environments.%s.cri.volumes; fix the shell configuration and restart",
+				effective.Name, i, mount.Name, effective.Name,
 			)
 		}
 		if volume.EmptyDir != nil {
@@ -127,6 +165,8 @@ func buildCRIInfoDocument(
 	}
 
 	return criInfoDocument{
+		Environment:       effective.Name,
+		Description:       effective.Description,
 		Runtime:           shellRuntimeCRI,
 		Shell:             effective.Shell,
 		Timeout:           effective.TimeoutText,
