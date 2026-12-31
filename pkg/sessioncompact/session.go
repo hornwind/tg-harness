@@ -83,7 +83,9 @@ type SessionConfig struct {
 }
 
 // Session owns one session's estimator, progress state and compaction
-// lifecycle. It is single-goroutine and must not be shared across sessions.
+// lifecycle. Its lifecycle still has a single writer and a Session must not be
+// shared across independent sessions; CompactionCount and SummaryUsage are
+// safe to read concurrently while that writer runs.
 type Session struct {
 	previews               map[int]bool
 	limits                 Limits
@@ -122,6 +124,7 @@ type Session struct {
 	summaryCompletionComplete bool
 	summaryTotalComplete      bool
 	summaryUsageSeen          bool
+	statsMu                   sync.Mutex // guards effectiveAttempts and summary accumulators for concurrent getters
 	attemptElapsed            time.Duration
 	lastOutcome               string
 	terminalReason            string
@@ -477,7 +480,9 @@ func (s *Session) commitCandidate(
 	s.ineffective = 0
 	s.suppressed = false
 	s.suppressedAt = eligibleWork{}
+	s.statsMu.Lock()
 	s.effectiveAttempts++
+	s.statsMu.Unlock()
 	s.lastOutcome = "committed"
 	s.terminalReason = ""
 	s.attemptResultLogger(plan, "committed", "", len(*history), result, elapsed, &decision.estimate, &decision.targetReached).

@@ -84,14 +84,14 @@ func textContentResponse(content string) *llms.ContentResponse {
 
 func toolCallResponseWithUsage(
 	info map[string]any,
-	callID, name, args string,
+	callID, name string,
 ) *llms.ContentResponse {
 	return &llms.ContentResponse{Choices: []*llms.ContentChoice{{
 		GenerationInfo: info,
 		ToolCalls: []llms.ToolCall{{
 			ID:           callID,
 			Type:         "function",
-			FunctionCall: &llms.FunctionCall{Name: name, Arguments: args},
+			FunctionCall: &llms.FunctionCall{Name: name, Arguments: "{}"},
 		}},
 	}}}
 }
@@ -185,8 +185,8 @@ func TestSessionAgent_PreflightCompactsLongInitialForkBeforeFirstGenerate(t *tes
 
 	usage := map[string]any{"PromptTokens": int64(100)}
 	model := &recordingSessionModel{replies: []scriptedReply{
-		{response: toolCallResponseWithUsage(usage, "one", "read_file", "{}")},
-		{response: toolCallResponseWithUsage(usage, "two", "search", "{}")},
+		{response: toolCallResponseWithUsage(usage, "one", "read_file")},
+		{response: toolCallResponseWithUsage(usage, "two", "search")},
 		{response: &llms.ContentResponse{Choices: []*llms.ContentChoice{{
 			Content:        "done",
 			GenerationInfo: usage,
@@ -302,7 +302,7 @@ func TestSessionAgent_PlansAfterToolsPairsUsageAndIncludesSyntheticStatus(t *tes
 			"CompletionTokens": int64(1),
 			"TotalTokens":      int64(80000),
 		},
-		"w1", "get_weather", "{}",
+		"w1", "get_weather",
 	)
 	responseTwo := &llms.ContentResponse{Choices: []*llms.ContentChoice{{
 		Content: "done",
@@ -450,7 +450,7 @@ func TestSessionAgent_TerminalFailuresAfterToolsPreventGenerateWithoutTranscript
 			observedCore, logs := observer.New(zapcore.DebugLevel)
 			logger := &logging.Logger{SugaredLogger: zap.New(observedCore).Sugar()}
 			model := &recordingSessionModel{replies: []scriptedReply{
-				{response: toolCallResponseWithUsage(nil, "w1", "get_weather", "{}")},
+				{response: toolCallResponseWithUsage(nil, "w1", "get_weather")},
 				{response: textContentResponse("must not be generated")},
 			}}
 			executor := &testToolExecutor{result: canary + fixedWidth("RESULT", 2900)}

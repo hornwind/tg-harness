@@ -195,6 +195,8 @@ func (s *Session) logTerminated(reason string, cause error) {
 }
 
 func (s *Session) accumulateResult(result RewriteResult) {
+	s.statsMu.Lock()
+	defer s.statsMu.Unlock()
 	s.summaryCalls += result.SummaryCalls
 	s.fallbackAttempts += result.FallbackAttempts
 	s.resultFiles += result.ResultFiles

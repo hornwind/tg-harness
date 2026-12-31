@@ -61,6 +61,7 @@ type Options struct {
 
 	singleGeneration bool
 	sessionCompactor SessionCompactor
+	usageCollector   *UsageCollector
 }
 
 // Option is a functional option
@@ -94,6 +95,16 @@ func WithCompactionHook(h CompactionHook) Option {
 func WithSessionCompactor(session SessionCompactor) Option {
 	return func(o *Options) {
 		o.sessionCompactor = session
+	}
+}
+
+// WithUsageCollector attaches a collector for this agent's execution. Passing
+// nil disables collection and leaves existing agent behavior unchanged. The
+// caller owns the fresh per-execution collector; see UsageCollector for the
+// lifetime and concurrency contract.
+func WithUsageCollector(collector *UsageCollector) Option {
+	return func(o *Options) {
+		o.usageCollector = collector
 	}
 }
 
