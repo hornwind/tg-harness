@@ -73,3 +73,23 @@ func chatGenerationOptions(backend *core.Backend, params core.ScaledParameters, 
 		llms.WithInterleaveThinking(true),
 	}
 }
+
+func initialSummaryOptions(backend *core.Backend, toolsList []llms.Tool) (core.ScaledParameters, []llms.CallOption) {
+	// Summary sampling uses the fixed backend settings regardless of context utilization.
+	params := core.ScaledParameters{
+		Temperature:      float64(backend.GetTemperature()),
+		TopP:             float64(backend.GetTopP()),
+		FrequencyPenalty: float64(backend.GetFrequencyPenalty()),
+		PresencePenalty:  float64(backend.GetPresencePenalty()),
+	}
+	return params, []llms.CallOption{
+		llms.WithTemperature(params.Temperature),
+		llms.WithTopP(params.TopP),
+		llms.WithFrequencyPenalty(params.FrequencyPenalty),
+		llms.WithPresencePenalty(params.PresencePenalty),
+		llms.WithTools(toolsList),
+		llms.WithThinkingBudget(65536),
+		llms.WithReturnThinking(true),
+		llms.WithThinkingMode(backend.GetThinkingMode()),
+	}
+}

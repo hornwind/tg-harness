@@ -692,18 +692,9 @@ func (mh *MessageHandler) summarizeMessagesWithInstructions(
 			WithString("backend", backendName).
 			Warn("backend name empty; falling back to unknown")
 	}
+	summarizationParams, opts := initialSummaryOptions(backend, toolsList)
 	resp0, err := trackLLMCall(chatID, backendName, false, func() (*llms.ContentResponse, error) {
-		return generatePooled(
-			ctx,
-			backend,
-			msgs,
-			llms.WithTemperature(
-				float64(backend.GetTemperature())),
-			llms.WithTools(toolsList),
-			llms.WithThinkingBudget(65536),
-			llms.WithReturnThinking(true),
-			llms.WithThinkingMode(backend.GetThinkingMode()),
-		)
+		return generatePooled(ctx, backend, msgs, opts...)
 	})
 	if err != nil {
 		log.WithInt64("chatID", chatID).
@@ -714,13 +705,6 @@ func (mh *MessageHandler) summarizeMessagesWithInstructions(
 
 	// Handle tool calls if present
 	historyptr := &msgs
-	// Use fixed backend parameters for summarization (not context-scaled)
-	summarizationParams := core.ScaledParameters{
-		Temperature:      float64(backend.GetTemperature()),
-		TopP:             float64(backend.GetTopP()),
-		FrequencyPenalty: float64(backend.GetFrequencyPenalty()),
-		PresencePenalty:  float64(backend.GetPresencePenalty()),
-	}
 	resp, err := mh.toolCallHandler(ctx, chatID, backend, historyptr, &toolsList, resp0, summarizationParams, false, nil, nil, generatePooled)
 	if err != nil {
 		log.WithInt64("chatID", chatID).

@@ -32,11 +32,13 @@ import (
 )
 
 type forkWireRequest struct {
-	Model        string          `json:"model"`
-	ThinkingMode string          `json:"reasoning_effort"`
-	Temperature  float64         `json:"temperature"`
-	Messages     []wireMessage   `json:"messages"`
-	Tools        json.RawMessage `json:"tools"`
+	Model            string          `json:"model"`
+	ThinkingMode     string          `json:"reasoning_effort"`
+	Temperature      float64         `json:"temperature"`
+	FrequencyPenalty float64         `json:"frequency_penalty"`
+	PresencePenalty  float64         `json:"presence_penalty"`
+	Messages         []wireMessage   `json:"messages"`
+	Tools            json.RawMessage `json:"tools"`
 }
 
 func registerForkWireBackend(t *testing.T, name string, purpose models.ModelPurpose, cfg config.ModelConfig, respond func(forkWireRequest) string) (*core.Backend, func() []forkWireRequest) {
@@ -216,6 +218,110 @@ func TestImmediateResponse_ForkUsesCallingBackend(t *testing.T) {
 		}
 	}
 	t.Fatal("fork request is missing inherited chat history")
+}
+
+func TestSummarizationForkUsesFixedSampling(t *testing.T) {
+	previous := config.GetConfig()
+	config.SetConfig(&config.Config{
+		DelegateTask:        config.DefaultDelegateTaskConfig(),
+		SummarizationPrompt: "Summarize the conversation",
+	})
+	t.Cleanup(func() { config.SetConfig(previous) })
+
+	executor, err := tools.NewToolExecutor(NewMockRepository())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, executor.Close()) })
+	handler := &MessageHandler{toolExecutor: executor}
+	messages := []*models.Message{{Role: "user", Text: "Conversation to summarize"}}
+	_, isolatedRequests := registerForkWireBackend(t, "summary-fork-isolated", models.ModelPurposeAgent,
+		config.ModelConfig{Model: "isolated-model"},
+		func(forkWireRequest) string { return wirePlainResponse })
+
+	const (
+		chatID       = 990015
+		model        = "summary-model"
+		forkPrompt   = "Summarize the decisions"
+		forkResponse = `{"choices":[{"index":0,"message":{"role":"assistant","content":null,"reasoning_content":"planning the summary","tool_calls":[{"id":"summary_fork","type":"function","function":{"name":"delegate_task","arguments":"{\"prompt\":\"Summarize the decisions\",\"fork_context\":true}"}}]},"finish_reason":"tool_calls"}]}`
+	)
+	for _, route := range []struct {
+		name string
+		run  func(context.Context) (string, error)
+	}{
+		{"reply", func(ctx context.Context) (string, error) {
+			return handler.summarizeMessages(ctx, chatID, "Summarize the conversation", messages)
+		}},
+		{"compaction", func(ctx context.Context) (string, error) {
+			return handler.summarizeMessagesWithInstructions(ctx, chatID, messages, "keep decisions")
+		}},
+	} {
+		for _, sampling := range []struct {
+			name                string
+			temperature, topP   float32
+			frequency, presence float32
+		}{
+			{name: "nonzero", temperature: 0.5, topP: 0.75, frequency: -0.5, presence: 0.25},
+			{name: "zero"},
+		} {
+			t.Run(fmt.Sprintf("%s/%s", route.name, sampling.name), func(t *testing.T) {
+				backend, capture := registerForkWireBackend(t, "summary-fork-parent", models.ModelPurposeSummarization,
+					config.ModelConfig{
+						Model: model, ThinkingMode: "low", ContextLength: 100000,
+						Temperature: sampling.temperature, TopP: sampling.topP,
+						FrequencyPenalty: sampling.frequency, PresencePenalty: sampling.presence,
+						Scaling: &config.ScalingConfig{
+							Temperature:      config.ScalingRange{Default: 1},
+							TopP:             config.ScalingRange{Default: 1},
+							FrequencyPenalty: config.ScalingRange{Default: 1},
+							PresencePenalty:  config.ScalingRange{Default: 1},
+						},
+					},
+					func(req forkWireRequest) string {
+						last := req.Messages[len(req.Messages)-1]
+						switch {
+						case last.Role == "tool":
+							return wirePlainResponse
+						case last.Content == forkPrompt:
+							return fmt.Sprintf(statusToolCallBody, "null", "summary_fork_status", "context_status", 15)
+						default:
+							return forkResponse
+						}
+					})
+
+				// The OpenAI client does not serialize top-p, so check it at the call option boundary.
+				params, options := initialSummaryOptions(backend, nil)
+				var opts llms.CallOptions
+				for _, apply := range options {
+					apply(&opts)
+				}
+				assert.Equal(t, float64(sampling.topP), opts.TopP)
+				assert.Equal(t, opts.TopP, params.TopP)
+
+				summary, err := route.run(t.Context())
+				require.NoError(t, err)
+				require.NotEmpty(t, summary)
+				requests := capture()
+				require.Len(t, requests, 4, "initial summary, fork, fork continuation, and summary continuation")
+				for i, req := range requests {
+					assert.Equal(t, model, req.Model)
+					assert.Equal(t, "low", req.ThinkingMode)
+					assert.Equal(t, float64(sampling.temperature), req.Temperature, "request %d", i)
+					assert.Equal(t, float64(sampling.frequency), req.FrequencyPenalty, "request %d", i)
+					assert.Equal(t, float64(sampling.presence), req.PresencePenalty, "request %d", i)
+				}
+				initial, fork, forkContinuation, summaryContinuation := requests[0], requests[1], requests[2], requests[3]
+				require.Len(t, fork.Messages, len(initial.Messages)+1)
+				assert.Equal(t, initial.Messages, fork.Messages[:len(initial.Messages)])
+				assert.Equal(t, forkPrompt, fork.Messages[len(initial.Messages)].Content)
+				require.Len(t, forkContinuation.Messages, len(fork.Messages)+2)
+				assert.Equal(t, "weighing the request", forkContinuation.Messages[len(fork.Messages)].ReasoningContent)
+				assert.Equal(t, "summary_fork_status", forkContinuation.Messages[len(fork.Messages)+1].ToolCallID)
+				require.Len(t, summaryContinuation.Messages, len(initial.Messages)+2)
+				assert.Equal(t, "planning the summary", summaryContinuation.Messages[len(initial.Messages)].ReasoningContent)
+				assert.Equal(t, "summary_fork", summaryContinuation.Messages[len(initial.Messages)+1].ToolCallID)
+			})
+		}
+	}
+	assert.Empty(t, isolatedRequests())
 }
 
 func TestToolCallHandler_PreservesConcurrentCallerContext(t *testing.T) {
