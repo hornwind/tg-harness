@@ -319,18 +319,14 @@ func TestForkKeepsLiveCatalogVerbatim(t *testing.T) {
 	}
 }
 
-// TestIsolatedCatalogUsesLeafScope pins the isolated construction: with no
-// parent-provided catalog, the active set's leaf-scope catalog appears
-// between the reminder block and the task prompt.
+// The parent-provided catalog belongs between the reminder and the task.
 func TestIsolatedCatalogUsesLeafScope(t *testing.T) {
 	wiringSetupConfig(t)
 	executor := newCatalogExecutor(t, wiringRepository{}, "mcp_fit_x")
 	set := wireActiveSet(t, executor, "context_compaction")
 
-	withSet := decodeWire(t, runLeaf(t, executor, false, nil, "", "isolated task")[0])
-	toolsearch.SetActive(nil)
+	withSet := decodeWire(t, runLeaf(t, executor, false, nil, set.Catalog(requeststate.ScopeSubagentLeaf), "isolated task")[0])
 	withoutSet := decodeWire(t, runLeaf(t, executor, false, nil, "", "isolated task")[0])
-	toolsearch.SetActive(set)
 
 	assertCatalogInsertion(t, withSet, withoutSet, set.Catalog(requeststate.ScopeSubagentLeaf))
 }
@@ -343,10 +339,8 @@ func TestIsolatedFallbackUsesIsolatedScope(t *testing.T) {
 	executor := newCatalogExecutor(t, wiringRepository{}, "mcp_fit_x")
 	set := wireActiveSet(t, executor, "attach_files")
 
-	withSet := decodeWire(t, runLeaf(t, executor, true, nil, "", "fallback task")[0])
-	toolsearch.SetActive(nil)
+	withSet := decodeWire(t, runLeaf(t, executor, true, nil, set.Catalog(requeststate.ScopeSubagentLeaf), "fallback task")[0])
 	withoutSet := decodeWire(t, runLeaf(t, executor, true, nil, "", "fallback task")[0])
-	toolsearch.SetActive(set)
 
 	require.NotEmpty(t, withoutSet)
 	assert.Contains(t, withoutSet[0].Content, "specialized autonomous AI sub-agent")
@@ -382,9 +376,7 @@ func TestIsolatedCatalogHonorsExplicitParentCatalog(t *testing.T) {
 				assert.NotEqual(t, defaultCatalog, message.Content,
 					"the active set's broader catalog must not be appended when the parent supplies one")
 			}
-			toolsearch.SetActive(nil)
 			withoutCatalog := decodeWire(t, runLeaf(t, executor, tc.fork, nil, "", tc.name)[0])
-			toolsearch.SetActive(set)
 			assertCatalogInsertion(t, withParent, withoutCatalog, narrowCatalog)
 		})
 	}

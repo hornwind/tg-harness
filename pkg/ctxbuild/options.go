@@ -206,9 +206,7 @@ func WithForkToolCatalog(catalog string) Option {
 // message entirely.
 func WithIsolatedToolCatalog(catalog string) Option {
 	return func(o *Options) {
-		if catalog != "" {
-			o.IsolatedToolCatalog = catalog
-		}
+		o.IsolatedToolCatalog = catalog
 	}
 }
 

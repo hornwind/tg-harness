@@ -270,6 +270,10 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 
 	_ = mh.storeContextLength(chatID, resp0tt)
 
+	// Bind the main scope before selecting the catalog for isolated delegates.
+	if _, ok := requeststate.ToolScopeFromContext(ctx); !ok {
+		ctx = requeststate.WithToolScope(ctx, requeststate.ScopeMain)
+	}
 	resp, err := mh.toolCallHandler(ctx, chatID, backend, historyptr, &toolsList, resp0, params, true, steeringRun, stage, generateOnChatWorker)
 	if err != nil {
 		return nil, fmt.Errorf("process failed in toolCallHandler: %w", err)
