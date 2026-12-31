@@ -28,6 +28,8 @@ func SafeErrorCategory(err error) string {
 		return "max_iterations"
 	case errors.Is(err, ErrNoContent):
 		return "empty_response"
+	case errors.Is(err, ErrUnexpectedToolCalls):
+		return "unexpected_tool_calls"
 	case errors.Is(err, ErrModelPanic):
 		return "model_panic"
 	}
@@ -64,4 +66,8 @@ var (
 	ErrCompactionStorageFailed = errors.New("session compaction storage failed")
 	// ErrModelPanic marks a recovered panic inside the model call boundary.
 	ErrModelPanic = errors.New("model call panicked")
+	// ErrUnexpectedToolCalls marks a model response that requested tool calls
+	// on an execution path with no tool executor. It is a technical protocol
+	// error, not a model-correctable output failure.
+	ErrUnexpectedToolCalls = errors.New("model returned tool calls without a tool executor")
 )

@@ -658,7 +658,16 @@ func TestAgentsContextCapacityZeroNoSyntheticContextStatus(t *testing.T) {
 	t.Run("the consolidator never receives a synthetic call", func(t *testing.T) {
 		for _, v := range values {
 			t.Run(v.name, func(t *testing.T) {
-				history := exercise(t, v.tokens, newConsolidatorAgent)
+				llm := &scriptedLLM{responses: []*llms.ContentResponse{
+					usageResponse(v.tokens, "", toolCall("search_nodes")),
+				}}
+				history := lightweight.BuildHistory("sys", "task", nil)
+
+				_, err := newConsolidatorAgent(llm).Execute(t.Context(), &history)
+
+				require.ErrorIs(t, err, lightweight.ErrUnexpectedToolCalls)
+				assert.Equal(t, 1, llm.callCount(), "the tool-calling response is rejected before any continuation")
+				assert.Equal(t, []string{"system", "human"}, historyRoles(history))
 				assert.Zero(t, statusCallsIn(history))
 			})
 		}
@@ -720,9 +729,9 @@ func TestConsolidatorZeroToolsSingleGeneration(t *testing.T) {
 
 		_, err := newConsolidatorAgent(llm).Execute(t.Context(), &history)
 
-		require.ErrorIs(t, err, lightweight.ErrMaxIterationsExceeded)
-		assert.Equal(t, 2, llm.callCount(), "the single allowed generation plus the one that detects the loop")
-		assert.Equal(t, []string{"system", "human", "ai"}, historyRoles(history), "no tool ran: the consolidator has no executor")
+		require.ErrorIs(t, err, lightweight.ErrUnexpectedToolCalls)
+		assert.Equal(t, 1, llm.callCount(), "the unsupported tool call is rejected immediately")
+		assert.Equal(t, []string{"system", "human"}, historyRoles(history), "no tool ran: the consolidator has no executor")
 	})
 }
 

@@ -42,6 +42,12 @@ func (a *Agent) toolLoopWithSingleGeneration(ctx context.Context, history *[]llm
 		return nil, fmt.Errorf("%w: LLM returned a response with no choices", ErrNoContent)
 	}
 
+	executor := a.executor
+	choice := resp.Choices[0]
+	if executor == nil && (len(choice.ToolCalls) > 0 || choice.FuncCall != nil) {
+		return nil, fmt.Errorf("%w: model requested tool calls but no tool executor is configured", ErrUnexpectedToolCalls)
+	}
+
 	// Record this response's token usage as the current observation and
 	// possibly append one synthetic status call, before the assistant
 	// message reaches history.
@@ -52,7 +58,6 @@ func (a *Agent) toolLoopWithSingleGeneration(ctx context.Context, history *[]llm
 		return resp, nil
 	}
 
-	executor := a.executor
 	if binder, ok := executor.(ToolRoundBinder); ok {
 		start := initial
 		if provider, ok := a.options.sessionCompactor.(workingStartProvider); ok {
