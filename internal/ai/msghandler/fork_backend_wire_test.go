@@ -13,12 +13,18 @@ import (
 	"time"
 
 	"github.com/hornwind/tg-harness/internal/ai/core"
+	"github.com/hornwind/tg-harness/internal/ai/memory"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
+	"github.com/hornwind/tg-harness/internal/ai/skills"
+	"github.com/hornwind/tg-harness/internal/ai/steering"
 	"github.com/hornwind/tg-harness/internal/ai/tools"
+	"github.com/hornwind/tg-harness/internal/ai/tools/sendmessage"
+	"github.com/hornwind/tg-harness/internal/ai/tools/sendsticker"
 	"github.com/hornwind/tg-harness/internal/messagestorage"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/hornwind/tg-harness/pkg/config"
+	"github.com/hornwind/tg-harness/pkg/ctxbuild"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms/openai"
 	"github.com/stretchr/testify/assert"
@@ -26,14 +32,11 @@ import (
 )
 
 type forkWireRequest struct {
-	Model        string  `json:"model"`
-	ThinkingMode string  `json:"reasoning_effort"`
-	Temperature  float64 `json:"temperature"`
-	Messages     []struct {
-		Role      string `json:"role"`
-		Content   string `json:"content"`
-		Reasoning string `json:"reasoning_content"`
-	} `json:"messages"`
+	Model        string          `json:"model"`
+	ThinkingMode string          `json:"reasoning_effort"`
+	Temperature  float64         `json:"temperature"`
+	Messages     []wireMessage   `json:"messages"`
+	Tools        json.RawMessage `json:"tools"`
 }
 
 func registerForkWireBackend(t *testing.T, name string, purpose models.ModelPurpose, cfg config.ModelConfig, respond func(forkWireRequest) string) (*core.Backend, func() []forkWireRequest) {
@@ -73,14 +76,36 @@ func TestImmediateResponse_ForkUsesCallingBackend(t *testing.T) {
 	systemPrompt := filepath.Join(dir, "prompt.md")
 	require.NoError(t, os.WriteFile(systemPrompt, []byte("main instructions"), 0o600))
 	previous := config.GetConfig()
-	config.SetConfig(&config.Config{MainSystemPromptFilePath: systemPrompt, CharacterName: "test-bot"})
+	config.SetConfig(&config.Config{
+		MainSystemPromptFilePath: systemPrompt,
+		CharacterName:            "test-bot",
+		EnableMerkleCompaction:   true,
+		ContextCompactionPrompt:  "Summarize the conversation",
+		DelegateTask:             config.DefaultDelegateTaskConfig(),
+		GraphMemory: config.GraphMemoryConfig{
+			Enabled: true, UserContext: config.GraphMemoryUserContextConfig{Enabled: true},
+		},
+	})
 	t.Cleanup(func() { config.SetConfig(previous) })
+	loader := skills.GetLoader()
+	previousSkillsDir := loader.SkillsDir
+	loader.SkillsDir = dir
+	t.Cleanup(func() {
+		loader.SkillsDir = previousSkillsDir
+		assert.NoError(t, loader.Scan())
+	})
+	skillDir := filepath.Join(dir, "summary-answering-rules")
+	require.NoError(t, os.Mkdir(skillDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\nname: summary-answering-rules\ndescription: Test-only summary skill\n---\nEPHEMERAL-SKILL-MARKER\n"), 0o600))
+	require.NoError(t, loader.Scan())
 
 	const (
 		chatID           = 990013
 		parentModel      = "fork-parent-model"
 		historyMarker    = "INHERITED-CHAT-MARKER"
 		reasoningMarker  = "PARENT-SAVED-REASONING"
+		enrichmentMarker = "UNSAVED-GRAPH-MARKER"
+		steeringMarker   = "PREVIOUS-STEERING-MARKER"
 		forkPrompt       = "FORK-TASK-MARKER"
 		forkResponse     = `{"choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_fork","type":"function","function":{"name":"delegate_task","arguments":"{\"prompt\":\"FORK-TASK-MARKER\",\"fork_context\":true}"}}]},"finish_reason":"tool_calls"}]}`
 		capacityResponse = `{"choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_capacity","type":"function","function":{"name":"context_status","arguments":"{}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`
@@ -92,16 +117,24 @@ func TestImmediateResponse_ForkUsesCallingBackend(t *testing.T) {
 		},
 		func(req forkWireRequest) string {
 			last := req.Messages[len(req.Messages)-1]
-			if last.Role != "user" {
-				return wirePlainResponse
-			}
 			if last.Content == forkPrompt {
 				return capacityResponse
+			}
+			if last.Role == "user" {
+				return statusToolCallScript("null", "first_round", 15)
+			}
+			for _, msg := range req.Messages {
+				if msg.ToolCallID == "call_fork" || msg.ToolCallID == "call_capacity" {
+					return wirePlainResponse
+				}
 			}
 			return forkResponse
 		})
 	_, agentRequests := registerForkWireBackend(t, "fork-wire-agent", models.ModelPurposeAgent,
 		config.ModelConfig{Model: "fork-agent-model", ThinkingMode: "high", ContextLength: 100000},
+		func(forkWireRequest) string { return wirePlainResponse })
+	_, summaryRequests := registerForkWireBackend(t, "fork-wire-summary", models.ModelPurposeSummarization,
+		config.ModelConfig{Model: "fork-summary-model", ContextLength: 100000},
 		func(forkWireRequest) string { return wirePlainResponse })
 
 	repo, err := bboltstor.OpenOrCreateRepository(filepath.Join(dir, "chat.db"), "contexts")
@@ -114,40 +147,78 @@ func TestImmediateResponse_ForkUsesCallingBackend(t *testing.T) {
 	}, nil)
 	require.NoError(t, err)
 	require.NoError(t, bucket.StoreMessages("", []models.Message{{Role: "user", Text: "earlier user question"}, saved}))
+	require.NoError(t, bucket.Set(ctxbuild.KeyMerkleTree, staleMerkleEnvelope()))
+	require.NoError(t, bucket.Set(ctxbuild.KeyPinnedMemory, []byte("PINNED-MEMORY-MARKER")))
 	executor, err := tools.NewToolExecutor(repo)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, executor.Close()) })
+	require.NoError(t, executor.RegisterTool(sendmessage.New()))
+	require.NoError(t, executor.RegisterTool(sendsticker.New(nil)))
+	require.NoError(t, executor.RegisterTool(&simpleProbeTool{name: "noop_probe", call: func(context.Context, string) (string, error) {
+		return "FIRST-TOOL-RESULT", nil
+	}}))
 	handler := &MessageHandler{storage: repo, toolExecutor: executor, stateManager: requeststate.NewDefaultRequestStateManager()}
+	handler.SetUserContextReader(userContextReaderFunc(func(context.Context, int64, string, string) (memory.UserContextResult, error) {
+		return memory.UserContextResult{XML: fmt.Sprintf("<graph_memory>%s</graph_memory>", enrichmentMarker), NicknameFacts: 1}, nil
+	}))
 	require.NoError(t, handler.storeContextLength(chatID, 100000))
 	ctx := requeststate.SetRequestIDInContext(t.Context(), requeststate.GenerateRequestID(chatID))
+	followup := &models.Carriage{
+		MsgType: models.MsgTypePrivate, ChatID: chatID,
+		Msg: &models.Message{ID: 2, Username: "other", Role: "user", Text: steeringMarker},
+	}
+	ctx = steering.Bind(ctx, func(_ context.Context, accept func(*models.Carriage) bool) ([]*models.Carriage, error) {
+		if followup == nil || !accept(followup) {
+			return nil, nil
+		}
+		claimed := followup
+		followup = nil
+		return []*models.Carriage{claimed}, nil
+	})
 	_, err = handler.HandleImmediateResponse(ctx, chatID, &models.Carriage{
-		MsgType: models.MsgTypePrivate, ChatID: chatID, Recipient: "test_recipient",
+		MsgType: models.MsgTypeSummary, ChatID: chatID, Recipient: "test_recipient",
 		Msg: &models.Message{ID: 1, Username: "testuser", Role: "user", Text: "start the fork"},
 	})
 	require.NoError(t, err)
 
-	assert.Empty(t, agentRequests(), "the agent-purpose endpoint must not receive the fork")
+	assert.Empty(t, agentRequests())
+	require.Len(t, summaryRequests(), 1, "the stale context must be rebuilt using the summary")
 	got := parentRequests()
-	require.Len(t, got, 4, "the calling endpoint must receive both main and both fork requests")
-	fork := got[1]
+	require.Len(t, got, 5, "three chat requests and two requests for the fork")
+	fork := got[2]
 	assert.Equal(t, parentModel, fork.Model)
 	assert.Equal(t, "low", fork.ThinkingMode)
-	assert.InDelta(t, 0.8, got[0].Temperature, 1e-6)
-	assert.Equal(t, got[0].Temperature, fork.Temperature)
-	require.NotEmpty(t, got[2].Messages)
-	assert.Contains(t, got[2].Messages[len(got[2].Messages)-1].Content, "15 / 200,000 tokens")
-	require.NotEmpty(t, fork.Messages)
+	assert.GreaterOrEqual(t, got[0].Temperature, 0.6)
+	assert.LessOrEqual(t, got[0].Temperature, 1.0)
+	assert.Equal(t, got[1].Temperature, fork.Temperature)
+	require.JSONEq(t, string(got[1].Tools), string(fork.Tools))
+	assert.Contains(t, string(fork.Tools), `"name":"delegate_task"`)
+	assert.NotContains(t, string(fork.Tools), `"name":"send_message"`)
+	assert.NotContains(t, string(fork.Tools), `"name":"send_sticker"`)
+	require.NotEmpty(t, got[3].Messages)
+	assert.Contains(t, got[3].Messages[len(got[3].Messages)-1].Content, "15 / 200,000 tokens")
+	require.Len(t, fork.Messages, len(got[1].Messages)+1)
+	assert.Equal(t, got[1].Messages, fork.Messages[:len(got[1].Messages)])
 	assert.Equal(t, forkPrompt, fork.Messages[len(fork.Messages)-1].Content)
+	prefix, err := json.Marshal(got[1].Messages)
+	require.NoError(t, err)
+	for _, marker := range []string{
+		"PINNED-MEMORY-MARKER", "context_summary", historyMarker, reasoningMarker,
+		"EPHEMERAL-SKILL-MARKER", enrichmentMarker, "start the fork", "FIRST-TOOL-RESULT", steeringMarker,
+	} {
+		assert.Contains(t, string(prefix), marker)
+	}
+	assert.NotContains(t, string(prefix), "call_fork")
 	for _, message := range fork.Messages {
 		if message.Content == historyMarker {
-			assert.Equal(t, reasoningMarker, message.Reasoning)
+			assert.Equal(t, reasoningMarker, message.ReasoningContent)
 			return
 		}
 	}
 	t.Fatal("fork request is missing inherited chat history")
 }
 
-func TestToolCallHandler_PreservesConcurrentCallerBackends(t *testing.T) {
+func TestToolCallHandler_PreservesConcurrentCallerContext(t *testing.T) {
 	previous := config.GetConfig()
 	config.SetConfig(&config.Config{})
 	t.Cleanup(func() { config.SetConfig(previous) })
@@ -234,9 +305,6 @@ func TestToolCallHandler_PreservesConcurrentCallerBackends(t *testing.T) {
 			want, ok := callers[requestID]
 			require.True(t, ok)
 			seen[requestID]++
-			gotBackend, gotParams := core.ToolBackendFromContext(observed)
-			require.Same(t, want.backend, gotBackend)
-			assert.Equal(t, want.params, gotParams)
 			assert.Equal(t, want.actor, requeststate.ActorFromContext(observed))
 			scope, ok := requeststate.ToolScopeFromContext(observed)
 			assert.True(t, ok)

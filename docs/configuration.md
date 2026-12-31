@@ -516,6 +516,7 @@ Sources: [agent pool](../pkg/config/agentpool.go), [worker](../pkg/config/worker
 | `worker.pool_queue_size` | `100` | Queued expensive turns; integer ≥1. Zero is rejected to preserve bounded admission. |
 | `worker.idle_retire_timeout` | `10m` | Retire fully idle chat actors; nonempty, strictly positive duration. |
 | `worker.suspend_cooldown` | `1m` | Delay between suspended-chat retry attempts; nonempty, strictly positive duration. |
+| `delegate_task.max_depth` | `1` | Maximum delegation edges from the caller root. Zero disables delegation. Forks, isolated tasks and fallback each use one edge. |
 | `delegate_task.timeout` | `70m` | Delegated task timeout. Empty selects 70m; values below 60m warn and fall back to 70m; invalid duration returns an error. |
 
 Delegated subagents share the application's global agent pool; they do not create an independent worker budget per task. Chat-worker capacity, shared pool admission/queueing, per-task timeouts, and orchestrator dispatch limits are distinct constraints. Raising `max_subagents` alone does not raise pool capacity or guarantee concurrent progress. The `worker` section rejects unknown keys, nested values, noninteger capacities, and nonstring durations; other sections retain tolerant decoding.

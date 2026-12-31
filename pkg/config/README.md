@@ -2,6 +2,10 @@
 
 This package provides a centralized configuration management system for the Telegram bot application. It uses Viper for configuration loading and provides thread-safe access to configuration values from anywhere in the program.
 
+## Delegation limits
+
+`delegate_task.max_depth` is a nonnegative integer. The default of 1 allows one parent-to-child edge. Set 0 to disable delegation or 2 to allow a grandchild. Every isolated task, live fork or isolated fallback consumes one edge. `delegate_task.timeout` defaults to 70m with a 60m floor. Synchronous parents hold their pool workers while waiting, so nested work can time out under saturation.
+
 ## Features
 
 - **Centralized Configuration**: Single source of truth for all application settings

@@ -544,6 +544,10 @@ func InitConfig(cmd *cobra.Command) (*Config, error) {
 	}
 
 	// Unmarshal the config file into the AppConfig struct
+	// Viper's weak decoding would truncate fractions and convert booleans to integers.
+	if _, ok := v.Get("delegate_task.max_depth").(int); !ok {
+		return nil, fmt.Errorf("delegate_task.max_depth must be an integer")
+	}
 	err := v.Unmarshal(&cfg)
 	if err != nil {
 		return nil, fmt.Errorf("unable to decode into struct, %v", err)
@@ -642,6 +646,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("orchestrator.compaction.cleanup_prompt", defaultConfig.Orchestrator.Compaction.CleanupPrompt)
 
 	// DelegateTask defaults
+	v.SetDefault("delegate_task.max_depth", defaultConfig.DelegateTask.MaxDepth)
 	v.SetDefault("delegate_task.timeout", defaultConfig.DelegateTask.Timeout)
 
 	// Dreaming defaults
@@ -1155,6 +1160,9 @@ func validateDuplicateModelNames(models []ModelConfig) error {
 }
 
 func (c *Config) validate() error {
+	if c.DelegateTask.MaxDepth < 0 {
+		return fmt.Errorf("delegate_task.max_depth must be nonnegative")
+	}
 	if c.TgToken == "" {
 		return fmt.Errorf("telegram bot token is required")
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/hornwind/tg-harness/internal/ai/tools/delegatetask"
 	"regexp"
 	"strconv"
 	"strings"
@@ -133,7 +134,9 @@ func (v *VerifierAgent) Verify(ctx context.Context, problem string, solution *So
 
 	// Get tools and create tool executor adapter
 	tools := GetAllTools()
-	executor := NewToolExecutorAdapter(tools)
+	llmTools := ToolsToLLMTools(tools)
+	params := backend.GetScaledParameters(0)
+	executor := delegatetask.NewExecutionExecutor(delegatetask.Parent{Tools: llmTools, Backend: backend, Sampling: params, ReplayReasoning: true}, NewToolExecutorAdapter(tools))
 
 	// Create lightweight agent
 	agent := lightweight.New(llm, executor,
@@ -155,10 +158,10 @@ func (v *VerifierAgent) Verify(ctx context.Context, problem string, solution *So
 	v.history = lightweight.BuildHistory(verifierSystemPrompt, prompt, nil)
 
 	// Convert tools to LLM tools format
-	llmTools := ToolsToLLMTools(tools)
 
 	// LLM options for DeepSeek
 	llmOpts := buildVerifierOpts(backend.GetThinkingMode(), llmTools)
+	llmOpts = append(llmOpts, llms.WithTemperature(params.Temperature), llms.WithTopP(params.TopP), llms.WithFrequencyPenalty(params.FrequencyPenalty), llms.WithPresencePenalty(params.PresencePenalty))
 
 	// Submit to pool for execution
 	pool := agentpool.GetManager().Pool()

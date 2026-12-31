@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/hornwind/tg-harness/internal/ai/tools/delegatetask"
 	"slices"
 	"sync"
 	"time"
@@ -260,6 +261,7 @@ func (t *Tool) Call(ctx context.Context, input string) (string, error) {
 	// 5-6. Build and spawn the session on a cancel-only background context
 	// with a synthetic request ID.
 	sessionCtx, cancel := newSessionContext(chatID)
+	sessionCtx = delegatetask.InheritDepth(sessionCtx, ctx)
 	s := &Session{
 		Key:        newSessionKey(chatID),
 		ChatID:     chatID,

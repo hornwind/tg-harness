@@ -674,6 +674,7 @@ aletheia:
 # Delegate-task timeout is a duration string; the constructor default is 70m.
 # delegate_task:
 #   timeout: "70m"
+#   max_depth: 1 # Maximum delegation edges from the root. Zero disables delegation.
 
 # Prometheus metrics defaults are disabled, 0.0.0.0:2112, and /metrics.
 # Protect the endpoint at the network layer before enabling it.

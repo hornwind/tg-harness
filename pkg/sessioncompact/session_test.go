@@ -700,7 +700,9 @@ func TestSession_NonTerminalRewriteFailureUsesBoundedGuard(t *testing.T) {
 		calls++
 		return RewriteResult{}, errors.New("summary backend unavailable")
 	}))
+	assert.Equal(t, 2, session.WorkingStart())
 	require.NoError(t, session.BeforeRequest(t.Context(), &history))
+	assert.Equal(t, 2, session.WorkingStart())
 	assert.Equal(t, 1, calls)
 	assert.Equal(t, 1, session.ineffective)
 	assert.True(t, session.suppressed)
@@ -733,4 +735,28 @@ func TestSession_NonTerminalRewriteFailureUsesBoundedGuard(t *testing.T) {
 	assert.True(t, session.suppressed)
 	assert.Equal(t, beforeSecond, history)
 	assert.False(t, session.pending.valid)
+	assert.Equal(t, 2, session.WorkingStart())
+}
+
+func TestSessionWorkingStartIgnoresOpenWorkingCount(t *testing.T) {
+	layout := NewForkLayout(ForkCounts{ProtectedStatic: 8, EligibleInherited: 4, ProtectedTask: 2})
+	layout.Segments[len(layout.Segments)-1].Count = 99
+	session := newSessionForTest(t, sessionTestLimits(t), coldState(), layout, nil)
+	assert.Equal(t, 14, session.WorkingStart())
+}
+
+func TestSessionWorkingStartSurvivesDeferredRewrite(t *testing.T) {
+	limits := sessionTestLimits(t)
+	state := coldState()
+	planner := mustPlanner(t, limits, state, RequestShape{})
+	history, layout := historyAtSafe(t, planner, int64(limits.EffectiveTriggerTokens))
+	original := cloneMessages(history)
+	session := newSessionForTest(t, limits, state, layout, rewriteFunc(func(context.Context, RewriteInput) (RewriteResult, error) {
+		return RewriteResult{}, &deferredAttemptError{reason: "pool_busy", message: "summary deferred"}
+	}))
+	assert.Equal(t, 2, session.WorkingStart())
+	require.NoError(t, session.BeforeRequest(t.Context(), &history))
+	assert.Equal(t, 1, session.deferredAttempts)
+	assert.Equal(t, 2, session.WorkingStart())
+	assert.Equal(t, original, history)
 }

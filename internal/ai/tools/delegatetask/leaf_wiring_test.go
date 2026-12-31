@@ -136,7 +136,7 @@ func TestLeafCompactionSession_DisabledByDefault(t *testing.T) {
 	backend := mockLeafBackend{name: "default", contextLength: 1000}
 	assert.False(t, leafCompactionEnabled(config.GetConfig()), "leaf compaction off must not be enabled")
 
-	session, err := leafCompactionSession(config.GetConfig(), backend, 7, nil, logging.GetLogger(), sessioncompact.NewMinimalLayout(0))
+	session, err := leafCompactionSession(config.GetConfig(), backend, 7, nil, logging.GetLogger(), sessioncompact.NewMinimalLayout(0), true)
 	require.Error(t, err)
 	assert.Nil(t, session, "disabled leaf compaction must not build session state")
 	assert.Contains(t, err.Error(), "disabled")
@@ -159,7 +159,7 @@ func TestLeafCompactionSession_Enabled(t *testing.T) {
 	tools := []llms.Tool{
 		{Type: "function", Function: &llms.FunctionDefinition{Name: "read_file"}},
 	}
-	session, err := leafCompactionSession(ctx, backend, 7, tools, appLogger, sessioncompact.NewMinimalLayout(0))
+	session, err := leafCompactionSession(ctx, backend, 7, tools, appLogger, sessioncompact.NewMinimalLayout(0), true)
 	require.NoError(t, err)
 	assert.NotNil(t, session, "leaf compaction on must wire a fresh session")
 	assert.NotNil(t, session.Session)
@@ -206,7 +206,7 @@ func TestLeafCompactionSession_FileReadWarning(t *testing.T) {
 		}
 		appCfg := config.GetConfig()
 		appCfg.AgentPool = config.DefaultAgentPoolConfig()
-		session, err := leafCompactionSession(appCfg, mockLeafBackend{name: "default", contextLength: 1000}, 7, tools, logging.GetLogger(), sessioncompact.NewMinimalLayout(0))
+		session, err := leafCompactionSession(appCfg, mockLeafBackend{name: "default", contextLength: 1000}, 7, tools, logging.GetLogger(), sessioncompact.NewMinimalLayout(0), true)
 		require.NoError(t, err)
 		require.NotNil(t, session)
 
@@ -228,7 +228,7 @@ func TestLeafCompactionSession_FileReadWarning(t *testing.T) {
 		}
 		appCfg := config.GetConfig()
 		appCfg.AgentPool = config.DefaultAgentPoolConfig()
-		session, err := leafCompactionSession(appCfg, mockLeafBackend{name: "default", contextLength: 1000}, 7, tools, logging.GetLogger(), sessioncompact.NewMinimalLayout(0))
+		session, err := leafCompactionSession(appCfg, mockLeafBackend{name: "default", contextLength: 1000}, 7, tools, logging.GetLogger(), sessioncompact.NewMinimalLayout(0), true)
 		require.NoError(t, err)
 		require.NotNil(t, session)
 

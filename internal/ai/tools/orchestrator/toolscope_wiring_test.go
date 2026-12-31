@@ -50,20 +50,19 @@ func (b *scopeBridge) grantsObserved() []bool {
 	return append([]bool(nil), b.grants...)
 }
 
-// TestOrchestratorSessionBindsScope pins the session wiring: the context the
-// session agent executes tools on carries the orchestrator scope, so both
-// direct tool calls and intercepted delegate_task dispatches observe it.
+// TestOrchestratorSessionBindsScope verifies that ordinary registry calls
+// from the session carry the orchestrator scope.
 func TestOrchestratorSessionBindsScope(t *testing.T) {
 	const chatID int64 = 403
 	llm := &runLLM{responses: []*llms.ContentResponse{
 		delegateRound(
-			llms.ToolCall{ID: "d1", FunctionCall: &llms.FunctionCall{Name: "delegate_task", Arguments: `{"prompt": "a"}`}},
+			llms.ToolCall{ID: "p1", FunctionCall: &llms.FunctionCall{Name: "scope_probe", Arguments: "{}"}},
 		),
 		finalAnswer("SESSION-DONE"),
 	}}
 
 	bridge := &scopeBridge{mockBridge: &mockBridge{results: map[string]any{
-		"delegate_task": "leaf-result",
+		"scope_probe": "ok",
 	}}}
 
 	cfg := config.DefaultOrchestratorConfig()
@@ -89,7 +88,7 @@ func TestOrchestratorSessionBindsScope(t *testing.T) {
 	waitEnvelopes(t, rec)
 
 	scopes := bridge.observed()
-	require.NotEmpty(t, scopes, "the delegate round must have executed")
+	require.Len(t, scopes, 1, "the probe must execute once")
 	for _, s := range scopes {
 		assert.Equal(t, requeststate.ScopeOrchestrator, s)
 	}
@@ -165,7 +164,12 @@ func TestOrchestratorSessionBindsGraphToolsGrant(t *testing.T) {
 
 			scopes := bridge.observed()
 			grants := bridge.grantsObserved()
-			require.Len(t, grants, 1, "the graph-tool round must have executed exactly one tool call")
+			if !tc.enabled {
+				assert.Empty(t, grants, "a fabricated graph call must not reach the registry")
+				assert.Contains(t, orchestratorMessageTexts(llm.sentMessages()[1]), "unavailable")
+				return
+			}
+			require.Len(t, grants, 1)
 			assert.Equal(t, requeststate.ScopeOrchestrator, scopes[0])
 			assert.Equal(t, tc.enabled, grants[0])
 		})

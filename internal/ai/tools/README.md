@@ -2,6 +2,10 @@
 
 The `tools` package provides LangChain tool integration for entity management operations. This package implements the LangChain tool interface with OpenAI function calling support, enabling AI agents to perform operations through natural language tool calls.
 
+## Delegating from a tool round
+
+The registered `delegate_task` exposes the schema. Execution requires an authorized caller and its restricted executor. A fork snapshots the exact submitted prefix before the current tool block and inherits the ordered declarations, backend, sampling and reasoning replay. Missing or empty history falls back to isolated routing. Invalid history fails before submission. Both modes enforce inherited permissions, including deferred targets. The default `delegate_task.max_depth` of 1 prevents further delegation by a child. Zero disables delegation. Orchestration requires isolation and counts nested dispatches against the same session cap.
+
 ## Table of Contents
 
 - [Overview](#overview)

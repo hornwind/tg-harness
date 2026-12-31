@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/hornwind/tg-harness/internal/ai/tools/delegatetask"
 	"time"
 
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
@@ -86,7 +87,9 @@ func (g *GeneratorAgent) generate(ctx context.Context, problem, contextStr, feed
 	tools := GetAllTools()
 
 	// Create tool executor adapter
-	executor := NewToolExecutorAdapter(tools)
+	llmTools := ToolsToLLMTools(tools)
+	params := backend.GetScaledParameters(0)
+	executor := delegatetask.NewExecutionExecutor(delegatetask.Parent{Tools: llmTools, Backend: backend, Sampling: params, ReplayReasoning: true}, NewToolExecutorAdapter(tools))
 
 	// Create lightweight agent
 	agent := lightweight.New(llm, executor,
@@ -103,11 +106,9 @@ func (g *GeneratorAgent) generate(ctx context.Context, problem, contextStr, feed
 	// Build history (flush previous history to prevent duplicate SystemMessages)
 	g.history = lightweight.BuildHistory(generatorSystemPrompt, prompt, nil)
 
-	// Convert tools to llms.Tool format
-	llmTools := ToolsToLLMTools(tools)
-
 	// LLM options for DeepSeek
 	llmOpts := buildGeneratorOpts(backend.GetThinkingMode(), llmTools)
+	llmOpts = append(llmOpts, llms.WithTemperature(params.Temperature), llms.WithTopP(params.TopP), llms.WithFrequencyPenalty(params.FrequencyPenalty), llms.WithPresencePenalty(params.PresencePenalty))
 
 	// Submit to pool for execution
 	pool := agentpool.GetManager().Pool()

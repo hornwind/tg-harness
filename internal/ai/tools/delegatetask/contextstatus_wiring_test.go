@@ -13,6 +13,7 @@ import (
 
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms/openai"
+	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -56,6 +57,7 @@ func wiringSetupConfig(t *testing.T) {
 	config.SetConfig(&config.Config{
 		MainSystemPromptFilePath: promptFile,
 		CharacterName:            "test-bot",
+		DelegateTask:             config.DefaultDelegateTaskConfig(),
 	})
 	t.Cleanup(func() { config.SetConfig(prev) })
 }
@@ -176,8 +178,29 @@ func newWiringProvider(t *testing.T) *wiringProvider {
 	return &wiringProvider{ToolExecutor: executor}
 }
 
+type wiringExecutionProvider interface {
+	lightweight.ToolExecutor
+	GetFilteredToolSchemas(...string) []llms.Tool
+}
+
+func wiringDelegateToolCall(id, input string) llms.ToolCall {
+	return llms.ToolCall{
+		ID: id, Type: "function",
+		FunctionCall: &llms.FunctionCall{Name: "delegate_task", Arguments: input},
+	}
+}
+
+func wiringDelegateCall(provider wiringExecutionProvider) func(context.Context, string) (any, error) {
+	parent := delegatetask.Parent{Tools: provider.GetFilteredToolSchemas(), ReplayReasoning: true}
+	executor := delegatetask.NewExecutionExecutor(parent, provider)
+	return func(ctx context.Context, input string) (any, error) {
+		return executor.ProcessToolCall(ctx, wiringDelegateToolCall("test-delegation", input))
+	}
+}
+
 func wiringLeafCtx() context.Context {
-	return requeststate.SetRequestIDInContext(context.Background(), requeststate.GenerateRequestID(123456))
+	ctx := requeststate.SetRequestIDInContext(context.Background(), requeststate.GenerateRequestID(123456))
+	return requeststate.WithToolScope(ctx, requeststate.ScopeMain)
 }
 
 type wiringMessages struct {
@@ -249,9 +272,9 @@ func TestDelegatetaskLeafCapacityPassed(t *testing.T) {
 			fmt.Sprintf(wiringPlainBody, 40000),
 		)
 		provider := newWiringProvider(t)
-		tool := delegatetask.NewDelegateTaskTool(provider)
+		call := wiringDelegateCall(provider)
 
-		out, err := tool.Call(wiringLeafCtx(), `{"prompt": "report your usage"}`)
+		out, err := call(wiringLeafCtx(), `{"prompt": "report your usage"}`)
 		require.NoError(t, err)
 		assert.Equal(t, "leaf done", out)
 
@@ -274,9 +297,9 @@ func TestDelegatetaskLeafCapacityPassed(t *testing.T) {
 			fmt.Sprintf(wiringPlainBody, 40000),
 		)
 		provider := newWiringProvider(t)
-		tool := delegatetask.NewDelegateTaskTool(provider)
+		call := wiringDelegateCall(provider)
 
-		out, err := tool.Call(wiringLeafCtx(), `{"prompt": "run the probe"}`)
+		out, err := call(wiringLeafCtx(), `{"prompt": "run the probe"}`)
 		require.NoError(t, err)
 		assert.Equal(t, "leaf done", out)
 
@@ -305,13 +328,13 @@ func TestNoParentStateInheritance(t *testing.T) {
 		fmt.Sprintf(wiringToolCallBody, "p1", "wiring_probe", 72000),
 		fmt.Sprintf(wiringPlainBody, 40000),
 	)
-	tool := delegatetask.NewDelegateTaskTool(newWiringProvider(t))
+	call := wiringDelegateCall(newWiringProvider(t))
 
 	parent := contextstatus.New(999999, contextstatus.InjectOff)
 	parent.Acknowledge(contextstatus.Snapshot{Utilization: 0.99, UtilizationValid: true})
 	ctx := contextstatus.Bind(wiringLeafCtx(), parent)
 
-	out, err := tool.Call(ctx, `{"prompt": "run the probe"}`)
+	out, err := call(ctx, `{"prompt": "run the probe"}`)
 	require.NoError(t, err)
 	assert.Equal(t, "leaf done", out)
 

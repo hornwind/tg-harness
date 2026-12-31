@@ -64,6 +64,7 @@ func (a *Agent) execute(ctx context.Context, history *[]llms.MessageContent, ope
 	// generation, tool execution, and child execution below.
 	ctx = contextstatus.Bind(ctx, contextstatus.New(a.options.ContextCapacity, contextstatus.InjectOn))
 
+	initial := len(*history)
 	// Initial LLM call
 	firstResp, err := a.generateWorking(ctx, history, llmOpts, operation)
 	if err != nil {
@@ -74,7 +75,7 @@ func (a *Agent) execute(ctx context.Context, history *[]llms.MessageContent, ope
 	// appendAssistantMessage(history, firstResp, a.options.Logger)
 
 	// Enter tool loop
-	finalResp, err := a.toolLoopWithSingleGeneration(ctx, history, firstResp, llmOpts, 0, operation)
+	finalResp, err := a.toolLoopWithSingleGeneration(ctx, history, firstResp, llmOpts, 0, initial, operation)
 	if err != nil {
 		// ShowMessageContents requires io.Writer; *logging.Logger implements it via Write.
 		// Opt-in session compaction failures may follow sensitive history, so

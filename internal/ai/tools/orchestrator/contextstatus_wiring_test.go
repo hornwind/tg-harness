@@ -47,13 +47,13 @@ func TestOrchestratorSessionCapacity(t *testing.T) {
 	const chatID int64 = 402
 	llm := &runLLM{responses: []*llms.ContentResponse{
 		delegateRound(
-			llms.ToolCall{ID: "d1", FunctionCall: &llms.FunctionCall{Name: "delegate_task", Arguments: `{"prompt": "a"}`}},
+			llms.ToolCall{ID: "p1", FunctionCall: &llms.FunctionCall{Name: "capacity_probe", Arguments: "{}"}},
 		),
 		finalAnswer("SESSION-DONE"),
 	}}
 
 	bridge := &capacityBridge{mockBridge: &mockBridge{results: map[string]any{
-		"delegate_task": "leaf-result",
+		"capacity_probe": "ok",
 	}}}
 
 	cfg := config.DefaultOrchestratorConfig()
@@ -79,7 +79,7 @@ func TestOrchestratorSessionCapacity(t *testing.T) {
 	waitEnvelopes(t, rec)
 
 	capacities := bridge.observed()
-	require.NotEmpty(t, capacities, "the delegate round must have executed")
+	require.Len(t, capacities, 1, "the probe must execute once")
 	for _, c := range capacities {
 		assert.Equal(t, int64(200000), c, "the session execution saw the session backend's capacity")
 	}

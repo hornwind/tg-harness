@@ -116,7 +116,7 @@ func (s *SearchTool) Call(ctx context.Context, input string) (string, error) {
 			Debug("no tool-scope marker on the context; falling back to the main surface")
 	}
 
-	docs := s.eligibleDocs(scope)
+	docs := s.eligibleDocs(ctx, scope)
 	matched := s.searcher.Search(args.query, docs, len(docs))
 	total := int64(len(matched))
 	prefix := matched
@@ -192,13 +192,16 @@ func (s *SearchTool) Call(ctx context.Context, input string) (string, error) {
 
 // eligibleDocs builds the searchable corpus for one scope: an owned snapshot
 // copy per eligible name, never a live registry read.
-func (s *SearchTool) eligibleDocs(scope requeststate.ToolScope) []ToolDoc {
+func (s *SearchTool) eligibleDocs(ctx context.Context, scope requeststate.ToolScope) []ToolDoc {
 	if s.set == nil {
 		return nil
 	}
 	eligible := s.set.Eligible(scope)
 	docs := make([]ToolDoc, 0, len(eligible))
 	for _, name := range eligible {
+		if excludedByParent(ctx, s.set, name) {
+			continue
+		}
 		meta, ok := s.set.SnapshotDoc(name)
 		if !ok {
 			continue

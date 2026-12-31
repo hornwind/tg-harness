@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/hornwind/tg-harness/internal/ai/tools/delegatetask"
 	"strings"
 	"time"
 
@@ -124,7 +125,9 @@ func (r *ReviserAgent) Revise(ctx context.Context, problem string, solution *Sol
 		Info("revising solution")
 
 	// Create tool executor adapter
-	executor := NewToolExecutorAdapter(tools)
+	llmTools := ToolsToLLMTools(tools)
+	params := backend.GetScaledParameters(0)
+	executor := delegatetask.NewExecutionExecutor(delegatetask.Parent{Tools: llmTools, Backend: backend, Sampling: params, ReplayReasoning: true}, NewToolExecutorAdapter(tools))
 
 	// Create lightweight agent
 	agent := lightweight.New(llm, executor,
@@ -145,10 +148,10 @@ func (r *ReviserAgent) Revise(ctx context.Context, problem string, solution *Sol
 	r.history = lightweight.BuildHistory(reviserSystemPrompt, prompt, nil)
 
 	// Convert tools
-	llmTools := ToolsToLLMTools(tools)
 
 	// LLM options for DeepSeek
 	llmOpts := buildReviserOpts(backend.GetThinkingMode(), llmTools)
+	llmOpts = append(llmOpts, llms.WithTemperature(params.Temperature), llms.WithTopP(params.TopP), llms.WithFrequencyPenalty(params.FrequencyPenalty), llms.WithPresencePenalty(params.PresencePenalty))
 
 	// Submit to pool for execution
 	pool := agentpool.GetManager().Pool()

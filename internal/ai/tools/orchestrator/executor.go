@@ -192,13 +192,13 @@ func (e *sessionExecutor) ProcessToolCall(ctx context.Context, tc llms.ToolCall)
 	if tc.FunctionCall == nil || tc.FunctionCall.Name != "delegate_task" {
 		return e.bridge.ProcessToolCall(ctx, tc)
 	}
-	return e.interceptDelegateTask(ctx, tc)
+	return e.interceptDelegateTask(ctx, tc, func() (any, error) { return e.bridge.ProcessToolCall(ctx, tc) })
 }
 
 // interceptDelegateTask applies the fork guard and the dispatch cap, then
 // forwards the call and records its outcome. The context is forwarded
 // untouched so session cancellation reaches the running leaf.
-func (e *sessionExecutor) interceptDelegateTask(ctx context.Context, tc llms.ToolCall) (interface{}, error) {
+func (e *sessionExecutor) interceptDelegateTask(ctx context.Context, tc llms.ToolCall, invoke func() (any, error)) (interface{}, error) {
 	var args delegateTaskArgs
 	if err := json.Unmarshal([]byte(tc.FunctionCall.Arguments), &args); err != nil {
 		return nil, fmt.Errorf(
@@ -226,7 +226,7 @@ func (e *sessionExecutor) interceptDelegateTask(ctx context.Context, tc llms.Too
 		WithString("subagent_type", args.SubagentType).
 		Info("delegate_task dispatched")
 
-	result, err := e.bridge.ProcessToolCall(ctx, tc)
+	result, err := invoke()
 	if err != nil {
 		e.session.dispatches.recordFailed(tc.ID, err.Error())
 		e.log.WithInt64("chat_id", e.session.ChatID).

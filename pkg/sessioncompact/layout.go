@@ -1,6 +1,18 @@
 package sessioncompact
 
-import "fmt"
+import (
+	"fmt"
+	"math"
+)
+
+// WorkingStart returns the committed prefix length, or -1 for invalid metadata.
+func (s *Session) WorkingStart() int {
+	resolved, err := resolveLayout(s.layout, math.MaxInt)
+	if err != nil {
+		return -1
+	}
+	return resolved.spans[SegmentEligibleWorking].start
+}
 
 // SegmentKind identifies one construction-owned part of a session history.
 // Kinds follow the fixed construction order from protected static context

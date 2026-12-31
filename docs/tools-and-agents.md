@@ -160,7 +160,7 @@ Use a subagent for a bounded task whose result the main model needs before answe
 
 In ordinary isolated mode the leaf receives the task, selected agent/default instructions, selected agent skills, and shared context-building reminders. It does not inherit the full chat history. Make the task prompt include the facts, paths, constraints, and output needed for the task.
 
-With `fork_context: true`, the bot builds a read-only copy of the current chat context and appends the agent instructions, selected skills, and task. A successful fork uses the same configured backend that produced the calling turn. Unavailable history falls back to isolated construction and routing. Invalid or incompatible history, or ready history without a calling backend, returns a tool error. Forking can expose more conversation to the model and use more tokens. Tools that the leaf is permitted to use can still act on shared resources.
+With `fork_context: true`, the bot copies the request prefix that produced the current tool calls, including earlier completed rounds and excluding the current assistant message and sibling results, and appends the agent instructions, selected skills, and task. A successful fork uses the same configured backend that produced the calling turn. Unavailable history falls back to isolated construction and routing. Invalid or incompatible history, or ready history without a calling backend, returns a tool error. Forking can expose more conversation to the model and use more tokens. Tools that the leaf is permitted to use can still act on shared resources.
 
 Each leaf is a concrete `pkg/lightweight-agent` agent submitted as an `AgentTask` to the process-wide `pkg/agentpool` manager. `delegate_task` uses `SubmitSync`: the calling model waits for that leaf's completion or caller cancellation. On success, the leaf's text result returns to the calling model, which continues its own turn and composes the user-facing answer. Submission or execution failures return tool errors. This is not a separate Telegram response or a durable background job.
 
@@ -176,6 +176,7 @@ agent_pool:
   task_timeout: "60m"
 
 delegate_task:
+  max_depth: 1
   timeout: "70m"
 ```
 
@@ -193,9 +194,11 @@ The same pool also serves Aletheia's generation/verification/revision, vision an
 
 ### Leaf tool restrictions
 
-A leaf cannot start nested `delegate_task` or `agent` work, inspect or stop orchestration, invoke `aletheia_solve`, compact the main context, attach files, or call `send_message`. It returns findings to its caller instead. Isolated leaves receive filtered schemas. Forked leaves may see schemas retained for a shared prompt prefix; the execution guard still rejects these restricted calls, except that fork mode may execute the main-facing `image_generation` directly (asynchronous acceptance into the image-agent run, bounded by its per-chat gate). Isolated leaves have no `image_generation` schema entry, and no leaf can reach the private raw `image_generation_tool`, which is absent from the registry.
+`delegate_task.max_depth` counts delegation edges. The default of 1 allows a single level. Zero disables delegation and 2 allows a child to delegate once more. Isolated fallback consumes the same budget as a fork. Siblings have independent depth budgets. A waiting pooled parent occupies a worker, so saturation can delay children until timeout.
 
-Native filesystem tools are not excluded from leaf or fork sessions when `filesystem.enabled` is true; leaf and fork agents can see and execute all 17 tools, including the write tools, so scope `filesystem.allowed_directories` accordingly. No exclusion-list change was made for the filesystem tools.
+Children can use only tools their immediate caller could execute, including targets reached through Tool Search. A leaf cannot launch `agent` work, inspect or stop orchestration, invoke `aletheia_solve`, compact the main context, attach files, or call `send_message`. It returns findings to its caller instead. Isolated leaves receive filtered schemas. Forked leaves may see schemas retained for a shared prompt prefix; the execution guard still rejects these restricted calls, except that an authorized fork may execute the main-facing `image_generation` directly (asynchronous acceptance into the image-agent run, bounded by its per-chat gate). Isolated leaves have no `image_generation` schema entry, and no leaf can reach the private raw `image_generation_tool`, which is absent from the registry.
+
+Native filesystem tools are not excluded from leaf or fork sessions when `filesystem.enabled` is true; a caller with all 17 tools can pass them to its children, including the write tools, so scope `filesystem.allowed_directories` accordingly. No exclusion-list change was made for the filesystem tools.
 
 Graph-memory tools are excluded by default. `graph_memory.allow_delegated: true` permits them on delegated leaf and orchestrator surfaces when graph memory is available; this broadens access to shared graph state, including available mutation tools. It does not remove other leaf restrictions. See [memory](memory.md).
 

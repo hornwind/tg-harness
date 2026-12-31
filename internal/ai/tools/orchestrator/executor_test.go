@@ -4,15 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 
 	"github.com/hornwind/tg-harness/internal/models"
 )
@@ -30,7 +31,13 @@ type mockBridge struct {
 }
 
 func (m *mockBridge) GetFilteredToolSchemas(excludeTools ...string) []llms.Tool {
-	return nil
+	var schemas []llms.Tool
+	for name := range m.results {
+		if !slices.Contains(excludeTools, name) {
+			schemas = append(schemas, llms.Tool{Type: "function", Function: &llms.FunctionDefinition{Name: name}})
+		}
+	}
+	return schemas
 }
 
 func (m *mockBridge) GetRepository() models.Repository { return nil }

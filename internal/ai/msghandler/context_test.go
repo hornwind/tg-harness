@@ -459,7 +459,7 @@ func TestCtxBuild_PendingCompaction_EmptyHead_CommitMechanics(t *testing.T) {
 	require.NoError(t, bucket.Set(ctxbuild.KeyMerkleTree, staleMerkleEnvelope()))
 
 	mh := &MessageHandler{storage: repo}
-	msgs, err := mh.ctxBuild(context.Background(), chatID, nil)
+	msgs, _, err := mh.ctxBuild(context.Background(), chatID, nil)
 
 	require.NoError(t, err)
 	assert.NotNil(t, msgs)
@@ -491,6 +491,10 @@ func TestCtxBuild_PendingCompaction_EmptyHead_CommitMechanics(t *testing.T) {
 func TestCtxBuild_PendingCompaction_FullPath(t *testing.T) {
 	_, cfgCleanup := setupCtxBuildTest(t)
 	defer cfgCleanup()
+	examples := []models.Message{
+		{Role: "user", Text: "example question"},
+		{Role: "assistant", Text: "example answer"},
+	}
 
 	chatID := int64(222333444)
 	bucketName := strconv.FormatInt(chatID, 10)
@@ -507,6 +511,7 @@ func TestCtxBuild_PendingCompaction_FullPath(t *testing.T) {
 
 	// Stale merkle envelope to trigger PendingCompaction.
 	require.NoError(t, bucket.Set(ctxbuild.KeyMerkleTree, staleMerkleEnvelope()))
+	require.NoError(t, bucket.Set(ctxbuild.KeyPinnedMemory, []byte("pinned memory")))
 
 	// Register a fake summarization LLM backed by httptest.
 	var llmHitCount atomic.Int64
@@ -550,11 +555,19 @@ func TestCtxBuild_PendingCompaction_FullPath(t *testing.T) {
 	t.Cleanup(func() { assert.NoError(t, registry.RemoveBackend(backendName)) })
 
 	mh := &MessageHandler{storage: repo}
-	msgs, err := mh.ctxBuild(context.Background(), chatID, nil)
+	msgs, composition, err := mh.ctxBuild(context.Background(), chatID, nil, ctxbuild.WithExampleDialogue(examples))
 
 	require.NoError(t, err)
 	assert.NotNil(t, msgs)
 	assert.NotEmpty(t, msgs)
+	require.Equal(t, ctxbuild.Composition{
+		ProtectedStatic:       len(msgs) - 5,
+		ProtectedPinnedMemory: 1,
+		EligiblePriorSummary:  1,
+		ProtectedExamples:     2,
+		EligibleInherited:     1,
+	}, composition)
+	require.Positive(t, composition.ProtectedStatic)
 
 	// The fake LLM was hit during summarization.
 	assert.Greater(t, llmHitCount.Load(), int64(0), "fake LLM should have been called for summarization")
@@ -585,7 +598,7 @@ func TestCtxBuild_Ready_DoesNotCallSummarizeAndCommit(t *testing.T) {
 	}))
 
 	mh := &MessageHandler{storage: repo}
-	msgs, err := mh.ctxBuild(context.Background(), chatID, nil)
+	msgs, _, err := mh.ctxBuild(context.Background(), chatID, nil)
 
 	require.NoError(t, err)
 	assert.NotNil(t, msgs)
@@ -623,7 +636,7 @@ func TestCtxBuild_SummarizeAndCommitError_Propagates(t *testing.T) {
 	mockBucket.errorOnSet = true
 
 	mh := &MessageHandler{storage: repo}
-	msgs, err := mh.ctxBuild(context.Background(), chatID, nil)
+	msgs, _, err := mh.ctxBuild(context.Background(), chatID, nil)
 
 	// Error must be propagated.
 	require.Error(t, err)
@@ -706,7 +719,7 @@ func TestCtxBuild_StaticContextChange_FullPipeline(t *testing.T) {
 	t.Cleanup(func() { assert.NoError(t, registry.RemoveBackend(backendName)) })
 
 	mh := &MessageHandler{storage: repo}
-	msgs, err := mh.ctxBuild(context.Background(), chatID, nil)
+	msgs, _, err := mh.ctxBuild(context.Background(), chatID, nil)
 
 	// Non-nil messages prove PendingCompaction -> commit -> re-Build -> Ready
 	// completed. ctxBuild returns an error if re-Build is still
@@ -756,7 +769,7 @@ func TestCtxBuild_StatusReady_NoCompaction(t *testing.T) {
 	}))
 
 	mh := &MessageHandler{storage: repo}
-	msgs, err := mh.ctxBuild(context.Background(), chatID, nil)
+	msgs, _, err := mh.ctxBuild(context.Background(), chatID, nil)
 
 	require.NoError(t, err)
 	require.NotNil(t, msgs)
@@ -810,7 +823,7 @@ func TestCtxBuild_LegacyV1Envelope_MigratesWithoutCompaction(t *testing.T) {
 	require.NoError(t, bucket.Set(ctxbuild.KeyMerkleTree, legacyMerkleEnvelope()))
 
 	mh := &MessageHandler{storage: repo}
-	msgs, err := mh.ctxBuild(t.Context(), chatID, nil)
+	msgs, _, err := mh.ctxBuild(t.Context(), chatID, nil)
 
 	// Migration is silent from the caller's perspective: the request succeeds.
 	require.NoError(t, err)
@@ -919,7 +932,7 @@ func TestCtxBuild_UsesCtxwiringParity(t *testing.T) {
 	require.Equal(t, ctxbuild.BuildStatusReady, oldRes.Status)
 
 	mh := &MessageHandler{storage: repo}
-	newMsgs, err := mh.ctxBuild(context.Background(), chatID, nil)
+	newMsgs, _, err := mh.ctxBuild(context.Background(), chatID, nil)
 	require.NoError(t, err)
 	require.NotEmpty(t, newMsgs)
 

@@ -31,13 +31,12 @@ import (
 
 type leafCompactionProvider struct {
 	tools   []llms.Tool
-	repo    models.Repository
 	mu      sync.Mutex
 	results []string
 	calls   int
 }
 
-func (p *leafCompactionProvider) GetRepository() models.Repository { return p.repo }
+func (p *leafCompactionProvider) GetRepository() models.Repository { return nil }
 
 func (p *leafCompactionProvider) GetFilteredToolSchemas(excludeTools ...string) []llms.Tool {
 	excluded := make(map[string]bool, len(excludeTools))
@@ -250,12 +249,12 @@ func runLeafCompactionScenario(t *testing.T, chatID int64, orchestratorEnabled b
 		tools:   []llms.Tool{{Type: "function", Function: &llms.FunctionDefinition{Name: "read_text_file"}}},
 		results: []string{firstResult, secondResult},
 	}
-	tool := NewDelegateTaskTool(provider)
+	call := testDelegateCall(provider)
 	input := fmt.Sprintf(`{"prompt": %q}`, taskMarker)
 	pool := agentpool.GetManager().Pool()
 	require.NotNil(t, pool)
 	beforeSubmitted := pool.Stats().SubmittedTasks
-	out, err := tool.Call(contextWithChatID(chatID), input)
+	out, err := call(contextWithChatID(chatID), input)
 	require.NoError(t, err)
 	assert.Equal(t, "leaf final answer", out)
 	assert.Equal(t, uint64(1), pool.Stats().SubmittedTasks-beforeSubmitted,
@@ -382,28 +381,26 @@ func TestDelegateTask_ForkLeafCompactionPreservesProtectedPrefix(t *testing.T) {
 		_, _ = fmt.Fprint(w, summaryResponses[idx])
 	})
 
-	bkt := newForkBucket()
-	require.NoError(t, bkt.Set(ctxbuild.KeyPinnedMemory, []byte(pinnedMarker)))
-	require.NoError(t, bkt.StoreAndSwitchContext("", []*models.Message{
-		{Role: "user", Text: inheritedUserText},
-		{Role: "assistant", Text: inheritedReplyText},
-	}))
 	provider := &leafCompactionProvider{
-		repo:    &mockRepo{bucket: bkt},
 		tools:   []llms.Tool{{Type: "function", Function: &llms.FunctionDefinition{Name: "read_text_file"}}},
 		results: []string{firstResult, secondResult},
 	}
-	tool := NewDelegateTaskTool(provider)
-	beforeStoreCalls := bkt.storeCalls
-	beforeSetCalls := bkt.setCalls
-	beforeSwitchCalls := bkt.switchCalls
-	beforeShrinkCalls := bkt.shrinkCalls
+	history := []llms.MessageContent{
+		llms.TextParts(llms.ChatMessageTypeSystem, "FORK-TEST-SYSTEM-PROMPT"),
+		llms.TextParts(llms.ChatMessageTypeSystem, pinnedMarker),
+		llms.TextParts(llms.ChatMessageTypeHuman, inheritedUserText),
+		llms.TextParts(llms.ChatMessageTypeAI, inheritedReplyText),
+	}
+	bound := BindChatRound(Parent{
+		Tools:   append(provider.tools, NewDelegateTaskTool(provider).GetOpenAISchema()),
+		Backend: parent, Sampling: parent.GetScaledParameters(0), ReplayReasoning: true,
+	}, provider, history, ctxbuild.Composition{ProtectedStatic: 1, ProtectedPinnedMemory: 1, EligibleInherited: 2})
 	input := fmt.Sprintf(`{"prompt": %q, "fork_context": true}`, taskPrompt)
 	pool := agentpool.GetManager().Pool()
 	require.NotNil(t, pool)
 	beforeSubmitted := pool.Stats().SubmittedTasks
 	obs := captureLeafLogs(t)
-	out, err := tool.Call(core.WithToolBackend(contextWithChatID(8690), parent, parent.GetScaledParameters(0)), input)
+	out, err := bound.ProcessToolCall(contextWithChatID(8690), testDelegateToolCall(input))
 	require.NoError(t, err)
 	assert.Equal(t, finalAnswer, out)
 	assert.Equal(t, uint64(1), pool.Stats().SubmittedTasks-beforeSubmitted,
@@ -517,10 +514,6 @@ func TestDelegateTask_ForkLeafCompactionPreservesProtectedPrefix(t *testing.T) {
 	assert.NotContains(t, archiveText, secondResultPrefix)
 	assert.NotContains(t, archiveText, pinnedMarker)
 	assert.NotContains(t, archiveText, taskMarker)
-	assert.Equal(t, beforeStoreCalls, bkt.storeCalls)
-	assert.Equal(t, beforeSetCalls, bkt.setCalls)
-	assert.Equal(t, beforeSwitchCalls, bkt.switchCalls)
-	assert.Equal(t, beforeShrinkCalls, bkt.shrinkCalls)
 }
 
 func leafFilesWithSuffix(t *testing.T, root, suffix string) []string {
@@ -619,8 +612,8 @@ func TestDelegateTask_LeafFailureScrubsCanaryAndEmitsTotals(t *testing.T) {
 		tools:   []llms.Tool{{Type: "function", Function: &llms.FunctionDefinition{Name: "read_text_file"}}},
 		results: []string{firstResult, secondResult},
 	}
-	tool := NewDelegateTaskTool(provider)
-	_, err := tool.Call(contextWithChatID(8588), fmt.Sprintf(`{"prompt": %q}`, taskMarker))
+	call := testDelegateCall(provider)
+	_, err := call(contextWithChatID(8588), fmt.Sprintf(`{"prompt": %q}`, taskMarker))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "subagent execution failed")
 	assert.Contains(t, err.Error(), "model backend returned an error")
@@ -688,11 +681,11 @@ func TestDelegateTask_LeafSwitchIndependentOfOrchestratorSwitch(t *testing.T) {
 		})
 		t.Cleanup(func() { config.SetConfig(prev) })
 
-		tool := NewDelegateTaskTool(&leafCompactionProvider{
+		call := testDelegateCall(&leafCompactionProvider{
 			tools:   []llms.Tool{{Type: "function", Function: &llms.FunctionDefinition{Name: "read_text_file"}}},
 			results: []string{"unused"},
 		})
-		out, err := tool.Call(contextWithChatID(8586), `{"prompt": "disabled leaf"}`)
+		out, err := call(contextWithChatID(8586), `{"prompt": "disabled leaf"}`)
 		require.NoError(t, err)
 		assert.Equal(t, "leaf final answer", out)
 		assert.Empty(t, summaryCapture.all())
@@ -719,11 +712,11 @@ func TestDelegateTask_ExecutionErrorPreservesSentinel(t *testing.T) {
 	})
 	t.Cleanup(func() { config.SetConfig(prev) })
 
-	tool := NewDelegateTaskTool(&leafCompactionProvider{
+	call := testDelegateCall(&leafCompactionProvider{
 		tools:   []llms.Tool{{Type: "function", Function: &llms.FunctionDefinition{Name: "read_text_file"}}},
 		results: []string{"unused"},
 	})
-	_, err := tool.Call(contextWithChatID(8587), `{"prompt": "fail"}`)
+	_, err := call(contextWithChatID(8587), `{"prompt": "fail"}`)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "subagent execution failed")
 	assert.NotContains(t, err.Error(), "subagent submission failed")
@@ -749,8 +742,8 @@ func setupLeafCallConfig(t *testing.T) {
 	t.Cleanup(func() { config.SetConfig(prev) })
 }
 
-func newLeafStopTestTool() *delegateTaskTool {
-	return NewDelegateTaskTool(&leafCompactionProvider{
+func newLeafStopTestCall() func(context.Context, string) (any, error) {
+	return testDelegateCall(&leafCompactionProvider{
 		tools:   []llms.Tool{{Type: "function", Function: &llms.FunctionDefinition{Name: "read_text_file"}}},
 		results: []string{"unused"},
 	})
@@ -762,7 +755,7 @@ func TestDelegateTask_CallerCancellationStopsLeaf(t *testing.T) {
 		_, _ = fmt.Fprint(w, leafAgentFinalResponse)
 	})
 	setupLeafCallConfig(t)
-	tool := newLeafStopTestTool()
+	call := newLeafStopTestCall()
 
 	cases := []struct {
 		name    string
@@ -790,7 +783,7 @@ func TestDelegateTask_CallerCancellationStopsLeaf(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := tc.makeCtx()
 			defer cancel()
-			out, err := tool.Call(ctx, `{"prompt":"stop"}`)
+			out, err := call(ctx, `{"prompt":"stop"}`)
 			require.Error(t, err)
 			assert.Empty(t, out)
 			assert.Contains(t, err.Error(), "subagent stopped")
@@ -805,9 +798,9 @@ func TestDelegateTask_ProviderDeadlineIsExecutionFailureNotStop(t *testing.T) {
 		func(http.ResponseWriter, *http.Request) {},
 		openai.WithHTTPClient(deadlineProviderDoer{}))
 	setupLeafCallConfig(t)
-	tool := newLeafStopTestTool()
+	call := newLeafStopTestCall()
 
-	out, err := tool.Call(contextWithChatID(8603), `{"prompt":"timeout"}`)
+	out, err := call(contextWithChatID(8603), `{"prompt":"timeout"}`)
 	require.Error(t, err)
 	assert.Empty(t, out)
 	assert.Contains(t, err.Error(), "subagent execution failed")

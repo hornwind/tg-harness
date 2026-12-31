@@ -54,6 +54,22 @@ type testToolExecutor struct {
 	result string
 }
 
+type testRoundExecutor struct {
+	rounds []lightweight.ToolRound
+	bound  testToolExecutor
+}
+
+func (e *testRoundExecutor) ProcessToolCall(context.Context, llms.ToolCall) (any, error) {
+	return nil, errors.New("unexpected unbound dispatch")
+}
+
+func (e *testRoundExecutor) BindToolRound(round lightweight.ToolRound) lightweight.ToolExecutor {
+	e.rounds = append(e.rounds, lightweight.ToolRound{
+		History: cloneMessages(round.History), ProtectedPrefix: round.ProtectedPrefix,
+	})
+	return &e.bound
+}
+
 func (e *testToolExecutor) ProcessToolCall(_ context.Context, tc llms.ToolCall) (interface{}, error) {
 	e.calls++
 	if tc.FunctionCall != nil && tc.FunctionCall.Name == contextstatus.ToolName {
@@ -165,17 +181,23 @@ func TestSessionAgent_PreflightCompactsLongInitialForkBeforeFirstGenerate(t *tes
 		Shape: RequestShape{}, Rewriter: rewriter, Identity: "fork", ChatID: 7,
 	})
 	require.NoError(t, err)
+	assert.Equal(t, len(history), session.WorkingStart())
 
-	model := &recordingSessionModel{replies: []scriptedReply{{
-		response: &llms.ContentResponse{Choices: []*llms.ContentChoice{{
+	usage := map[string]any{"PromptTokens": int64(100)}
+	model := &recordingSessionModel{replies: []scriptedReply{
+		{response: toolCallResponseWithUsage(usage, "one", "read_file", "{}")},
+		{response: toolCallResponseWithUsage(usage, "two", "search", "{}")},
+		{response: &llms.ContentResponse{Choices: []*llms.ContentChoice{{
 			Content:        "done",
-			GenerationInfo: map[string]any{"PromptTokens": int64(100)},
-		}}},
-	}}}
+			GenerationInfo: usage,
+		}}}},
+	}}
+	executor := &testRoundExecutor{}
 	ag := lightweight.New(
 		model,
-		&testToolExecutor{},
+		executor,
 		lightweight.WithSessionCompactor(session),
+		lightweight.WithParallelToolSubstrings([]string{"search"}),
 	)
 
 	resp, err := ag.Execute(t.Context(), &history)
@@ -183,10 +205,16 @@ func TestSessionAgent_PreflightCompactsLongInitialForkBeforeFirstGenerate(t *tes
 	require.Equal(t, "done", resp.Choices[0].Content)
 	assert.Equal(t, 1, rewriteCalls)
 	assert.Equal(t, 1, cleanupModel.calls)
-	assert.Equal(t, 1, model.calls)
-	require.Len(t, model.seen, 1)
+	require.Len(t, model.seen, 3)
 	assert.Equal(t, candidate, model.seen[0], "the first working request must receive the compacted fork")
-	assert.Equal(t, len(candidate)+1, len(history))
+	require.Len(t, executor.rounds, 2)
+	assert.Equal(t, 2, executor.bound.calls)
+	assert.Equal(t, len(candidate), session.WorkingStart())
+	for i, round := range executor.rounds {
+		assert.Equal(t, len(candidate), round.ProtectedPrefix)
+		assert.Equal(t, model.seen[i], round.History)
+	}
+	assert.Equal(t, len(candidate)+5, len(history))
 	assert.NotContains(t, liveText(history), "INH0")
 	assert.Equal(t, limits, captured.Plan.Limits)
 	assert.GreaterOrEqual(t, captured.Plan.Before.Forecast.SafeTokens, int64(limits.EffectiveTriggerTokens))

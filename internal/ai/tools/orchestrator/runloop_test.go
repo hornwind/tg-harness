@@ -2,8 +2,12 @@ package orchestrator
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -11,6 +15,7 @@ import (
 
 	"github.com/adrianbrad/queue"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms/openai"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -198,9 +203,7 @@ func newRunHarness(t *testing.T, chatID int64, llm *runLLM) *runHarness {
 
 	rec := &envelopeRecorder{}
 	bridge := &capturingBridge{
-		mockBridge: &mockBridge{results: map[string]interface{}{
-			"delegate_task": "leaf-result",
-		}},
+		mockBridge: &mockBridge{results: make(map[string]any)},
 		schemas: []llms.Tool{
 			{Type: "function", Function: &llms.FunctionDefinition{Name: "delegate_task"}},
 			{Type: "function", Function: &llms.FunctionDefinition{Name: "read_text_file"}},
@@ -211,7 +214,7 @@ func newRunHarness(t *testing.T, chatID int64, llm *runLLM) *runHarness {
 	cfg.Compaction.Enabled = false
 	cfg.MaxIterations = 10
 	prev := config.GetConfig()
-	config.SetConfig(&config.Config{Orchestrator: cfg})
+	config.SetConfig(&config.Config{Orchestrator: cfg, DelegateTask: config.DefaultDelegateTaskConfig()})
 	t.Cleanup(func() { config.SetConfig(prev) })
 
 	tool := NewTool(bridge)
@@ -255,6 +258,13 @@ func finalAnswer(text string) *llms.ContentResponse {
 // one success envelope on the chat inputs as MsgTypeReply.
 func TestRunLoop_HappyPath(t *testing.T) {
 	const chatID int64 = 201
+	leaf := newRecordingBackend(t, config.ModelConfig{
+		Name:           "orchestrator-fanout-leaf",
+		Model:          "fanout-leaf",
+		Purpose:        models.ModelPurposeAgent,
+		ContextLength:  100000,
+		RequestTimeout: "5s",
+	}, "LEAF-RESULT")
 	llm := &runLLM{responses: []*llms.ContentResponse{
 		delegateRound(
 			llms.ToolCall{ID: "d1", FunctionCall: &llms.FunctionCall{Name: "delegate_task", Arguments: `{"prompt": "a"}`}},
@@ -282,8 +292,10 @@ func TestRunLoop_HappyPath(t *testing.T) {
 	assert.Equal(t, orchestratorUsername, c.Msg.Username)
 	assert.NotEmpty(t, c.Msg.Timestamp)
 
-	// Both leaf dispatches were forwarded through the interception executor.
-	require.Equal(t, 2, h.bridge.forwarded())
+	require.Len(t, leaf.captured(), 2)
+	assert.Zero(t, h.bridge.forwarded(), "delegation must not fall through to the unbound registry")
+	require.Len(t, llm.sentMessages(), 2)
+	assert.Equal(t, 2, strings.Count(orchestratorMessageTexts(llm.sentMessages()[1]), "LEAF-RESULT"))
 
 	require.Eventually(t, func() bool {
 		_, found := h.tool.get(chatID)
@@ -302,6 +314,75 @@ func TestRunLoop_HappyPath(t *testing.T) {
 		"exactly one outcome increment per session")
 }
 
+func TestRunLoop_NestedDelegationRetainsSessionRestrictions(t *testing.T) {
+	const chatID int64 = 220
+	const firstLeaf = "FIRST-LEAF"
+	var requestsMu sync.Mutex
+	var requests []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, "read failed", http.StatusBadRequest)
+			return
+		}
+		requestsMu.Lock()
+		requests = append(requests, string(body))
+		requestsMu.Unlock()
+		var request struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.Unmarshal(body, &request); err != nil || len(request.Messages) == 0 {
+			http.Error(w, "invalid messages", http.StatusBadRequest)
+			return
+		}
+		last := request.Messages[len(request.Messages)-1]
+		w.Header().Set("Content-Type", "application/json")
+		if last.Role == "user" && last.Content == firstLeaf {
+			_, _ = io.WriteString(w, `{"choices":[{"index":0,"message":{"role":"assistant","tool_calls":[{"id":"child-fork","type":"function","function":{"name":"delegate_task","arguments":"{\"prompt\":\"FORK-GRANDCHILD\",\"fork_context\":true}"}},{"id":"child-isolated","type":"function","function":{"name":"delegate_task","arguments":"{\"prompt\":\"ISOLATED-GRANDCHILD\"}"}}]},"finish_reason":"tool_calls"}]}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":"LEAF-RESULT"},"finish_reason":"stop"}]}`)
+	}))
+	t.Cleanup(server.Close)
+	cfg := config.ModelConfig{Name: "orchestrator-quota-leaf", Model: "quota-leaf", URL: server.URL, APIKey: "test-key", ContextLength: 100000, RequestTimeout: "5s"}
+	client, err := openai.New(openai.WithModel(cfg.Model), openai.WithBaseURL(cfg.URL), openai.WithToken(cfg.APIKey))
+	require.NoError(t, err)
+	registry := core.GetBackendRegistry()
+	require.NoError(t, registry.RegisterBackend(cfg.Name, cfg, true, models.ModelPurposeAgent, client))
+	t.Cleanup(func() { require.NoError(t, registry.RemoveBackend(cfg.Name)) })
+
+	llm := &runLLM{responses: []*llms.ContentResponse{
+		delegateRound(delegateCall("parent-fork", `{"prompt":"FORK-LEAF","fork_context":true}`)),
+		delegateRound(delegateCall("parent-first", `{"prompt":"FIRST-LEAF"}`)),
+		delegateRound(delegateCall("parent-second", `{"prompt":"SECOND-LEAF"}`)),
+		finalAnswer("FINAL-ANSWER"),
+	}}
+	h := newRunHarness(t, chatID, llm)
+	settings := *config.GetConfig()
+	settings.DelegateTask.MaxDepth = 2
+	settings.Orchestrator.MaxSubagents = 1
+	config.SetConfig(&settings)
+	_, err = h.tool.Call(controlCtx(t, chatID), `{"prompt":"orchestrator objective"}`)
+	require.NoError(t, err)
+	envelopes := waitEnvelopes(t, h.rec)
+	require.Equal(t, "FINAL-ANSWER", envelopes[0].carriage.Msg.Text)
+
+	sent := llm.sentMessages()
+	require.Len(t, sent, 4)
+	assert.Contains(t, orchestratorMessageTexts(sent[1]), "fork_context is disabled during orchestration")
+	assert.Contains(t, orchestratorMessageTexts(sent[2]), "LEAF-RESULT")
+	assert.Contains(t, orchestratorMessageTexts(sent[3]), "allows at most 1 delegate_task dispatches")
+	requestsMu.Lock()
+	defer requestsMu.Unlock()
+	require.Len(t, requests, 2, "only the first isolated leaf and its continuation may reach the backend")
+	assert.Contains(t, requests[1], "fork_context is disabled during orchestration")
+	assert.Contains(t, requests[1], "allows at most 1 delegate_task dispatches")
+	assert.Zero(t, h.bridge.forwarded())
+}
+
 // TestRunLoop_LLMOpts_CarryBackendThinkingMode pins the session option set:
 // every GenerateContent call the session makes carries exactly one
 // thinking-mode option, equal to the resolved backend's configured mode.
@@ -312,9 +393,7 @@ func TestRunLoop_HappyPath(t *testing.T) {
 func TestRunLoop_LLMOpts_CarryBackendThinkingMode(t *testing.T) {
 	const chatID int64 = 222
 	llm := &runLLM{responses: []*llms.ContentResponse{
-		delegateRound(
-			llms.ToolCall{ID: "d1", FunctionCall: &llms.FunctionCall{Name: "delegate_task", Arguments: `{"prompt": "a"}`}},
-		),
+		orchestratorToolCallFor("p1", "read_text_file"),
 		finalAnswer("FINAL-ANSWER"),
 	}}
 	h := newRunHarness(t, chatID, llm)

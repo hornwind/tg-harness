@@ -20,6 +20,7 @@ const (
 
 // DelegateTaskConfig holds configuration for the delegate_task tool.
 type DelegateTaskConfig struct {
+	MaxDepth int `yaml:"max_depth" mapstructure:"max_depth"`
 	// Timeout is the per-task execution timeout as a duration string
 	// ("70m", "90s", etc). Empty selects the default; values below a 60m
 	// floor fall back to the default with a warning.
@@ -53,7 +54,7 @@ func (d *DelegateTaskConfig) GetTimeout() (time.Duration, error) {
 // DefaultDelegateTaskConfig returns the default delegate_task configuration.
 func DefaultDelegateTaskConfig() DelegateTaskConfig {
 	return DelegateTaskConfig{
-		Timeout: "70m",
+		MaxDepth: 1, Timeout: "70m",
 	}
 }
 
