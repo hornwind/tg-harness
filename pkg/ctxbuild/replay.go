@@ -11,13 +11,13 @@ import (
 
 // validateHistoryForReplay rejects nil rows, foreign or malformed records and
 // invalid tool-call groups before any summary, generation, archive or storage
-// write. Projection compatibility is checked before forwarding
-// provider-specific state: a Chat record from another backend/model replays
-// when it is portable plain text or completed tool exchanges, but saved
-// reasoning requires an exact origin match. Foreign APIs and unsupported
-// native projections are rejected by Project regardless of content. Legacy
-// records without a recorded origin remain valid Chat-completions input under
-// the legacy compatibility policy.
+// write. A Chat record from another backend or model replays when it is
+// portable plain text or completed tool exchanges, and its saved reasoning is
+// omitted during projection instead of being forwarded. A recorded API that
+// differs from the selected target is still rejected. Foreign APIs and
+// unsupported native projections are rejected by Project regardless of
+// content. Legacy records without a recorded origin remain valid
+// Chat-completions input under the legacy compatibility policy.
 func validateHistoryForReplay(history []*models.Message, target *messagestorage.Origin, operation string, chatID int64) error {
 	if len(history) == 0 {
 		return nil
@@ -27,11 +27,10 @@ func validateHistoryForReplay(history []*models.Message, target *messagestorage.
 		if msg == nil {
 			return fmt.Errorf("%s failed for chat %d: history record %d is nil; storage was not modified", operation, chatID, i)
 		}
-		projected, err := messagestorage.Project(*msg)
-		if err != nil {
+		if _, err := messagestorage.Project(*msg); err != nil {
 			return replayRecordError(operation, chatID, i, err)
 		}
-		if err := validateRecordOrigin(msg, projected, target); err != nil {
+		if err := validateRecordOrigin(msg, target); err != nil {
 			return replayRecordError(operation, chatID, i, err)
 		}
 		rows[i] = *msg
@@ -52,7 +51,7 @@ func replayRecordError(operation string, chatID int64, index int, err error) err
 	)
 }
 
-func validateRecordOrigin(msg *models.Message, projected llms.MessageContent, target *messagestorage.Origin) error {
+func validateRecordOrigin(msg *models.Message, target *messagestorage.Origin) error {
 	origin, err := messagestorage.RecordOrigin(*msg)
 	if err != nil {
 		return err
@@ -66,17 +65,24 @@ func validateRecordOrigin(msg *models.Message, projected llms.MessageContent, ta
 			messagestorage.ErrUnsupportedProjection, origin.API, target.API,
 		)
 	}
-	if origin.Backend == target.Backend && origin.Model == target.Model {
-		return nil
-	}
-	if projected.ReasoningContent != "" {
-		return fmt.Errorf(
-			"%w: recorded origin backend=%q model=%q differs from selected chat target backend=%q model=%q and the record carries saved reasoning; provider-specific state cannot be forwarded across targets",
-			messagestorage.ErrUnsupportedProjection,
-			origin.Backend, origin.Model, target.Backend, target.Model,
-		)
-	}
 	return nil
+}
+
+// replayReasoning keeps saved reasoning only when the record's recorded origin
+// matches the selected target; provider-specific state from another backend or
+// model is omitted instead of blocking the build or being forwarded.
+func replayReasoning(msg *models.Message, target *messagestorage.Origin) (string, error) {
+	if msg.ReasoningContent == "" || target == nil {
+		return msg.ReasoningContent, nil
+	}
+	origin, err := messagestorage.RecordOrigin(*msg)
+	if err != nil {
+		return "", err
+	}
+	if origin == nil || (origin.API == target.API && origin.Backend == target.Backend && origin.Model == target.Model) {
+		return msg.ReasoningContent, nil
+	}
+	return "", nil
 }
 
 // projectHistoryMessages renders validated stored history directly into
@@ -84,7 +90,7 @@ func validateRecordOrigin(msg *models.Message, projected llms.MessageContent, ta
 // system messages; stored rows never gain system authority here. Historical
 // system rows, prior summaries, pins and wiki/model notes become unprivileged
 // human content.
-func projectHistoryMessages(history []*models.Message, characterName string, chatID int64) ([]llms.MessageContent, error) {
+func projectHistoryMessages(history []*models.Message, characterName string, target *messagestorage.Origin, chatID int64) ([]llms.MessageContent, error) {
 	if len(history) == 0 {
 		return nil, nil
 	}
@@ -96,7 +102,7 @@ func projectHistoryMessages(history []*models.Message, characterName string, cha
 		if isEmptyUserRow(msg) {
 			continue
 		}
-		mc, err := projectHistoryMessage(msg, characterName)
+		mc, err := projectHistoryMessage(msg, characterName, target)
 		if err != nil {
 			return nil, replayRecordError("context build", chatID, i, err)
 		}
@@ -116,7 +122,7 @@ func isEmptyUserRow(msg *models.Message) bool {
 		strings.TrimSpace(msg.ReplyContext) == ""
 }
 
-func projectHistoryMessage(msg *models.Message, characterName string) (llms.MessageContent, error) {
+func projectHistoryMessage(msg *models.Message, characterName string, target *messagestorage.Origin) (llms.MessageContent, error) {
 	projected, err := messagestorage.Project(*msg)
 	if err != nil {
 		return llms.MessageContent{}, err
@@ -124,6 +130,10 @@ func projectHistoryMessage(msg *models.Message, characterName string) (llms.Mess
 
 	switch msg.Role {
 	case "assistant":
+		reasoning, err := replayReasoning(msg, target)
+		if err != nil {
+			return llms.MessageContent{}, err
+		}
 		var calls []llms.ToolCall
 		for _, part := range projected.Parts {
 			if call, ok := part.(llms.ToolCall); ok {
@@ -144,7 +154,7 @@ func projectHistoryMessage(msg *models.Message, characterName string) (llms.Mess
 		return llms.MessageContent{
 			Role:             llms.ChatMessageTypeAI,
 			Parts:            parts,
-			ReasoningContent: msg.ReasoningContent,
+			ReasoningContent: reasoning,
 		}, nil
 
 	case "tool":

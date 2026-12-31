@@ -52,9 +52,11 @@ type Options struct {
 	CompactionCapture CaptureFunc
 
 	// ChatTarget is the selected main/fork generation target. When set, an
-	// active Build rejects any captured record whose recorded origin does not
-	// match its api, backend and model. Legacy records without a recorded
-	// origin remain compatible Chat input.
+	// active Build rejects any captured record whose recorded API differs
+	// from the target API and omits saved reasoning from records whose
+	// recorded backend or model differs from the target; portable text and
+	// tool exchanges replay across targets. Legacy records without a
+	// recorded origin remain compatible Chat input.
 	ChatTarget *messagestorage.Origin
 }
 
