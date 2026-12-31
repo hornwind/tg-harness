@@ -24,6 +24,7 @@ import (
 
 	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/models"
+	"github.com/hornwind/tg-harness/pkg/agentpool"
 	"github.com/hornwind/tg-harness/pkg/config"
 	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/hornwind/tg-harness/pkg/logging"
@@ -317,6 +318,10 @@ func TestRunLoop_HappyPath(t *testing.T) {
 func TestRunLoop_NestedDelegationRetainsSessionRestrictions(t *testing.T) {
 	const chatID int64 = 220
 	const firstLeaf = "FIRST-LEAF"
+	const fork = `{"prompt":"FORK-ATTEMPT","fork_context":true}`
+	const conflicting = `{"prompt":"FORK-ATTEMPT","fork_context":true,"FORK_CONTEXT":false}`
+	const reversed = `{"prompt":"FORK-ATTEMPT","FORK_CONTEXT":false,"fork_context":true}`
+	const duplicate = `{"prompt":"FORK-ATTEMPT","fork_context":true,"fork_context":false}`
 	var requestsMu sync.Mutex
 	var requests []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -341,7 +346,13 @@ func TestRunLoop_NestedDelegationRetainsSessionRestrictions(t *testing.T) {
 		last := request.Messages[len(request.Messages)-1]
 		w.Header().Set("Content-Type", "application/json")
 		if last.Role == "user" && last.Content == firstLeaf {
-			_, _ = io.WriteString(w, `{"choices":[{"index":0,"message":{"role":"assistant","tool_calls":[{"id":"child-fork","type":"function","function":{"name":"delegate_task","arguments":"{\"prompt\":\"FORK-GRANDCHILD\",\"fork_context\":true}"}},{"id":"child-isolated","type":"function","function":{"name":"delegate_task","arguments":"{\"prompt\":\"ISOLATED-GRANDCHILD\"}"}}]},"finish_reason":"tool_calls"}]}`)
+			_, _ = fmt.Fprintf(w, `{"choices":[{"index":0,"message":{"role":"assistant","tool_calls":[
+				{"id":"child-fork","type":"function","function":{"name":"delegate_task","arguments":%q}},
+				{"id":"child-conflict","type":"function","function":{"name":"delegate_task","arguments":%q}},
+				{"id":"child-reversed","type":"function","function":{"name":"delegate_task","arguments":%q}},
+				{"id":"child-duplicate","type":"function","function":{"name":"delegate_task","arguments":%q}},
+				{"id":"child-isolated","type":"function","function":{"name":"delegate_task","arguments":"{\"prompt\":\"ISOLATED-GRANDCHILD\"}"}}
+				]},"finish_reason":"tool_calls"}]}`, fork, conflicting, reversed, duplicate)
 			return
 		}
 		_, _ = io.WriteString(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":"LEAF-RESULT"},"finish_reason":"stop"}]}`)
@@ -353,33 +364,91 @@ func TestRunLoop_NestedDelegationRetainsSessionRestrictions(t *testing.T) {
 	registry := core.GetBackendRegistry()
 	require.NoError(t, registry.RegisterBackend(cfg.Name, cfg, true, models.ModelPurposeAgent, client))
 	t.Cleanup(func() { require.NoError(t, registry.RemoveBackend(cfg.Name)) })
+	backend, err := registry.GetBackend(cfg.Name)
+	require.NoError(t, err)
 
 	llm := &runLLM{responses: []*llms.ContentResponse{
-		delegateRound(delegateCall("parent-fork", `{"prompt":"FORK-LEAF","fork_context":true}`)),
+		delegateRound(
+			delegateCall("parent-fork", fork),
+			delegateCall("parent-conflict", conflicting),
+			delegateCall("parent-reversed", reversed),
+		),
 		delegateRound(delegateCall("parent-first", `{"prompt":"FIRST-LEAF"}`)),
 		delegateRound(delegateCall("parent-second", `{"prompt":"SECOND-LEAF"}`)),
 		finalAnswer("FINAL-ANSWER"),
 	}}
 	h := newRunHarness(t, chatID, llm)
+	var session *Session
+	h.tool.resolveBackend = func(core.AgentBackendOptions) (sessionBackend, error) {
+		session, _ = h.tool.get(chatID)
+		return runBackend{llm: llm, ctxLen: 100000, name: cfg.Name, coreBackend: backend}, nil
+	}
 	settings := *config.GetConfig()
 	settings.DelegateTask.MaxDepth = 2
 	settings.Orchestrator.MaxSubagents = 1
 	config.SetConfig(&settings)
+	pool := agentpool.GetManager().Pool()
+	before := pool.Stats().SubmittedTasks
 	_, err = h.tool.Call(controlCtx(t, chatID), `{"prompt":"orchestrator objective"}`)
 	require.NoError(t, err)
 	envelopes := waitEnvelopes(t, h.rec)
 	require.Equal(t, "FINAL-ANSWER", envelopes[0].carriage.Msg.Text)
 
+	require.NotNil(t, session)
+	snapshot := session.dispatches.snapshot(session.Key, session.StartedAt)
+	require.Len(t, snapshot.Entries, 1)
+	assert.Equal(t, "parent-first", snapshot.Entries[0].ToolCallID)
+	assert.Equal(t, 1, snapshot.Done)
+
 	sent := llm.sentMessages()
 	require.Len(t, sent, 4)
-	assert.Contains(t, orchestratorMessageTexts(sent[1]), "fork_context is disabled during orchestration")
+	firstRound := orchestratorMessageTexts(sent[1])
+	assert.Equal(t, 1, strings.Count(firstRound, "fork_context is disabled during orchestration"))
+	assert.Equal(t, 2, strings.Count(firstRound, `use the exact argument name "fork_context"`))
 	assert.Contains(t, orchestratorMessageTexts(sent[2]), "LEAF-RESULT")
 	assert.Contains(t, orchestratorMessageTexts(sent[3]), "allows at most 1 delegate_task dispatches")
+	assert.Equal(t, before+1, pool.Stats().SubmittedTasks)
 	requestsMu.Lock()
 	defer requestsMu.Unlock()
 	require.Len(t, requests, 2, "only the first isolated leaf and its continuation may reach the backend")
+	assert.NotContains(t, requests[0], "orchestrator objective")
 	assert.Contains(t, requests[1], "fork_context is disabled during orchestration")
+	assert.Equal(t, 2, strings.Count(requests[1], `use the exact argument name \"fork_context\"`))
+	assert.Contains(t, requests[1], "duplicate")
 	assert.Contains(t, requests[1], "allows at most 1 delegate_task dispatches")
+	assert.Zero(t, h.bridge.forwarded())
+}
+
+func TestRunLoop_DelegationDepthRefusalDoesNotConsumeQuota(t *testing.T) {
+	const chatID int64 = 221
+	llm := &runLLM{responses: []*llms.ContentResponse{
+		delegateRound(delegateCall("first", `{"prompt":"first isolated task"}`)),
+		delegateRound(delegateCall("second", `{"prompt":"second isolated task"}`)),
+		finalAnswer("FINAL-ANSWER"),
+	}}
+	h := newRunHarness(t, chatID, llm)
+	settings := *config.GetConfig()
+	settings.DelegateTask.MaxDepth = 0
+	settings.Orchestrator.MaxSubagents = 1
+	config.SetConfig(&settings)
+
+	entry, ok := h.tool.tryAcquire(chatID)
+	require.True(t, ok)
+	ctx, cancel := newSessionContext(chatID)
+	s := &Session{
+		Key: newSessionKey(chatID), ChatID: chatID, cancel: cancel, StartedAt: time.Now(),
+		dispatches: newDispatchRegistry(settings.Orchestrator.MaxSubagents), semEntry: entry,
+	}
+	pool := agentpool.GetManager().Pool()
+	before := pool.Stats().SubmittedTasks
+	h.tool.runSession(ctx, s, "orchestrator objective", settings.Orchestrator)
+	require.Equal(t, "FINAL-ANSWER", waitEnvelopes(t, h.rec)[0].carriage.Msg.Text)
+
+	sent := llm.sentMessages()
+	require.Len(t, sent, 3)
+	assert.Equal(t, 2, strings.Count(orchestratorMessageTexts(sent[2]), "configured delegation depth limit; continue locally"))
+	assert.Empty(t, s.dispatches.snapshot(s.Key, s.StartedAt).Entries)
+	assert.Equal(t, before, pool.Stats().SubmittedTasks)
 	assert.Zero(t, h.bridge.forwarded())
 }
 

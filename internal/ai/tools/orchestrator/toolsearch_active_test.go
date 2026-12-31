@@ -1,16 +1,21 @@
 package orchestrator
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/ai/tools/toolsearch"
+	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms/openai"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -90,7 +95,7 @@ func TestToolSearchActiveNativeDelegateForkRejected(t *testing.T) {
 	bridge := &mockBridge{}
 	exec := newExecutorWith(t, bridge, 16)
 
-	_, err := exec.ProcessToolCall(t.Context(), delegateCall("f1", `{"prompt": "p", "fork_context": true}`))
+	_, err := exec.boundExecutor().ProcessToolCall(t.Context(), delegateCall("f1", `{"prompt": "p", "fork_context": true}`))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "fork_context is disabled during orchestration; resubmit without it")
 	assert.Equal(t, 0, bridge.forwarded(), "the registry executor must not be invoked")
@@ -172,31 +177,67 @@ func TestToolSearchActiveNativeDelegateStatus(t *testing.T) {
 	})
 }
 
-// TestToolSearchActiveNativeDelegateSessionContext: a native delegate_task
-// call forwards the session's synthetic request ID, chat and actor values,
-// the orchestrator scope, cancellation, and no added deadline.
+type blockingLeafClient struct {
+	contexts chan context.Context
+	cleanup  <-chan struct{}
+}
+
+func (c blockingLeafClient) Do(req *http.Request) (*http.Response, error) {
+	ctx := req.Context()
+	select {
+	case c.contexts <- ctx:
+	case <-ctx.Done():
+	case <-c.cleanup:
+		return nil, context.Canceled
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-c.cleanup:
+		return nil, context.Canceled
+	}
+}
+
 func TestToolSearchActiveNativeDelegateSessionContext(t *testing.T) {
 	activateToolSearch(t)
-	bridge := &mockBridge{results: map[string]any{"delegate_task": "ok"}}
-	exec := newExecutorWith(t, bridge, 16)
+	previous := config.GetConfig()
+	config.SetConfig(&config.Config{DelegateTask: config.DefaultDelegateTaskConfig()})
+	t.Cleanup(func() { config.SetConfig(previous) })
+	leaf := blockingLeafClient{contexts: make(chan context.Context, 1), cleanup: t.Context().Done()}
+	backend := config.ModelConfig{Name: "context-leaf", Model: "context-leaf", APIKey: "test-key", ContextLength: 100000}
+	client, err := openai.New(openai.WithModel(backend.Model), openai.WithToken(backend.APIKey), openai.WithHTTPClient(leaf))
+	require.NoError(t, err)
+	registry := core.GetBackendRegistry()
+	require.NoError(t, registry.RegisterBackend(backend.Name, backend, true, models.ModelPurposeAgent, client))
+	t.Cleanup(func() { require.NoError(t, registry.RemoveBackend(backend.Name)) })
 
+	bridge := &mockBridge{}
+	exec := newExecutorWith(t, bridge, 16)
 	sessionCtx, cancel := newSessionContext(7)
 	defer cancel()
 	wantID, ok := requeststate.GetRequestIDFromContext(sessionCtx)
 	require.True(t, ok)
 
-	// Production applies the orchestrator scope right after the session
-	// context is built; the native route must forward all of it unchanged.
 	ctx := requeststate.WithToolScope(sessionCtx, requeststate.ScopeOrchestrator)
 	ctx = requeststate.WithActor(ctx, "orchestrator_session")
+	_, hasDeadline := ctx.Deadline()
+	require.False(t, hasDeadline)
 
-	_, err := exec.ProcessToolCall(ctx, delegateCall("s1", `{"prompt": "p"}`))
-	require.NoError(t, err)
-	require.Equal(t, 1, bridge.forwarded())
-
-	bridge.mu.Lock()
-	got := bridge.ctxs[0]
-	bridge.mu.Unlock()
+	done := make(chan error, 1)
+	go func() {
+		_, err := exec.boundExecutor().ProcessToolCall(ctx, delegateCall("s1", `{"prompt": "p"}`))
+		done <- err
+	}()
+	var got context.Context
+	select {
+	case got = <-leaf.contexts:
+	case err := <-done:
+		t.Fatalf("delegation returned before leaf generation: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("leaf generation did not begin")
+	}
+	assert.Zero(t, bridge.forwarded())
+	assert.Equal(t, 1, exec.snapshot().Pending)
 
 	gotID, ok := requeststate.GetRequestIDFromContext(got)
 	require.True(t, ok)
@@ -206,19 +247,28 @@ func TestToolSearchActiveNativeDelegateSessionContext(t *testing.T) {
 	chatID, ok := requeststate.GetChatIDFromContext(got)
 	require.True(t, ok)
 	assert.Equal(t, int64(7), chatID)
-	assert.Equal(t, "orchestrator_session", requeststate.ActorFromContext(got))
+	assert.Equal(t, "general_purpose", requeststate.ActorFromContext(got))
 
 	scope, ok := requeststate.ToolScopeFromContext(got)
 	require.True(t, ok)
-	assert.Equal(t, requeststate.ScopeOrchestrator, scope)
+	assert.Equal(t, requeststate.ScopeSubagentLeaf, scope)
 
-	gotDeadline, _ := got.Deadline()
-	assert.True(t, gotDeadline.IsZero(), "the session executor adds no deadline")
-	assert.Equal(t, sessionCtx.Done(), got.Done(), "cancellation wiring is unchanged")
+	_, hasDeadline = got.Deadline()
+	assert.True(t, hasDeadline, "the submitted leaf has a deadline")
 	cancel()
 	select {
 	case <-got.Done():
 	case <-time.After(2 * time.Second):
-		t.Fatal("session cancellation must reach the forwarded context")
+		t.Fatal("session cancellation must reach the leaf generation")
 	}
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(2 * time.Second):
+		t.Fatal("canceled delegation did not return")
+	}
+	snapshot := exec.snapshot()
+	require.Len(t, snapshot.Entries, 1)
+	assert.Equal(t, 1, snapshot.Failed)
+	assert.Contains(t, snapshot.Entries[0].ErrorText, "execution was canceled")
 }

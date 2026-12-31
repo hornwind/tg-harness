@@ -248,7 +248,7 @@ func (t *Tool) runSession(ctx context.Context, s *Session, taskPrompt string, cf
 		agentOpts = append(agentOpts, lightweight.WithSessionCompactor(appSession.Session))
 	}
 
-	interceptor := newSessionExecutor(s, t.bridge)
+	interceptor := newSessionExecutor(s)
 	executor := delegatetask.NewExecutionExecutor(delegatetask.Parent{Tools: filteredTools, Backend: backend.CoreBackend(), ReplayReasoning: sessionReplayReasoning, Intercept: interceptor.interceptDelegateTask}, t.bridge)
 	agent := lightweight.New(backend.GetLLM(), executor, agentOpts...)
 	resp, err := agent.Execute(ctx, &history, llmOpts...)

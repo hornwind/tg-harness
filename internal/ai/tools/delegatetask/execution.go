@@ -22,8 +22,9 @@ type Parent struct {
 	Sampling        core.ScaledParameters
 	ReplayReasoning bool
 	Catalog         string
-	// Intercept applies session-wide dispatch accounting and restrictions to descendants.
-	Intercept func(context.Context, llms.ToolCall, func() (any, error)) (any, error)
+	// Intercept accounts for orchestration dispatches, including descendants.
+	// Its presence also marks the execution as isolated-only.
+	Intercept func(callID string, args DelegateTaskInput, invoke func() (string, error)) (string, error)
 }
 
 type execution struct {
@@ -76,24 +77,18 @@ func (b *boundExecutor) ProcessToolCall(ctx context.Context, tc llms.ToolCall) (
 	if tc.FunctionCall.Name != "delegate_task" {
 		return b.restricted.ProcessToolCall(ctx, tc)
 	}
-	invoke := func() (any, error) {
-		t := delegateTaskTool{bound: b, getLoader: agents.GetLoader}
-		raw, err := t.Call(ctx, tc.FunctionCall.Arguments)
-		if err != nil {
-			return nil, fmt.Errorf("tool execution failed: %w", err)
-		}
-		if json.Valid([]byte(raw)) {
-			dec := json.NewDecoder(strings.NewReader(raw))
-			dec.UseNumber()
-			var value any
-			if err := dec.Decode(&value); err == nil {
-				return value, nil
-			}
-		}
-		return raw, nil
+	t := delegateTaskTool{bound: b, getLoader: agents.GetLoader}
+	raw, err := t.call(ctx, tc.ID, tc.FunctionCall.Arguments)
+	if err != nil {
+		return nil, fmt.Errorf("tool execution failed: %w", err)
 	}
-	if b.parent.Intercept != nil {
-		return b.parent.Intercept(ctx, tc, invoke)
+	if json.Valid([]byte(raw)) {
+		dec := json.NewDecoder(strings.NewReader(raw))
+		dec.UseNumber()
+		var value any
+		if err := dec.Decode(&value); err == nil {
+			return value, nil
+		}
 	}
-	return invoke()
+	return raw, nil
 }

@@ -21,7 +21,7 @@ package delegatetask
 import (
 	"cmp"
 	"context"
-	"encoding/json"
+	json "encoding/json/v2"
 	"errors"
 	"fmt"
 	"strings"
@@ -390,7 +390,7 @@ type DelegateTaskInput struct {
 	// If specified but not found, falls back to default with warning.
 	SubagentType string `json:"subagent_type"`
 
-	// ForkContext enables the subagent to receive full conversation history.
+	// ForkContext requests the caller's submitted prefix when available.
 	ForkContext bool `json:"fork_context"`
 }
 
@@ -425,9 +425,25 @@ func (t *delegateTaskTool) GetOpenAISchema() llms.Tool {
 
 // ValidateParameters validates the input parameters for the delegate_task tool.
 func (t *delegateTaskTool) ValidateParameters(params map[string]any) error {
-	prompt, ok := params["prompt"].(string)
-	if !ok || strings.TrimSpace(prompt) == "" {
-		return fmt.Errorf("prompt is required and must be a non-empty string")
+	for key := range params {
+		for _, name := range [...]string{"prompt", "subagent_type", "fork_context"} {
+			if key != name && strings.EqualFold(key, name) {
+				return fmt.Errorf("use the exact argument name %q for delegate_task", name)
+			}
+		}
+	}
+	if prompt, _ := params["prompt"].(string); strings.TrimSpace(prompt) == "" {
+		return errors.New("prompt is required and must be a non-empty string")
+	}
+	if value, present := params["subagent_type"]; present {
+		if _, ok := value.(string); !ok {
+			return errors.New("subagent_type must be a string; correct it or omit it")
+		}
+	}
+	if value, present := params["fork_context"]; present {
+		if _, ok := value.(bool); !ok {
+			return errors.New("fork_context must be a boolean; correct it or omit it")
+		}
 	}
 	return nil
 }
@@ -441,6 +457,10 @@ func (t *delegateTaskTool) HasRequestScopedState() bool {
 // It launches a lightweight agent via agentpool with filtered tools
 // and returns the response or error as plain text.
 func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, error) {
+	return t.call(ctx, "", input)
+}
+
+func (t *delegateTaskTool) call(ctx context.Context, callID, input string) (string, error) {
 	callResult := metrics.ToolResultError
 	defer func() {
 		chatID, exists := requeststate.GetChatIDFromContext(ctx)
@@ -452,14 +472,13 @@ func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, erro
 
 	log := logging.GetLogger().WithString("tool", "delegate_task")
 
-	// 1. Parse JSON input
-	var params map[string]interface{}
+	// JSON v2 rejects duplicate object members before a value can be overwritten.
+	var params map[string]any
 	if err := json.Unmarshal([]byte(input), &params); err != nil {
 		log.WithString("error_category", lightweight.SafeErrorCategory(err)).Warn("failed to parse input")
-		return "", wrapLeafError("invalid JSON input: the delegate_task arguments are not valid JSON; provide a JSON object with a non-empty prompt", err)
+		return "", wrapLeafError("invalid JSON input: the delegate_task arguments must be a JSON object with a non-empty prompt and no duplicate argument names", err)
 	}
 
-	// 2. Validate parameters
 	if err := t.ValidateParameters(params); err != nil {
 		log.WithString("error_category", lightweight.SafeErrorCategory(err)).Warn("invalid parameters")
 		return "", err
@@ -467,6 +486,13 @@ func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, erro
 
 	if t.bound == nil || !t.bound.parent.allows("delegate_task") || t.bound.restricted == nil {
 		return "", errors.New("delegate_task has no authorized caller; continue locally")
+	}
+	args := DelegateTaskInput{Prompt: params["prompt"].(string)}
+	args.SubagentType, _ = params["subagent_type"].(string)
+	args.ForkContext, _ = params["fork_context"].(bool)
+	intercept := t.bound.parent.Intercept
+	if intercept != nil && args.ForkContext {
+		return "", fmt.Errorf("delegate_task call %s: fork_context is disabled during orchestration; resubmit without it", callID)
 	}
 	appCfg := config.GetConfig()
 	if appCfg == nil {
@@ -476,9 +502,23 @@ func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, erro
 	if err != nil {
 		return "", err
 	}
-	prompt := params["prompt"].(string)
-	subagentType, _ := params["subagent_type"].(string) // Optional, empty string if not provided
-	forkContext, _ := params["fork_context"].(bool)     // Optional, false if not provided
+	invoke := func() (string, error) {
+		return t.execute(child, appCfg, args, log)
+	}
+	var result string
+	if intercept != nil {
+		result, err = intercept(callID, args, invoke)
+	} else {
+		result, err = invoke()
+	}
+	if err == nil {
+		callResult = resultCompleted
+	}
+	return result, err
+}
+
+func (t *delegateTaskTool) execute(ctx context.Context, appCfg *config.Config, args DelegateTaskInput, log *logging.Logger) (string, error) {
+	prompt, subagentType, forkContext := args.Prompt, args.SubagentType, args.ForkContext
 
 	// The leaf timeout is read lazily here (never at package init) and
 	// feeds BOTH deadline wraps: the tool cap below and the pool's
@@ -553,7 +593,7 @@ func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, erro
 	scope, known := requeststate.ToolScopeFromContext(ctx)
 	graphToolsAllowed := known && chatID != 0 && graphtools.DelegatedAllowed() && (scope == requeststate.ScopeMain || ((scope == requeststate.ScopeOrchestrator || scope == requeststate.ScopeSubagentLeaf) && requeststate.GraphToolsGrantFromContext(ctx)))
 	excluded := slices.Clone(leafExcludedTools(graphToolsAllowed))
-	if depth(child) < appCfg.DelegateTask.MaxDepth {
+	if depth(ctx) < appCfg.DelegateTask.MaxDepth {
 		excluded = slices.DeleteFunc(excluded, func(name string) bool { return name == "delegate_task" })
 	}
 	if mode == constructionFork {
@@ -618,7 +658,7 @@ func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, erro
 	// value as the tool cap above)
 	task := buildAgentTask(agent, &history, req.Options, timeout)
 	// 10. Submit to pool with configured timeout
-	ctx = withLeafActor(toolsearch.InheritScope(child), subagentType)
+	ctx = withLeafActor(toolsearch.InheritScope(ctx), subagentType)
 	// Leaf spawn boundary: the subagent's own tool calls run on the leaf
 	// surface, overwriting the scope of whichever surface dispatched it.
 	ctx = requeststate.WithToolScope(ctx, requeststate.ScopeSubagentLeaf)
@@ -681,7 +721,6 @@ func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, erro
 		WithString("subagent_type", subagentType).
 		Info("subagent completed successfully")
 
-	callResult = resultCompleted
 	return response, nil
 }
 
