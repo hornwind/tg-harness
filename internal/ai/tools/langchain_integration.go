@@ -74,15 +74,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/hornwind/tg-harness/internal/ai/agents/aletheia"
+	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/ai/skills"
+	"github.com/hornwind/tg-harness/internal/ai/tools/aletheia"
 	"github.com/hornwind/tg-harness/internal/ai/tools/attachfiles"
 	"github.com/hornwind/tg-harness/internal/ai/tools/contextstatus"
 	"github.com/hornwind/tg-harness/internal/ai/tools/delegatetask"
@@ -109,73 +111,44 @@ import (
 	"github.com/hornwind/tg-harness/pkg/agentpool"
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
-	toolstmc "github.com/hornwind/tg-harness/pkg/langchaingo/tools"
 	"github.com/hornwind/tg-harness/pkg/logging"
 	"go.etcd.io/bbolt"
 )
 
-// langchaingoToolAdapter wraps a LangChainTool to implement langchaingo's tools.Tool interface.
-// This is used internally to adapt our tools for the aletheia agent system.
-type langchaingoToolAdapter struct {
-	tool LangChainTool
+// aletheiaShutdownDrainTimeout bounds the wait for canceled Aletheia jobs
+// before shell and MCP connections close.
+const aletheiaShutdownDrainTimeout = 10 * time.Second
+
+// aletheiaToolSource adapts the live registry to aletheia.ToolSource. Lookups
+// stay lazy so role toolsets see later registrations and deferred-tool
+// finalization.
+type aletheiaToolSource struct {
+	te *ToolExecutor
 }
 
-// Name returns the tool's name.
-func (a *langchaingoToolAdapter) Name() string {
-	return a.tool.Name()
+var _ aletheia.ToolSource = aletheiaToolSource{}
+
+func (s aletheiaToolSource) ListTools() []string {
+	return s.te.ListTools()
 }
 
-// Description returns the tool's description.
-func (a *langchaingoToolAdapter) Description() string {
-	return a.tool.Description()
-}
-
-// Call executes the tool with the given input.
-func (a *langchaingoToolAdapter) Call(ctx context.Context, input string) (string, error) {
-	return a.tool.Call(ctx, input)
-}
-
-// GetOpenAISchema returns the OpenAI function calling schema for the wrapped tool.
-// This method enables lcgagent.Agent to use the correct tool schema instead of
-// falling back to the generic __arg1 schema.
-func (a *langchaingoToolAdapter) GetOpenAISchema() llms.Tool {
-	return a.tool.GetOpenAISchema()
-}
-
-// aletheiaExcludedToolNames are withheld from Aletheia agents at the tool
-// provider boundary: the graph memory tools execute only in the main
-// conversation, and the verification loop runs a non-main scope.
-var aletheiaExcludedToolNames = []string{
-	// Image generation can start billed provider work; the verification
-	// loop runs a non-main scope and must not see it.
-	"image_generation",
-	"add_memory",
-	"search_nodes",
-	"search_memory_facts",
-	"get_episodes",
-	"delete_entity_edge",
-	"get_episode_entities",
-	"delete_episode",
-	"add_triplet",
-	"delete_entity_node",
-}
-
-// aletheiaTools adapts the live registry for the Aletheia tool provider,
-// skipping excluded names before lazy factories are resolved.
-func (te *ToolExecutor) aletheiaTools() []toolstmc.Tool {
-	toolNames := te.registry.ListTools()
-	result := make([]toolstmc.Tool, 0, len(toolNames))
-	for _, name := range toolNames {
-		if slices.Contains(aletheiaExcludedToolNames, name) {
-			continue
-		}
-		tool, err := te.registry.GetTool(name)
-		if err != nil {
-			continue
-		}
-		result = append(result, &langchaingoToolAdapter{tool})
+func (s aletheiaToolSource) GetTool(name string) (aletheia.RoleTool, error) {
+	tool, err := s.te.GetTool(name)
+	if err != nil {
+		return nil, err
 	}
-	return result
+	if tool == nil {
+		return nil, fmt.Errorf("%w: %s", ErrToolNotFound, name)
+	}
+	// An interface holding a typed-nil value is not equal to nil; reject it
+	// here so a registry entry can never surface as an unusable RoleTool.
+	switch v := reflect.ValueOf(tool); v.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
+		if v.IsNil() {
+			return nil, fmt.Errorf("%w: %s", ErrToolNotFound, name)
+		}
+	}
+	return tool, nil
 }
 
 var (
@@ -514,6 +487,10 @@ type ToolExecutor struct {
 	// shellCloser releases the shell service's CRI connection at shutdown; nil
 	// when the shell feature is disabled or no shell service was constructed.
 	shellCloser io.Closer
+
+	// aletheiaShutdown stops the Aletheia tool and drains its in-flight jobs;
+	// nil when the feature is disabled.
+	aletheiaShutdown func(context.Context) error
 }
 
 // NewToolExecutor creates a new tool executor with the given repository
@@ -949,11 +926,28 @@ func (te *ToolExecutor) initializeTools() error {
 	}
 	log.Infof("tool %s registered successfully", loadSkillTool.Name())
 
-	// Register aletheia tool if enabled
-	if te.config.GetAletheiaConfig().Enabled {
-		aletheiaTool := aletheia.NewTool(te.config.GetAletheiaConfig())
+	// Register the Aletheia tool if enabled. Construction resolves role
+	// backends and validates capacity, so startup fails before the tool can
+	// acknowledge work.
+	if aletheiaCfg := te.config.GetAletheiaConfig(); aletheiaCfg != nil && aletheiaCfg.Enabled {
+		aletheiaTool, err := aletheia.NewTool(aletheia.Dependencies{
+			Config:     *aletheiaCfg,
+			Source:     aletheiaToolSource{te: te},
+			Registry:   core.GetBackendRegistry(),
+			Pool:       agentpool.GetManager().Pool(),
+			Compaction: te.config.GetOrchestratorConfig().Compaction,
+			Sink:       aletheia.NewQueueSink(queuepool.GetQueuePool()),
+		})
+		if err != nil {
+			return fmt.Errorf("failed to initialize aletheia tool: %w", err)
+		}
+		te.aletheiaShutdown = aletheiaTool.Shutdown
 		if err := te.registry.RegisterTool(aletheiaTool); err != nil {
-			return fmt.Errorf("failed to register tool %s: %w", aletheiaTool.Name(), err)
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), aletheiaShutdownDrainTimeout)
+			shutdownErr := te.aletheiaShutdown(shutdownCtx)
+			cancel()
+			te.aletheiaShutdown = nil
+			return errors.Join(fmt.Errorf("failed to register tool %s: %w", aletheiaTool.Name(), err), shutdownErr)
 		}
 		log.Infof("registered aletheia tool: %s", aletheiaTool.Name())
 	}
@@ -1008,11 +1002,6 @@ func (te *ToolExecutor) initializeTools() error {
 			WithInt("count", len(mcpTools)).
 			Info("Registered MCP tools")
 	}
-
-	// Tool provider for aletheia agents: the live registry minus the
-	// main-conversation-only tools, accessed via GetAllTools().
-	aletheia.SetToolProvider(te.aletheiaTools)
-	log.Info("tool provider configured for aletheia agents")
 
 	// Register wiki tools
 	wikiLinter := linter.NewLinter()
@@ -1405,23 +1394,21 @@ var mcpCloseClients = func() error {
 	return mcpintegration.GetMCPClientRegistry().CloseAll()
 }
 
-// Close releases shell CRI connections and closes MCP server connections. Both
-// closers are attempted even when the first returns an error; workloads are
-// left running for the next startup.
+// Close stops the Aletheia tool and drains its active jobs before closing
+// shell CRI connections and MCP server connections. Every closer is attempted
+// even when an earlier one fails; all errors are joined.
 func (te *ToolExecutor) Close() error {
-	var shellErr error
+	var errs []error
+	if te.aletheiaShutdown != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), aletheiaShutdownDrainTimeout)
+		errs = append(errs, te.aletheiaShutdown(ctx))
+		cancel()
+	}
 	if te.shellCloser != nil {
-		shellErr = te.shellCloser.Close()
+		errs = append(errs, te.shellCloser.Close())
 	}
-	mcpErr := mcpCloseClients()
-	switch {
-	case shellErr != nil && mcpErr != nil:
-		return errors.Join(shellErr, mcpErr)
-	case shellErr != nil:
-		return shellErr
-	default:
-		return mcpErr
-	}
+	errs = append(errs, mcpCloseClients())
+	return errors.Join(errs...)
 }
 
 // schedulerRepoAdapter adapts models.Repository to scheduler.Repository interface.

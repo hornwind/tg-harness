@@ -73,16 +73,11 @@ func TestFilesystemExposureDisabled(t *testing.T) {
 	listed := executor.ListTools()
 	allSchemaNames := schemaNames(executor.GetToolSchemas())
 	filteredSchemaNames := schemaNames(executor.GetFilteredToolSchemas())
-	aletheiaNames := make([]string, 0)
-	for _, tool := range executor.aletheiaTools() {
-		aletheiaNames = append(aletheiaNames, tool.Name())
-	}
 
 	for _, name := range filesystemToolNames {
 		assert.NotContains(t, listed, name)
 		assert.NotContains(t, allSchemaNames, name)
 		assert.NotContains(t, filteredSchemaNames, name)
-		assert.NotContains(t, aletheiaNames, name)
 
 		_, err := executor.GetTool(name)
 		assert.ErrorIs(t, err, ErrToolNotFound)
@@ -112,15 +107,9 @@ func TestFilesystemExposureEnabled(t *testing.T) {
 			schemaByName[schema.Function.Name] = schema
 		}
 	}
-	aletheiaNames := make([]string, 0)
-	for _, tool := range executor.aletheiaTools() {
-		aletheiaNames = append(aletheiaNames, tool.Name())
-	}
-
 	exclusionLists := map[string][]string{
 		"orchestrator.ExcludedTools":        orchestrator.ExcludedTools(),
 		"lightweight.SubagentExcludedTools": lightweight.SubagentExcludedTools,
-		"aletheiaExcludedToolNames":         aletheiaExcludedToolNames,
 		"ScopeCron":                         toolsearch.ScopeExclusions(requeststate.ScopeCron, nil),
 		"ScopeWiki":                         toolsearch.ScopeExclusions(requeststate.ScopeWiki, nil),
 		"ScopeOrchestrator":                 toolsearch.ScopeExclusions(requeststate.ScopeOrchestrator, orchestrator.ExcludedTools()),
@@ -130,7 +119,6 @@ func TestFilesystemExposureEnabled(t *testing.T) {
 		assert.Contains(t, listed, name)
 		assert.Contains(t, allSchemaNames, name)
 		assert.Contains(t, filteredSchemaNames, name)
-		assert.Contains(t, aletheiaNames, name)
 
 		registered, getErr := executor.GetTool(name)
 		require.NoError(t, getErr)

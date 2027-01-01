@@ -104,9 +104,9 @@ func TestGetToolSchemasLiveEagerFollowsLateRegistration(t *testing.T) {
 func TestRegistryStaysUnfilteredWhenActive(t *testing.T) {
 	te, _ := newDeferredExecutor(t, "alpha_tool", "mcp_srv_one")
 
-	// The registry surface is never filtered: the aletheia tool provider
-	// reads ListTools/GetTool directly and keeps every MCP schema eager
-	// there even while GetToolSchemas removes them.
+	// The registry surface is never filtered: the role tool source reads
+	// ListTools/GetTool directly and keeps every MCP schema eager there even
+	// while GetToolSchemas removes them.
 	assert.Contains(t, te.registry.ListTools(), "mcp_srv_one")
 	tool, err := te.GetTool("mcp_srv_one")
 	require.NoError(t, err)

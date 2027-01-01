@@ -79,12 +79,6 @@ func TestImageGenerationExposure_Disabled(t *testing.T) {
 		_, err = executor.registry.GetTool(name)
 		assert.ErrorIs(t, err, ErrToolNotFound)
 	}
-
-	aletheiaNames := make([]string, 0)
-	for _, tool := range executor.aletheiaTools() {
-		aletheiaNames = append(aletheiaNames, tool.Name())
-	}
-	assert.NotContains(t, aletheiaNames, imageGenerationToolName)
 }
 
 // TestImageGenerationExposure_Enabled pins registration, the agent-facing
@@ -132,18 +126,6 @@ func TestImageGenerationExposure_Enabled(t *testing.T) {
 	assert.NotContains(t, schemaNames(executor.GetFilteredToolSchemas()), imageGenerationRawToolName)
 	_, err = executor.registry.GetTool(imageGenerationRawToolName)
 	assert.ErrorIs(t, err, ErrToolNotFound)
-
-	probe := &mockLangChainTool{name: "image_exposure_probe", description: "provider fixture"}
-	require.NoError(t, executor.registry.RegisterTool(probe))
-	t.Cleanup(func() {
-		_ = executor.registry.RemoveTool(probe.Name())
-	})
-	aletheiaNames := make([]string, 0)
-	for _, tool := range executor.aletheiaTools() {
-		aletheiaNames = append(aletheiaNames, tool.Name())
-	}
-	assert.NotContains(t, aletheiaNames, imageGenerationToolName, "Aletheia must not receive the tool")
-	assert.Contains(t, aletheiaNames, probe.Name(), "the provider must still serve permitted tools")
 
 	assert.Contains(t, orchestrator.ExcludedTools(), imageGenerationToolName)
 	assert.Contains(t, lightweight.SubagentExcludedTools, imageGenerationToolName)

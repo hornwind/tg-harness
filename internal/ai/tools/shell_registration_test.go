@@ -417,6 +417,8 @@ shell:
       runtime: cri
       cri:
         image: example/shell:test
+aletheia:
+  enabled: false
 `, workingDir))
 	require.True(t, cfg.Shell.Enabled)
 	require.Equal(t, "host", cfg.Shell.DefaultEnvironment)
@@ -464,6 +466,8 @@ shell:
     runtimeEndpoint: [bad]
   environments:
     bad: [bad]
+aletheia:
+  enabled: false
 `)
 	require.False(t, cfg.Shell.Enabled)
 

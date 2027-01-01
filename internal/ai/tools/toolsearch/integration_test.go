@@ -19,7 +19,6 @@ import (
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
 
-	"github.com/hornwind/tg-harness/internal/ai/agents/aletheia"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/ai/tools"
 	"github.com/hornwind/tg-harness/internal/ai/tools/toolsearch"
@@ -27,7 +26,6 @@ import (
 	"github.com/hornwind/tg-harness/internal/repository/bboltstor"
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
-	toolstmc "github.com/hornwind/tg-harness/pkg/langchaingo/tools"
 	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/hornwind/tg-harness/pkg/logging"
 )
@@ -372,7 +370,7 @@ func scriptedText(text string) *llms.ContentResponse {
 func discoveryScript(final string) []*llms.ContentResponse {
 	return []*llms.ContentResponse{
 		scriptedToolCall("call-search-summary", "search_tools", `{"query":"calc","detail":"summary"}`),
-		scriptedToolCall("call-search-schema", "search_tools", searchInput("mcp_calc_eval", "schema", 1)),
+		scriptedToolCall("call-search-schema", "search_tools", searchInput("mcp_calc_eval", "schema")),
 		scriptedToolCall("call-target", "call_tool", callInput("mcp_calc_eval", `{"expression":"6*7"}`)),
 		scriptedText(final),
 	}
@@ -512,11 +510,8 @@ func decodeCall(t *testing.T, out string) integCallResult {
 	return decoded
 }
 
-func searchInput(query, detail string, limit int) string {
-	if limit > 0 {
-		return fmt.Sprintf(`{"query": %q, "detail": %q, "limit": %d}`, query, detail, limit)
-	}
-	return fmt.Sprintf(`{"query": %q, "detail": %q}`, query, detail)
+func searchInput(query, detail string) string {
+	return fmt.Sprintf(`{"query": %q, "detail": %q, "limit": 1}`, query, detail)
 }
 
 func callInput(name, arguments string) string {
@@ -772,7 +767,7 @@ func TestIntegration_CompactionRediscoverySameSnapshot(t *testing.T) {
 	require.NotEmpty(t, catalog)
 
 	// The schema disclosure the conversation is about to retain.
-	oldSchema, err := rig.search.Call(ctx, searchInput("mcp_calc_eval", "schema", 1))
+	oldSchema, err := rig.search.Call(ctx, searchInput("mcp_calc_eval", "schema"))
 	require.NoError(t, err)
 
 	model := &scriptedModel{script: []*llms.ContentResponse{
@@ -807,7 +802,7 @@ func TestIntegration_CompactionRediscoverySameSnapshot(t *testing.T) {
 
 	// Exact-name rediscovery against the same startup snapshot returns the
 	// complete definition byte-identically.
-	rediscovered, err := rig.search.Call(ctx, searchInput("mcp_calc_eval", "schema", 1))
+	rediscovered, err := rig.search.Call(ctx, searchInput("mcp_calc_eval", "schema"))
 	require.NoError(t, err)
 	assert.Equal(t, oldSchema, rediscovered)
 
@@ -1049,7 +1044,7 @@ func TestIntegration_SetConfigOrderMatrix(t *testing.T) {
 			ctx := requeststate.WithToolScope(t.Context(), requeststate.ScopeMain)
 			search := toolsearch.NewSearchTool(set, toolsearch.NewLexicalSearcher(), row.cfg, row.cfg.GetSearchResultBudgetBytes())
 			for _, name := range row.wantDeferred {
-				out, err := search.Call(ctx, searchInput(name, "summary", 1))
+				out, err := search.Call(ctx, searchInput(name, "summary"))
 				require.NoError(t, err)
 				decoded := decodeSearch(t, out)
 				require.True(t, decoded.OK)
@@ -1058,7 +1053,7 @@ func TestIntegration_SetConfigOrderMatrix(t *testing.T) {
 				assert.Empty(t, decoded.Message)
 			}
 			for _, name := range row.absentEverywhere {
-				out, err := search.Call(ctx, searchInput(name, "summary", 1))
+				out, err := search.Call(ctx, searchInput(name, "summary"))
 				require.NoError(t, err)
 				decoded := decodeSearch(t, out)
 				assert.True(t, decoded.OK)
@@ -1189,13 +1184,13 @@ func TestIntegration_RemoteChangeKeepsFrozenSnapshot(t *testing.T) {
 	search := toolsearch.NewSearchTool(set, toolsearch.NewLexicalSearcher(), cfg, cfg.GetSearchResultBudgetBytes())
 	ctx := requeststate.WithToolScope(t.Context(), requeststate.ScopeMain)
 
-	baseline, err := search.Call(ctx, searchInput("mcp_integ_remote", "schema", 1))
+	baseline, err := search.Call(ctx, searchInput("mcp_integ_remote", "schema"))
 	require.NoError(t, err)
 
 	t.Run("schema mutation does not refresh discovery", func(t *testing.T) {
 		view.register(&integTool{name: live.name, description: live.description, params: live.params})
 
-		after, err := search.Call(ctx, searchInput("mcp_integ_remote", "schema", 1))
+		after, err := search.Call(ctx, searchInput("mcp_integ_remote", "schema"))
 		require.NoError(t, err)
 		assert.Equal(t, baseline, after, "same-process discovery serves the frozen snapshot")
 
@@ -1233,7 +1228,7 @@ func TestIntegration_RemoteChangeKeepsFrozenSnapshot(t *testing.T) {
 		// The local catalog entry survives until restart; the executor was
 		// never invoked for the removed name.
 		assert.Equal(t, []string{"mcp_integ_remote"}, targetExec.dispatched())
-		after, err := search.Call(ctx, searchInput("mcp_integ_remote", "schema", 1))
+		after, err := search.Call(ctx, searchInput("mcp_integ_remote", "schema"))
 		require.NoError(t, err)
 		assert.Equal(t, baseline, after)
 	})
@@ -1251,7 +1246,7 @@ func TestIntegration_RestartTakesNewSnapshotWithOldHistory(t *testing.T) {
 	oldSearch := toolsearch.NewSearchTool(oldSet, toolsearch.NewLexicalSearcher(), cfg, cfg.GetSearchResultBudgetBytes())
 	ctx := requeststate.WithToolScope(t.Context(), requeststate.ScopeMain)
 
-	oldSchema, err := oldSearch.Call(ctx, searchInput("mcp_integ_restart", "schema", 1))
+	oldSchema, err := oldSearch.Call(ctx, searchInput("mcp_integ_restart", "schema"))
 	require.NoError(t, err)
 	oldCatalog := oldSet.Catalog(requeststate.ScopeMain)
 
@@ -1268,7 +1263,7 @@ func TestIntegration_RestartTakesNewSnapshotWithOldHistory(t *testing.T) {
 	require.NotNil(t, newSet)
 	newSearch := toolsearch.NewSearchTool(newSet, toolsearch.NewLexicalSearcher(), cfg, cfg.GetSearchResultBudgetBytes())
 
-	newSchema, err := newSearch.Call(ctx, searchInput("mcp_integ_restart", "schema", 1))
+	newSchema, err := newSearch.Call(ctx, searchInput("mcp_integ_restart", "schema"))
 	require.NoError(t, err)
 	decoded := decodeSearch(t, newSchema)
 	require.Len(t, decoded.Tools, 1)
@@ -1351,13 +1346,13 @@ func TestIntegration_GenerationDisabledByteIdenticalToDeterministic(t *testing.T
 		assert.Equal(t, want, set.Summary(fixture.name))
 		assert.Contains(t, catalog, fmt.Sprintf("- %s: %s", fixture.name, want))
 
-		out, err := search.Call(ctx, searchInput(fixture.name, "summary", 1))
+		out, err := search.Call(ctx, searchInput(fixture.name, "summary"))
 		require.NoError(t, err)
 		decoded := decodeSearch(t, out)
 		require.Len(t, decoded.Tools, 1)
 		assert.Equal(t, want, decoded.Tools[0]["description"])
 
-		directOut, err := directSearch.Call(ctx, searchInput(fixture.name, "summary", 1))
+		directOut, err := directSearch.Call(ctx, searchInput(fixture.name, "summary"))
 		require.NoError(t, err)
 		assert.Equal(t, out, directOut,
 			fmt.Sprintf("%s: search output is byte-identical without generation", fixture.name))
@@ -1409,14 +1404,14 @@ func TestIntegration_GenerationEnabledCatalogShowsGeneratedSurvivor(t *testing.T
 
 	ctx := requeststate.WithToolScope(t.Context(), requeststate.ScopeMain)
 	search := toolsearch.NewSearchTool(set, toolsearch.NewLexicalSearcher(), cfg, cfg.GetSearchResultBudgetBytes())
-	survivorOut, err := search.Call(ctx, searchInput("mcp_gen_surv", "summary", 1))
+	survivorOut, err := search.Call(ctx, searchInput("mcp_gen_surv", "summary"))
 	require.NoError(t, err)
 	decoded := decodeSearch(t, survivorOut)
 	require.Len(t, decoded.Tools, 1)
 	assert.Equal(t, "Generated survivor summary", decoded.Tools[0]["description"])
 }
 
-func TestIntegration_AletheiaKeepsMCPEagerAndIncludesPair(t *testing.T) {
+func TestIntegration_RegistryViewKeepsDeferredMCPAndDiscoveryPair(t *testing.T) {
 	prev := config.GetConfig()
 	fresh := config.Config{}
 	if prev != nil {
@@ -1449,16 +1444,19 @@ func TestIntegration_AletheiaKeepsMCPEagerAndIncludesPair(t *testing.T) {
 	assert.Contains(t, registered, "search_tools")
 	assert.Contains(t, registered, "call_tool")
 
-	// The Aletheia provider callback enumerates registry tools directly:
-	// the MCP schema stays eager there and the pair appears.
-	providerTools := aletheia.GetAllTools()
-	providerNames := make([]string, 0, len(providerTools))
-	for _, tool := range providerTools {
-		providerNames = append(providerNames, tool.Name())
-	}
-	assert.Contains(t, providerNames, "mcp_aleth_probe")
-	assert.Contains(t, providerNames, "search_tools")
-	assert.Contains(t, providerNames, "call_tool")
+	// The registry view read by the role tool source at job time keeps
+	// deferred MCP tools and the discovery pair resolvable; the main schema
+	// still defers them.
+	assert.Contains(t, registered, "mcp_aleth_probe")
+	resolvedProbe, err := executor.GetTool("mcp_aleth_probe")
+	require.NoError(t, err)
+	assert.Equal(t, "mcp_aleth_probe", resolvedProbe.Name())
+	resolvedSearch, err := executor.GetTool("search_tools")
+	require.NoError(t, err)
+	assert.Equal(t, "search_tools", resolvedSearch.Name())
+	resolvedCall, err := executor.GetTool("call_tool")
+	require.NoError(t, err)
+	assert.Equal(t, "call_tool", resolvedCall.Name())
 
 	// Main schema surface: the deferred MCP name is removed and the pair
 	// closes the array.
@@ -1502,60 +1500,9 @@ func TestIntegration_AletheiaKeepsMCPEagerAndIncludesPair(t *testing.T) {
 		set.Catalog(requeststate.ScopeMain),
 		set.Catalog(requeststate.ScopeOrchestrator))
 
-	// The Aletheia path carries no scope of its own: the inherited context
-	// keeps the missing-marker main fallback and passes request, chat,
-	// actor, and deadline values through unchanged.
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	requestID := requeststate.GenerateRequestID(4242)
-	ctx = requeststate.SetRequestIDInContext(ctx, requestID)
-	ctx = requeststate.WithActor(ctx, "aletheia_verifier")
-	scope, markerOK := requeststate.ToolScopeFromContext(ctx)
-	require.False(t, markerOK, "no dedicated scope exists for the aletheia surface")
-	assert.Equal(t, requeststate.ScopeMain, scope)
-
-	searchAdapter := providerTool(t, providerTools, "search_tools")
-	callAdapter := providerTool(t, providerTools, "call_tool")
-
-	inheritedOut, err := searchAdapter.Call(ctx, searchInput("probe", "summary", 0))
-	require.NoError(t, err)
-	explicitOut, err := searchAdapter.Call(
-		requeststate.WithToolScope(ctx, requeststate.ScopeMain),
-		searchInput("probe", "summary", 0))
-	require.NoError(t, err)
-	assert.Equal(t, explicitOut, inheritedOut,
-		"the missing marker behaves exactly like an explicit main scope")
-	inherited := decodeSearch(t, inheritedOut)
-	require.True(t, inherited.OK)
-	names := make([]string, 0, len(inherited.Tools))
-	for _, tool := range inherited.Tools {
-		name, ok := tool["name"].(string)
-		require.True(t, ok)
-		names = append(names, name)
-	}
-	assert.Contains(t, names, "mcp_aleth_probe")
-
-	callOut, err := callAdapter.Call(ctx, callInput("mcp_aleth_probe", "{}"))
-	require.NoError(t, err)
-	callDecoded := decodeCall(t, callOut)
-	require.True(t, callDecoded.OK)
-	assert.Equal(t, "mcp_aleth_probe", callDecoded.Tool)
-
-	seen := probe.observations()
-	require.Len(t, seen, 1)
-	assert.True(t, seen[0].chatOK)
-	assert.Equal(t, int64(4242), seen[0].chatID)
-	assert.True(t, seen[0].requestOK)
-	assert.Equal(t, requestID, seen[0].requestID)
-	assert.Equal(t, "aletheia_verifier", seen[0].actor)
-	wantDeadline, wantDeadlineOK := ctx.Deadline()
-	assert.Equal(t, wantDeadlineOK, seen[0].deadlineOK)
-	assert.Equal(t, wantDeadline, seen[0].deadline)
-	assert.NoError(t, seen[0].ctxErr)
-	assert.False(t, seen[0].scopeOK, "no scope marker is introduced on the aletheia path")
-
 	// Cancellation surfaces the real error at the bridge, never a silent
 	// success.
+	requestID := requeststate.GenerateRequestID(4242)
 	canceled, cancelCanceled := context.WithCancel(context.Background())
 	cancelCanceled()
 	canceled = requeststate.SetRequestIDInContext(canceled, requestID)
@@ -1581,18 +1528,6 @@ func TestIntegration_AletheiaKeepsMCPEagerAndIncludesPair(t *testing.T) {
 	require.NotNil(t, canceledDecoded.Error)
 	assert.Equal(t, "EXECUTION_FAILED", canceledDecoded.Error.Code)
 	assert.Contains(t, canceledDecoded.Error.Message, "context canceled")
-}
-
-// providerTool returns the provider entry with the given name.
-func providerTool(t *testing.T, entries []toolstmc.Tool, name string) toolstmc.Tool {
-	t.Helper()
-	for _, entry := range entries {
-		if entry.Name() == name {
-			return entry
-		}
-	}
-	t.Fatalf("provider enumeration carries no tool %q", name)
-	return nil
 }
 
 func TestIntegration_RetainedSchemaReusedWithoutResearch(t *testing.T) {
@@ -1668,7 +1603,7 @@ func TestIntegration_CacheEntriesForNonDeferredToolsUnused(t *testing.T) {
 	ctx := requeststate.WithToolScope(t.Context(), requeststate.ScopeMain)
 	search := toolsearch.NewSearchTool(set, toolsearch.NewLexicalSearcher(), cfg, cfg.GetSearchResultBudgetBytes())
 	for _, name := range []string{"mcp_cache_eager", "mcp_cache_ghost"} {
-		out, err := search.Call(ctx, searchInput(name, "summary", 1))
+		out, err := search.Call(ctx, searchInput(name, "summary"))
 		require.NoError(t, err)
 		decoded := decodeSearch(t, out)
 		assert.True(t, decoded.OK)
