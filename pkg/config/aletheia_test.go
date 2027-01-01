@@ -277,8 +277,18 @@ func TestAletheiaConfig_Validation(t *testing.T) {
 			},
 		},
 		{
-			name: "empty backend names accepted at load",
+			name: "empty generator backend rejected when enabled",
 			mutate: func(a *AletheiaConfig) {
+				a.GeneratorBackend = ""
+				a.VerifierBackend = ""
+				a.ReviserBackend = ""
+			},
+			wantErr: []string{"aletheia.generator_backend", "must not be empty", "models[].name"},
+		},
+		{
+			name: "empty backend names accepted when disabled",
+			mutate: func(a *AletheiaConfig) {
+				a.Enabled = false
 				a.GeneratorBackend = ""
 				a.VerifierBackend = ""
 				a.ReviserBackend = ""
@@ -289,6 +299,110 @@ func TestAletheiaConfig_Validation(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := minimalValidConfig()
+			if tc.mutate != nil {
+				tc.mutate(&cfg.Aletheia)
+			}
+			err := cfg.validate()
+			if len(tc.wantErr) == 0 {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			for _, want := range tc.wantErr {
+				assert.Contains(t, err.Error(), want)
+			}
+		})
+	}
+}
+
+func TestAletheiaConfig_BackendNameValidation(t *testing.T) {
+	cases := []struct {
+		name    string
+		models  []string
+		mutate  func(a *AletheiaConfig)
+		wantErr []string
+	}{
+		{
+			name:   "configured model names accepted for every role",
+			models: []string{"gen-model", "ver-model", "rev-model"},
+			mutate: func(a *AletheiaConfig) {
+				a.GeneratorBackend = "gen-model"
+				a.VerifierBackend = "ver-model"
+				a.ReviserBackend = "rev-model"
+			},
+		},
+		{
+			name: "implicit default alias accepted",
+			mutate: func(a *AletheiaConfig) {
+				a.GeneratorBackend = "default"
+				a.VerifierBackend = "default"
+				a.ReviserBackend = "default"
+			},
+		},
+		{
+			name:   "empty and whitespace verifier and reviser inherit generator",
+			models: []string{"gen-model"},
+			mutate: func(a *AletheiaConfig) {
+				a.GeneratorBackend = "gen-model"
+				a.VerifierBackend = ""
+				a.ReviserBackend = "   "
+			},
+		},
+		{
+			name:    "unknown generator backend rejected when enabled",
+			models:  []string{"gen-model"},
+			mutate:  func(a *AletheiaConfig) { a.GeneratorBackend = "missing-gen" },
+			wantErr: []string{"aletheia.generator_backend", `"missing-gen"`, "does not name a configured model"},
+		},
+		{
+			name:   "unknown verifier backend rejected when enabled",
+			models: []string{"gen-model"},
+			mutate: func(a *AletheiaConfig) {
+				a.GeneratorBackend = "gen-model"
+				a.VerifierBackend = "missing-ver"
+			},
+			wantErr: []string{"aletheia.verifier_backend", `"missing-ver"`, "does not name a configured model"},
+		},
+		{
+			name:   "unknown reviser backend rejected when enabled",
+			models: []string{"gen-model"},
+			mutate: func(a *AletheiaConfig) {
+				a.GeneratorBackend = "gen-model"
+				a.ReviserBackend = "missing-rev"
+			},
+			wantErr: []string{"aletheia.reviser_backend", `"missing-rev"`, "does not name a configured model"},
+		},
+		{
+			name:    "whitespace-only generator backend rejected",
+			models:  []string{"gen-model"},
+			mutate:  func(a *AletheiaConfig) { a.GeneratorBackend = "  " },
+			wantErr: []string{"aletheia.generator_backend", "must not be empty"},
+		},
+		{
+			name:    "padded backend name rejected",
+			models:  []string{"gen-model"},
+			mutate:  func(a *AletheiaConfig) { a.GeneratorBackend = " gen-model " },
+			wantErr: []string{"aletheia.generator_backend", "does not name a configured model"},
+		},
+		{
+			name:   "unknown backend names accepted when disabled",
+			models: []string{"gen-model"},
+			mutate: func(a *AletheiaConfig) {
+				a.Enabled = false
+				a.GeneratorBackend = "missing-gen"
+				a.VerifierBackend = "missing-ver"
+				a.ReviserBackend = "missing-rev"
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := minimalValidConfig()
+			cfg.Models = make([]ModelConfig, len(tc.models))
+			for i, name := range tc.models {
+				cfg.Models[i] = ModelConfig{Name: name}
+			}
 			if tc.mutate != nil {
 				tc.mutate(&cfg.Aletheia)
 			}
@@ -523,7 +637,24 @@ func TestAletheiaLegacyWarningBeforeFailure(t *testing.T) {
 
 func TestAletheiaEnvBindings(t *testing.T) {
 	cleanLegacyAletheiaEnv(t)
-	const baseYAML = "tg_token: token\n"
+	const baseYAML = `tg_token: token
+models:
+  - name: gen-env
+    model: "m1"
+    url: "https://api.example.com/v1"
+    api_key: "sk-test"
+    context_length: 128000
+  - name: ver-env
+    model: "m2"
+    url: "https://api.example.com/v1"
+    api_key: "sk-test"
+    context_length: 128000
+  - name: rev-env
+    model: "m3"
+    url: "https://api.example.com/v1"
+    api_key: "sk-test"
+    context_length: 128000
+`
 
 	t.Run("absent validation retries stays nil", func(t *testing.T) {
 		cfg, err := initConfigFromYAML(t, baseYAML)

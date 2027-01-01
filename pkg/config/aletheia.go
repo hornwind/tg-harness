@@ -3,6 +3,7 @@ package config
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -69,8 +70,12 @@ func (a *AletheiaConfig) GetTimeout() (time.Duration, error) {
 	return duration, nil
 }
 
-// validate checks Aletheia value ranges and prompt base syntax.
-func (a *AletheiaConfig) validate() error {
+// validateAletheia checks Aletheia value ranges, prompt base syntax, and -
+// when the tool is enabled - that role backend names resolve against
+// configured models or the implicit "default" alias. Runtime backend
+// registration is NOT proven here; tool construction rechecks the registry.
+func (c *Config) validateAletheia() error {
+	a := &c.Aletheia
 	if a.MaxSteps <= 0 {
 		return fmt.Errorf("aletheia.max_steps must be greater than 0, got %d", a.MaxSteps)
 	}
@@ -95,7 +100,49 @@ func (a *AletheiaConfig) validate() error {
 			)
 		}
 	}
+	if !a.Enabled {
+		return nil
+	}
+	if strings.TrimSpace(a.GeneratorBackend) == "" {
+		return fmt.Errorf(
+			"aletheia.generator_backend must not be empty when aletheia is enabled, got %q; set it to a models[].name entry or the implicit \"default\" alias",
+			a.GeneratorBackend,
+		)
+	}
+	modelNames := make([]string, len(c.Models))
+	for i := range c.Models {
+		modelNames[i] = c.Models[i].Name
+	}
+	if err := validateAletheiaBackend("aletheia.generator_backend", a.GeneratorBackend, modelNames); err != nil {
+		return err
+	}
+	for _, role := range []struct {
+		key  string
+		name string
+	}{
+		{key: "aletheia.verifier_backend", name: a.VerifierBackend},
+		{key: "aletheia.reviser_backend", name: a.ReviserBackend},
+	} {
+		if strings.TrimSpace(role.name) == "" {
+			continue
+		}
+		if err := validateAletheiaBackend(role.key, role.name, modelNames); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// validateAletheiaBackend checks one literal role backend name against the
+// configured model names and the implicit "default" alias.
+func validateAletheiaBackend(key, name string, modelNames []string) error {
+	if name == "default" || slices.Contains(modelNames, name) {
+		return nil
+	}
+	return fmt.Errorf(
+		"%s %q does not name a configured model; set it to a models[].name entry or the implicit \"default\" alias",
+		key, name,
+	)
 }
 
 // DefaultAletheiaConfig returns the default Aletheia configuration.

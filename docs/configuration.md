@@ -498,9 +498,9 @@ Source: [Aletheia defaults](../pkg/config/aletheia.go). These settings configure
 | `aletheia.max_steps` | `100` | Solver graph step budget; must be greater than 0. |
 | `aletheia.validation_retries` | absent (solver default `2`) | Per-role validation retry count after a correctable response error. Absent uses 2; explicit `0` disables retries; must be 0 or greater. No Viper default is registered, so absent and `0` stay distinct. |
 | `aletheia.timeout` | `"40m"` | Job deadline as a positive Go duration; empty, unparseable, or non-positive values are rejected at load. Keep at or below `agent_pool.task_timeout` (default `60m`); the pool timeout independently bounds each role call. This interaction is documented, not validated at load. |
-| `aletheia.generator_backend` | `"default"` | Base backend name for all roles; must be non-empty and registered. Empty or unknown names fail tool construction at startup. |
-| `aletheia.verifier_backend` | `"default"` | Verifier backend name. Empty inherits `generator_backend`; non-empty names resolve literally from the registry. Unknown names fail startup. |
-| `aletheia.reviser_backend` | `"default"` | Reviser backend name. Empty inherits `generator_backend`; non-empty names resolve literally from the registry. Unknown names fail startup. |
+| `aletheia.generator_backend` | `"default"` | Base backend name for all roles. When `aletheia.enabled` is true, an empty or unknown name (not a `models[].name` entry or the implicit `"default"` alias) is rejected at configuration load; tool construction rechecks the runtime registry and aborts startup on failure. |
+| `aletheia.verifier_backend` | `"default"` | Verifier backend name. Empty inherits `generator_backend`; non-empty names are cross-checked against configured models at load and resolve literally from the runtime registry. Unknown names fail startup. |
+| `aletheia.reviser_backend` | `"default"` | Reviser backend name. Empty inherits `generator_backend`; non-empty names are cross-checked against configured models at load and resolve literally from the runtime registry. Unknown names fail startup. |
 | `aletheia.instructions` | `""` | Optional instructions shared by every role; blank or whitespace-only text is ignored. |
 | `aletheia.generator_prompt.base` | `""` | Empty selects the built-in generator prompt; a non-empty whitespace-only base is rejected at load. |
 | `aletheia.generator_prompt.instructions` | `""` | Optional generator-specific instructions; blank or whitespace-only text is ignored. |

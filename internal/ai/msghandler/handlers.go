@@ -46,6 +46,9 @@ type MessageHandler struct {
 	storage models.Repository
 	// executor for long-liing tools
 	toolExecutor *tools.ToolExecutor
+	// initErr records a tool executor construction failure so startup can
+	// abort instead of running without any tools.
+	initErr error
 	// state manager for request-scoped disposable tools
 	stateManager      requeststate.RequestStateManager
 	userContextMu     sync.RWMutex
@@ -56,9 +59,10 @@ func NewMessageHandler(storage models.Repository) *MessageHandler {
 	once.Do(func() {
 		// Initialize tool executor with repository
 		toolExecutor, err := tools.NewToolExecutor(storage)
+		var initErr error
 		if err != nil {
 			log.WithError(err).Error("Failed to initialize tool executor")
-			// Continue without tool executor - tools won't be available
+			initErr = err
 			toolExecutor = nil
 		}
 
@@ -69,6 +73,7 @@ func NewMessageHandler(storage models.Repository) *MessageHandler {
 		handlerStorage = &MessageHandler{
 			storage:      storage,
 			toolExecutor: toolExecutor,
+			initErr:      initErr,
 			stateManager: stateManager,
 		}
 		log.Info("initialized message handler singleton with request-scoped state management")
@@ -104,6 +109,15 @@ func GetMessageHandler() *MessageHandler {
 // GetToolExecutor returns the tool executor instance for external tool registration
 func (mh *MessageHandler) GetToolExecutor() *tools.ToolExecutor {
 	return mh.toolExecutor
+}
+
+// InitError returns the tool executor initialization failure recorded by
+// NewMessageHandler, or nil when initialization succeeded.
+func (mh *MessageHandler) InitError() error {
+	if mh == nil {
+		return nil
+	}
+	return mh.initErr
 }
 
 // CloseToolExecutor closes the ToolExecutor and cleans up MCP connections

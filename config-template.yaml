@@ -583,19 +583,22 @@ aletheia:
   # Environment variable: TG_BOT_ALETHEIA_TIMEOUT
   timeout: "40m"
 
-  # generator_backend: Base backend name; must be non-empty and registered
-  # (default: "default"). Unknown or empty names fail tool construction at
-  # startup.
+  # generator_backend: Base backend name; must name a models[].name entry or
+  # the implicit "default" alias when enabled (default: "default"). Empty or
+  # unknown names are rejected at configuration load; tool construction
+  # rechecks the runtime registry and aborts startup on failure.
   # Environment variable: TG_BOT_ALETHEIA_GENERATOR_BACKEND
   generator_backend: "default"
 
   # verifier_backend: Verifier backend name (default: "default").
-  # Empty inherits generator_backend; non-empty names resolve literally.
+  # Empty inherits generator_backend; non-empty names must name a configured
+  # model and resolve literally from the runtime registry.
   # Environment variable: TG_BOT_ALETHEIA_VERIFIER_BACKEND
   verifier_backend: "default"
 
   # reviser_backend: Reviser backend name (default: "default").
-  # Empty inherits generator_backend; non-empty names resolve literally.
+  # Empty inherits generator_backend; non-empty names must name a configured
+  # model and resolve literally from the runtime registry.
   # Environment variable: TG_BOT_ALETHEIA_REVISER_BACKEND
   reviser_backend: "default"
 

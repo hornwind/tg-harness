@@ -1402,9 +1402,10 @@ func (c *Config) validate() error {
 		}
 	}
 
-	// Aletheia validation runs unconditionally so malformed values fail at
-	// load before any work starts, even when the tool is disabled.
-	if err := c.Aletheia.validate(); err != nil {
+	// Aletheia value checks run unconditionally so malformed values fail at
+	// load before any work starts; role backend names are cross-checked
+	// against configured models only when the tool is enabled.
+	if err := c.validateAletheia(); err != nil {
 		return err
 	}
 
