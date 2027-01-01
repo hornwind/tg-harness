@@ -554,52 +554,77 @@ mcp:
     #   env: {}
     #   timeout: "60s"
 
-# Aletheia verification system configuration
-# Aletheia provides multi-pass answer verification with generator, verifier,
-# and reviser backends for improved response quality.
-# Environment variables: TG_BOT_ALETHEIA_* (e.g., TG_BOT_ALETHEIA_MAX_ATTEMPTS)
+# Aletheia solve/verify tool configuration
+# The aletheia tool (internal/ai/tools/aletheia) runs the graph-backed solver
+# in pkg/aletheia with generator, verifier, and reviser roles.
+# Flat environment aliases use TG_BOT_ALETHEIA_* names listed below; an
+# explicitly empty environment value is treated as unset.
+# Retired keys max_attempts and verifier_threshold are warned about and
+# ignored; they are never converted into the keys below. Remove them.
 aletheia:
-  # enabled: Master switch for Aletheia verification (default: true)
-  # When true, responses are verified and revised until quality threshold is met
-  # When false, standard single-pass generation is used
+  # enabled: Register the aletheia tool (default: true).
+  # When false, no tool, job owner, or background job is created.
   # Environment variable: TG_BOT_ALETHEIA_ENABLED
   enabled: true
 
-  # max_attempts: Maximum revision cycles before returning best answer (default: 5)
-  # Each attempt: generate -> verify -> revise (if below threshold)
-  # Higher values = better quality but longer response time
-  # Environment variable: TG_BOT_ALETHEIA_MAX_ATTEMPTS
-  max_attempts: 5
+  # max_steps: Solver graph step budget; must be greater than 0 (default: 100).
+  # Environment variable: TG_BOT_ALETHEIA_MAX_STEPS
+  max_steps: 100
 
-  # verifier_threshold: Confidence threshold for answer acceptance (default: 0.8)
-  # Range: 0.0-1.0 (higher = stricter quality requirements)
-  # Answers scoring below trigger revision attempts
-  # Environment variable: TG_BOT_ALETHEIA_VERIFIER_THRESHOLD
-  verifier_threshold: 0.8
+  # validation_retries: Per-role validation retry count after a correctable
+  # response error. Leave unset for the solver default of 2; set 0 to disable
+  # retries; must be 0 or greater. Uncomment to set explicitly.
+  # Environment variable: TG_BOT_ALETHEIA_VALIDATION_RETRIES
+  # validation_retries: 2
 
-  # timeout: Maximum duration for complete verification workflow (default: "600s")
-  # Format: duration string (e.g., "600s", "10m", "1h")
-  # Includes all generation, verification, and revision attempts
+  # timeout: Job deadline as a positive Go duration (default: "40m").
+  # Keep at or below agent_pool.task_timeout (default "60m"); the pool
+  # timeout independently bounds each role call.
   # Environment variable: TG_BOT_ALETHEIA_TIMEOUT
-  timeout: "600s"
+  timeout: "40m"
 
-  # generator_backend: Backend name for initial answer generation (default: "default")
-  # Must match a registered backend name from the models section
-  # Use "default" for the primary configured backend
+  # generator_backend: Base backend name; must be non-empty and registered
+  # (default: "default"). Unknown or empty names fail tool construction at
+  # startup.
   # Environment variable: TG_BOT_ALETHEIA_GENERATOR_BACKEND
   generator_backend: "default"
 
-  # verifier_backend: Backend name for answer verification (default: "default")
-  # Assesses answer quality and provides confidence scores
-  # Can use a different model optimized for evaluation
+  # verifier_backend: Verifier backend name (default: "default").
+  # Empty inherits generator_backend; non-empty names resolve literally.
   # Environment variable: TG_BOT_ALETHEIA_VERIFIER_BACKEND
   verifier_backend: "default"
 
-  # reviser_backend: Backend name for answer improvement (default: "default")
-  # Improves answers that failed verification threshold
-  # Can use a more capable model for better revisions
+  # reviser_backend: Reviser backend name (default: "default").
+  # Empty inherits generator_backend; non-empty names resolve literally.
   # Environment variable: TG_BOT_ALETHEIA_REVISER_BACKEND
   reviser_backend: "default"
+
+  # instructions: Optional shared instructions appended to every role.
+  # Blank or whitespace-only text is ignored.
+  # Environment variable: TG_BOT_ALETHEIA_INSTRUCTIONS
+  # instructions: ""
+
+  # Per-role prompts. An empty base selects the built-in prompt for that role;
+  # a non-empty whitespace-only base is rejected at config load. Blank
+  # instructions are ignored. Uncomment to customize.
+  # Environment variables for generator:
+  #   TG_BOT_ALETHEIA_GENERATOR_PROMPT_BASE
+  #   TG_BOT_ALETHEIA_GENERATOR_PROMPT_INSTRUCTIONS
+  # generator_prompt:
+  #   base: ""
+  #   instructions: ""
+  # Environment variables for verifier:
+  #   TG_BOT_ALETHEIA_VERIFIER_PROMPT_BASE
+  #   TG_BOT_ALETHEIA_VERIFIER_PROMPT_INSTRUCTIONS
+  # verifier_prompt:
+  #   base: ""
+  #   instructions: ""
+  # Environment variables for reviser:
+  #   TG_BOT_ALETHEIA_REVISER_PROMPT_BASE
+  #   TG_BOT_ALETHEIA_REVISER_PROMPT_INSTRUCTIONS
+  # reviser_prompt:
+  #   base: ""
+  #   instructions: ""
 
 # Optional global agent-pool settings. These are constructor defaults;
 # leave this example commented to keep them.

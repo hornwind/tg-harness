@@ -15,7 +15,7 @@ Use `--config ./config.yaml` to select a file. Without it, configuration searche
 
 Flat environment names use the `TG_BOT_` prefix: `TG_BOT_TG_TOKEN`, `TG_BOT_DB_PATH`, `TG_BOT_LOG_LEVEL`, and `TG_BOT_OPENAI_API_KEY` have explicit bindings. Automatic lookup also handles flat fields, for example `TG_BOT_ALWAYS_LOADED_SKILLS` (comma-separated names).
 
-**Use YAML for nested settings unless an explicit alias is listed below.** Automatic lookup replaces dashes, not dots: it does not generally turn `aletheia.max_attempts` into `TG_BOT_ALETHEIA_MAX_ATTEMPTS`. Despite comments in the template, generic snake-case aliases for Aletheia, cron, worker, and other nested sections are not explicitly bound. The whole-struct decode can resolve dotted names such as `TG_BOT_WORKER.POOL_MAX_WORKERS`; these are awkward in shells and should not be assumed equivalent to underscore names. Arrays of models, jobs, servers, and providers are clearest in YAML.
+**Use YAML for nested settings unless an explicit alias is listed below.** Automatic lookup handles flat top-level fields and explicitly bound nested aliases; it does not synthesize underscore aliases for arbitrary nested keys. Explicit Aletheia aliases are listed under [Aletheia](#aletheia); nested cron, worker, and provider arrays/maps are clearest in YAML.
 
 Explicit graph aliases use `TG_BOT_GRAPHMEMORY_` (no underscore between GRAPH and MEMORY), followed by:
 
@@ -30,7 +30,7 @@ Environment overrides are not shell interpolation inside YAML. A model key conta
 
 Keys use dotted notation for nesting and `[]` for list entries. `""`, `[]`, and `{}` mean empty string, list, and map. Unless noted, unset strings/numbers/bools have Go zero values; no provider-side generation default is implied. Durations use Go duration syntax such as `30s`, `5m`, or `2h` (`1d` is not a Go duration). Byte budgets measure UTF-8 bytes, not characters or tokens.
 
-Startup validates the Telegram token, model-name uniqueness, active compaction policy, model capacity for compaction-eligible roles when either compaction switch is enabled, and many optional sections even when their features are disabled. The router additionally requires at least one model. Successful validation does not test credentials, endpoint availability, model support, or a live answer.
+Startup validates the Telegram token, model-name uniqueness, active compaction policy, model capacity for compaction-eligible roles when either compaction switch is enabled, Aletheia value ranges and prompt-base syntax, and many optional sections even when their features are disabled. The router additionally requires at least one model. Successful validation does not test credentials, endpoint availability, model support, or a live answer.
 
 ## Bot, access, and prompts
 
@@ -466,7 +466,7 @@ Old single-runtime workloads lack the `tg-harness.io/environment` label and are 
 | Surface | Scope | Shell tools |
 | --- | --- | --- |
 | Main chat / missing scope marker | `ScopeMain` or absent | Allowed |
-| Leaf and fork subagents (including Aletheia direct adapter) | `ScopeSubagentLeaf` | Allowed |
+| Leaf and fork subagents (including Aletheia role executions) | `ScopeSubagentLeaf` | Allowed |
 | Orchestrator sessions | `ScopeOrchestrator` | Allowed |
 | Cron runs | `ScopeCron` | Allowed |
 | Wiki query/tool-search | `ScopeWiki` | Denied; excluded from schemas, catalog/search, and `call_tool` |
@@ -490,17 +490,35 @@ Foreground stdout and stderr share the selected environment's `max_output_bytes`
 
 ## Aletheia
 
-Source: [Aletheia defaults](../pkg/config/aletheia.go). These configure the verification workflow; they do not mean every ordinary message automatically enters it. See [tools and agents](tools-and-agents.md).
+Source: [Aletheia defaults](../pkg/config/aletheia.go). These settings configure the `aletheia` solve/verify tool (`internal/ai/tools/aletheia`, built on the graph-backed `pkg/aletheia` solver). They do not mean every ordinary message enters it automatically; the model must invoke the tool. See [tools and agents](tools-and-agents.md#aletheia-verification).
 
 | Key | Default | Meaning and constraints |
 | --- | --- | --- |
-| `aletheia.enabled` | `true` | Verification workflow switch. |
-| `aletheia.max_attempts` | `5` | Maximum revision attempts. |
-| `aletheia.verifier_threshold` | `0.8` | Acceptance score threshold, intended range 0–1. |
-| `aletheia.timeout` | `600s` | Whole-workflow duration; empty getter fallback 600 seconds. Invalid duration returns an error. |
-| `aletheia.generator_backend` | `default` | Initial-answer backend name. |
-| `aletheia.verifier_backend` | `default` | Verification backend name. |
-| `aletheia.reviser_backend` | `default` | Revision backend name. |
+| `aletheia.enabled` | `true` | Registers the `aletheia` tool. When false, no tool, job owner, or background job is created. |
+| `aletheia.max_steps` | `100` | Solver graph step budget; must be greater than 0. |
+| `aletheia.validation_retries` | absent (solver default `2`) | Per-role validation retry count after a correctable response error. Absent uses 2; explicit `0` disables retries; must be 0 or greater. No Viper default is registered, so absent and `0` stay distinct. |
+| `aletheia.timeout` | `"40m"` | Job deadline as a positive Go duration; empty, unparseable, or non-positive values are rejected at load. Keep at or below `agent_pool.task_timeout` (default `60m`); the pool timeout independently bounds each role call. This interaction is documented, not validated at load. |
+| `aletheia.generator_backend` | `"default"` | Base backend name for all roles; must be non-empty and registered. Empty or unknown names fail tool construction at startup. |
+| `aletheia.verifier_backend` | `"default"` | Verifier backend name. Empty inherits `generator_backend`; non-empty names resolve literally from the registry. Unknown names fail startup. |
+| `aletheia.reviser_backend` | `"default"` | Reviser backend name. Empty inherits `generator_backend`; non-empty names resolve literally from the registry. Unknown names fail startup. |
+| `aletheia.instructions` | `""` | Optional instructions shared by every role; blank or whitespace-only text is ignored. |
+| `aletheia.generator_prompt.base` | `""` | Empty selects the built-in generator prompt; a non-empty whitespace-only base is rejected at load. |
+| `aletheia.generator_prompt.instructions` | `""` | Optional generator-specific instructions; blank or whitespace-only text is ignored. |
+| `aletheia.verifier_prompt.base` | `""` | Empty selects the built-in verifier prompt; a non-empty whitespace-only base is rejected at load. |
+| `aletheia.verifier_prompt.instructions` | `""` | Optional verifier-specific instructions; blank or whitespace-only text is ignored. |
+| `aletheia.reviser_prompt.base` | `""` | Empty selects the built-in reviser prompt; a non-empty whitespace-only base is rejected at load. |
+| `aletheia.reviser_prompt.instructions` | `""` | Optional reviser-specific instructions; blank or whitespace-only text is ignored. |
+
+Environment aliases are explicit flat names:
+
+- `TG_BOT_ALETHEIA_ENABLED`, `TG_BOT_ALETHEIA_MAX_STEPS`, `TG_BOT_ALETHEIA_VALIDATION_RETRIES`, `TG_BOT_ALETHEIA_TIMEOUT`, `TG_BOT_ALETHEIA_GENERATOR_BACKEND`, `TG_BOT_ALETHEIA_VERIFIER_BACKEND`, `TG_BOT_ALETHEIA_REVISER_BACKEND`, `TG_BOT_ALETHEIA_INSTRUCTIONS`.
+- `TG_BOT_ALETHEIA_GENERATOR_PROMPT_BASE`, `TG_BOT_ALETHEIA_GENERATOR_PROMPT_INSTRUCTIONS`, `TG_BOT_ALETHEIA_VERIFIER_PROMPT_BASE`, `TG_BOT_ALETHEIA_VERIFIER_PROMPT_INSTRUCTIONS`, `TG_BOT_ALETHEIA_REVISER_PROMPT_BASE`, `TG_BOT_ALETHEIA_REVISER_PROMPT_INSTRUCTIONS`.
+
+An explicitly empty environment value is treated as unset, because Viper's `AllowEmptyEnv` is not enabled; clear or override the YAML value instead. Do not use dotted environment names. Different backend names do not guarantee independent evidence or a correct answer.
+
+**Compaction:** every Aletheia role runs mandatory fresh compaction using the shared `orchestrator.compaction` policy (`target_ratio`, `trigger_ratio`, `generation_reserve`, `archive_dir`, `cleanup_prompt`) regardless of `orchestrator.compaction.enabled` and `leaf_enabled`. `archive_dir` must be non-blank (default `./orchestrator_archive`); an explicit blank value fails solver construction per job with a logged, sanitized chat failure.
+
+**Retired keys:** `max_attempts` and `verifier_threshold` are no longer supported. When present in a config file or legacy environment input, each logs one migration warning and is ignored; values are never converted into `max_steps`, `validation_retries`, or verdict settings. Replace `max_attempts` with `max_steps` (and optionally `validation_retries`) and remove `verifier_threshold`; the verifier now returns discrete `approve`, `revise`, `restart`, or `inconclusive` verdicts. Defaults register neither retired key, so clean configurations do not warn. The old flat environment names `TG_BOT_ALETHEIA_MAX_ATTEMPTS` and `TG_BOT_ALETHEIA_VERIFIER_THRESHOLD` are not active bindings.
 
 ## Shared agents and chat workers
 
@@ -541,7 +559,7 @@ Source: [orchestrator defaults](../pkg/config/orchestrator.go).
 
 Compaction planning uses the backend's declared `models[].context_length`; configure it accurately for every eligible role. The capacity inequalities and automatic-reserve correction are described under [Models](#models). Policy errors reject nonfinite ratios, values outside `0 < target_ratio < trigger_ratio < 1`, negative or nonintegral reserves, and unusable rounded windows. Explicit invalid values are never silently clamped.
 
-Summary cleanup resolves candidates per compaction instead of sticking to one fallback: the first available configured `summarization` backend, then the running session backend, then the `default` backend. Provider failures advance to the next candidate. **Privacy:** fallback routing may send removed conversation text, tool arguments, and tool outputs to another configured endpoint or account; configure summarization and default backends accordingly. The local archive remains on disk and is referenced in the replacement summary; reading it back requires a file-read tool available on that session surface with `orchestrator.compaction.archive_dir` in its allowed directories (for native tools, `filesystem.allowed_directories`; for MCP, the server's allowed directories). The read-back heuristic recognizes native `read_file`, `read_multiple_files`, `head_file`, `tail_file`, and `read_file_lines`, matching by substring so MCP-prefixed names containing one of those also qualify. For native read-back, `orchestrator.compaction.archive_dir` must exist when the executor initializes to be accepted by `filesystem.allowed_directories` (a missing entry is dropped with a warning); because that list is global, adding the archive directory exposes archive contents to every filesystem-enabled surface and session, including other chats and agents, with write access, so scope it deliberately. Archive files are published into a private per-session subdirectory (mode `0700`, files `0600`) under `archive_dir`; there is no built-in retention, so owner-managed cleanup must remove those nested session directories (a top-level `archive_dir/*.md` glob misses them) and allow active sessions to finish before removal. `orchestrator.compaction.enabled` affects orchestrator sessions only; `leaf_enabled` affects `delegate_task` leaves and scheduled `RunAsSubagent` runs only. Scheduled subagents use the working backend selected for their effective context mode. Summary cleanup runs inline on the active pool worker. Main-chat compaction (`models[].trigger_compaction_at`, `context_compaction_prompt`, `summarization_prompt`), Aletheia, Dreaming, Wiki compilation, and ordinary cron jobs are separate paths and do not change with these switches; adaptive session cleanup uses only `orchestrator.compaction.cleanup_prompt` or its built-in default.
+Summary cleanup resolves candidates per compaction instead of sticking to one fallback: the first available configured `summarization` backend, then the running session backend, then the `default` backend. Provider failures advance to the next candidate. **Privacy:** fallback routing may send removed conversation text, tool arguments, and tool outputs to another configured endpoint or account; configure summarization and default backends accordingly. The local archive remains on disk and is referenced in the replacement summary; reading it back requires a file-read tool available on that session surface with `orchestrator.compaction.archive_dir` in its allowed directories (for native tools, `filesystem.allowed_directories`; for MCP, the server's allowed directories). The read-back heuristic recognizes native `read_file`, `read_multiple_files`, `head_file`, `tail_file`, and `read_file_lines`, matching by substring so MCP-prefixed names containing one of those also qualify. For native read-back, `orchestrator.compaction.archive_dir` must exist when the executor initializes to be accepted by `filesystem.allowed_directories` (a missing entry is dropped with a warning); because that list is global, adding the archive directory exposes archive contents to every filesystem-enabled surface and session, including other chats and agents, with write access, so scope it deliberately. Archive files are published into a private per-session subdirectory (mode `0700`, files `0600`) under `archive_dir`; there is no built-in retention, so owner-managed cleanup must remove those nested session directories (a top-level `archive_dir/*.md` glob misses them) and allow active sessions to finish before removal. `orchestrator.compaction.enabled` affects orchestrator sessions only; `leaf_enabled` affects `delegate_task` leaves and scheduled `RunAsSubagent` runs only. Scheduled subagents use the working backend selected for their effective context mode. Summary cleanup runs inline on the active pool worker. Main-chat compaction (`models[].trigger_compaction_at`, `context_compaction_prompt`, `summarization_prompt`), Dreaming, Wiki compilation, and ordinary cron jobs are separate paths and do not change with these switches; adaptive session cleanup uses only `orchestrator.compaction.cleanup_prompt` or its built-in default. Aletheia roles always use the shared `orchestrator.compaction` policy regardless of these switches, and a blank `archive_dir` fails solver construction per job with a logged, sanitized chat failure (see [Aletheia](#aletheia)).
 
 ### Orchestrator prompt migration
 

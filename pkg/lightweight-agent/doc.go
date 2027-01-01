@@ -111,8 +111,8 @@
 // # Segment Model and Accumulation
 //
 // One execution is one run of a concrete lightweight agent, including its
-// initial generation and every continuation after tools. Aletheia treats
-// tool-free validation corrections as continuations of the same role
+// initial generation and every continuation after tools. The Aletheia solver
+// treats tool-free validation corrections as continuations of the same role
 // invocation for usage purposes. A new role invocation, even a restart of the
 // same role, is a new execution with its own collector and compaction session.
 //
@@ -206,9 +206,9 @@
 //
 // # Consumer Handoff Contract
 //
-// This section is an integration contract for a later Aletheia solver change.
-// It is not implemented here: this package does not implement the solver, bot
-// integration or pool routing.
+// This section is an integration contract for the Aletheia solver. The solver
+// implements it; this package does not implement the solver, bot integration
+// or pool routing.
 //
 // The role owner creates a collector and passes agent.WithUsageCollector(collector)
 // to the role agent alongside its existing options. Use the real
