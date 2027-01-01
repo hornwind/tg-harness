@@ -98,7 +98,7 @@ func TestEnqueueImageDelivery_Success(t *testing.T) {
 	assert.Equal(t, chatID, note.ChatID)
 	assert.Equal(t, models.MsgType("mention"), note.MsgType)
 	require.NotNil(t, note.Msg)
-	assert.Equal(t, "assistant", note.Msg.Role)
+	assert.Equal(t, "user", note.Msg.Role)
 	assert.Equal(t, output.Msg.Text, note.Msg.Text)
 	for _, path := range paths {
 		assert.Contains(t, output.Msg.Text, path)

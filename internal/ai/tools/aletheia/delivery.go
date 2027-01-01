@@ -14,7 +14,7 @@ import (
 
 const (
 	deliveryUsername = "agent_aletheia"
-	deliveryRole     = "assistant"
+	deliveryRole     = "user" // MsgTypeReply carriages are consumed by user-role reply handling.
 
 	timeoutFailureText      = "Aletheia timed out before completing the request; please try again or narrow the problem."
 	genericFailureText      = "Aletheia could not complete the request because of an internal error; please try again later."

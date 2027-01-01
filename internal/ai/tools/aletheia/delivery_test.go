@@ -564,7 +564,7 @@ func TestNewCarriage_IdentityAndTimestamp(t *testing.T) {
 			assert.Equal(t, int64(42), carriage.ChatID)
 			require.NotNil(t, carriage.Msg)
 			assert.Equal(t, "agent_aletheia", carriage.Msg.Username)
-			assert.Equal(t, "assistant", carriage.Msg.Role)
+			assert.Equal(t, "user", carriage.Msg.Role)
 			assert.Equal(t, "hello", carriage.Msg.Text)
 			assert.Equal(t, tc.msgType, carriage.MsgType)
 			_, err := time.Parse(time.RFC1123Z, carriage.Msg.Timestamp)

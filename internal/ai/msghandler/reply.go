@@ -117,6 +117,12 @@ func (mh *MessageHandler) HandleReplyResponse(ctx context.Context, chatID int64,
 		return nil, err
 	}
 
+	// Non-user synthetic messages cannot carry reply_context (reserved for user
+	// records) and must not consume user reply accumulation.
+	// if carriage.Msg != nil && carriage.Msg.Role != "user" {
+	// 	return mh.HandleImmediateResponse(sendsticker.Bind(sendmessage.Bind(steering.Bind(ctx, poll), sender), stickerSender), chatID, carriage)
+	// }
+
 	keyed, err := ackStore.GetCurrentContextWithNormalizedTimestamps("accumulation", time.Now())
 	if err != nil {
 		log.WithString("chatID", strconv.FormatInt(chatID, 10)).
