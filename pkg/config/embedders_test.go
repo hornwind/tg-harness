@@ -105,6 +105,7 @@ func TestConfigValidateEmbedderEntries(t *testing.T) {
 	newConfig := func(entries ...EmbedderConfig) Config {
 		return Config{
 			TgToken:   "test-token",
+			Aletheia:  DefaultAletheiaConfig(),
 			Worker:    DefaultWorkerConfig(),
 			ChatWiki:  DefaultChatWikiConfig(),
 			Embedders: entries,

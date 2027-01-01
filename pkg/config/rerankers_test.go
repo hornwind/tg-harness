@@ -94,6 +94,7 @@ func TestConfigValidateRerankerEntries(t *testing.T) {
 	newConfig := func(entries ...RerankerConfig) Config {
 		return Config{
 			TgToken:   "test-token",
+			Aletheia:  DefaultAletheiaConfig(),
 			Worker:    DefaultWorkerConfig(),
 			ChatWiki:  DefaultChatWikiConfig(),
 			Rerankers: entries,

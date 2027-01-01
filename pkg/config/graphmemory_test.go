@@ -39,6 +39,7 @@ func loadGraphMemoryYAML(t *testing.T, yamlStr string) (*Config, error) {
 func graphMemoryBaseConfig() *Config {
 	return &Config{
 		TgToken:  "test-token",
+		Aletheia: DefaultAletheiaConfig(),
 		Worker:   DefaultWorkerConfig(),
 		ChatWiki: DefaultChatWikiConfig(),
 		Models: []ModelConfig{

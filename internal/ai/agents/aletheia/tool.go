@@ -10,8 +10,8 @@ import (
 
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/pkg/config"
-	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/logging"
 )
 
 const (
@@ -72,22 +72,24 @@ func NewTool(appCfg *config.AletheiaConfig) *Tool {
 	return t
 }
 
-// convertConfig transforms application config to agent config.
-// Done once at tool creation, not per-call.
+// convertConfig transforms application config to the legacy agent config.
+// The iteration cap and approval score use their former defaults because the
+// replacement schema defines solver steps and discrete verdicts instead.
+// The parsed timeout is clamped to the legacy validator's 10-600 second range;
+// the legacy Solve loop keeps its own default deadline.
 func convertConfig(appCfg *config.AletheiaConfig) *Config {
 	timeoutSec := 300
 	if d, err := appCfg.GetTimeout(); err == nil {
-		timeoutSec = int(d.Seconds())
+		timeoutSec = min(max(int(d.Seconds()), 10), 600)
 	}
 
 	return &Config{
-		MaxIterations:    appCfg.MaxAttempts,
-		Threshold:        appCfg.VerifierThreshold,
+		MaxIterations:    5,
+		Threshold:        0.8,
 		TimeoutSeconds:   timeoutSec,
 		GeneratorBackend: appCfg.GeneratorBackend,
 		VerifierBackend:  appCfg.VerifierBackend,
 		ReviserBackend:   appCfg.ReviserBackend,
-		// These are validated but unused - backend determines model
 	}
 }
 
