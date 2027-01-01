@@ -13,7 +13,7 @@ import (
 func TestScopeExclusionsPerScope(t *testing.T) {
 	orch := []string{
 		"agent",
-		"aletheia_solve",
+		"aletheia",
 		"image_generation",
 		"context_compaction",
 		"orchestrator_status",
@@ -129,7 +129,7 @@ func TestNeverDeferrableMatchesSpecList(t *testing.T) {
 		"attach_files",
 		"send_message", "send_sticker",
 		"image_generation",
-		"aletheia_solve",
+		"aletheia",
 		"add_memory",
 		"search_nodes",
 		"search_memory_facts",

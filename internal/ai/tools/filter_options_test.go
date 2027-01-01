@@ -262,7 +262,7 @@ var knownToolNames = struct {
 	Task:               "Task",
 	ScheduleReminder:   "schedule_reminder",
 	LoadSkill:          "load_skill",
-	Aletheia:           "aletheia_solve",
+	Aletheia:           "aletheia",
 }
 
 // TestGetToolSchemas_NoFilter_ReturnsAllRegisteredTools verifies that calling

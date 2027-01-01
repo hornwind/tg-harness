@@ -188,7 +188,7 @@ func TestSessionToolsetExclusionTracksGraphToolsSwitch(t *testing.T) {
 
 	on := excludedToolsFor(true)
 	assert.ElementsMatch(t, []string{
-		"agent", "aletheia_solve", "image_generation",
+		"agent", "aletheia", "image_generation",
 		"context_compaction", "orchestrator_status", "orchestrator_stop",
 		"attach_files", "send_message", "send_sticker",
 	}, on)

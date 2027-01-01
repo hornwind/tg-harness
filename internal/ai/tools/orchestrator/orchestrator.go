@@ -44,7 +44,7 @@ const (
 // success while the attachments are silently dropped.
 var orchestratorExcludedTools = []string{
 	"agent",
-	"aletheia_solve",
+	"aletheia",
 	"image_generation",
 	"context_compaction",
 	"orchestrator_status",

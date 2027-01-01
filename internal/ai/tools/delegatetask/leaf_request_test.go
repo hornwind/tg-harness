@@ -72,7 +72,7 @@ func seededSortedTools() []llms.Tool {
 		"add_memory",
 		"add_triplet",
 		"agent",
-		"aletheia_solve",
+		"aletheia",
 		"attach_files",
 		"context_compaction",
 		"delegate_task",

@@ -281,7 +281,7 @@ func TestPackageDefaults(t *testing.T) {
 	assert.Equal(t, 70*time.Minute, fallbackTimeout)
 	assert.Equal(t, 180, maxIterations)
 	assert.Contains(t, lightweight.SubagentExcludedTools, "delegate_task")
-	assert.Contains(t, lightweight.SubagentExcludedTools, "aletheia_solve")
+	assert.Contains(t, lightweight.SubagentExcludedTools, "aletheia")
 	assert.Contains(t, lightweight.SubagentExcludedTools, "agent")
 	assert.Contains(t, lightweight.SubagentExcludedTools, "orchestrator_status")
 	assert.Contains(t, lightweight.SubagentExcludedTools, "orchestrator_stop")

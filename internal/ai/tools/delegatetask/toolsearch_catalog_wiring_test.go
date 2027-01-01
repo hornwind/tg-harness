@@ -32,7 +32,7 @@ var protectedOverrides = []string{
 	"context_compaction",
 	"attach_files",
 	"image_generation",
-	"aletheia_solve",
+	"aletheia",
 }
 
 // catalogTool is a registered fixture tool with a configurable name.

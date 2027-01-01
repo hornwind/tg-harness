@@ -77,7 +77,7 @@ func TestOrchestratorToolset_ExclusionMatrix(t *testing.T) {
 
 	excluded := []string{
 		"agent",
-		"aletheia_solve",
+		"aletheia",
 		"image_generation",
 		"context_compaction",
 		"orchestrator_status",

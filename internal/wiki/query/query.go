@@ -277,7 +277,7 @@ var queryExcludedTools = []string{
 	"agent",
 	"orchestrator_status",
 	"orchestrator_stop",
-	"aletheia_solve",
+	"aletheia",
 	// Image generation is main/fork-only; wiki agents must not start billed
 	// provider work.
 	"image_generation",

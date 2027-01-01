@@ -44,12 +44,12 @@ func (m *mockLangChainTool) HasRequestScopedState() bool                    { re
 
 func TestRegistryProvider_GetFilteredToolSchemas_ExcludesTools(t *testing.T) {
 	provider := &RegistryProvider{}
-	result := provider.GetFilteredToolSchemas("delegate_task", "aletheia_solve")
+	result := provider.GetFilteredToolSchemas("delegate_task", "aletheia")
 
 	for _, tool := range result {
 		if tool.Function != nil {
 			name := tool.Function.Name
-			if name == "delegate_task" || name == "aletheia_solve" {
+			if name == "delegate_task" || name == "aletheia" {
 				t.Errorf("filtered result contains excluded tool %q", name)
 			}
 		}
