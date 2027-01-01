@@ -314,7 +314,7 @@ func (t *Tool) deliverTerminal(ctx context.Context, s *Session, kind outcomeKind
 				Username:  orchestratorUsername,
 				Role:      orchestratorRole,
 				Text:      text,
-				Timestamp: time.Now().Format(time.RFC3339),
+				Timestamp: time.Now().Format(time.RFC1123Z),
 			},
 			MsgType: models.MsgTypeReply,
 		}

@@ -103,7 +103,7 @@ func mapOutcome(outcome jobOutcome) terminalMessage {
 	}
 }
 
-// newCarriage builds the terminal carriage with fixed identity and RFC3339
+// newCarriage builds the terminal carriage with fixed identity and RFC1123Z
 // timestamp and no footer, reasoning, instructions, or related message.
 func newCarriage(chatID int64, message terminalMessage) *models.Carriage {
 	return &models.Carriage{
@@ -112,7 +112,7 @@ func newCarriage(chatID int64, message terminalMessage) *models.Carriage {
 			Username:  deliveryUsername,
 			Role:      deliveryRole,
 			Text:      message.text,
-			Timestamp: time.Now().Format(time.RFC3339),
+			Timestamp: time.Now().Format(time.RFC1123Z),
 		},
 		MsgType: message.msgType,
 	}

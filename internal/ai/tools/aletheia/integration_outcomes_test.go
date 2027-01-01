@@ -42,7 +42,7 @@ func assertIntegrationEnvelope(t *testing.T, offer integrationOffer, chatID int6
 	require.NotNil(t, offer.carriage.Msg)
 	assert.Equal(t, deliveryUsername, offer.carriage.Msg.Username)
 	assert.Equal(t, deliveryRole, offer.carriage.Msg.Role)
-	_, err := time.Parse(time.RFC3339, offer.carriage.Msg.Timestamp)
+	_, err := time.Parse(time.RFC1123Z, offer.carriage.Msg.Timestamp)
 	assert.NoError(t, err)
 	return offer.carriage
 }

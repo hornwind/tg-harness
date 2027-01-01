@@ -567,7 +567,7 @@ func TestNewCarriage_IdentityAndTimestamp(t *testing.T) {
 			assert.Equal(t, "assistant", carriage.Msg.Role)
 			assert.Equal(t, "hello", carriage.Msg.Text)
 			assert.Equal(t, tc.msgType, carriage.MsgType)
-			_, err := time.Parse(time.RFC3339, carriage.Msg.Timestamp)
+			_, err := time.Parse(time.RFC1123Z, carriage.Msg.Timestamp)
 			require.NoError(t, err)
 
 			assert.Empty(t, carriage.Msg.Instructions)
@@ -785,7 +785,7 @@ func TestDeliverOutcome_LogsTechnicalError(t *testing.T) {
 		assert.Equal(t, deliveryUsername, carriage.Msg.Username)
 		assert.Equal(t, deliveryRole, carriage.Msg.Role)
 		assert.Equal(t, int64(99), carriage.ChatID)
-		_, err := time.Parse(time.RFC3339, carriage.Msg.Timestamp)
+		_, err := time.Parse(time.RFC1123Z, carriage.Msg.Timestamp)
 		require.NoError(t, err)
 
 		failure := requireLogEntry(t, logs, zapcore.ErrorLevel, "aletheia job failed")

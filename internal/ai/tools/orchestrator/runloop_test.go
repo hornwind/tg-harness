@@ -291,7 +291,8 @@ func TestRunLoop_HappyPath(t *testing.T) {
 	assert.Equal(t, models.MsgTypeReply, c.MsgType)
 	assert.Equal(t, "FINAL-ANSWER", c.Msg.Text)
 	assert.Equal(t, orchestratorUsername, c.Msg.Username)
-	assert.NotEmpty(t, c.Msg.Timestamp)
+	_, err = time.Parse(time.RFC1123Z, c.Msg.Timestamp)
+	require.NoError(t, err, "terminal envelope timestamp must be RFC1123Z")
 
 	require.Len(t, leaf.captured(), 2)
 	assert.Zero(t, h.bridge.forwarded(), "delegation must not fall through to the unbound registry")
