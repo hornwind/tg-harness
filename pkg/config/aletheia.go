@@ -1,72 +1,178 @@
 // Package config provides configuration management using Viper.
 package config
 
-import "time"
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+)
 
-// AletheiaConfig holds configuration for the Aletheia verification system.
-// Aletheia provides multi-pass answer verification with generator, verifier,
-// and reviser backends for improved response quality.
-type AletheiaConfig struct {
-	// MaxAttempts is the maximum number of revision attempts before returning
-	// the best available answer. Each attempt involves generation, verification,
-	// and potential revision.
-	MaxAttempts int `yaml:"max_attempts" mapstructure:"max_attempts"`
+const (
+	defaultAletheiaMaxSteps = 100
+	defaultAletheiaTimeout  = "40m"
+)
 
-	// VerifierThreshold is the confidence threshold (0.0-1.0) that determines
-	// when an answer is considered acceptable. Answers below this threshold
-	// trigger revision attempts.
-	VerifierThreshold float64 `yaml:"verifier_threshold" mapstructure:"verifier_threshold"`
-
-	// Timeout is the maximum duration for the complete Aletheia workflow
-	// including all attempts. Format: "600s", "10m", etc.
-	Timeout string `yaml:"timeout" mapstructure:"timeout"`
-
-	// GeneratorBackend is the name of the AI backend used for initial
-	// answer generation. Must match a registered backend name.
-	GeneratorBackend string `yaml:"generator_backend" mapstructure:"generator_backend"`
-
-	// VerifierBackend is the name of the AI backend used for answer
-	// verification and quality assessment. Must match a registered backend name.
-	VerifierBackend string `yaml:"verifier_backend" mapstructure:"verifier_backend"`
-
-	// ReviserBackend is the name of the AI backend used for improving
-	// answers that failed verification. Must match a registered backend name.
-	ReviserBackend string `yaml:"reviser_backend" mapstructure:"reviser_backend"`
-
-	// Enabled determines whether Aletheia verification is active.
-	// When false, responses are generated without verification passes.
-	Enabled bool `yaml:"enabled" mapstructure:"enabled"`
+// AletheiaPromptConfig customizes one solver role's prompt.
+// An empty Base selects the solver's built-in prompt for that role.
+// Non-blank Instructions are appended to the role prompt.
+type AletheiaPromptConfig struct {
+	Base         string `yaml:"base" mapstructure:"base"`
+	Instructions string `yaml:"instructions" mapstructure:"instructions"`
 }
 
-// GetTimeout returns the parsed timeout duration.
-// Returns the default of 600 seconds (10 minutes) if not set or invalid.
+// AletheiaConfig configures the Aletheia solve/verify tool and its roles.
+type AletheiaConfig struct {
+	// Enabled registers the aletheia tool when true. When false, no tool,
+	// job owner, or background lifecycle is created.
+	Enabled bool `yaml:"enabled" mapstructure:"enabled"`
+
+	// MaxSteps is the solver graph step budget and must be greater than 0.
+	MaxSteps int `yaml:"max_steps" mapstructure:"max_steps"`
+
+	// ValidationRetries is the optional per-role validation retry count.
+	// Nil selects the solver default of two retries; an explicit zero
+	// disables retries, so no default is registered for this key.
+	ValidationRetries *int `yaml:"validation_retries" mapstructure:"validation_retries"`
+
+	// Timeout is the job deadline as a positive Go duration string.
+	Timeout string `yaml:"timeout" mapstructure:"timeout"`
+
+	// GeneratorBackend is the base backend name for all roles.
+	GeneratorBackend string `yaml:"generator_backend" mapstructure:"generator_backend"`
+
+	// VerifierBackend names the verifier backend; empty inherits the generator base.
+	VerifierBackend string `yaml:"verifier_backend" mapstructure:"verifier_backend"`
+
+	// ReviserBackend names the reviser backend; empty inherits the generator base.
+	ReviserBackend string `yaml:"reviser_backend" mapstructure:"reviser_backend"`
+
+	// Instructions is shared by every role when non-blank.
+	Instructions string `yaml:"instructions" mapstructure:"instructions"`
+
+	GeneratorPrompt AletheiaPromptConfig `yaml:"generator_prompt" mapstructure:"generator_prompt"`
+	VerifierPrompt  AletheiaPromptConfig `yaml:"verifier_prompt" mapstructure:"verifier_prompt"`
+	ReviserPrompt   AletheiaPromptConfig `yaml:"reviser_prompt" mapstructure:"reviser_prompt"`
+}
+
+// GetTimeout returns the parsed job deadline.
 func (a *AletheiaConfig) GetTimeout() (time.Duration, error) {
-	if a.Timeout == "" {
-		return 600 * time.Second, nil
+	if strings.TrimSpace(a.Timeout) == "" {
+		return 0, fmt.Errorf("aletheia.timeout must be a positive duration such as \"40m\", got empty")
 	}
-	return time.ParseDuration(a.Timeout)
+	duration, err := time.ParseDuration(a.Timeout)
+	if err != nil {
+		return 0, fmt.Errorf("aletheia.timeout must be a valid positive duration such as \"40m\", got %q", a.Timeout)
+	}
+	if duration <= 0 {
+		return 0, fmt.Errorf("aletheia.timeout must be greater than 0, got %q", a.Timeout)
+	}
+	return duration, nil
+}
+
+// validateAletheia checks Aletheia value ranges, prompt base syntax, and -
+// when the tool is enabled - that role backend names resolve against
+// configured models or the implicit "default" alias. Runtime backend
+// registration is NOT proven here; tool construction rechecks the registry.
+func (c *Config) validateAletheia() error {
+	a := &c.Aletheia
+	if a.MaxSteps <= 0 {
+		return fmt.Errorf("aletheia.max_steps must be greater than 0, got %d", a.MaxSteps)
+	}
+	if a.ValidationRetries != nil && *a.ValidationRetries < 0 {
+		return fmt.Errorf("aletheia.validation_retries must be 0 or greater, got %d", *a.ValidationRetries)
+	}
+	if _, err := a.GetTimeout(); err != nil {
+		return err
+	}
+	for _, role := range []struct {
+		key    string
+		prompt AletheiaPromptConfig
+	}{
+		{key: "aletheia.generator_prompt", prompt: a.GeneratorPrompt},
+		{key: "aletheia.verifier_prompt", prompt: a.VerifierPrompt},
+		{key: "aletheia.reviser_prompt", prompt: a.ReviserPrompt},
+	} {
+		if role.prompt.Base != "" && strings.TrimSpace(role.prompt.Base) == "" {
+			return fmt.Errorf(
+				"%s.base must not be whitespace-only; leave it empty for the built-in prompt or provide prompt text",
+				role.key,
+			)
+		}
+	}
+	if !a.Enabled {
+		return nil
+	}
+	if strings.TrimSpace(a.GeneratorBackend) == "" {
+		return fmt.Errorf(
+			"aletheia.generator_backend must not be empty when aletheia is enabled, got %q; set it to a models[].name entry or the implicit \"default\" alias",
+			a.GeneratorBackend,
+		)
+	}
+	modelNames := make([]string, len(c.Models))
+	for i := range c.Models {
+		modelNames[i] = c.Models[i].Name
+	}
+	if err := validateAletheiaBackend("aletheia.generator_backend", a.GeneratorBackend, modelNames); err != nil {
+		return err
+	}
+	for _, role := range []struct {
+		key  string
+		name string
+	}{
+		{key: "aletheia.verifier_backend", name: a.VerifierBackend},
+		{key: "aletheia.reviser_backend", name: a.ReviserBackend},
+	} {
+		if strings.TrimSpace(role.name) == "" {
+			continue
+		}
+		if err := validateAletheiaBackend(role.key, role.name, modelNames); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateAletheiaBackend checks one literal role backend name against the
+// configured model names and the implicit "default" alias.
+func validateAletheiaBackend(key, name string, modelNames []string) error {
+	if name == "default" || slices.Contains(modelNames, name) {
+		return nil
+	}
+	return fmt.Errorf(
+		"%s %q does not name a configured model; set it to a models[].name entry or the implicit \"default\" alias",
+		key, name,
+	)
 }
 
 // DefaultAletheiaConfig returns the default Aletheia configuration.
-// Defaults provide reasonable values for production use:
-//   - 5 max attempts for thorough verification
-//   - 0.8 threshold for high-quality responses
-//   - 10 minute timeout for complex queries
-//   - All backends default to "default" (main configured backend)
+// Validation retries stay unset so the solver default of two retries applies.
 func DefaultAletheiaConfig() AletheiaConfig {
 	return AletheiaConfig{
-		MaxAttempts:       5,
-		VerifierThreshold: 0.8,
-		Timeout:           "600s",
-		GeneratorBackend:  "default",
-		VerifierBackend:   "default",
-		ReviserBackend:    "default",
-		Enabled:           true,
+		Enabled:          true,
+		MaxSteps:         defaultAletheiaMaxSteps,
+		Timeout:          defaultAletheiaTimeout,
+		GeneratorBackend: "default",
+		VerifierBackend:  "default",
+		ReviserBackend:   "default",
 	}
 }
 
 // GetAletheiaConfig returns the Aletheia configuration from the main config.
-// This provides access to Aletheia settings for the verification system.
 func (c *Config) GetAletheiaConfig() *AletheiaConfig {
 	return &c.Aletheia
+}
+
+// promptConfigured reports whether a role prompt has any non-whitespace text
+// without exposing the text itself.
+func promptConfigured(p AletheiaPromptConfig) bool {
+	return strings.TrimSpace(p.Base) != "" || strings.TrimSpace(p.Instructions) != ""
+}
+
+// formatAletheiaValidationRetries renders unset retries distinctly from zero.
+func formatAletheiaValidationRetries(retries *int) string {
+	if retries == nil {
+		return "default"
+	}
+	return fmt.Sprintf("%d", *retries)
 }

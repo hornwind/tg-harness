@@ -1,14 +1,13 @@
 package orchestrator
 
 import (
-	"context"
-	"encoding/json"
 	"fmt"
 	"sync"
 	"time"
 
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 
+	"github.com/hornwind/tg-harness/internal/ai/tools/delegatetask"
 	"github.com/hornwind/tg-harness/internal/models"
 	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/hornwind/tg-harness/pkg/logging"
@@ -50,60 +49,50 @@ type dispatchEntry struct {
 // cross-goroutine by the status tool, so every access is mutex-guarded.
 type dispatchRegistry struct {
 	mu      sync.Mutex
-	entries map[string]*dispatchEntry
-	order   []string // insertion order, for deterministic snapshots
+	entries []dispatchEntry
 	// maxDispatches caps the session's TOTAL dispatch count: pending, done,
 	// and failed dispatches all consume budget.
 	maxDispatches int
 }
 
 func newDispatchRegistry(maxDispatches int) *dispatchRegistry {
-	return &dispatchRegistry{
-		entries:       make(map[string]*dispatchEntry),
-		maxDispatches: maxDispatches,
-	}
+	return &dispatchRegistry{maxDispatches: maxDispatches}
 }
 
-// recordStarted is the check-then-act cap gate: deciding and recording in
-// one mutex-protected section is what stops parallel goroutines from
-// overshooting the cap.
-func (r *dispatchRegistry) recordStarted(toolCallID, subagentType, promptSummary string) error {
+// recordStarted enforces the cap and returns a stable index for completion.
+// Provider call IDs can repeat across requests in the same session.
+func (r *dispatchRegistry) recordStarted(toolCallID, subagentType, promptSummary string) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if len(r.order) >= r.maxDispatches {
-		return fmt.Errorf(
+	if len(r.entries) >= r.maxDispatches {
+		return -1, fmt.Errorf(
 			"dispatch cap reached: this orchestration session allows at most %d delegate_task dispatches in total. Re-plan with fewer dispatches, or finish the task with the results you already have",
 			r.maxDispatches,
 		)
 	}
-	r.entries[toolCallID] = &dispatchEntry{
+	r.entries = append(r.entries, dispatchEntry{
 		ToolCallID:    toolCallID,
 		SubagentType:  subagentType,
 		PromptSummary: promptSummary,
 		Status:        statusPending,
 		StartedAt:     time.Now(),
-	}
-	r.order = append(r.order, toolCallID)
-	return nil
+	})
+	return len(r.entries) - 1, nil
 }
 
-func (r *dispatchRegistry) recordDone(toolCallID string) {
+func (r *dispatchRegistry) recordDone(index int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if e, ok := r.entries[toolCallID]; ok {
-		e.Status = statusDone
-	}
+	r.entries[index].Status = statusDone
 }
 
 // recordFailed stores the error from the forwarded call's return value -
 // never anything parsed from the leaf's answer text.
-func (r *dispatchRegistry) recordFailed(toolCallID string, errText string) {
+func (r *dispatchRegistry) recordFailed(index int, errText string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if e, ok := r.entries[toolCallID]; ok {
-		e.Status = statusFailed
-		e.ErrorText = errText
-	}
+	r.entries[index].Status = statusFailed
+	r.entries[index].ErrorText = errText
 }
 
 // DispatchSnapshotEntry is a point-in-time copy of one dispatch record.
@@ -133,10 +122,9 @@ func (r *dispatchRegistry) snapshot(sessionKey string, sessionStartAt time.Time)
 	snap := DispatchSnapshot{
 		SessionKey:     sessionKey,
 		SessionStartAt: sessionStartAt,
-		Entries:        make([]DispatchSnapshotEntry, 0, len(r.order)),
+		Entries:        make([]DispatchSnapshotEntry, 0, len(r.entries)),
 	}
-	for _, id := range r.order {
-		e := r.entries[id]
+	for _, e := range r.entries {
 		switch e.Status {
 		case statusPending:
 			snap.Pending++
@@ -145,102 +133,53 @@ func (r *dispatchRegistry) snapshot(sessionKey string, sessionStartAt time.Time)
 		case statusFailed:
 			snap.Failed++
 		}
-		snap.Entries = append(snap.Entries, DispatchSnapshotEntry{
-			ToolCallID:    e.ToolCallID,
-			SubagentType:  e.SubagentType,
-			PromptSummary: e.PromptSummary,
-			Status:        e.Status,
-			ErrorText:     e.ErrorText,
-			StartedAt:     e.StartedAt,
-		})
+		snap.Entries = append(snap.Entries, DispatchSnapshotEntry(e))
 	}
 	return snap
 }
 
-// sessionExecutor wraps the registry's tool executor for one orchestration
-// session. It is the ToolExecutor the session's lightweight-agent is built
-// with, so both inline and parallel dispatch paths pass through it. Only
-// delegate_task calls are intercepted (fork guard, dispatch cap, status
-// tracking); everything else forwards unchanged.
+// sessionExecutor accounts for validated delegate_task calls from an
+// orchestration session and its descendants.
 type sessionExecutor struct {
-	bridge  registryBridge
 	session *Session
 	log     *logging.Logger
 }
 
-func newSessionExecutor(session *Session, bridge registryBridge) *sessionExecutor {
+func newSessionExecutor(session *Session) *sessionExecutor {
 	return &sessionExecutor{
-		bridge:  bridge,
 		session: session,
 		log:     logging.GetLogger().WithString("component", "orchestrator"),
 	}
 }
 
-// Compile-time guarantee the executor is usable as the session agent's
-// ToolExecutor.
-var _ lightweight.ToolExecutor = (*sessionExecutor)(nil)
-
-// delegateTaskArgs mirrors the delegate_task input contract.
-type delegateTaskArgs struct {
-	Prompt       string `json:"prompt"`
-	SubagentType string `json:"subagent_type"`
-	ForkContext  bool   `json:"fork_context"`
-}
-
-// ProcessToolCall intercepts delegate_task and forwards everything else.
-func (e *sessionExecutor) ProcessToolCall(ctx context.Context, tc llms.ToolCall) (interface{}, error) {
-	if tc.FunctionCall == nil || tc.FunctionCall.Name != "delegate_task" {
-		return e.bridge.ProcessToolCall(ctx, tc)
-	}
-	return e.interceptDelegateTask(ctx, tc)
-}
-
-// interceptDelegateTask applies the fork guard and the dispatch cap, then
-// forwards the call and records its outcome. The context is forwarded
-// untouched so session cancellation reaches the running leaf.
-func (e *sessionExecutor) interceptDelegateTask(ctx context.Context, tc llms.ToolCall) (interface{}, error) {
-	var args delegateTaskArgs
-	if err := json.Unmarshal([]byte(tc.FunctionCall.Arguments), &args); err != nil {
-		return nil, fmt.Errorf(
-			"delegate_task call %s: the arguments are not valid JSON (%v). Resubmit with a valid JSON object containing a non-empty prompt",
-			tc.ID, err,
-		)
-	}
-	if args.ForkContext {
-		// Honest refusal, not a silent rewrite: under the session's
-		// synthetic request ID a forked leaf would resolve a chat ID and
-		// read main chat history into the orchestration.
-		return nil, fmt.Errorf(
-			"delegate_task call %s: fork_context is disabled during orchestration; resubmit without it",
-			tc.ID,
-		)
-	}
-
-	if err := e.session.dispatches.recordStarted(tc.ID, args.SubagentType, summarizePrompt(args.Prompt)); err != nil {
-		return nil, err
+// interceptDelegateTask applies the session cap and records the admitted call's outcome.
+func (e *sessionExecutor) interceptDelegateTask(callID string, args delegatetask.DelegateTaskInput, invoke func() (string, error)) (string, error) {
+	dispatchIndex, err := e.session.dispatches.recordStarted(callID, args.SubagentType, summarizePrompt(args.Prompt))
+	if err != nil {
+		return "", err
 	}
 
 	e.log.WithInt64("chat_id", e.session.ChatID).
 		WithString("session_id", e.session.Key).
-		WithString("tool_call_id", tc.ID).
+		WithString("tool_call_id", callID).
 		WithString("subagent_type", args.SubagentType).
 		Info("delegate_task dispatched")
 
-	result, err := e.bridge.ProcessToolCall(ctx, tc)
+	result, err := invoke()
 	if err != nil {
-		e.session.dispatches.recordFailed(tc.ID, err.Error())
+		e.session.dispatches.recordFailed(dispatchIndex, err.Error())
 		e.log.WithInt64("chat_id", e.session.ChatID).
 			WithString("session_id", e.session.Key).
-			WithString("tool_call_id", tc.ID).
+			WithString("tool_call_id", callID).
 			WithString("error_category", lightweight.SafeErrorCategory(err)).
 			Warn("delegate_task dispatch failed")
 		return result, err
 	}
 
-	e.session.dispatches.recordDone(tc.ID)
+	e.session.dispatches.recordDone(dispatchIndex)
 	e.log.WithInt64("chat_id", e.session.ChatID).
 		WithString("session_id", e.session.Key).
-		WithString("tool_call_id", tc.ID).
+		WithString("tool_call_id", callID).
 		Info("delegate_task dispatch completed")
 	return result, nil
 }
@@ -252,10 +191,4 @@ func summarizePrompt(prompt string) string {
 		return prompt
 	}
 	return prompt[:promptSummaryLimit]
-}
-
-// snapshot returns the mutex-guarded status view of the session's
-// dispatches.
-func (e *sessionExecutor) snapshot() DispatchSnapshot {
-	return e.session.dispatches.snapshot(e.session.Key, e.session.StartedAt)
 }

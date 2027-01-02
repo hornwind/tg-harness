@@ -50,8 +50,8 @@ func requireMainScope(ctx context.Context, operation string) (trustedScope, erro
 // scopeTrusted reports whether a request's scope may run graph tools. The
 // main conversation and the dreaming pass are always trusted. The delegated
 // surfaces, a delegate_task leaf and an orchestrator session, are trusted
-// only when the dispatching surface issued the graph-tools grant; Aletheia's
-// verification loop shares the leaf scope and never holds it.
+// only when the dispatching surface issued the graph-tools grant; Aletheia
+// role executions share the leaf scope and never hold it.
 func scopeTrusted(ctx context.Context, scope requeststate.ToolScope) bool {
 	switch scope {
 	case requeststate.ScopeMain, requeststate.ScopeDreaming:

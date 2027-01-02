@@ -34,12 +34,13 @@ func seedSession(t *testing.T, tool *Tool, chatID int64, specs []dispatchSpec) *
 	t.Helper()
 	reg := newDispatchRegistry(16)
 	for _, spec := range specs {
-		require.NoError(t, reg.recordStarted(spec.id, spec.subagent, spec.prompt))
+		index, err := reg.recordStarted(spec.id, spec.subagent, spec.prompt)
+		require.NoError(t, err)
 		switch spec.status {
 		case statusDone:
-			reg.recordDone(spec.id)
+			reg.recordDone(index)
 		case statusFailed:
-			reg.recordFailed(spec.id, "leaf error text")
+			reg.recordFailed(index, "leaf error text")
 		}
 	}
 	_, cancel := newSessionContext(chatID)

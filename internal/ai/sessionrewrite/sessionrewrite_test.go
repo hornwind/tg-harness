@@ -274,6 +274,50 @@ func TestRewriter_FallbackMapsAttemptFailureAcrossTargets(t *testing.T) {
 	assert.Contains(t, srwRenderHistory(result.History), "FALLBACK WIRE SUMMARY")
 }
 
+func TestRewriter_FallbackAggregatesUsage(t *testing.T) {
+	const canary = "FALLBACK-USAGE-CANARY-b7c1"
+	firstRecord, firstServer := srwNewScriptedServer(t, http.StatusOK, "   ")
+	secondRecord, secondServer := srwNewScriptedServer(t, http.StatusOK, "FALLBACK WIRE SUMMARY")
+	registry := &core.BackendRegistry{}
+	srwRegisterBackend(t, registry, "empty-summarizer", firstServer.URL, models.ModelPurposeSummarization)
+	running := srwRegisterBackend(t, registry, "session-work", secondServer.URL, models.ModelPurposeChat)
+	pool := agentpool.New(agentpool.WithTaskTimeout(5*time.Second), agentpool.WithMaxWorkers(2))
+	t.Cleanup(pool.StopAndWait)
+	resolver := summaryroute.NewResolver(registry, pool)
+	input, prompt := srwRewriteFixture(t, canary)
+	rewriter, err := sessionrewrite.New(sessionrewrite.Config{
+		Resolver:      resolver,
+		Running:       running,
+		CleanupPrompt: prompt,
+		ArchiveDir:    t.TempDir(),
+		Identity:      "fallback-usage",
+		TaskTimeout:   2 * time.Second,
+	})
+	require.NoError(t, err)
+	result, err := rewriter.Rewrite(t.Context(), input)
+	require.NoError(t, err)
+	require.NotNil(t, result.History)
+	assert.Equal(t, 2, result.SummaryCalls)
+	assert.Equal(t, sessioncompact.SummaryUsage{
+		PromptTokens:       24,
+		CompletionTokens:   6,
+		TotalTokens:        30,
+		PromptReported:     true,
+		CompletionReported: true,
+		TotalReported:      true,
+	}, result.SummaryUsage)
+	require.Len(t, firstRecord.captured(), 1)
+	require.Len(t, secondRecord.captured(), 1)
+	for _, request := range []srwWireRequest{firstRecord.captured()[0], secondRecord.captured()[0]} {
+		assert.Empty(t, request.Tools)
+		assert.NotContains(t, request.Messages[1].Content, canary)
+		assert.NotContains(t, request.Messages[1].Content, fmt.Sprintf("%s-RETAINED", canary))
+	}
+	assert.Contains(t, srwRenderHistory(result.History), "FALLBACK WIRE SUMMARY")
+	assert.Equal(t, "session-work", result.SummaryBackend)
+	assert.Equal(t, "session", result.SummarySource)
+}
+
 type srwRewriteAgent struct {
 	rewriter *sessionrewrite.Rewriter
 	input    sessioncompact.RewriteInput

@@ -153,12 +153,13 @@ history assembly, or provider serialization:
 
 ### Application delegation tools
 
-Preserve the context and toolset invariants in
-the delegate_task rule. Fork context shares the chat prefix
-without mutating chat buckets or triggering compaction. Keep suffix ordering, isolated-mode
-construction, documented fallback behavior, and skill loading consistent with that rule.
-Leaf toolsets exclude delegation/orchestrator control tools to prevent recursive spawning
-and orchestration control from a leaf. Use configured execution settings.
+Bind `delegate_task` to the actual caller and its ordered declarations. A fork
+copies the submitted prefix before the current assistant/tool block and inherits
+the caller's backend and sampling. Never rebuild it from storage. Only missing or
+empty history permits isolated fallback. Enforce inherited permissions on direct
+and deferred calls even when fork declarations remain visible. Orchestration
+controls remain excluded. Allow another delegation only with explicit caller
+authority and remaining `delegate_task.max_depth` (default 1, zero disables it).
 
 ## bbolt chat buckets
 

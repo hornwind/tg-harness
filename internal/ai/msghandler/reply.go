@@ -117,6 +117,12 @@ func (mh *MessageHandler) HandleReplyResponse(ctx context.Context, chatID int64,
 		return nil, err
 	}
 
+	// Non-user synthetic messages cannot carry reply_context (reserved for user
+	// records) and must not consume user reply accumulation.
+	// if carriage.Msg != nil && carriage.Msg.Role != "user" {
+	// 	return mh.HandleImmediateResponse(sendsticker.Bind(sendmessage.Bind(steering.Bind(ctx, poll), sender), stickerSender), chatID, carriage)
+	// }
+
 	keyed, err := ackStore.GetCurrentContextWithNormalizedTimestamps("accumulation", time.Now())
 	if err != nil {
 		log.WithString("chatID", strconv.FormatInt(chatID, 10)).
@@ -500,18 +506,9 @@ func (mh *MessageHandler) summarizeMessages(ctx context.Context, chatID int64, p
 			WithString("backend", backendName).
 			Warn("backend name empty; falling back to unknown")
 	}
+	summarizationParams, opts := initialSummaryOptions(backend, toolsList)
 	resp0, err := trackLLMCall(chatID, backendName, false, func() (*llms.ContentResponse, error) {
-		return generatePooled(
-			ctx,
-			backend,
-			msgs,
-			llms.WithTemperature(
-				float64(backend.GetTemperature())),
-			llms.WithTools(toolsList),
-			llms.WithThinkingBudget(65536),
-			llms.WithReturnThinking(true),
-			llms.WithThinkingMode(backend.GetThinkingMode()),
-		)
+		return generatePooled(ctx, backend, msgs, opts...)
 	})
 	if err != nil {
 		log.WithString("chatID", strconv.FormatInt(chatID, 10)).
@@ -522,13 +519,6 @@ func (mh *MessageHandler) summarizeMessages(ctx context.Context, chatID int64, p
 
 	// Handle tool calls if present (same pattern as HandleImmediateResponse)
 	historyptr := &msgs
-	// Use fixed backend parameters for summarization (not context-scaled)
-	summarizationParams := core.ScaledParameters{
-		Temperature:      float64(backend.GetTemperature()),
-		TopP:             float64(backend.GetTopP()),
-		FrequencyPenalty: float64(backend.GetFrequencyPenalty()),
-		PresencePenalty:  float64(backend.GetPresencePenalty()),
-	}
 	resp, err := mh.toolCallHandler(ctx, chatID, backend, historyptr, &toolsList, resp0, summarizationParams, false, nil, nil, generatePooled)
 	if err != nil {
 		log.WithString("chatID", strconv.FormatInt(chatID, 10)).

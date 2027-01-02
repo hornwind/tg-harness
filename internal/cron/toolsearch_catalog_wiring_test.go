@@ -29,7 +29,7 @@ var cronProtectedOverrides = []string{
 	"context_compaction",
 	"attach_files",
 	"image_generation",
-	"aletheia_solve",
+	"aletheia",
 }
 
 // cronSchemaTool is one fixture native declaration.

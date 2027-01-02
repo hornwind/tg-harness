@@ -14,7 +14,7 @@ import (
 func TestExcludedToolsAccessor(t *testing.T) {
 	want := []string{
 		"agent",
-		"aletheia_solve",
+		"aletheia",
 		"image_generation",
 		"context_compaction",
 		"orchestrator_status",
@@ -48,7 +48,7 @@ func TestExcludedToolsAccessor_DelegatedGraphTools(t *testing.T) {
 
 	assert.ElementsMatch(t, []string{
 		"agent",
-		"aletheia_solve",
+		"aletheia",
 		"image_generation",
 		"context_compaction",
 		"orchestrator_status",

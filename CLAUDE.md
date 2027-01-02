@@ -1,6 +1,6 @@
 ## Project Overview
 
-Enterprise-grade Telegram bot application with AI-powered conversation capabilities. Provides OpenAI/LangChain integration, MCP (Model Context Protocol) support, and multi-agent verification systems (Aletheia).
+Enterprise-grade Telegram bot application with AI-powered conversation capabilities. Provides OpenAI/LangChain integration, MCP (Model Context Protocol) support, and Aletheia solve/verify tooling.
 
 Always consult [CODE_STANDARDS.md](CODE_STANDARDS.md) when planning or implementing changes.
 
@@ -45,7 +45,7 @@ gopls `unused`/`unusedfunc` hints contradict `.golangci.yml`, which explicitly d
 - **Queue Pool System**: Chat-isolated dual-queue management with activity tracking (`internal/queuepool/`)
 - **Test Infrastructure**: Comprehensive mocks, factories, and error testing utilities (`tests/`)
 - **MCP Integration**: Model Context Protocol servers for filesystem, git, sequential thinking (`internal/ai/tools/mcpintegration/`)
-- **Aletheia Agent**: Multi-pass answer verification system (`internal/ai/agents/aletheia/`)
+- **Aletheia Tool**: Iterative solve/verify tool (`internal/ai/tools/aletheia/`) backed by the graph-based solver (`pkg/aletheia/`)
 - **Agent System**: Delegatable subagents with skill context (`internal/ai/agents/`, `internal/ai/tools/delegatetask/`)
 
 ### Architecture Patterns
@@ -112,7 +112,7 @@ Telegram → tgrouter → queuepool (chat-isolated) → worker/consumer → msgh
 - `internal/ai/msghandler/doc.go` - Message handler usage patterns
 - `internal/ai/tools/README.md` - LangChain tool integration
 - `internal/ai/agents/doc.go` - Agent system documentation
-- `internal/ai/agents/aletheia/README.md` - Aletheia multi-agent system
+- `pkg/aletheia/doc.go` - Aletheia solver API and consumer contract
 - `pkg/config/README.md` - Configuration system guide
 - `pkg/lightweight-agent/doc.go` - Stateless agent documentation
 - `pkg/logging/logger.go` - Logging interface and patterns

@@ -315,7 +315,7 @@ func (m *manager) Build(ctx context.Context, chatID int64) (*BuildResult, error)
 		}
 		filteredHistory = append(filteredHistory, msg)
 	}
-	projectedHistory, err := projectHistoryMessages(filteredHistory, m.opts.CharacterName, chatID)
+	projectedHistory, err := projectHistoryMessages(filteredHistory, m.opts.CharacterName, m.opts.ChatTarget, chatID)
 	if err != nil {
 		return nil, err
 	}

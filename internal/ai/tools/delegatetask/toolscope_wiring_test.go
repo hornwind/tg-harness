@@ -12,7 +12,6 @@ import (
 
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/ai/tools"
-	"github.com/hornwind/tg-harness/internal/ai/tools/delegatetask"
 	"github.com/hornwind/tg-harness/pkg/config"
 )
 
@@ -76,9 +75,9 @@ func TestDelegatetaskBindsLeafScope(t *testing.T) {
 			fmt.Sprintf(wiringPlainBody, 2000),
 		)
 		provider := newScopeProvider(t)
-		tool := delegatetask.NewDelegateTaskTool(provider)
+		call := wiringDelegateCall(provider)
 
-		out, err := tool.Call(wiringLeafCtx(), `{"prompt": "run the probe"}`)
+		out, err := call(wiringLeafCtx(), `{"prompt": "run the probe"}`)
 		require.NoError(t, err)
 		assert.Equal(t, "leaf done", out)
 
@@ -96,10 +95,10 @@ func TestDelegatetaskBindsLeafScope(t *testing.T) {
 			fmt.Sprintf(wiringPlainBody, 2000),
 		)
 		provider := newScopeProvider(t)
-		tool := delegatetask.NewDelegateTaskTool(provider)
+		call := wiringDelegateCall(provider)
 
 		parent := requeststate.WithToolScope(wiringLeafCtx(), requeststate.ScopeOrchestrator)
-		out, err := tool.Call(parent, `{"prompt": "run the probe"}`)
+		out, err := call(parent, `{"prompt": "run the probe"}`)
 		require.NoError(t, err)
 		assert.Equal(t, "leaf done", out)
 
@@ -150,9 +149,10 @@ func TestDelegatetaskBindsGraphToolsGrant(t *testing.T) {
 				fmt.Sprintf(wiringPlainBody, 2000),
 			)
 			provider := newScopeProvider(t)
-			tool := delegatetask.NewDelegateTaskTool(provider)
+			require.NoError(t, provider.RegisterTool(&catalogTool{name: "add_memory"}))
+			call := wiringDelegateCall(provider)
 
-			out, err := tool.Call(wiringLeafCtx(), `{"prompt": "run the probe"}`)
+			out, err := call(wiringLeafCtx(), `{"prompt": "run the probe"}`)
 			require.NoError(t, err)
 			assert.Equal(t, "leaf done", out)
 

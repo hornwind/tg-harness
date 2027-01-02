@@ -469,3 +469,22 @@ func TestNormalizedRead_EmptyBucket_EarlyReturn(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, keyed, "an empty bucket reads back empty with no error")
 }
+
+// A record persisted with the legacy RFC3339 stamp is still judged by its
+// actual timestamp: fresh records are retained and aged records are cleaned
+// up, without the expiry check erroring on the legacy format.
+func TestExpiry_LegacyRFC3339Timestamp_Accepted(t *testing.T) {
+	const chatID = int64(-9910000013)
+	mr, b, _, _ := newExpiryEnv(t, chatID, time.Now())
+
+	fresh := time.Now().Format(time.RFC3339)
+	stage(t, b, stagedMsg("legacy fresh", fresh))
+	require.NoError(t, mr.checkAccumulation(t.Context()))
+	assert.Equal(t, 1, recordCount(t, b), "a fresh legacy record must not be expired")
+
+	aged := time.Now().Add(-accumulationFlushInterval - time.Hour).Format(time.RFC3339)
+	agedMsg := stagedMsg("legacy aged", aged)
+	require.NoError(t, b.StoreAndSwitchContext("accumulation", []*models.Message{&agedMsg}))
+	require.NoError(t, mr.checkAccumulation(t.Context()))
+	assert.Zero(t, recordCount(t, b), "an aged legacy record must be cleaned up")
+}

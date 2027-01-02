@@ -1,9 +1,13 @@
 package config
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -30,10 +34,48 @@ func captureConfigLogs(t *testing.T) *observer.ObservedLogs {
 func TestDefaultDelegateTaskConfig(t *testing.T) {
 	cfg := DefaultDelegateTaskConfig()
 	assert.Equal(t, "70m", cfg.Timeout)
+	assert.Equal(t, 1, cfg.MaxDepth)
 
 	acc := defaultConfig.GetDelegateTaskConfig()
 	assert.Equal(t, defaultConfig.DelegateTask, *acc)
 	assert.Equal(t, "70m", acc.Timeout)
+}
+
+func TestDelegateTaskMaxDepthConfigLoad(t *testing.T) {
+	previousConfig := GetConfig()
+	t.Cleanup(func() { SetConfig(previousConfig) })
+	tests := []struct {
+		name string
+		yaml string
+		want int
+	}{
+		{name: "missing", yaml: "timeout: 70m", want: 1},
+		{name: "disabled", yaml: "max_depth: 0"},
+		{name: "default explicit", yaml: "max_depth: 1", want: 1},
+		{name: "nested", yaml: "max_depth: 2", want: 2},
+		{name: "larger", yaml: "max_depth: 20", want: 20},
+		{name: "negative", yaml: "max_depth: -1", want: -1},
+		{name: "malformed", yaml: "max_depth: two", want: -1},
+		{name: "fractional", yaml: "max_depth: 1.5", want: -1},
+		{name: "boolean", yaml: "max_depth: true", want: -1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "config.yaml")
+			yaml := fmt.Sprintf("tg_token: test-token\ndelegate_task:\n  %s\n", tt.yaml)
+			require.NoError(t, os.WriteFile(file, []byte(yaml), 0o600))
+			cmd := &cobra.Command{}
+			SetFlags(cmd)
+			require.NoError(t, cmd.PersistentFlags().Set("config", file))
+			cfg, err := InitConfig(cmd)
+			if tt.want < 0 {
+				require.ErrorContains(t, err, "max_depth")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, cfg.GetDelegateTaskConfig().MaxDepth)
+		})
+	}
 }
 
 func TestDelegateTaskConfig_GetTimeout(t *testing.T) {

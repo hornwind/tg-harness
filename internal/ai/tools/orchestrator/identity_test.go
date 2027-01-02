@@ -137,10 +137,10 @@ func TestRunSession_AgentIdentityAndBackendRouting(t *testing.T) {
 			}
 			if tc.name == "file over config" {
 				cfg.AgentPool = config.DefaultAgentPoolConfig()
-				leaf := delegatetask.NewDelegateTaskTool(h.bridge)
+				leaf := delegatetask.NewExecutionExecutor(delegatetask.Parent{Tools: h.bridge.schemas}, h.bridge)
 				ctx, cancel := context.WithTimeout(controlCtx(t, h.chatID), 5*time.Second)
 				defer cancel()
-				result, err := leaf.Call(ctx, `{"prompt":"leaf task","subagent_type":"orchestrator"}`)
+				result, err := leaf.ProcessToolCall(ctx, delegateCall("identity-leaf", `{"prompt":"leaf task","subagent_type":"orchestrator"}`))
 				require.NoError(t, err)
 				assert.Equal(t, "file-model", result)
 				requests := backends["file-model"].captured()

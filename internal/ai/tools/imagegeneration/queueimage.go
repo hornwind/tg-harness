@@ -33,17 +33,17 @@ func enqueueImageDelivery(source ChatQueueSource, chatID int64, imagePaths []str
 		return err
 	}
 
-	message := &models.Message{
-		Username: ImageGeneratorIdentity,
-		Role:     "assistant",
-		Text:     successNoteText(imagePaths),
-	}
+	text := successNoteText(imagePaths)
 
 	output := &models.Carriage{
 		ChatID:  chatID,
 		MsgType: models.MsgTypeOutputImages,
 		Images:  imagePaths,
-		Msg:     message,
+		Msg: &models.Message{
+			Username: ImageGeneratorIdentity,
+			Role:     "assistant",
+			Text:     text,
+		},
 	}
 	if err := chatQueue.Outputs.Offer(output); err != nil {
 		return fmt.Errorf("failed to enqueue generated images for delivery: %w", err)
@@ -52,7 +52,12 @@ func enqueueImageDelivery(source ChatQueueSource, chatID int64, imagePaths []str
 	note := &models.Carriage{
 		ChatID:  chatID,
 		MsgType: models.MsgTypeMention,
-		Msg:     message,
+		// The mention note goes through user-role reply handling, whose storage schema only allows reply context on user records.
+		Msg: &models.Message{
+			Username: ImageGeneratorIdentity,
+			Role:     "user",
+			Text:     text,
+		},
 	}
 	if err := chatQueue.Inputs.Offer(note); err != nil {
 		log.WithInt64("chat_id", chatID).

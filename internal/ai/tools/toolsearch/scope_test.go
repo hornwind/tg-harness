@@ -13,7 +13,7 @@ import (
 func TestScopeExclusionsPerScope(t *testing.T) {
 	orch := []string{
 		"agent",
-		"aletheia_solve",
+		"aletheia",
 		"image_generation",
 		"context_compaction",
 		"orchestrator_status",
@@ -56,6 +56,59 @@ func TestScopeExclusionsPerScope(t *testing.T) {
 	}
 }
 
+func TestInheritedSummarizationScopeAppliesToNestedToolSearch(t *testing.T) {
+	const readOnly = "mcp_docs_fixture"
+	cfg := enabledCfg()
+	cfg.ExtraDeferred = []string{"execute_command", "shell_info"}
+	cfg.SearchResultBudgetBytes = ampleResultBudget
+	view := newFakeRegistryView(
+		ftool("execute_command", "Run a shell command.", simpleSchema),
+		ftool("shell_info", "Report shell runtime status.", simpleSchema),
+		ftool(readOnly, "Read shell documentation.", simpleSchema),
+	)
+	set := Finalize(cfg, DeriveCandidates(view, cfg), ResolvedSummaries{}, nil)
+	require.NotNil(t, set)
+	require.ElementsMatch(t, []string{"execute_command", "shell_info", readOnly}, set.Eligible(requeststate.ScopeSubagentLeaf))
+
+	search := NewSearchTool(set, nil, cfg, ampleResultBudget)
+	exec := &nativeBridgeExecSpy{}
+	bridge := NewCallTool(set, exec, staticResolver{
+		"execute_command": true,
+		"shell_info":      true,
+		readOnly:          true,
+	})
+	ctx := requeststate.WithToolScope(t.Context(), requeststate.ScopeSummarization)
+	for _, name := range []string{"child", "grandchild"} {
+		ctx = requeststate.WithToolScope(InheritScope(ctx), requeststate.ScopeSubagentLeaf)
+		t.Run(name, func(t *testing.T) {
+			scope, ok := requeststate.ToolScopeFromContext(ctx)
+			require.True(t, ok)
+			assert.Equal(t, requeststate.ScopeSubagentLeaf, scope)
+
+			out, err := search.Call(ctx, `{"query":"shell"}`)
+			require.NoError(t, err)
+			searchResult := decodeSearchOut(t, out)
+			require.True(t, searchResult.OK)
+			assert.Equal(t, []string{readOnly}, toolNames(searchResult))
+
+			for _, target := range cfg.ExtraDeferred {
+				out, err := bridge.Call(ctx, callInput(t, target, `{}`))
+				require.NoError(t, err)
+				result := decodeCallOut(t, out)
+				require.False(t, result.OK)
+				require.NotNil(t, result.Error)
+				assert.Equal(t, callErrorCodeExcluded, result.Error.Code)
+			}
+			require.Empty(t, exec.calls)
+		})
+	}
+
+	out, err := bridge.Call(ctx, callInput(t, readOnly, `{}`))
+	require.NoError(t, err)
+	assert.True(t, decodeCallOut(t, out).OK)
+	assert.Equal(t, []string{readOnly}, exec.calls)
+}
+
 // TestNeverDeferrableMatchesSpecList pins the exact 25-name guard set so any
 // addition or removal is a conscious decision.
 func TestNeverDeferrableMatchesSpecList(t *testing.T) {
@@ -76,7 +129,7 @@ func TestNeverDeferrableMatchesSpecList(t *testing.T) {
 		"attach_files",
 		"send_message", "send_sticker",
 		"image_generation",
-		"aletheia_solve",
+		"aletheia",
 		"add_memory",
 		"search_nodes",
 		"search_memory_facts",

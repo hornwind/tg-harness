@@ -6,8 +6,66 @@
 //
 // The package is generic: identity, backend capacity, layout, request shape
 // and policy are supplied by callers; nothing about a specific session type is
-// hard-coded. A Session serves exactly one session and is single-goroutine by
-// contract.
+// hard-coded. A Session serves exactly one session. Its lifecycle has one
+// writer; CompactionCount and SummaryUsage are safe for concurrent reads during
+// worker execution, while all other Session methods remain single-goroutine.
+//
+// # Compaction Count
+//
+// CompactionCount returns the committed-replacement count: every committed
+// replacement of working history, including a commit below the desired
+// reduction that still fits. Only a successful history commit increments the
+// count; an attempted rewrite alone does not close a segment. Do not infer
+// success from message count, attempt logs, target attainment or the number of
+// summary calls, because rewrites may reduce bytes while retaining the same
+// number of messages.
+//
+// The count is the segment boundary signal for working usage. WorkingStart is
+// a delegation-owned history boundary for fork construction and must never
+// replace this count.
+//
+// # Summary Usage
+//
+// SummaryUsage returns the existing SummaryUsage value type.
+// PromptTokens, CompletionTokens and TotalTokens map from the session's summary
+// counters, and PromptReported, CompletionReported and TotalReported map from
+// the corresponding completeness flags. With no summary calls it returns the
+// zero value.
+//
+// A field's Reported flag is true only when reported by every counted summary
+// call. A false flag can accompany a positive partial sum; keep that sum.
+// Fallback attempts and result files are not counted as calls. Accumulation
+// happens where Rewrite returns, including available usage on failed,
+// ineffective and canceled attempts, and the existing sum is preserved across
+// retries and fallback targets.
+//
+// Getter reads are side-effect free: they never finalize, log, clear or
+// increment anything. FinalizeExecution retains its existing lifecycle and
+// single totals event; a getter never finalizes or emits diagnostics.
+//
+// # Working Usage and Summary Usage
+//
+// Summary usage is cumulative across independent summarization calls and is
+// separate from working execution usage (ExecutionUsage and UsageCollector in
+// pkg/lightweight-agent). Keep the two quantities in distinct result fields;
+// do not merge summary calls into working segments or working usage into
+// summary totals. The segment model, worked example and full consumer handoff
+// contract are documented in pkg/lightweight-agent.
+//
+// # Ownership and Concurrency
+//
+// One lifecycle writer owns the session. The summary accumulator and the
+// successful committed-replacement increment are guarded by the same
+// synchronization used by their readers (SummaryUsage and CompactionCount); a
+// short private mutex suffices. Logging, rewriting, model calls, compactor
+// calls, provider parsing and waits stay outside the lock. Do not introduce a
+// second source of truth or make other session methods generally concurrent.
+//
+// The session getters and the UsageCollector snapshot in pkg/lightweight-agent
+// need no joint transaction; separate reads can see different instants.
+// Session.WorkingStart and ToolRoundBinder are delegation-owned history
+// boundaries. WorkingStart can stay constant across successful rewrites and
+// never replaces the committed-compaction count.
 package sessioncompact
 
 import (

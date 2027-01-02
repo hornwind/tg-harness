@@ -21,6 +21,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/config"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
+	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/hornwind/tg-harness/pkg/logging"
 )
 
@@ -31,17 +32,23 @@ var protectedOverrides = []string{
 	"context_compaction",
 	"attach_files",
 	"image_generation",
-	"aletheia_solve",
+	"aletheia",
 }
 
 // catalogTool is a registered fixture tool with a configurable name.
 type catalogTool struct {
 	name string
+	call func(context.Context, string) (string, error)
 }
 
-func (t *catalogTool) Name() string                                           { return t.name }
-func (t *catalogTool) Description() string                                    { return "catalog wiring fixture tool" }
-func (t *catalogTool) Call(ctx context.Context, input string) (string, error) { return "ok", nil }
+func (t *catalogTool) Name() string        { return t.name }
+func (t *catalogTool) Description() string { return "catalog wiring fixture tool" }
+func (t *catalogTool) Call(ctx context.Context, input string) (string, error) {
+	if t.call != nil {
+		return t.call(ctx, input)
+	}
+	return "ok", nil
+}
 func (t *catalogTool) GetOpenAISchema() llms.Tool {
 	return llms.Tool{
 		Type: "function",
@@ -116,16 +123,6 @@ func (r *catalogRepo) GetRunBucket(string) (models.RunBucket, error) {
 func (r *catalogRepo) GetBuckets() ([]string, error)   { return nil, nil }
 func (r *catalogRepo) GetTgBuckets() ([]string, error) { return nil, nil }
 func (r *catalogRepo) Close()                          {}
-
-// failingRepoProvider embeds the real executor but reports an unusable
-// repository, forcing buildForkContext onto the isolated fallback.
-type failingRepoProvider struct {
-	*tools.ToolExecutor
-}
-
-func (p *failingRepoProvider) GetRepository() models.Repository {
-	return &catalogRepo{err: fmt.Errorf("catalog wiring: bucket unavailable")}
-}
 
 // wireMessage is one decoded chat-completions request message.
 type wireMessage struct {
@@ -214,23 +211,20 @@ func wireActiveSet(t *testing.T, executor *tools.ToolExecutor, override string) 
 	return set
 }
 
-// runLeaf submits one delegate_task call with the given fork flag and
-// returns the captured request bodies of the leaf round. The tool parameter
-// is satisfied by the value NewDelegateTaskTool returns.
-func runLeaf(t *testing.T, tool interface {
-	Call(ctx context.Context, input string) (string, error)
-}, fork bool, prompt string) []string {
+func runLeaf(t *testing.T, executor *tools.ToolExecutor, fork bool, history []llms.MessageContent, catalog, prompt string) []string {
 	t.Helper()
 	backendName := fmt.Sprintf("catalog-leaf-%s", prompt)
-	requests := newWiringLeafServer(t, backendName, 200000,
-		fmt.Sprintf(wiringPlainBody, 2000))
-	ctx := wiringLeafCtx()
-	input := fmt.Sprintf(`{"prompt": %q}`, prompt)
-	if fork {
-		input = fmt.Sprintf(`{"prompt": %q, "fork_context": true}`, prompt)
-		ctx = wiringForkCtx(t, backendName)
+	requests := newWiringLeafServer(t, backendName, 200000, fmt.Sprintf(wiringPlainBody, 2000))
+	backend := wiringBackend(t, backendName)
+	parent := delegatetask.Parent{
+		Tools: executor.GetFilteredToolSchemas(), Backend: backend, Sampling: backend.GetScaledParameters(0),
+		Catalog: catalog,
 	}
-	out, err := tool.Call(ctx, input)
+	bound := delegatetask.NewExecutionExecutor(parent, executor).(lightweight.ToolRoundBinder).BindToolRound(lightweight.ToolRound{
+		History: history,
+	})
+	input := fmt.Sprintf(`{"prompt": %q, "fork_context": %t}`, prompt, fork)
+	out, err := bound.ProcessToolCall(wiringLeafCtx(), wiringDelegateToolCall("catalog-test", input))
 	require.NoError(t, err)
 	assert.Equal(t, "leaf done", out)
 	return requests()
@@ -290,15 +284,9 @@ func schemaNamesOf(schemas []llms.Tool) []string {
 	return names
 }
 
-// TestForkCatalogByteIdenticalToMainScope pins, for every newly protected
-// override, that an effective delegate fork carries the complete preexisting
-// main context prefix with the catalog as its only difference, that the
-// full native-plus-pair schema arrays match the main arrays by decoded
-// value, and that the override was rejected with a warning.
-func TestForkCatalogByteIdenticalToMainScope(t *testing.T) {
+func TestForkKeepsLiveCatalogVerbatim(t *testing.T) {
 	wiringSetupConfig(t)
-	bucket := &catalogBucket{messages: []*models.Message{{Role: "user", Text: "history-marker"}}}
-	repo := &catalogRepo{bucket: bucket}
+	repo := &catalogRepo{bucket: &catalogBucket{messages: []*models.Message{{Role: "user", Text: "stored-history"}}}}
 
 	for _, override := range protectedOverrides {
 		t.Run(override, func(t *testing.T) {
@@ -306,60 +294,92 @@ func TestForkCatalogByteIdenticalToMainScope(t *testing.T) {
 			set := wireActiveSet(t, executor, override)
 			schemaParity(t, executor, override)
 
-			tool := delegatetask.NewDelegateTaskTool(executor)
-			withSet := decodeWire(t, runLeaf(t, tool, true, override)[0])
-			toolsearch.SetActive(nil)
-			withoutSet := decodeWire(t, runLeaf(t, tool, true, override)[0])
-			toolsearch.SetActive(set)
-
 			catalog := set.Catalog(requeststate.ScopeMain)
 			require.NotEmpty(t, catalog)
-			assert.Equal(t, catalog, set.Catalog(requeststate.ScopeSubagentLeaf),
-				"the guard set keeps leaf and main eligibility equal, so both catalogs are byte-identical")
-			assertCatalogInsertion(t, withSet, withoutSet, catalog)
+			assert.Equal(t, catalog, set.Catalog(requeststate.ScopeSubagentLeaf))
+			history := []llms.MessageContent{
+				llms.TextParts(llms.ChatMessageTypeSystem, "caller instructions"),
+				llms.TextParts(llms.ChatMessageTypeSystem, catalog),
+				llms.TextParts(llms.ChatMessageTypeHuman, "live-history"),
+			}
+			bodies := runLeaf(t, executor, true, history, "separate catalog must not be appended", "fork task")
+			require.Len(t, bodies, 1)
+			assert.Equal(t, []wireMessage{
+				{Role: "system", Content: "caller instructions"},
+				{Role: "system", Content: catalog},
+				{Role: "user", Content: "live-history"},
+				{Role: "user", Content: "fork task"},
+			}, decodeWire(t, bodies[0]))
+			var request struct{ Tools json.RawMessage }
+			require.NoError(t, json.Unmarshal([]byte(bodies[0]), &request))
+			expectedTools, err := json.Marshal(executor.GetToolSchemas())
+			require.NoError(t, err)
+			assert.JSONEq(t, string(expectedTools), string(request.Tools))
 		})
 	}
 }
 
-// TestIsolatedCatalogUsesLeafScope pins the isolated construction: the leaf
-// catalog message appears between the reminder block and the task prompt and
-// is exactly the leaf-scope rendering.
+// The parent-provided catalog belongs between the reminder and the task.
 func TestIsolatedCatalogUsesLeafScope(t *testing.T) {
 	wiringSetupConfig(t)
-	repo := &catalogRepo{bucket: &catalogBucket{messages: []*models.Message{{Role: "user", Text: "history"}}}}
-	executor := newCatalogExecutor(t, repo, "mcp_fit_x")
+	executor := newCatalogExecutor(t, wiringRepository{}, "mcp_fit_x")
 	set := wireActiveSet(t, executor, "context_compaction")
 
-	tool := delegatetask.NewDelegateTaskTool(executor)
-	withSet := decodeWire(t, runLeaf(t, tool, false, "isolated task")[0])
-	toolsearch.SetActive(nil)
-	withoutSet := decodeWire(t, runLeaf(t, tool, false, "isolated task")[0])
-	toolsearch.SetActive(set)
+	withSet := decodeWire(t, runLeaf(t, executor, false, nil, set.Catalog(requeststate.ScopeSubagentLeaf), "isolated task")[0])
+	withoutSet := decodeWire(t, runLeaf(t, executor, false, nil, "", "isolated task")[0])
 
 	assertCatalogInsertion(t, withSet, withoutSet, set.Catalog(requeststate.ScopeSubagentLeaf))
 }
 
 // TestIsolatedFallbackUsesIsolatedScope pins the fork-fallback path: a fork
-// request whose repository is unusable runs the isolated construction, and
-// that construction carries the leaf-scope catalog - never a main-scope
-// fork prefix without the catalog.
+// request with an empty source runs the isolated construction, which carries
+// the leaf-scope catalog.
 func TestIsolatedFallbackUsesIsolatedScope(t *testing.T) {
 	wiringSetupConfig(t)
-	working := &catalogRepo{bucket: &catalogBucket{messages: []*models.Message{{Role: "user", Text: "history"}}}}
-	executor := newCatalogExecutor(t, working, "mcp_fit_x")
+	executor := newCatalogExecutor(t, wiringRepository{}, "mcp_fit_x")
 	set := wireActiveSet(t, executor, "attach_files")
 
-	tool := delegatetask.NewDelegateTaskTool(&failingRepoProvider{ToolExecutor: executor})
-	withSet := decodeWire(t, runLeaf(t, tool, true, "fallback task")[0])
-	toolsearch.SetActive(nil)
-	withoutSet := decodeWire(t, runLeaf(t, tool, true, "fallback task")[0])
-	toolsearch.SetActive(set)
+	withSet := decodeWire(t, runLeaf(t, executor, true, nil, set.Catalog(requeststate.ScopeSubagentLeaf), "fallback task")[0])
+	withoutSet := decodeWire(t, runLeaf(t, executor, true, nil, "", "fallback task")[0])
 
-	// The isolated shape ends with the task prompt and starts with the
-	// subagent system prompt, not the chat's fork prefix.
 	require.NotEmpty(t, withoutSet)
 	assert.Contains(t, withoutSet[0].Content, "specialized autonomous AI sub-agent")
 	assertCatalogInsertion(t, withSet, withoutSet, set.Catalog(requeststate.ScopeSubagentLeaf))
+}
+
+// TestIsolatedCatalogHonorsExplicitParentCatalog pins that a non-empty
+// parent catalog replaces the active set's rendering on both isolated
+// constructions: the broader active-set catalog is not emitted alongside it.
+func TestIsolatedCatalogHonorsExplicitParentCatalog(t *testing.T) {
+	wiringSetupConfig(t)
+	executor := newCatalogExecutor(t, wiringRepository{}, "mcp_fit_x", "mcp_drop_me")
+	set := wireActiveSet(t, executor, "context_compaction")
+	defaultCatalog := set.Catalog(requeststate.ScopeSubagentLeaf)
+	require.Contains(t, defaultCatalog, "mcp_drop_me")
+
+	narrowConfig := config.ToolSearchConfig{Enabled: true, AlwaysEager: []string{"mcp_drop_me"}}
+	narrowSet := toolsearch.Finalize(narrowConfig, toolsearch.DeriveCandidates(executor, narrowConfig), toolsearch.ResolvedSummaries{}, nil)
+	narrowCatalog := narrowSet.Catalog(requeststate.ScopeSubagentLeaf)
+	require.NotEmpty(t, narrowCatalog)
+	require.NotEqual(t, defaultCatalog, narrowCatalog)
+
+	for _, tc := range []struct {
+		name string
+		fork bool
+	}{
+		{name: "explicit isolated"},
+		{name: "empty source fallback", fork: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withParent := decodeWire(t, runLeaf(t, executor, tc.fork, nil, narrowCatalog, tc.name)[0])
+			for _, message := range withParent {
+				assert.NotEqual(t, defaultCatalog, message.Content,
+					"the active set's broader catalog must not be appended when the parent supplies one")
+			}
+			withoutCatalog := decodeWire(t, runLeaf(t, executor, tc.fork, nil, "", tc.name)[0])
+			assertCatalogInsertion(t, withParent, withoutCatalog, narrowCatalog)
+		})
+	}
 }
 
 func (b *catalogBucket) ReadCompactionState(keys []string) ([]*models.Message, map[string][]byte, string, error) {

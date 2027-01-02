@@ -2,8 +2,12 @@ package orchestrator
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -11,6 +15,7 @@ import (
 
 	"github.com/adrianbrad/queue"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms/openai"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -19,6 +24,7 @@ import (
 
 	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/models"
+	"github.com/hornwind/tg-harness/pkg/agentpool"
 	"github.com/hornwind/tg-harness/pkg/config"
 	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/hornwind/tg-harness/pkg/logging"
@@ -198,9 +204,7 @@ func newRunHarness(t *testing.T, chatID int64, llm *runLLM) *runHarness {
 
 	rec := &envelopeRecorder{}
 	bridge := &capturingBridge{
-		mockBridge: &mockBridge{results: map[string]interface{}{
-			"delegate_task": "leaf-result",
-		}},
+		mockBridge: &mockBridge{results: make(map[string]any)},
 		schemas: []llms.Tool{
 			{Type: "function", Function: &llms.FunctionDefinition{Name: "delegate_task"}},
 			{Type: "function", Function: &llms.FunctionDefinition{Name: "read_text_file"}},
@@ -211,7 +215,7 @@ func newRunHarness(t *testing.T, chatID int64, llm *runLLM) *runHarness {
 	cfg.Compaction.Enabled = false
 	cfg.MaxIterations = 10
 	prev := config.GetConfig()
-	config.SetConfig(&config.Config{Orchestrator: cfg})
+	config.SetConfig(&config.Config{Orchestrator: cfg, DelegateTask: config.DefaultDelegateTaskConfig()})
 	t.Cleanup(func() { config.SetConfig(prev) })
 
 	tool := NewTool(bridge)
@@ -255,6 +259,13 @@ func finalAnswer(text string) *llms.ContentResponse {
 // one success envelope on the chat inputs as MsgTypeReply.
 func TestRunLoop_HappyPath(t *testing.T) {
 	const chatID int64 = 201
+	leaf := newRecordingBackend(t, config.ModelConfig{
+		Name:           "orchestrator-fanout-leaf",
+		Model:          "fanout-leaf",
+		Purpose:        models.ModelPurposeAgent,
+		ContextLength:  100000,
+		RequestTimeout: "5s",
+	}, "LEAF-RESULT")
 	llm := &runLLM{responses: []*llms.ContentResponse{
 		delegateRound(
 			llms.ToolCall{ID: "d1", FunctionCall: &llms.FunctionCall{Name: "delegate_task", Arguments: `{"prompt": "a"}`}},
@@ -280,10 +291,13 @@ func TestRunLoop_HappyPath(t *testing.T) {
 	assert.Equal(t, models.MsgTypeReply, c.MsgType)
 	assert.Equal(t, "FINAL-ANSWER", c.Msg.Text)
 	assert.Equal(t, orchestratorUsername, c.Msg.Username)
-	assert.NotEmpty(t, c.Msg.Timestamp)
+	_, err = time.Parse(time.RFC1123Z, c.Msg.Timestamp)
+	require.NoError(t, err, "terminal envelope timestamp must be RFC1123Z")
 
-	// Both leaf dispatches were forwarded through the interception executor.
-	require.Equal(t, 2, h.bridge.forwarded())
+	require.Len(t, leaf.captured(), 2)
+	assert.Zero(t, h.bridge.forwarded(), "delegation must not fall through to the unbound registry")
+	require.Len(t, llm.sentMessages(), 2)
+	assert.Equal(t, 2, strings.Count(orchestratorMessageTexts(llm.sentMessages()[1]), "LEAF-RESULT"))
 
 	require.Eventually(t, func() bool {
 		_, found := h.tool.get(chatID)
@@ -302,6 +316,143 @@ func TestRunLoop_HappyPath(t *testing.T) {
 		"exactly one outcome increment per session")
 }
 
+func TestRunLoop_NestedDelegationRetainsSessionRestrictions(t *testing.T) {
+	const chatID int64 = 220
+	const firstLeaf = "FIRST-LEAF"
+	const fork = `{"prompt":"FORK-ATTEMPT","fork_context":true}`
+	const conflicting = `{"prompt":"FORK-ATTEMPT","fork_context":true,"FORK_CONTEXT":false}`
+	const reversed = `{"prompt":"FORK-ATTEMPT","FORK_CONTEXT":false,"fork_context":true}`
+	const duplicate = `{"prompt":"FORK-ATTEMPT","fork_context":true,"fork_context":false}`
+	var requestsMu sync.Mutex
+	var requests []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, "read failed", http.StatusBadRequest)
+			return
+		}
+		requestsMu.Lock()
+		requests = append(requests, string(body))
+		requestsMu.Unlock()
+		var request struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.Unmarshal(body, &request); err != nil || len(request.Messages) == 0 {
+			http.Error(w, "invalid messages", http.StatusBadRequest)
+			return
+		}
+		last := request.Messages[len(request.Messages)-1]
+		w.Header().Set("Content-Type", "application/json")
+		if last.Role == "user" && last.Content == firstLeaf {
+			_, _ = fmt.Fprintf(w, `{"choices":[{"index":0,"message":{"role":"assistant","tool_calls":[
+				{"id":"child-fork","type":"function","function":{"name":"delegate_task","arguments":%q}},
+				{"id":"child-conflict","type":"function","function":{"name":"delegate_task","arguments":%q}},
+				{"id":"child-reversed","type":"function","function":{"name":"delegate_task","arguments":%q}},
+				{"id":"child-duplicate","type":"function","function":{"name":"delegate_task","arguments":%q}},
+				{"id":"child-isolated","type":"function","function":{"name":"delegate_task","arguments":"{\"prompt\":\"ISOLATED-GRANDCHILD\"}"}}
+				]},"finish_reason":"tool_calls"}]}`, fork, conflicting, reversed, duplicate)
+			return
+		}
+		_, _ = io.WriteString(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":"LEAF-RESULT"},"finish_reason":"stop"}]}`)
+	}))
+	t.Cleanup(server.Close)
+	cfg := config.ModelConfig{Name: "orchestrator-quota-leaf", Model: "quota-leaf", URL: server.URL, APIKey: "test-key", ContextLength: 100000, RequestTimeout: "5s"}
+	client, err := openai.New(openai.WithModel(cfg.Model), openai.WithBaseURL(cfg.URL), openai.WithToken(cfg.APIKey))
+	require.NoError(t, err)
+	registry := core.GetBackendRegistry()
+	require.NoError(t, registry.RegisterBackend(cfg.Name, cfg, true, models.ModelPurposeAgent, client))
+	t.Cleanup(func() { require.NoError(t, registry.RemoveBackend(cfg.Name)) })
+	backend, err := registry.GetBackend(cfg.Name)
+	require.NoError(t, err)
+
+	llm := &runLLM{responses: []*llms.ContentResponse{
+		delegateRound(
+			delegateCall("parent-fork", fork),
+			delegateCall("parent-conflict", conflicting),
+			delegateCall("parent-reversed", reversed),
+		),
+		delegateRound(delegateCall("parent-first", `{"prompt":"FIRST-LEAF"}`)),
+		delegateRound(delegateCall("parent-second", `{"prompt":"SECOND-LEAF"}`)),
+		finalAnswer("FINAL-ANSWER"),
+	}}
+	h := newRunHarness(t, chatID, llm)
+	var session *Session
+	h.tool.resolveBackend = func(core.AgentBackendOptions) (sessionBackend, error) {
+		session, _ = h.tool.get(chatID)
+		return runBackend{llm: llm, ctxLen: 100000, name: cfg.Name, coreBackend: backend}, nil
+	}
+	settings := *config.GetConfig()
+	settings.DelegateTask.MaxDepth = 2
+	settings.Orchestrator.MaxSubagents = 1
+	config.SetConfig(&settings)
+	pool := agentpool.GetManager().Pool()
+	before := pool.Stats().SubmittedTasks
+	_, err = h.tool.Call(controlCtx(t, chatID), `{"prompt":"orchestrator objective"}`)
+	require.NoError(t, err)
+	envelopes := waitEnvelopes(t, h.rec)
+	require.Equal(t, "FINAL-ANSWER", envelopes[0].carriage.Msg.Text)
+
+	require.NotNil(t, session)
+	snapshot := session.dispatches.snapshot(session.Key, session.StartedAt)
+	require.Len(t, snapshot.Entries, 1)
+	assert.Equal(t, "parent-first", snapshot.Entries[0].ToolCallID)
+	assert.Equal(t, 1, snapshot.Done)
+
+	sent := llm.sentMessages()
+	require.Len(t, sent, 4)
+	firstRound := orchestratorMessageTexts(sent[1])
+	assert.Equal(t, 1, strings.Count(firstRound, "fork_context is disabled during orchestration"))
+	assert.Equal(t, 2, strings.Count(firstRound, `use the exact argument name "fork_context"`))
+	assert.Contains(t, orchestratorMessageTexts(sent[2]), "LEAF-RESULT")
+	assert.Contains(t, orchestratorMessageTexts(sent[3]), "allows at most 1 delegate_task dispatches")
+	assert.Equal(t, before+1, pool.Stats().SubmittedTasks)
+	requestsMu.Lock()
+	defer requestsMu.Unlock()
+	require.Len(t, requests, 2, "only the first isolated leaf and its continuation may reach the backend")
+	assert.NotContains(t, requests[0], "orchestrator objective")
+	assert.Contains(t, requests[1], "fork_context is disabled during orchestration")
+	assert.Equal(t, 2, strings.Count(requests[1], `use the exact argument name \"fork_context\"`))
+	assert.Contains(t, requests[1], "duplicate")
+	assert.Contains(t, requests[1], "allows at most 1 delegate_task dispatches")
+	assert.Zero(t, h.bridge.forwarded())
+}
+
+func TestRunLoop_DelegationDepthRefusalDoesNotConsumeQuota(t *testing.T) {
+	const chatID int64 = 221
+	llm := &runLLM{responses: []*llms.ContentResponse{
+		delegateRound(delegateCall("first", `{"prompt":"first isolated task"}`)),
+		delegateRound(delegateCall("second", `{"prompt":"second isolated task"}`)),
+		finalAnswer("FINAL-ANSWER"),
+	}}
+	h := newRunHarness(t, chatID, llm)
+	settings := *config.GetConfig()
+	settings.DelegateTask.MaxDepth = 0
+	settings.Orchestrator.MaxSubagents = 1
+	config.SetConfig(&settings)
+
+	entry, ok := h.tool.tryAcquire(chatID)
+	require.True(t, ok)
+	ctx, cancel := newSessionContext(chatID)
+	s := &Session{
+		Key: newSessionKey(chatID), ChatID: chatID, cancel: cancel, StartedAt: time.Now(),
+		dispatches: newDispatchRegistry(settings.Orchestrator.MaxSubagents), semEntry: entry,
+	}
+	pool := agentpool.GetManager().Pool()
+	before := pool.Stats().SubmittedTasks
+	h.tool.runSession(ctx, s, "orchestrator objective", settings.Orchestrator)
+	require.Equal(t, "FINAL-ANSWER", waitEnvelopes(t, h.rec)[0].carriage.Msg.Text)
+
+	sent := llm.sentMessages()
+	require.Len(t, sent, 3)
+	assert.Equal(t, 2, strings.Count(orchestratorMessageTexts(sent[2]), "configured delegation depth limit; continue locally"))
+	assert.Empty(t, s.dispatches.snapshot(s.Key, s.StartedAt).Entries)
+	assert.Equal(t, before, pool.Stats().SubmittedTasks)
+	assert.Zero(t, h.bridge.forwarded())
+}
+
 // TestRunLoop_LLMOpts_CarryBackendThinkingMode pins the session option set:
 // every GenerateContent call the session makes carries exactly one
 // thinking-mode option, equal to the resolved backend's configured mode.
@@ -312,9 +463,7 @@ func TestRunLoop_HappyPath(t *testing.T) {
 func TestRunLoop_LLMOpts_CarryBackendThinkingMode(t *testing.T) {
 	const chatID int64 = 222
 	llm := &runLLM{responses: []*llms.ContentResponse{
-		delegateRound(
-			llms.ToolCall{ID: "d1", FunctionCall: &llms.FunctionCall{Name: "delegate_task", Arguments: `{"prompt": "a"}`}},
-		),
+		orchestratorToolCallFor("p1", "read_text_file"),
 		finalAnswer("FINAL-ANSWER"),
 	}}
 	h := newRunHarness(t, chatID, llm)
@@ -790,7 +939,7 @@ func TestRunLoop_ToolsetExclusion(t *testing.T) {
 	h.bridge.mu.Lock()
 	defer h.bridge.mu.Unlock()
 	want := []string{
-		"agent", "aletheia_solve", "image_generation",
+		"agent", "aletheia", "image_generation",
 		"context_compaction", "orchestrator_status", "orchestrator_stop",
 		"attach_files", "send_message", "send_sticker",
 		"add_memory", "search_nodes", "search_memory_facts",
@@ -820,7 +969,7 @@ func TestRunLoop_ToolsetExclusion_DelegatedGraphTools(t *testing.T) {
 	h.bridge.mu.Lock()
 	defer h.bridge.mu.Unlock()
 	assert.ElementsMatch(t, []string{
-		"agent", "aletheia_solve", "image_generation",
+		"agent", "aletheia", "image_generation",
 		"context_compaction", "orchestrator_status", "orchestrator_stop",
 		"attach_files", "send_message", "send_sticker",
 	}, h.bridge.exclusion)

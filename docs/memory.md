@@ -92,7 +92,7 @@ In the main conversation, ask the bot to remember a useful fact, for example tha
 {"name":"Alex's tea preference","text":"Alex prefers tea without sugar.","source_description":"Alex's explicit preference in this chat"}
 ```
 
-`name` and `text` are required strings. `source_description` and `reference_time` are optional; the latter supplies the episode reference timestamp. The chat comes from the current request, not a JSON `chat_id`. Main-conversation and Dreaming scopes are trusted. Delegated leaf and orchestrator sessions gain graph-tool access only when `graph_memory.allow_delegated: true` grants it; the default is false. Cron jobs and Aletheia verification do not gain that access. See [tools and agents](tools-and-agents.md#delegated-subagents).
+`name` and `text` are required strings. `source_description` and `reference_time` are optional; the latter supplies the episode reference timestamp. The chat comes from the current request, not a JSON `chat_id`. Main-conversation and Dreaming scopes are trusted. Delegated leaf and orchestrator sessions gain graph-tool access only when `graph_memory.allow_delegated: true` grants it; the default is false. Cron jobs and Aletheia jobs do not gain that access. See [tools and agents](tools-and-agents.md#delegated-subagents).
 
 An accepted result means the full episode payload was committed to the local bbolt journal. Extraction and graph writing happen asynchronously. It does not promise immediate search visibility or exactly-once processing. Each submission receives a fresh UUID; repeatedly submitting the same sentence can duplicate logical memory.
 

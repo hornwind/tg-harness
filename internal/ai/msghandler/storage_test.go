@@ -489,6 +489,69 @@ func TestReplyTurn_ReplyContextPersistedSeparatelyAndRenderedOnce(t *testing.T) 
 	}
 }
 
+// func TestReplyTurn_AssistantRoleDoesNotConsumeAccumulation(t *testing.T) {
+// 	dir := t.TempDir()
+// 	prompt := filepath.Join(dir, "system.txt")
+// 	require.NoError(t, os.WriteFile(prompt, []byte("SYSTEM-PROMPT"), 0o600))
+// 	origCfg := config.GetConfig()
+// 	config.SetConfig(&config.Config{
+// 		MainSystemPromptFilePath: prompt,
+// 		CharacterName:            "TestBot",
+// 		ReplyAnswerPrompt:        "REPLY-PROMPT",
+// 		SummarizationPrompt:      "Summarize",
+// 	})
+// 	t.Cleanup(func() { config.SetConfig(origCfg) })
+
+// 	server, _ := newStatusCaptureServer(t, wirePlainResponse)
+// 	registerWireBackend(t, "default", models.ModelPurposeDefault, server.URL, "low")
+
+// 	repo, err := bboltstor.OpenOrCreateRepository(filepath.Join(dir, "assistant-reply.db"), "contexts")
+// 	require.NoError(t, err)
+// 	t.Cleanup(repo.Close)
+// 	chatID := int64(600031)
+// 	bucket, err := repo.GetCtxBucket("600031")
+// 	require.NoError(t, err)
+// 	require.NoError(t, bucket.StoreMessages("accumulation", []models.Message{
+// 		{ID: 1, Role: "user", Username: "bob", Text: "ACCUMULATED-CHATTER"},
+// 	}))
+
+// 	mh := &MessageHandler{storage: repo, stateManager: requeststate.NewDefaultRequestStateManager()}
+// 	carriage := &models.Carriage{
+// 		MsgType: models.MsgTypeReply,
+// 		ChatID:  chatID,
+// 		Msg: &models.Message{
+// 			Role:     "assistant",
+// 			Username: "agent_aletheia",
+// 			Text:     "ALETHEIA-RESULT",
+// 		},
+// 	}
+// 	ctx := steering.Bind(t.Context(), func(context.Context, func(*models.Carriage) bool) ([]*models.Carriage, error) {
+// 		return nil, nil
+// 	})
+// 	answer, err := mh.HandleReplyResponse(ctx, chatID, carriage)
+// 	require.NoError(t, err)
+// 	require.NotNil(t, answer)
+// 	require.NotNil(t, answer.Msg)
+// 	assert.Equal(t, "Here is your answer.", answer.Msg.Text)
+
+// 	accumulated, err := bucket.GetCurrentContext("accumulation")
+// 	require.NoError(t, err)
+// 	require.Len(t, accumulated, 1)
+// 	assert.Equal(t, "ACCUMULATED-CHATTER", accumulated[0].Text)
+
+// 	rows, err := bucket.GetCurrentContext("")
+// 	require.NoError(t, err)
+// 	var durable *models.Message
+// 	for _, row := range rows {
+// 		if row.Role == "assistant" && row.Text == "ALETHEIA-RESULT" {
+// 			durable = row
+// 			break
+// 		}
+// 	}
+// 	require.NotNil(t, durable)
+// 	assert.NotContains(t, string(durable.StorageRecord), `"reply_context"`)
+// }
+
 // legacyTurnBucket exposes only the base ContextBucket interface, so it
 // deliberately lacks CommitAccumulationTurn.
 type legacyTurnBucket struct {

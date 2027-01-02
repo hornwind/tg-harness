@@ -1099,6 +1099,7 @@ func TestSession_OffloadTerminalFailuresAreDistinctFromStorm(t *testing.T) {
 		)
 		require.NoError(t, session.BeforeRequest(t.Context(), &history))
 		require.Len(t, history, 4)
+		assert.Equal(t, len(prefix), session.WorkingStart())
 		response := toolResponseOf(t, history[3])
 		assert.True(t, strings.HasPrefix(response.Content, offloadedToolResultMarker))
 		expectedPath := filepath.Join(dir, "session_success", "session_success_result_001.txt")

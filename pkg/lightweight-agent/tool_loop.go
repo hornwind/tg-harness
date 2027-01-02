@@ -10,19 +10,20 @@ import (
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 )
 
-// toolLoop recursively executes tool calls until LLM returns content or max iterations reached.
-// History is mutated in-place via pointer.
-func (a *Agent) toolLoop(
-	ctx context.Context,
-	history *[]llms.MessageContent,
-	resp *llms.ContentResponse,
-	llmOpts []llms.CallOption,
-	depth int,
-) (*llms.ContentResponse, error) {
-	return a.toolLoopWithSingleGeneration(ctx, history, resp, llmOpts, depth, nil)
+// ToolRound borrows the submitted prefix only until the current batch joins.
+// History and all nested values are read-only. A negative boundary is invalid.
+type ToolRound struct {
+	History         []llms.MessageContent
+	ProtectedPrefix int
 }
 
-func (a *Agent) toolLoopWithSingleGeneration(ctx context.Context, history *[]llms.MessageContent, resp *llms.ContentResponse, llmOpts []llms.CallOption, depth int, operation func(func(SingleGenerationOperation) error) error) (*llms.ContentResponse, error) {
+type ToolRoundBinder interface {
+	BindToolRound(ToolRound) ToolExecutor
+}
+
+type workingStartProvider interface{ WorkingStart() int }
+
+func (a *Agent) toolLoopWithSingleGeneration(ctx context.Context, history *[]llms.MessageContent, resp *llms.ContentResponse, llmOpts []llms.CallOption, depth, initial int, operation func(func(SingleGenerationOperation) error) error) (*llms.ContentResponse, error) {
 	// Enforce max iterations (0 = unlimited). Check before doing any work at
 	// this depth so the limit is the number of tool-call rounds executed, and
 	// history never ends with an unanswered tool_call.
@@ -41,6 +42,12 @@ func (a *Agent) toolLoopWithSingleGeneration(ctx context.Context, history *[]llm
 		return nil, fmt.Errorf("%w: LLM returned a response with no choices", ErrNoContent)
 	}
 
+	executor := a.executor
+	choice := resp.Choices[0]
+	if executor == nil && (len(choice.ToolCalls) > 0 || choice.FuncCall != nil) {
+		return nil, fmt.Errorf("%w: model requested tool calls but no tool executor is configured", ErrUnexpectedToolCalls)
+	}
+
 	// Record this response's token usage as the current observation and
 	// possibly append one synthetic status call, before the assistant
 	// message reaches history.
@@ -51,6 +58,19 @@ func (a *Agent) toolLoopWithSingleGeneration(ctx context.Context, history *[]llm
 		return resp, nil
 	}
 
+	if binder, ok := executor.(ToolRoundBinder); ok {
+		start := initial
+		if provider, ok := a.options.sessionCompactor.(workingStartProvider); ok {
+			start = provider.WorkingStart()
+		} else if a.options.sessionCompactor != nil || (depth > 0 && a.options.CompactionHook != nil) {
+			start = -1
+		}
+		h := *history
+		executor = binder.BindToolRound(ToolRound{History: h[:len(h):len(h)], ProtectedPrefix: start})
+		if executor == nil {
+			return nil, errors.New("tool round binding failed")
+		}
+	}
 	// Add first response to history (protected by mutex)
 	a.mu.Lock()
 	appendAssistantMessage(history, resp, a.options.Logger)
@@ -61,7 +81,7 @@ func (a *Agent) toolLoopWithSingleGeneration(ctx context.Context, history *[]llm
 	}
 
 	// Execute tool calls (appends results to history)
-	a.executeToolCalls(ctx, a.executor, resp.Choices[0].ToolCalls, history, a.options.Logger)
+	a.executeToolCalls(ctx, executor, resp.Choices[0].ToolCalls, history, a.options.Logger)
 
 	// Compaction hook: fires before the next LLM call, strictly after the
 	// tool batch of this round completed (executeToolCalls ends in a wait),
@@ -99,7 +119,7 @@ func (a *Agent) toolLoopWithSingleGeneration(ctx context.Context, history *[]llm
 
 	// Recurse if more tool calls
 	if len(nextResp.Choices[0].ToolCalls) > 0 {
-		return a.toolLoopWithSingleGeneration(ctx, history, nextResp, llmOpts, depth+1, operation)
+		return a.toolLoopWithSingleGeneration(ctx, history, nextResp, llmOpts, depth+1, initial, operation)
 	}
 
 	// Terminal response: final answers update the usage view too, but never

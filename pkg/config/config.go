@@ -35,6 +35,7 @@ package config
 import (
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -42,6 +43,7 @@ import (
 
 	"github.com/go-playground/validator/v10"
 	"github.com/hornwind/tg-harness/internal/models"
+	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 )
@@ -514,9 +516,10 @@ func InitConfig(cmd *cobra.Command) (*Config, error) {
 		return nil, fmt.Errorf("failed to read config file: %w", err)
 	}
 
-	// Warn about retired compaction keys while their raw presence is still
-	// visible, before typed decoding discards unknown fields.
+	// Warn about retired compaction and Aletheia keys while their raw presence
+	// is still visible, before typed decoding discards unknown fields.
 	warnLegacyCompactionKeys(v)
+	warnLegacyAletheiaKeys(v)
 
 	// Check if a specific config file was provided via flag
 	// if configFile := cmd.Flag("config"); configFile != nil && configFile.Value.String() != "" {
@@ -544,6 +547,10 @@ func InitConfig(cmd *cobra.Command) (*Config, error) {
 	}
 
 	// Unmarshal the config file into the AppConfig struct
+	// Viper's weak decoding would truncate fractions and convert booleans to integers.
+	if _, ok := v.Get("delegate_task.max_depth").(int); !ok {
+		return nil, fmt.Errorf("delegate_task.max_depth must be an integer")
+	}
 	err := v.Unmarshal(&cfg)
 	if err != nil {
 		return nil, fmt.Errorf("unable to decode into struct, %v", err)
@@ -613,14 +620,14 @@ func setDefaults(v *viper.Viper) {
 	// Agents directory defaults
 	v.SetDefault("agents_dir", defaultConfig.AgentsDir)
 
-	// Aletheia defaults
-	v.SetDefault("aletheia.max_attempts", defaultConfig.Aletheia.MaxAttempts)
-	v.SetDefault("aletheia.verifier_threshold", defaultConfig.Aletheia.VerifierThreshold)
+	// Aletheia defaults. Do not register a default for aletheia.validation_retries:
+	// absence must stay distinct from an explicit zero. Do not default retired keys.
+	v.SetDefault("aletheia.enabled", defaultConfig.Aletheia.Enabled)
+	v.SetDefault("aletheia.max_steps", defaultConfig.Aletheia.MaxSteps)
 	v.SetDefault("aletheia.timeout", defaultConfig.Aletheia.Timeout)
 	v.SetDefault("aletheia.generator_backend", defaultConfig.Aletheia.GeneratorBackend)
 	v.SetDefault("aletheia.verifier_backend", defaultConfig.Aletheia.VerifierBackend)
 	v.SetDefault("aletheia.reviser_backend", defaultConfig.Aletheia.ReviserBackend)
-	v.SetDefault("aletheia.enabled", defaultConfig.Aletheia.Enabled)
 
 	// agent_pool defaults
 	v.SetDefault("agent_pool.max_workers", defaultConfig.AgentPool.MaxWorkers)
@@ -642,6 +649,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("orchestrator.compaction.cleanup_prompt", defaultConfig.Orchestrator.Compaction.CleanupPrompt)
 
 	// DelegateTask defaults
+	v.SetDefault("delegate_task.max_depth", defaultConfig.DelegateTask.MaxDepth)
 	v.SetDefault("delegate_task.timeout", defaultConfig.DelegateTask.Timeout)
 
 	// Dreaming defaults
@@ -878,6 +886,20 @@ func bindEnvironment(v *viper.Viper) error {
 		{"graph_memory.search.facts_min_bm25_score", "TG_BOT_GRAPHMEMORY_SEARCH_FACTS_MIN_BM25_SCORE"},
 		{"graph_memory.reranker_name", "TG_BOT_GRAPHMEMORY_RERANKER_NAME"},
 		{"graph_memory.search.reranker_min_score", "TG_BOT_GRAPHMEMORY_SEARCH_RERANKER_MIN_SCORE"},
+		{"aletheia.enabled", "TG_BOT_ALETHEIA_ENABLED"},
+		{"aletheia.max_steps", "TG_BOT_ALETHEIA_MAX_STEPS"},
+		{"aletheia.validation_retries", "TG_BOT_ALETHEIA_VALIDATION_RETRIES"},
+		{"aletheia.timeout", "TG_BOT_ALETHEIA_TIMEOUT"},
+		{"aletheia.generator_backend", "TG_BOT_ALETHEIA_GENERATOR_BACKEND"},
+		{"aletheia.verifier_backend", "TG_BOT_ALETHEIA_VERIFIER_BACKEND"},
+		{"aletheia.reviser_backend", "TG_BOT_ALETHEIA_REVISER_BACKEND"},
+		{"aletheia.instructions", "TG_BOT_ALETHEIA_INSTRUCTIONS"},
+		{"aletheia.generator_prompt.base", "TG_BOT_ALETHEIA_GENERATOR_PROMPT_BASE"},
+		{"aletheia.generator_prompt.instructions", "TG_BOT_ALETHEIA_GENERATOR_PROMPT_INSTRUCTIONS"},
+		{"aletheia.verifier_prompt.base", "TG_BOT_ALETHEIA_VERIFIER_PROMPT_BASE"},
+		{"aletheia.verifier_prompt.instructions", "TG_BOT_ALETHEIA_VERIFIER_PROMPT_INSTRUCTIONS"},
+		{"aletheia.reviser_prompt.base", "TG_BOT_ALETHEIA_REVISER_PROMPT_BASE"},
+		{"aletheia.reviser_prompt.instructions", "TG_BOT_ALETHEIA_REVISER_PROMPT_INSTRUCTIONS"},
 	} {
 		if err := v.BindEnv(binding.key, binding.env); err != nil {
 			return fmt.Errorf("failed to bind %s: %w", binding.env, err)
@@ -899,6 +921,47 @@ func bindEnvironment(v *viper.Viper) error {
 		return fmt.Errorf("failed to bind TG_BOT_OPENAI_API_KEY: %w", err)
 	}
 	return nil
+}
+
+// Retired Aletheia keys and the flat names advertised by old templates.
+const (
+	legacyAletheiaMaxAttemptsKey       = "aletheia.max_attempts"
+	legacyAletheiaVerifierThresholdKey = "aletheia.verifier_threshold"
+	legacyFlatEnvMaxAttempts           = "TG_BOT_ALETHEIA_MAX_ATTEMPTS"
+	legacyFlatEnvVerifierThreshold     = "TG_BOT_ALETHEIA_VERIFIER_THRESHOLD"
+)
+
+// warnLegacyAletheiaKeys reports retired Aletheia keys present in loaded
+// configuration or environment inputs. Each key warns once per load without
+// logging its value.
+func warnLegacyAletheiaKeys(v *viper.Viper) {
+	if v == nil {
+		return
+	}
+	logger := logging.GetLogger()
+	if logger == nil {
+		return
+	}
+	for _, entry := range []struct {
+		key     string
+		flatEnv string
+		message string
+	}{
+		{
+			key:     legacyAletheiaMaxAttemptsKey,
+			flatEnv: legacyFlatEnvMaxAttempts,
+			message: "aletheia.max_attempts is no longer supported and was ignored; set aletheia.max_steps for the solver step budget and optionally aletheia.validation_retries for per-role validation retries; old attempt counts do not translate directly",
+		},
+		{
+			key:     legacyAletheiaVerifierThresholdKey,
+			flatEnv: legacyFlatEnvVerifierThreshold,
+			message: "aletheia.verifier_threshold is no longer supported and was ignored; remove it and use the verifier's approve, revise, restart, or inconclusive verdicts; old thresholds do not translate directly",
+		},
+	} {
+		if v.InConfig(entry.key) || v.IsSet(entry.key) || os.Getenv(entry.flatEnv) != "" {
+			logger.WithString("key", entry.key).Warn(entry.message)
+		}
+	}
 }
 
 // readConfigFile reads configuration from file if specified
@@ -1155,6 +1218,9 @@ func validateDuplicateModelNames(models []ModelConfig) error {
 }
 
 func (c *Config) validate() error {
+	if c.DelegateTask.MaxDepth < 0 {
+		return fmt.Errorf("delegate_task.max_depth must be nonnegative")
+	}
 	if c.TgToken == "" {
 		return fmt.Errorf("telegram bot token is required")
 	}
@@ -1336,6 +1402,13 @@ func (c *Config) validate() error {
 		}
 	}
 
+	// Aletheia value checks run unconditionally so malformed values fail at
+	// load before any work starts; role backend names are cross-checked
+	// against configured models only when the tool is enabled.
+	if err := c.validateAletheia(); err != nil {
+		return err
+	}
+
 	if err := c.validateCompaction(); err != nil {
 		return err
 	}
@@ -1392,12 +1465,16 @@ func (c *Config) String() string {
 
 	sb.WriteString("Aletheia:\n")
 	fmt.Fprintf(&sb, "  Enabled: %v\n", c.Aletheia.Enabled)
-	fmt.Fprintf(&sb, "  MaxAttempts: %d\n", c.Aletheia.MaxAttempts)
-	fmt.Fprintf(&sb, "  VerifierThreshold: %.2f\n", c.Aletheia.VerifierThreshold)
+	fmt.Fprintf(&sb, "  MaxSteps: %d\n", c.Aletheia.MaxSteps)
+	fmt.Fprintf(&sb, "  ValidationRetries: %s\n", formatAletheiaValidationRetries(c.Aletheia.ValidationRetries))
 	fmt.Fprintf(&sb, "  Timeout: %s\n", c.Aletheia.Timeout)
 	fmt.Fprintf(&sb, "  GeneratorBackend: %s\n", c.Aletheia.GeneratorBackend)
 	fmt.Fprintf(&sb, "  VerifierBackend: %s\n", c.Aletheia.VerifierBackend)
 	fmt.Fprintf(&sb, "  ReviserBackend: %s\n", c.Aletheia.ReviserBackend)
+	fmt.Fprintf(&sb, "  InstructionsConfigured: %v\n", strings.TrimSpace(c.Aletheia.Instructions) != "")
+	fmt.Fprintf(&sb, "  GeneratorPromptConfigured: %v\n", promptConfigured(c.Aletheia.GeneratorPrompt))
+	fmt.Fprintf(&sb, "  VerifierPromptConfigured: %v\n", promptConfigured(c.Aletheia.VerifierPrompt))
+	fmt.Fprintf(&sb, "  ReviserPromptConfigured: %v\n", promptConfigured(c.Aletheia.ReviserPrompt))
 
 	sb.WriteString("AgentPool:\n")
 	fmt.Fprintf(&sb, "  MaxWorkers: %d\n", c.AgentPool.MaxWorkers)

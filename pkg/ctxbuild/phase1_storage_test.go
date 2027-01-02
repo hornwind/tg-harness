@@ -379,29 +379,59 @@ func TestBuildRejectsForeignMalformedHistoryBeforePendingCompaction(t *testing.T
 		}
 	})
 
-	t.Run("target_mismatch_reasoning_rejected_and_match_allowed", func(t *testing.T) {
+	t.Run("target_mismatch_omits_reasoning_and_match_preserves", func(t *testing.T) {
 		repo := NewMockRepository()
 		bktRaw, _ := repo.GetCtxBucket("9012")
 		bkt := bktRaw.(*MockContextBucket)
+		gen := chatGeneration(t, "backend-a", "model-a", "ok", "thought")
+		original := bytes.Clone(gen.StorageRecord)
 		storeHistory(t, bkt,
 			&models.Message{Role: "user", Text: "x"},
-			chatGeneration(t, "backend-a", "model-a", "ok", "thought"),
+			gen,
 		)
-		target := messagestorage.Origin{API: "openai_chat", Backend: "backend-b", Model: "model-a"}
+		target := messagestorage.Origin{API: "openai_chat", Backend: "backend-a", Model: "model-b"}
 		m := New(repo, WithSystemPrompt("SP"), WithChatTarget(target))
-		_, err := m.Build(t.Context(), 9012)
-		if !errors.Is(err, messagestorage.ErrUnsupportedProjection) {
-			t.Fatalf("mismatched reasoning target Build error = %v, want ErrUnsupportedProjection", err)
+		res, err := m.Build(t.Context(), 9012)
+		if err != nil {
+			t.Fatalf("changed model target Build: %v", err)
+		}
+		if res.Status != BuildStatusReady {
+			t.Fatalf("Status = %s, want ready", res.Status)
+		}
+		if mc := findContent(t, res.Messages, "ok"); mc.ReasoningContent != "" {
+			t.Fatalf("cross-target reasoning = %q, want omitted", mc.ReasoningContent)
+		}
+		stored, _ := bkt.GetCurrentContext("")
+		if !bytes.Equal(stored[1].StorageRecord, original) {
+			t.Fatal("original recorded row must not be rewritten")
 		}
 
 		okTarget := messagestorage.Origin{API: "openai_chat", Backend: "backend-a", Model: "model-a"}
 		m = New(repo, WithSystemPrompt("SP"), WithChatTarget(okTarget))
-		res, err := m.Build(t.Context(), 9012)
+		res, err = m.Build(t.Context(), 9012)
 		if err != nil {
 			t.Fatalf("matching target Build: %v", err)
 		}
 		if res.Status != BuildStatusReady {
 			t.Fatalf("Status = %s, want ready", res.Status)
+		}
+		if mc := findContent(t, res.Messages, "ok"); mc.ReasoningContent != "thought" {
+			t.Fatalf("matching target reasoning = %q, want preserved", mc.ReasoningContent)
+		}
+	})
+
+	t.Run("target_api_mismatch_rejected", func(t *testing.T) {
+		repo := NewMockRepository()
+		bktRaw, _ := repo.GetCtxBucket("9017")
+		bkt := bktRaw.(*MockContextBucket)
+		storeHistory(t, bkt,
+			&models.Message{Role: "user", Text: "x"},
+			chatGeneration(t, "backend-a", "model-a", "ok", ""),
+		)
+		target := messagestorage.Origin{API: "anthropic_messages", Backend: "backend-a", Model: "model-a"}
+		m := New(repo, WithSystemPrompt("SP"), WithChatTarget(target))
+		if _, err := m.Build(t.Context(), 9017); !errors.Is(err, messagestorage.ErrUnsupportedProjection) {
+			t.Fatalf("API mismatch Build error = %v, want ErrUnsupportedProjection", err)
 		}
 	})
 

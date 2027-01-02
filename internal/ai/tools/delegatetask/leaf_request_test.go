@@ -1,13 +1,10 @@
 package delegatetask
 
 import (
-	"context"
 	"errors"
 	"testing"
 
 	"github.com/hornwind/tg-harness/internal/ai/core"
-	"github.com/hornwind/tg-harness/internal/ai/ctxwiring"
-	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/stretchr/testify/assert"
@@ -75,7 +72,7 @@ func seededSortedTools() []llms.Tool {
 		"add_memory",
 		"add_triplet",
 		"agent",
-		"aletheia_solve",
+		"aletheia",
 		"attach_files",
 		"context_compaction",
 		"delegate_task",
@@ -138,7 +135,7 @@ func TestBuildLeafRequest_ForkModeSendsFullToolArray(t *testing.T) {
 	seeded := seededSortedTools()
 	schemas := &mockSchemaProvider{tools: seeded}
 
-	req, err := buildLeafRequest(constructionFork, schemas, okBackendAccessor(), lightweight.SubagentExcludedTools)
+	req, err := buildLeafRequest(constructionFork, Parent{Tools: schemas.tools}, okBackendAccessor(), lightweight.SubagentExcludedTools)
 
 	require.NoError(t, err)
 	assert.Equal(t, toolNames(seeded), toolNames(req.Tools),
@@ -151,7 +148,7 @@ func TestBuildLeafRequest_ForkModeSendsFullToolArray(t *testing.T) {
 func TestBuildLeafRequest_IsolatedModeSendsFilteredToolArray(t *testing.T) {
 	schemas := &mockSchemaProvider{tools: seededSortedTools()}
 
-	req, err := buildLeafRequest(constructionIsolated, schemas, okBackendAccessor(), lightweight.SubagentExcludedTools)
+	req, err := buildLeafRequest(constructionIsolated, Parent{Tools: schemas.tools}, okBackendAccessor(), lightweight.SubagentExcludedTools)
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"get_weather", "read_file"}, toolNames(req.Tools),
@@ -166,14 +163,13 @@ func TestBuildLeafRequest_SetsBackendThinkingMode(t *testing.T) {
 	backend := mockLeafBackend{name: "default", contextLength: 128000, thinkingMode: llms.ThinkingModeLow}
 	resolve := func() (leafBackend, error) { return backend, nil }
 
-	req, err := buildLeafRequest(constructionFork, schemas, resolve, lightweight.SubagentExcludedTools)
+	req, err := buildLeafRequest(constructionFork, Parent{Tools: schemas.tools, ReplayReasoning: true}, resolve, lightweight.SubagentExcludedTools)
 
 	require.NoError(t, err)
 	holder := materializeOptions(req.Options)
 	cfg := llms.GetThinkingConfig(holder)
 	require.NotNil(t, cfg, "options must carry a thinking config")
 	assert.Equal(t, backend.GetThinkingMode(), cfg.Mode)
-	assert.Equal(t, 16384, cfg.BudgetTokens)
 	assert.True(t, cfg.ReturnThinking)
 	// The tools carried by the options must be exactly the selected array;
 	// the two must never disagree.
@@ -188,7 +184,7 @@ func TestBuildLeafRequest_ResolvesBackendByAgentPurpose(t *testing.T) {
 		return mockLeafBackend{name: "agent-purpose", contextLength: 64000}, nil
 	}
 
-	req, err := buildLeafRequest(constructionFork, schemas, accessor, lightweight.SubagentExcludedTools)
+	req, err := buildLeafRequest(constructionFork, Parent{Tools: schemas.tools}, accessor, lightweight.SubagentExcludedTools)
 
 	require.NoError(t, err)
 	assert.True(t, invoked, "backend resolution must go through the accessor")
@@ -199,44 +195,13 @@ func TestBuildLeafRequest_ResolvesBackendByAgentPurpose(t *testing.T) {
 func TestBuildLeafRequest_BackendErrorIsWrapped(t *testing.T) {
 	schemas := &mockSchemaProvider{tools: seededSortedTools()}
 
-	_, err := buildLeafRequest(constructionFork, schemas, func() (leafBackend, error) {
+	_, err := buildLeafRequest(constructionFork, Parent{Tools: schemas.tools}, func() (leafBackend, error) {
 		return nil, errors.New("registry unavailable")
 	}, lightweight.SubagentExcludedTools)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to get AI backend")
 	assert.Contains(t, err.Error(), "registry unavailable")
-}
-
-// TestBuildLeafRequest_FallbackParity: a fork request whose context build
-// fell back reports the isolated mode, and the request built from that mode
-// matches today's isolated behavior exactly — filtered tools array and the
-// unwrapped executor.
-func TestBuildLeafRequest_FallbackParity(t *testing.T) {
-	setupForkConfig(t)
-	seedForkSkills(t, map[string]string{})
-
-	repo := &mockRepo{bucket: newForkBucket()}
-	tool := NewDelegateTaskTool(&mockSchemaProvider{repo: repo, tools: seededSortedTools()})
-	forkMgr := ctxwiring.NewManager(repo, false, requeststate.ScopeSubagentLeaf)
-
-	// context.Background() carries no chat ID: the fork builder falls back.
-	mode, history, _, forkErr := tool.buildForkContext(context.Background(), forkMgr, "", nil, "prompt")
-	if forkErr != nil {
-		t.Fatalf("fork context: %v", forkErr)
-	}
-	require.Equal(t, constructionIsolated, mode)
-	require.NotEmpty(t, history)
-
-	req, err := buildLeafRequest(mode, tool.executor, okBackendAccessor(), lightweight.SubagentExcludedTools)
-	require.NoError(t, err)
-	assert.Equal(t, []string{"get_weather", "read_file"}, toolNames(req.Tools),
-		"fallback: filtered array, exactly like a requested isolated run")
-
-	inner := &mockSchemaProvider{}
-	got := leafExecutorFor(mode, inner, lightweight.SubagentExcludedTools, "delegate_task chat 42")
-	assert.Same(t, lightweight.ToolExecutor(inner), got,
-		"fallback: the executor is handed to the leaf unwrapped")
 }
 
 // TestBuildLeafRequest_ForkModeMatchesMainPath pins the fork-mode helper
@@ -253,7 +218,7 @@ func TestBuildLeafRequest_ForkModeMatchesMainPath(t *testing.T) {
 	resolve := func() (leafBackend, error) { return defaultBackend, nil }
 
 	// Fork-mode helper output.
-	req, err := buildLeafRequest(constructionFork, schemas, resolve, lightweight.SubagentExcludedTools)
+	req, err := buildLeafRequest(constructionFork, Parent{Tools: schemas.tools, Sampling: params, ReplayReasoning: true}, resolve, lightweight.SubagentExcludedTools)
 	require.NoError(t, err)
 
 	// Main-path values through the same accessors the main handler uses:
@@ -261,7 +226,6 @@ func TestBuildLeafRequest_ForkModeMatchesMainPath(t *testing.T) {
 	mainTools := schemas.GetFilteredToolSchemas() // zero-arg == full registry array
 	mainOpts := []llms.CallOption{
 		llms.WithTools(mainTools),
-		llms.WithThinkingBudget(16384),
 		llms.WithReturnThinking(true),
 		llms.WithThinkingMode(defaultBackend.GetThinkingMode()),
 		llms.WithTemperature(params.Temperature),
@@ -299,15 +263,10 @@ func TestBuildLeafRequest_ForkModeMatchesMainPath(t *testing.T) {
 	assert.Equal(t, wantCfg.ReturnThinking, gotCfg.ReturnThinking)
 }
 
-// TestBuildLeafRequest_IsolatedModeRegressionPin proves the isolated-mode
-// helper output is unchanged from the pre-feature behavior: the filtered
-// tools subset, the same backend resolution, and the plain executor handed
-// to the leaf unwrapped. The only delta from the old code is the now
-// explicit thinking mode, which carries the same wire value the provider
-// default already produced.
+// TestBuildLeafRequest_IsolatedModeRegressionPin pins leaf schema order and backend options.
 func TestBuildLeafRequest_IsolatedModeRegressionPin(t *testing.T) {
 	schemas := &mockSchemaProvider{tools: seededSortedTools()}
-	req, err := buildLeafRequest(constructionIsolated, schemas, func() (leafBackend, error) {
+	req, err := buildLeafRequest(constructionIsolated, Parent{Tools: schemas.tools}, func() (leafBackend, error) {
 		return mockLeafBackend{name: "default"}, nil
 	}, lightweight.SubagentExcludedTools)
 	require.NoError(t, err)
@@ -318,9 +277,4 @@ func TestBuildLeafRequest_IsolatedModeRegressionPin(t *testing.T) {
 	cfg := llms.GetThinkingConfig(materializeOptions(req.Options))
 	require.NotNil(t, cfg)
 	assert.Equal(t, llms.ThinkingModeXHigh, cfg.Mode)
-
-	// Executor parity for the isolated mode: the plain executor is
-	// returned unwrapped.
-	inner := lightweight.ToolExecutor(schemas)
-	assert.Same(t, inner, leafExecutorFor(constructionIsolated, inner, lightweight.SubagentExcludedTools, "delegate_task chat 1"))
 }

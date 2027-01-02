@@ -16,6 +16,7 @@ import (
 func minimalValidConfig() *Config {
 	return &Config{
 		TgToken:  "token",
+		Aletheia: DefaultAletheiaConfig(),
 		ChatWiki: DefaultChatWikiConfig(),
 		Worker:   DefaultWorkerConfig(),
 	}

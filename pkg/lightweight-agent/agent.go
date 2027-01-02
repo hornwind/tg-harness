@@ -51,7 +51,12 @@ func (a *Agent) Execute(
 
 func (a *Agent) execute(ctx context.Context, history *[]llms.MessageContent, operation func(func(SingleGenerationOperation) error) error, llmOpts ...llms.CallOption) (*llms.ContentResponse, error) {
 	if a.options.singleGeneration {
-		return a.generate(ctx, *history, llmOpts...)
+		resp, err := a.generate(ctx, *history, llmOpts...)
+		if err != nil {
+			return nil, err
+		}
+		a.observeResponseUsage(resp)
+		return resp, nil
 	}
 	if finalizer, ok := a.options.sessionCompactor.(SessionCompactorFinalizer); ok {
 		defer finalizer.FinalizeExecution()
@@ -64,6 +69,7 @@ func (a *Agent) execute(ctx context.Context, history *[]llms.MessageContent, ope
 	// generation, tool execution, and child execution below.
 	ctx = contextstatus.Bind(ctx, contextstatus.New(a.options.ContextCapacity, contextstatus.InjectOn))
 
+	initial := len(*history)
 	// Initial LLM call
 	firstResp, err := a.generateWorking(ctx, history, llmOpts, operation)
 	if err != nil {
@@ -74,7 +80,7 @@ func (a *Agent) execute(ctx context.Context, history *[]llms.MessageContent, ope
 	// appendAssistantMessage(history, firstResp, a.options.Logger)
 
 	// Enter tool loop
-	finalResp, err := a.toolLoopWithSingleGeneration(ctx, history, firstResp, llmOpts, 0, operation)
+	finalResp, err := a.toolLoopWithSingleGeneration(ctx, history, firstResp, llmOpts, 0, initial, operation)
 	if err != nil {
 		// ShowMessageContents requires io.Writer; *logging.Logger implements it via Write.
 		// Opt-in session compaction failures may follow sensitive history, so
@@ -113,8 +119,22 @@ func (a *Agent) generateWorking(
 				return operation(func(op SingleGenerationOperation) error { return compactor.BeforeRequestWithSingleGeneration(c, h, op) })
 			}
 		}
-		if err := before(ctx, history); err != nil {
-			return nil, err
+
+		var counter compactionCounter
+		var beforeCount int
+		if a.options.usageCollector != nil {
+			if c, ok := a.options.sessionCompactor.(compactionCounter); ok {
+				counter = c
+				beforeCount = c.CompactionCount()
+			}
+		}
+
+		preflightErr := before(ctx, history)
+		if counter != nil && counter.CompactionCount() > beforeCount {
+			a.options.usageCollector.closeSegment()
+		}
+		if preflightErr != nil {
+			return nil, preflightErr
 		}
 	}
 	submittedLen := len(*history)
@@ -122,19 +142,38 @@ func (a *Agent) generateWorking(
 	if err != nil {
 		return nil, err
 	}
+	a.observeResponseUsage(resp)
 	if a.options.sessionCompactor != nil {
-		var generationInfo map[string]any
-		if len(resp.Choices) > 0 && resp.Choices[0] != nil {
-			generationInfo = resp.Choices[0].GenerationInfo
-		}
 		if err := a.options.sessionCompactor.ObserveResponse(ctx, ResponseObservation{
 			SubmittedLen:   submittedLen,
-			GenerationInfo: generationInfo,
+			GenerationInfo: firstChoiceGenerationInfo(resp),
 		}); err != nil {
 			return nil, fmt.Errorf("session response observation failed: %w", err)
 		}
 	}
 	return resp, nil
+}
+
+// compactionCounter reports the number of committed working-history
+// replacements. Its absence means the compactor provides no segment signal.
+type compactionCounter interface {
+	CompactionCount() int
+}
+
+func firstChoiceGenerationInfo(resp *llms.ContentResponse) map[string]any {
+	if resp == nil || len(resp.Choices) == 0 || resp.Choices[0] == nil {
+		return nil
+	}
+	return resp.Choices[0].GenerationInfo
+}
+
+// observeResponseUsage records one successful generation. Observation is
+// best effort and never changes the response or its error.
+func (a *Agent) observeResponseUsage(resp *llms.ContentResponse) {
+	if a.options.usageCollector == nil {
+		return
+	}
+	a.options.usageCollector.Observe(firstChoiceGenerationInfo(resp))
 }
 
 // generate keeps model failures inside the execution boundary so callers can

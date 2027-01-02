@@ -227,6 +227,7 @@ func TestConfigValidation(t *testing.T) {
 	// Test validation directly
 	cfg := &Config{
 		TgToken:  "valid-token",
+		Aletheia: DefaultAletheiaConfig(),
 		ChatWiki: DefaultChatWikiConfig(),
 		Worker:   DefaultWorkerConfig(),
 	}
@@ -2145,19 +2146,6 @@ func TestConfigString_MCPNilServers(t *testing.T) {
 // Aletheia Configuration Tests
 // =============================================================================
 
-// TestAletheiaConfig_DefaultValues tests that default values are applied correctly
-func TestAletheiaConfig_DefaultValues(t *testing.T) {
-	defaults := DefaultAletheiaConfig()
-
-	assert.Equal(t, 5, defaults.MaxAttempts, "Default MaxAttempts should be 5")
-	assert.Equal(t, 0.8, defaults.VerifierThreshold, "Default VerifierThreshold should be 0.8")
-	assert.Equal(t, "600s", defaults.Timeout, "Default Timeout should be 600s")
-	assert.Equal(t, "default", defaults.GeneratorBackend, "Default GeneratorBackend should be 'default'")
-	assert.Equal(t, "default", defaults.VerifierBackend, "Default VerifierBackend should be 'default'")
-	assert.Equal(t, "default", defaults.ReviserBackend, "Default ReviserBackend should be 'default'")
-	assert.True(t, defaults.Enabled, "Default Enabled should be true")
-}
-
 // TestAletheiaConfig_YAMLUnmarshaling tests YAML unmarshaling with Aletheia configuration
 func TestAletheiaConfig_YAMLUnmarshaling(t *testing.T) {
 	tests := []struct {
@@ -2170,21 +2158,37 @@ func TestAletheiaConfig_YAMLUnmarshaling(t *testing.T) {
 			name: "valid Aletheia config with all fields",
 			yamlContent: `
 aletheia:
-  max_attempts: 10
-  verifier_threshold: 0.9
+  max_steps: 37
+  validation_retries: 3
   timeout: "10m"
   generator_backend: "gpt-4"
   verifier_backend: "claude-3"
   reviser_backend: "gpt-4-turbo"
+  instructions: "shared guidance"
+  generator_prompt:
+    base: "generator base"
+    instructions: "generator extra"
+  verifier_prompt:
+    base: "verifier base"
+    instructions: "verifier extra"
+  reviser_prompt:
+    base: "reviser base"
+    instructions: "reviser extra"
   enabled: true
 `,
 			verifyFunc: func(t *testing.T, cfg *Config) {
-				assert.Equal(t, 10, cfg.Aletheia.MaxAttempts)
-				assert.Equal(t, 0.9, cfg.Aletheia.VerifierThreshold)
+				assert.Equal(t, 37, cfg.Aletheia.MaxSteps)
+				if assert.NotNil(t, cfg.Aletheia.ValidationRetries) {
+					assert.Equal(t, 3, *cfg.Aletheia.ValidationRetries)
+				}
 				assert.Equal(t, "10m", cfg.Aletheia.Timeout)
 				assert.Equal(t, "gpt-4", cfg.Aletheia.GeneratorBackend)
 				assert.Equal(t, "claude-3", cfg.Aletheia.VerifierBackend)
 				assert.Equal(t, "gpt-4-turbo", cfg.Aletheia.ReviserBackend)
+				assert.Equal(t, "shared guidance", cfg.Aletheia.Instructions)
+				assert.Equal(t, AletheiaPromptConfig{Base: "generator base", Instructions: "generator extra"}, cfg.Aletheia.GeneratorPrompt)
+				assert.Equal(t, AletheiaPromptConfig{Base: "verifier base", Instructions: "verifier extra"}, cfg.Aletheia.VerifierPrompt)
+				assert.Equal(t, AletheiaPromptConfig{Base: "reviser base", Instructions: "reviser extra"}, cfg.Aletheia.ReviserPrompt)
 				assert.True(t, cfg.Aletheia.Enabled)
 			},
 			expectError: false,
@@ -2205,11 +2209,25 @@ aletheia:
 			yamlContent: `
 aletheia:
   enabled: true
-  max_attempts: 3
+  max_steps: 25
 `,
 			verifyFunc: func(t *testing.T, cfg *Config) {
 				assert.True(t, cfg.Aletheia.Enabled)
-				assert.Equal(t, 3, cfg.Aletheia.MaxAttempts)
+				assert.Equal(t, 25, cfg.Aletheia.MaxSteps)
+				assert.Nil(t, cfg.Aletheia.ValidationRetries)
+			},
+			expectError: false,
+		},
+		{
+			name: "Aletheia config with explicit zero retries",
+			yamlContent: `
+aletheia:
+  validation_retries: 0
+`,
+			verifyFunc: func(t *testing.T, cfg *Config) {
+				if assert.NotNil(t, cfg.Aletheia.ValidationRetries) {
+					assert.Zero(t, *cfg.Aletheia.ValidationRetries)
+				}
 			},
 			expectError: false,
 		},
@@ -2233,22 +2251,10 @@ db_path: "./data"
 `,
 			verifyFunc: func(t *testing.T, cfg *Config) {
 				// When Aletheia section is not present, zero values are used
-				assert.Zero(t, cfg.Aletheia.MaxAttempts)
-				assert.Zero(t, cfg.Aletheia.VerifierThreshold)
+				assert.Zero(t, cfg.Aletheia.MaxSteps)
+				assert.Nil(t, cfg.Aletheia.ValidationRetries)
 				assert.Empty(t, cfg.Aletheia.Timeout)
 				assert.False(t, cfg.Aletheia.Enabled)
-			},
-			expectError: false,
-		},
-		{
-			name: "Aletheia config with threshold at bounds",
-			yamlContent: `
-aletheia:
-  verifier_threshold: 1.0
-  enabled: true
-`,
-			verifyFunc: func(t *testing.T, cfg *Config) {
-				assert.Equal(t, 1.0, cfg.Aletheia.VerifierThreshold)
 			},
 			expectError: false,
 		},
@@ -2285,105 +2291,9 @@ aletheia:
 	}
 }
 
-// TestAletheiaConfig_GetTimeout tests timeout parsing with valid and invalid formats
-func TestAletheiaConfig_GetTimeout(t *testing.T) {
-	tests := []struct {
-		name        string
-		timeout     string
-		expected    time.Duration
-		expectError bool
-	}{
-		{
-			name:        "default timeout when empty",
-			timeout:     "",
-			expected:    600 * time.Second,
-			expectError: false,
-		},
-		{
-			name:        "seconds timeout",
-			timeout:     "600s",
-			expected:    600 * time.Second,
-			expectError: false,
-		},
-		{
-			name:        "minutes timeout",
-			timeout:     "10m",
-			expected:    10 * time.Minute,
-			expectError: false,
-		},
-		{
-			name:        "hours timeout",
-			timeout:     "1h",
-			expected:    1 * time.Hour,
-			expectError: false,
-		},
-		{
-			name:        "complex duration",
-			timeout:     "1h30m",
-			expected:    90 * time.Minute,
-			expectError: false,
-		},
-		{
-			name:        "milliseconds timeout",
-			timeout:     "500ms",
-			expected:    500 * time.Millisecond,
-			expectError: false,
-		},
-		{
-			name:        "invalid timeout format",
-			timeout:     "invalid",
-			expected:    0,
-			expectError: true,
-		},
-		{
-			name:        "missing unit",
-			timeout:     "10",
-			expected:    0,
-			expectError: true,
-		},
-		{
-			name:        "invalid unit",
-			timeout:     "10x",
-			expected:    0,
-			expectError: true,
-		},
-		{
-			name:        "negative duration (valid parse)",
-			timeout:     "-5s",
-			expected:    -5 * time.Second,
-			expectError: false, // time.ParseDuration accepts negative values
-		},
-		{
-			name:        "zero duration",
-			timeout:     "0s",
-			expected:    0,
-			expectError: false,
-		},
-		{
-			name:        "very large duration",
-			timeout:     "24h",
-			expected:    24 * time.Hour,
-			expectError: false,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			cfg := &AletheiaConfig{Timeout: tt.timeout}
-			result, err := cfg.GetTimeout()
-
-			if tt.expectError {
-				assert.Error(t, err)
-			} else {
-				assert.NoError(t, err)
-				assert.Equal(t, tt.expected, result)
-			}
-		})
-	}
-}
-
 // TestAletheiaConfig_GetAletheiaConfig tests that GetAletheiaConfig returns correct values
 func TestAletheiaConfig_GetAletheiaConfig(t *testing.T) {
+	retries := 2
 	tests := []struct {
 		name   string
 		config *Config
@@ -2393,23 +2303,29 @@ func TestAletheiaConfig_GetAletheiaConfig(t *testing.T) {
 			name: "returns pointer to Aletheia config",
 			config: &Config{
 				Aletheia: AletheiaConfig{
-					MaxAttempts:       7,
-					VerifierThreshold: 0.85,
+					MaxSteps:          7,
+					ValidationRetries: &retries,
 					Timeout:           "5m",
 					GeneratorBackend:  "generator-model",
 					VerifierBackend:   "verifier-model",
 					ReviserBackend:    "reviser-model",
+					Instructions:      "shared guidance",
+					GeneratorPrompt:   AletheiaPromptConfig{Base: "generator base"},
 					Enabled:           true,
 				},
 			},
 			verify: func(t *testing.T, aletheia *AletheiaConfig) {
 				assert.NotNil(t, aletheia)
-				assert.Equal(t, 7, aletheia.MaxAttempts)
-				assert.Equal(t, 0.85, aletheia.VerifierThreshold)
+				assert.Equal(t, 7, aletheia.MaxSteps)
+				if assert.NotNil(t, aletheia.ValidationRetries) {
+					assert.Equal(t, 2, *aletheia.ValidationRetries)
+				}
 				assert.Equal(t, "5m", aletheia.Timeout)
 				assert.Equal(t, "generator-model", aletheia.GeneratorBackend)
 				assert.Equal(t, "verifier-model", aletheia.VerifierBackend)
 				assert.Equal(t, "reviser-model", aletheia.ReviserBackend)
+				assert.Equal(t, "shared guidance", aletheia.Instructions)
+				assert.Equal(t, AletheiaPromptConfig{Base: "generator base"}, aletheia.GeneratorPrompt)
 				assert.True(t, aletheia.Enabled)
 			},
 		},
@@ -2420,8 +2336,8 @@ func TestAletheiaConfig_GetAletheiaConfig(t *testing.T) {
 			},
 			verify: func(t *testing.T, aletheia *AletheiaConfig) {
 				assert.NotNil(t, aletheia)
-				assert.Zero(t, aletheia.MaxAttempts)
-				assert.Zero(t, aletheia.VerifierThreshold)
+				assert.Zero(t, aletheia.MaxSteps)
+				assert.Nil(t, aletheia.ValidationRetries)
 				assert.Empty(t, aletheia.Timeout)
 				assert.False(t, aletheia.Enabled)
 			},
@@ -2430,15 +2346,15 @@ func TestAletheiaConfig_GetAletheiaConfig(t *testing.T) {
 			name: "modifications to returned pointer affect original",
 			config: &Config{
 				Aletheia: AletheiaConfig{
-					MaxAttempts: 5,
-					Enabled:     true,
+					MaxSteps: 5,
+					Enabled:  true,
 				},
 			},
 			verify: func(t *testing.T, aletheia *AletheiaConfig) {
 				// Modify the returned pointer
-				aletheia.MaxAttempts = 10
+				aletheia.MaxSteps = 10
 				// Verify the original config was modified
-				assert.Equal(t, 10, aletheia.MaxAttempts)
+				assert.Equal(t, 10, aletheia.MaxSteps)
 			},
 		},
 	}
@@ -2465,24 +2381,27 @@ func TestConfigString_IncludesAletheia(t *testing.T) {
 				DBPath:   "/tmp/test.db",
 				LogLevel: "info",
 				Aletheia: AletheiaConfig{
-					MaxAttempts:       5,
-					VerifierThreshold: 0.8,
-					Timeout:           "600s",
-					GeneratorBackend:  "default",
-					VerifierBackend:   "default",
-					ReviserBackend:    "default",
-					Enabled:           true,
+					MaxSteps:         100,
+					Timeout:          "40m",
+					GeneratorBackend: "default",
+					VerifierBackend:  "default",
+					ReviserBackend:   "default",
+					Enabled:          true,
 				},
 			},
 			expectedSubs: []string{
 				"Aletheia:",
 				"Enabled: true",
-				"MaxAttempts: 5",
-				"VerifierThreshold: 0.80",
-				"Timeout: 600s",
+				"MaxSteps: 100",
+				"ValidationRetries: default",
+				"Timeout: 40m",
 				"GeneratorBackend: default",
 				"VerifierBackend: default",
 				"ReviserBackend: default",
+				"InstructionsConfigured: false",
+				"GeneratorPromptConfigured: false",
+				"VerifierPromptConfigured: false",
+				"ReviserPromptConfigured: false",
 			},
 		},
 		{
@@ -2507,24 +2426,32 @@ func TestConfigString_IncludesAletheia(t *testing.T) {
 				DBPath:   "/tmp/test.db",
 				LogLevel: "info",
 				Aletheia: AletheiaConfig{
-					MaxAttempts:       10,
-					VerifierThreshold: 0.95,
+					MaxSteps:          42,
 					Timeout:           "15m",
 					GeneratorBackend:  "gpt-4",
 					VerifierBackend:   "claude-3-opus",
 					ReviserBackend:    "gpt-4-turbo",
+					Instructions:      "shared guidance",
+					GeneratorPrompt:   AletheiaPromptConfig{Base: "generator base"},
+					VerifierPrompt:    AletheiaPromptConfig{Instructions: "verifier extra"},
+					ReviserPrompt:     AletheiaPromptConfig{Base: "reviser base"},
 					Enabled:           true,
+					ValidationRetries: intPtr(4),
 				},
 			},
 			expectedSubs: []string{
 				"Aletheia:",
 				"Enabled: true",
-				"MaxAttempts: 10",
-				"VerifierThreshold: 0.95",
+				"MaxSteps: 42",
+				"ValidationRetries: 4",
 				"Timeout: 15m",
 				"GeneratorBackend: gpt-4",
 				"VerifierBackend: claude-3-opus",
 				"ReviserBackend: gpt-4-turbo",
+				"InstructionsConfigured: true",
+				"GeneratorPromptConfigured: true",
+				"VerifierPromptConfigured: true",
+				"ReviserPromptConfigured: true",
 			},
 		},
 		{
@@ -2538,6 +2465,8 @@ func TestConfigString_IncludesAletheia(t *testing.T) {
 			expectedSubs: []string{
 				"Aletheia:",
 				"Enabled: false",
+				"MaxSteps: 0",
+				"ValidationRetries: default",
 			},
 		},
 	}
@@ -2561,43 +2490,23 @@ func TestAletheiaConfig_EdgeCases(t *testing.T) {
 		testFunc func(t *testing.T, cfg AletheiaConfig)
 	}{
 		{
-			name: "zero max attempts",
+			name: "zero max steps",
 			config: AletheiaConfig{
-				MaxAttempts: 0,
-				Enabled:     true,
+				MaxSteps: 0,
+				Enabled:  true,
 			},
 			testFunc: func(t *testing.T, cfg AletheiaConfig) {
-				assert.Zero(t, cfg.MaxAttempts)
+				assert.Zero(t, cfg.MaxSteps)
 			},
 		},
 		{
-			name: "very high max attempts",
+			name: "very high max steps",
 			config: AletheiaConfig{
-				MaxAttempts: 100,
-				Enabled:     true,
+				MaxSteps: 10000,
+				Enabled:  true,
 			},
 			testFunc: func(t *testing.T, cfg AletheiaConfig) {
-				assert.Equal(t, 100, cfg.MaxAttempts)
-			},
-		},
-		{
-			name: "zero verifier threshold",
-			config: AletheiaConfig{
-				VerifierThreshold: 0.0,
-				Enabled:           true,
-			},
-			testFunc: func(t *testing.T, cfg AletheiaConfig) {
-				assert.Zero(t, cfg.VerifierThreshold)
-			},
-		},
-		{
-			name: "maximum verifier threshold",
-			config: AletheiaConfig{
-				VerifierThreshold: 1.0,
-				Enabled:           true,
-			},
-			testFunc: func(t *testing.T, cfg AletheiaConfig) {
-				assert.Equal(t, 1.0, cfg.VerifierThreshold)
+				assert.Equal(t, 10000, cfg.MaxSteps)
 			},
 		},
 		{
@@ -2843,6 +2752,7 @@ func TestValidate_AdminUsers_NilAndEmptyPass(t *testing.T) {
 	base := func(admins []int64) *Config {
 		return &Config{
 			TgToken:    "token",
+			Aletheia:   DefaultAletheiaConfig(),
 			ChatWiki:   DefaultChatWikiConfig(),
 			Worker:     DefaultWorkerConfig(),
 			AllowUsers: []int64{111222},

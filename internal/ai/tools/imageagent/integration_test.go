@@ -336,6 +336,7 @@ Operator-defined image agent instructions.
 	require.NoError(t, err)
 	assert.Equal(t, models.MsgTypeMention, note.MsgType)
 	require.NotNil(t, note.Msg)
+	assert.Equal(t, "user", note.Msg.Role)
 	assert.Equal(t, imagegeneration.ImageGeneratorIdentity, note.Msg.Username)
 	assert.Contains(t, note.Msg.Text, "1 image delivered")
 

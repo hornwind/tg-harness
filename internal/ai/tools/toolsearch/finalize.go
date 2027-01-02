@@ -56,7 +56,7 @@ var neverDeferrableTools = []string{
 	"send_message",
 	"send_sticker",
 	"image_generation",
-	"aletheia_solve",
+	"aletheia",
 	// Graph memory tools are eager by decision; they never enter the
 	// deferred corpus on any scope.
 	"add_memory",

@@ -21,7 +21,7 @@ package delegatetask
 import (
 	"cmp"
 	"context"
-	"encoding/json"
+	json "encoding/json/v2"
 	"errors"
 	"fmt"
 	"strings"
@@ -34,7 +34,7 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/sessionrewrite"
 	"github.com/hornwind/tg-harness/internal/ai/skills"
 	"github.com/hornwind/tg-harness/internal/ai/tools/graphtools"
-	"github.com/hornwind/tg-harness/internal/messagestorage"
+	"github.com/hornwind/tg-harness/internal/ai/tools/toolsearch"
 	"github.com/hornwind/tg-harness/internal/metrics"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/agentpool"
@@ -44,6 +44,7 @@ import (
 	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/hornwind/tg-harness/pkg/logging"
 	"github.com/hornwind/tg-harness/pkg/sessioncompact"
+	"slices"
 )
 
 // langchainToolCore defines the core methods for a LangChain tool.
@@ -164,23 +165,6 @@ func forkGuardExcludedTools(excluded []string) []string {
 	return effective
 }
 
-// leafExecutorFor picks the executor handed to the leaf agent: runs on a
-// real fork construction get the guard that rejects the names in excluded
-// at execution time, isolated runs (requested or fallback) get the plain
-// shared executor, exactly as before the guard existed. The caller supplies
-// the mode-specific effective list: production passes the fork guard list
-// from forkGuardExcludedTools for fork construction and the plain shared
-// executor needs no list for isolated construction. Keying on the reported
-// mode means a fork request that degraded to the isolated construction is
-// treated as isolated. identity labels rejection logs with the originating
-// run.
-func leafExecutorFor(mode constructionMode, inner lightweight.ToolExecutor, excluded []string, identity string) lightweight.ToolExecutor {
-	if mode != constructionFork {
-		return inner
-	}
-	return lightweight.NewSubagentGuard(inner, excluded, identity)
-}
-
 // leafBackend is everything the leaf construction and its observability need
 // from a resolved backend, kept minimal so tests can supply their own.
 type leafBackend interface {
@@ -224,7 +208,7 @@ func isolatedBackend(agentName string, purpose models.ModelPurpose) (leafBackend
 	if backend.GetLLM() == nil {
 		return nil, errors.New("the selected backend has no model client")
 	}
-	return backendHandle{backend: backend}, nil
+	return backendHandle{backend: backend, params: backend.GetScaledParameters(0)}, nil
 }
 
 // leafRequest is everything needed to run and observe one leaf subagent
@@ -237,24 +221,11 @@ type leafRequest struct {
 	Backend leafBackend
 }
 
-// buildLeafRequest constructs the leaf request for the effective construction
-// mode. A real fork sends the full, unfiltered tools array so the rendered
-// tools block is identical to the main conversation's (the tools array
-// renders as the first prompt block, so any membership difference would
-// invalidate the shared token prefix regardless of message equality). Every
-// isolated construction keeps the filtered subset, minus excluded, so the
-// model never sees an excluded tool there. The selected backend configures the
-// request's thinking mode. Forks also retain the calling turn's effective sampling parameters.
-func buildLeafRequest(mode constructionMode, schemas toolSchemaProvider, resolveBackend backendAccessor, excluded []string) (leafRequest, error) {
-	var tools []llms.Tool
-	if mode == constructionFork {
-		tools = schemas.GetFilteredToolSchemas()
-	} else {
-		// Variadic: an empty list would arrive as zero arguments, which the
-		// provider reads as "exclude nothing".
-		tools = schemas.GetFilteredToolSchemas(excluded...)
+func buildLeafRequest(mode constructionMode, parent Parent, resolveBackend backendAccessor, excluded []string) (leafRequest, error) {
+	tools := parent.Tools
+	if mode == constructionIsolated {
+		tools = slices.DeleteFunc(slices.Clone(tools), func(t llms.Tool) bool { return t.Function == nil || slices.Contains(excluded, t.Function.Name) })
 	}
-
 	backend, err := resolveBackend()
 	if err != nil {
 		return leafRequest{}, fmt.Errorf("failed to get AI backend: %w", err)
@@ -262,26 +233,19 @@ func buildLeafRequest(mode constructionMode, schemas toolSchemaProvider, resolve
 
 	opts := []llms.CallOption{
 		llms.WithTools(tools),
-		llms.WithThinkingBudget(16384),
-		llms.WithReturnThinking(leafReplayReasoning),
+
+		llms.WithReturnThinking(mode == constructionIsolated || parent.ReplayReasoning),
 		llms.WithThinkingMode(backend.GetThinkingMode()),
 	}
-	if mode == constructionFork {
-		params := backend.sampling()
-		opts = append(opts,
-			llms.WithTemperature(params.Temperature),
-			llms.WithTopP(params.TopP),
-			llms.WithFrequencyPenalty(params.FrequencyPenalty),
-			llms.WithPresencePenalty(params.PresencePenalty),
-		)
-	}
-
+	params := backend.sampling()
+	opts = append(opts,
+		llms.WithTemperature(params.Temperature),
+		llms.WithTopP(params.TopP),
+		llms.WithFrequencyPenalty(params.FrequencyPenalty),
+		llms.WithPresencePenalty(params.PresencePenalty),
+	)
 	return leafRequest{Tools: tools, Options: opts, Backend: backend}, nil
 }
-
-// leafReplayReasoning ties the leaf request option that returns reasoning_content
-// to the compaction request shape so size estimates include replayed reasoning.
-const leafReplayReasoning = true
 
 // newLeafIdentity builds the archive-name identity for one leaf run.
 func newLeafIdentity(chatID int64) string {
@@ -302,7 +266,7 @@ func leafCompactionEnabled(appCfg *config.Config) bool {
 // enabled leaf run. The session uses the leaf's own backend, request tools,
 // captured layout, identity and archive policy so compaction stays
 // leaf-scoped.
-func leafCompactionSession(appCfg *config.Config, backend leafBackend, chatID int64, tools []llms.Tool, log *logging.Logger, layout sessioncompact.Layout) (*sessionrewrite.ApplicationSession, error) {
+func leafCompactionSession(appCfg *config.Config, backend leafBackend, chatID int64, tools []llms.Tool, log *logging.Logger, layout sessioncompact.Layout, replay bool) (*sessionrewrite.ApplicationSession, error) {
 	if !leafCompactionEnabled(appCfg) {
 		return nil, fmt.Errorf("leaf compaction is disabled")
 	}
@@ -329,7 +293,7 @@ func leafCompactionSession(appCfg *config.Config, backend leafBackend, chatID in
 		ContextTokens:   backend.GetContextLength(),
 		MaxTokensHint:   backend.GetMaxTokens(),
 		Tools:           tools,
-		ReplayReasoning: leafReplayReasoning,
+		ReplayReasoning: replay,
 		Layout:          layout,
 		Identity:        newLeafIdentity(chatID),
 		ChatID:          chatID,
@@ -393,21 +357,13 @@ You DO NOT have access to the user or the main conversation history; you only kn
 )
 
 // delegateTaskTool implements a tool for creating and managing subagents.
-// It holds a reference to a toolSchemaProvider for executing tool calls within subagents.
 type delegateTaskTool struct {
-	executor  toolSchemaProvider
+	bound     *boundExecutor
 	getLoader func() *agents.AgentLoader
 }
 
-// NewDelegateTaskTool creates a new delegate_task tool instance with the given executor.
-// The executor must implement both toolSchemaProvider and lightweight.ToolExecutor.
-// The ToolExecutor from internal/ai/tools satisfies these requirements.
-func NewDelegateTaskTool(executor toolSchemaProvider) *delegateTaskTool {
-	return &delegateTaskTool{
-		executor:  executor,
-		getLoader: agents.GetLoader,
-	}
-}
+// NewDelegateTaskTool supplies the unbound registry declaration.
+func NewDelegateTaskTool(_ toolSchemaProvider) *delegateTaskTool { return &delegateTaskTool{} }
 
 // Name returns the tool name for LangChain integration.
 func (t *delegateTaskTool) Name() string {
@@ -419,28 +375,12 @@ func (t *delegateTaskTool) Name() string {
 // effect, so the prose the model reads can never drift from the names
 // actually excluded.
 func (t *delegateTaskTool) Description() string {
-	return fmt.Sprintf(`Delegate a single quick subtask to a specialized sub-agent and WAIT for its result synchronously.
-This call blocks the conversation until the sub-agent finishes, so use it for short, well-scoped work where you need the result before continuing (a lookup, a focused analysis, a single conversion).
-For complex, multi-step, or long-running work that does not need an immediate answer, prefer an asynchronous orchestration tool if one is available, and let the result be delivered later.
-By default, the sub-agent is entirely isolated and DOES NOT have access to our conversation history.
-If 'fork_context' is set to true, the sub-agent WILL receive the full conversation history (compacted context, pinned memory, and message history).
-CRITICAL RULE: The 'prompt' you provide must be completely self-contained and highly detailed when fork_context is false or not set.
-When fork_context is true, you can reference prior conversation context, but still provide clear instructions.
-You MUST include:
-1. All relevant context (file paths, exact strings, previous context, etc) - especially when fork_context is false.
-2. The exact objective and specific steps you want the sub-agent to take.
-3. Precisely what information or format it should return to you.
-Optionally specify 'subagent_type' to use a specialized agent (e.g., 'agent-critic', 'go-expert-developer').
-The sub-agent has access to most tools (except %s).
-Fork mode (fork_context: true) additionally permits image_generation.`, strings.Join(leafExcludedTools(graphtools.DelegatedAllowed()), ", "))
+	return `Delegate one focused task and wait for its result. Provide the objective, necessary context and expected output. Optionally select a specialized subagent_type.
+By default the agent starts isolated. fork_context requests the current caller's submitted prefix, excluding this tool round. Missing history falls back to isolation. Orchestration forbids forks.
+Children inherit only permitted tools. Further delegation depends on the configured depth limit. At the limit continue locally.`
 }
 
 // DelegateTaskInput defines the parameters for creating a subagent.
-// Note: the toolset and execution timeout are not input fields - tools come
-// from the registry minus the leaf's exclusion list (the shared subagent
-// exclusion list, without the graph memory tools when the configuration
-// allows them on delegated surfaces), and the timeout is resolved from the
-// delegate_task config.
 type DelegateTaskInput struct {
 	// Prompt describes what the subagent should accomplish.
 	Prompt string `json:"prompt"`
@@ -450,10 +390,7 @@ type DelegateTaskInput struct {
 	// If specified but not found, falls back to default with warning.
 	SubagentType string `json:"subagent_type"`
 
-	// ForkContext enables the subagent to receive full conversation history.
-	// When true, the subagent gets compacted context, pinned memory, and
-	// message history from the current chat. When false (default), the
-	// subagent is isolated with no conversation context.
+	// ForkContext requests the caller's submitted prefix when available.
 	ForkContext bool `json:"fork_context"`
 }
 
@@ -477,7 +414,7 @@ func (t *delegateTaskTool) GetOpenAISchema() llms.Tool {
 					},
 					"fork_context": map[string]any{
 						"type":        "boolean",
-						"description": "When true, the sub-agent inherits full conversation history (compacted context, pinned memory, message history). Default: false.",
+						"description": "When true, request the live caller prefix if available. Default: false.",
 					},
 				},
 				"required": []string{"prompt"},
@@ -488,9 +425,25 @@ func (t *delegateTaskTool) GetOpenAISchema() llms.Tool {
 
 // ValidateParameters validates the input parameters for the delegate_task tool.
 func (t *delegateTaskTool) ValidateParameters(params map[string]any) error {
-	prompt, ok := params["prompt"].(string)
-	if !ok || prompt == "" {
-		return fmt.Errorf("prompt is required and must be a non-empty string")
+	for key := range params {
+		for _, name := range [...]string{"prompt", "subagent_type", "fork_context"} {
+			if key != name && strings.EqualFold(key, name) {
+				return fmt.Errorf("use the exact argument name %q for delegate_task", name)
+			}
+		}
+	}
+	if prompt, _ := params["prompt"].(string); strings.TrimSpace(prompt) == "" {
+		return errors.New("prompt is required and must be a non-empty string")
+	}
+	if value, present := params["subagent_type"]; present {
+		if _, ok := value.(string); !ok {
+			return errors.New("subagent_type must be a string; correct it or omit it")
+		}
+	}
+	if value, present := params["fork_context"]; present {
+		if _, ok := value.(bool); !ok {
+			return errors.New("fork_context must be a boolean; correct it or omit it")
+		}
 	}
 	return nil
 }
@@ -504,6 +457,10 @@ func (t *delegateTaskTool) HasRequestScopedState() bool {
 // It launches a lightweight agent via agentpool with filtered tools
 // and returns the response or error as plain text.
 func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, error) {
+	return t.call(ctx, "", input)
+}
+
+func (t *delegateTaskTool) call(ctx context.Context, callID, input string) (string, error) {
 	callResult := metrics.ToolResultError
 	defer func() {
 		chatID, exists := requeststate.GetChatIDFromContext(ctx)
@@ -515,22 +472,53 @@ func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, erro
 
 	log := logging.GetLogger().WithString("tool", "delegate_task")
 
-	// 1. Parse JSON input
-	var params map[string]interface{}
+	// JSON v2 rejects duplicate object members before a value can be overwritten.
+	var params map[string]any
 	if err := json.Unmarshal([]byte(input), &params); err != nil {
 		log.WithString("error_category", lightweight.SafeErrorCategory(err)).Warn("failed to parse input")
-		return "", wrapLeafError("invalid JSON input: the delegate_task arguments are not valid JSON; provide a JSON object with a non-empty prompt", err)
+		return "", wrapLeafError("invalid JSON input: the delegate_task arguments must be a JSON object with a non-empty prompt and no duplicate argument names", err)
 	}
 
-	// 2. Validate parameters
 	if err := t.ValidateParameters(params); err != nil {
 		log.WithString("error_category", lightweight.SafeErrorCategory(err)).Warn("invalid parameters")
 		return "", err
 	}
 
-	prompt := params["prompt"].(string)
-	subagentType, _ := params["subagent_type"].(string) // Optional, empty string if not provided
-	forkContext, _ := params["fork_context"].(bool)     // Optional, false if not provided
+	if t.bound == nil || !t.bound.parent.allows("delegate_task") || t.bound.restricted == nil {
+		return "", errors.New("delegate_task has no authorized caller; continue locally")
+	}
+	args := DelegateTaskInput{Prompt: params["prompt"].(string)}
+	args.SubagentType, _ = params["subagent_type"].(string)
+	args.ForkContext, _ = params["fork_context"].(bool)
+	intercept := t.bound.parent.Intercept
+	if intercept != nil && args.ForkContext {
+		return "", fmt.Errorf("delegate_task call %s: fork_context is disabled during orchestration; resubmit without it", callID)
+	}
+	appCfg := config.GetConfig()
+	if appCfg == nil {
+		return "", errors.New("delegate_task configuration is unavailable; continue locally")
+	}
+	child, err := childContext(ctx, appCfg.DelegateTask.MaxDepth)
+	if err != nil {
+		return "", err
+	}
+	invoke := func() (string, error) {
+		return t.execute(child, appCfg, args, log)
+	}
+	var result string
+	if intercept != nil {
+		result, err = intercept(callID, args, invoke)
+	} else {
+		result, err = invoke()
+	}
+	if err == nil {
+		callResult = resultCompleted
+	}
+	return result, err
+}
+
+func (t *delegateTaskTool) execute(ctx context.Context, appCfg *config.Config, args DelegateTaskInput, log *logging.Logger) (string, error) {
+	prompt, subagentType, forkContext := args.Prompt, args.SubagentType, args.ForkContext
 
 	// The leaf timeout is read lazily here (never at package init) and
 	// feeds BOTH deadline wraps: the tool cap below and the pool's
@@ -570,29 +558,27 @@ func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, erro
 	// 4. Resolve the chat ID for the leaf identity and compaction archive naming
 	chatID, _ := requeststate.GetChatIDFromContext(ctx)
 
-	// 5. Build history - use forked context or standard agent history.
-	// Merkle change detection is disabled for the read-only fork Build.
-	// Resolve isolated routing only after the effective mode is known.
+	parent := t.bound.parent
 	var history []llms.MessageContent
-	mode := constructionIsolated
 	var layout sessioncompact.Layout
-	var parent backendHandle
-	var contextOptions []ctxbuild.Option
-	if forkContext {
-		parent.backend, parent.params = core.ToolBackendFromContext(ctx)
-		if parent.backend != nil {
-			contextOptions = append(contextOptions, ctxbuild.WithChatTarget(parent.backend.ChatOrigin()))
+	mode := constructionIsolated
+	if forkContext && len(t.bound.history) > 0 {
+		mode = constructionFork
+		if parent.Backend == nil || parent.Backend.GetLLM() == nil {
+			return "", errors.New("delegate_task cannot fork without a calling backend; retry with fork_context set to false")
 		}
-	}
-	ctxManager := ctxwiring.NewManager(t.executor.GetRepository(), false, requeststate.ScopeSubagentLeaf, contextOptions...)
-	if forkContext {
-		var err error
-		mode, history, layout, err = t.buildForkContext(ctx, ctxManager, agentContent, skillsToLoad, prompt)
+		result, err := ctxbuild.BuildFork(t.bound.history, ctxbuild.ForkOptions{Composition: t.bound.composition, AgentInstructions: agentContent, LoadedSkills: renderSkills(skillsToLoad), Prompt: prompt})
 		if err != nil {
-			return "", err
+			return "", wrapLeafError("delegate_task cannot fork invalid caller history or boundaries; continue locally or request isolation", err)
 		}
+		history = result.Messages
+		layout = forkLayout(result)
 	} else {
-		history, layout = buildIsolatedContextWithLayout(ctxManager, systemPromptToUse, skillsToLoad, prompt)
+		if forkContext {
+			systemPromptToUse = fallbackSystemPrompt(agentContent)
+		}
+		mgr := ctxwiring.NewManager(nil, false, requeststate.ScopeSubagentLeaf, ctxbuild.WithIsolatedToolCatalog(parent.Catalog))
+		history, layout = buildIsolatedContextWithLayout(mgr, systemPromptToUse, skillsToLoad, prompt)
 	}
 	if err := ctx.Err(); err != nil {
 		return "", leafStoppedError(ctx, err)
@@ -600,27 +586,24 @@ func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, erro
 
 	resolveBackend := func() (leafBackend, error) { return isolatedBackend(subagentType, modelPurpose) }
 	if mode == constructionFork {
-		if parent.backend == nil {
-			return "", errors.New("delegate_task cannot use the forked chat history: the calling backend is missing; retry with fork_context set to false")
+		resolveBackend = func() (leafBackend, error) {
+			return backendHandle{backend: parent.Backend, params: parent.Sampling}, nil
 		}
-		resolveBackend = func() (leafBackend, error) { return parent, nil }
-		log.WithString("subagent_type", subagentType).
-			Info("using forked context for subagent")
 	}
-
-	// One read of the graph-tools switch per call. Every per-run effect that
-	// depends on it (the isolated schema filter, the fork execution guard and
-	// the context grant below) derives from this single value.
-	graphToolsAllowed := graphtools.DelegatedAllowed()
-	excluded := leafExcludedTools(graphToolsAllowed)
-	forkGuardExcluded := forkGuardExcludedTools(excluded)
-
-	// 6. Build the outgoing leaf request (tools, options, backend) through
-	// the single construction helper, keyed on the effective mode: a real
-	// fork sends the full registry tools array so the rendered tools block
-	// matches the main conversation's; every isolated construction sends
-	// the filtered subset.
-	req, err := buildLeafRequest(mode, t.executor, resolveBackend, excluded)
+	scope, known := requeststate.ToolScopeFromContext(ctx)
+	graphToolsAllowed := known && chatID != 0 && graphtools.DelegatedAllowed() && (scope == requeststate.ScopeMain || ((scope == requeststate.ScopeOrchestrator || scope == requeststate.ScopeSubagentLeaf) && requeststate.GraphToolsGrantFromContext(ctx)))
+	excluded := slices.Clone(leafExcludedTools(graphToolsAllowed))
+	if depth(ctx) < appCfg.DelegateTask.MaxDepth {
+		excluded = slices.DeleteFunc(excluded, func(name string) bool { return name == "delegate_task" })
+	}
+	if mode == constructionFork {
+		excluded = forkGuardExcludedTools(excluded)
+	}
+	excluded = append(excluded, t.bound.excluded...)
+	if !known {
+		excluded = append(excluded, "search_tools", "call_tool")
+	}
+	req, err := buildLeafRequest(mode, parent, resolveBackend, excluded)
 	if err != nil {
 		log.WithString("error_category", lightweight.SafeErrorCategory(err)).Error("failed to get backend")
 		return "", wrapLeafError(
@@ -634,12 +617,8 @@ func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, erro
 	// omitted entirely, so the leaf loop runs without session compaction
 	// state or preflight.
 	agentLogger := log.WithString("component", "lightweight-agent")
-	leafExecutor := leafExecutorFor(
-		mode,
-		t.executor,
-		forkGuardExcluded,
-		fmt.Sprintf("delegate_task chat %d", chatID),
-	)
+	replay := mode == constructionIsolated || parent.ReplayReasoning
+	leafExecutor := &execution{parent: Parent{Tools: req.Tools, Backend: req.Backend.CoreBackend(), Sampling: req.Backend.sampling(), ReplayReasoning: replay, Catalog: parent.Catalog, Intercept: parent.Intercept}, restricted: t.bound.restricted, excluded: excluded, identity: fmt.Sprintf("delegate_task chat %d", chatID)}
 	agentOpts := []lightweight.Option{
 		lightweight.WithMaxIterations(maxIterations),
 		lightweight.WithLogger(agentLogger),
@@ -648,7 +627,6 @@ func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, erro
 		// construction and both receive it.
 		lightweight.WithContextCapacity(int64(req.Backend.GetContextLength())),
 	}
-	appCfg := config.GetConfig()
 	if leafCompactionEnabled(appCfg) {
 		compactionSession, err := leafCompactionSession(
 			appCfg,
@@ -656,7 +634,7 @@ func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, erro
 			chatID,
 			req.Tools,
 			agentLogger,
-			layout,
+			layout, replay,
 		)
 		if err != nil {
 			log.WithString("error_category", lightweight.SafeErrorCategory(err)).Error("failed to initialize leaf compaction")
@@ -680,7 +658,7 @@ func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, erro
 	// value as the tool cap above)
 	task := buildAgentTask(agent, &history, req.Options, timeout)
 	// 10. Submit to pool with configured timeout
-	ctx = withLeafActor(ctx, subagentType)
+	ctx = withLeafActor(toolsearch.InheritScope(ctx), subagentType)
 	// Leaf spawn boundary: the subagent's own tool calls run on the leaf
 	// surface, overwriting the scope of whichever surface dispatched it.
 	ctx = requeststate.WithToolScope(ctx, requeststate.ScopeSubagentLeaf)
@@ -743,7 +721,6 @@ func (t *delegateTaskTool) Call(ctx context.Context, input string) (string, erro
 		WithString("subagent_type", subagentType).
 		Info("subagent completed successfully")
 
-	callResult = resultCompleted
 	return response, nil
 }
 
@@ -776,80 +753,20 @@ func observeSubagentDuration(result *agentpool.AgentResult, backendName, agentNa
 		Observe(result.Duration.Seconds())
 }
 
-// buildForkContext builds a subagent context whose prefix is byte-identical
-// to the main conversation context for this chat (provider prompt-cache
-// reuse). The prefix comes entirely from ctxbuild.Build on a Manager with
-// merkle change detection disabled for a read-only build. Everything
-// subagent-specific is appended after the prefix and never inserted into it.
-// It reports which construction it produced alongside the messages, so
-// request-level selection can key on the effective mode.
-//
-// Unavailable context falls back to isolated construction. Invalid or unsupported
-// stored history aborts the run before generation. The caller must discard a
-// ready result if it could not validate the history against the parent backend.
-func (t *delegateTaskTool) buildForkContext(ctx context.Context, mgr ctxbuild.Manager, agentContent string, skillsToLoad []string, prompt string) (constructionMode, []llms.MessageContent, sessioncompact.Layout, error) {
-	log := logging.GetLogger().WithString("component", "delegatetask-fork")
-
-	// Fallbacks reuse the same skill and reminder layout as isolated runs.
-	isolatedFallback := func() (constructionMode, []llms.MessageContent, sessioncompact.Layout, error) {
-		isolated, layout := buildIsolatedContextWithLayout(mgr, fallbackSystemPrompt(agentContent), skillsToLoad, prompt)
-		return constructionIsolated, isolated, layout, nil
-	}
-	if t.executor.GetRepository() == nil {
-		log.Warn("repository not available; subagent runs on isolated minimal context")
-		log.Info("subagent run starting on fallback context (isolated minimal)")
-		return isolatedFallback()
-	}
-
-	chatID, ok := requeststate.GetChatIDFromContext(ctx)
-	if !ok {
-		log.Warn("no chat ID in request state; subagent runs on isolated minimal context")
-		log.Info("subagent run starting on fallback context (isolated minimal)")
-		return isolatedFallback()
-	}
-
-	result, err := mgr.Build(ctx, chatID)
-	if errors.Is(err, messagestorage.ErrInvalidRecord) || errors.Is(err, messagestorage.ErrUnsupportedProjection) {
-		return constructionFork, nil, sessioncompact.Layout{}, wrapLeafError(
-			"invalid fork history: the stored chat history cannot be projected for forked execution; start the subagent without fork_context",
-			err,
-		)
-	}
-	if err != nil || result == nil || result.Status != ctxbuild.BuildStatusReady {
-		log.WithString("error_category", lightweight.SafeErrorCategory(err)).
-			WithInt64("chatID", chatID).
-			Warn("failed to build forked context from chat history (bucket missing or unreadable); subagent proceeds on isolated minimal context without conversation history")
-		log.Info("subagent run starting on fallback context (isolated minimal)")
-		return isolatedFallback()
-	}
-
-	history := appendSubagentSuffix(result.Messages, agentContent, skillsToLoad, prompt)
-	layout := sessioncompact.NewForkLayout(sessioncompact.ForkCounts{
+func forkLayout(result *ctxbuild.ForkResult) sessioncompact.Layout {
+	return sessioncompact.NewForkLayout(sessioncompact.ForkCounts{
 		ProtectedStatic:       result.Composition.ProtectedStatic,
 		ProtectedPinnedMemory: result.Composition.ProtectedPinnedMemory,
 		EligiblePriorSummary:  result.Composition.EligiblePriorSummary,
 		ProtectedExamples:     result.Composition.ProtectedExamples,
 		EligibleInherited:     result.Composition.EligibleInherited,
-		ProtectedTask:         len(history) - len(result.Messages),
+		ProtectedTask:         result.ProtectedTask,
 	})
-	return constructionFork, history, layout, nil
 }
 
-// appendSubagentSuffix appends the subagent-specific messages after the
-// shared prefix, in exact order: agent system message (only when an agent
-// was resolved), one loaded-skill system message per frontmatter skill
-// (skipped with a warning on load failure), and the task prompt as the final
-// human message, verbatim.
-func appendSubagentSuffix(prefix []llms.MessageContent, agentContent string, skillsToLoad []string, prompt string) []llms.MessageContent {
-	log := logging.GetLogger().WithString("component", "delegatetask-fork")
-
-	if agentContent != "" {
-		prefix = append(prefix, llms.MessageContent{
-			Role:  llms.ChatMessageTypeSystem,
-			Parts: []llms.ContentPart{llms.TextContent{Text: agentContent}},
-		})
-	}
-
+func renderSkills(skillsToLoad []string) []string {
+	var blocks []string
+	log := logging.GetLogger().WithString("component", "delegatetask")
 	for _, skillName := range skillsToLoad {
 		skill, err := skills.GetLoader().GetSkill(skillName)
 		if err != nil {
@@ -858,18 +775,9 @@ func appendSubagentSuffix(prefix []llms.MessageContent, agentContent string, ski
 				Warn("skill not found for agent, skipping")
 			continue
 		}
-		prefix = append(prefix, llms.MessageContent{
-			Role: llms.ChatMessageTypeSystem,
-			Parts: []llms.ContentPart{llms.TextContent{
-				Text: fmt.Sprintf("<loaded_skill name=\"%s\">\n%s\n</loaded_skill>", skillName, skill.Content),
-			}},
-		})
+		blocks = append(blocks, fmt.Sprintf("<loaded_skill name=\"%s\">\n%s\n</loaded_skill>", skillName, skill.Content))
 	}
-
-	return append(prefix, llms.MessageContent{
-		Role:  llms.ChatMessageTypeHuman,
-		Parts: []llms.ContentPart{llms.TextContent{Text: prompt}},
-	})
+	return blocks
 }
 
 // leafStopped reports whether a leaf result or submission error represents a
@@ -942,21 +850,11 @@ func buildIsolatedContextWithLayout(mgr ctxbuild.Manager, systemPrompt string, s
 // separate second system message from the Manager's wired reminder option, so
 // that text exists in exactly one place.
 func buildIsolatedContext(mgr ctxbuild.Manager, systemPrompt string, skillsToLoad []string, prompt string) []llms.MessageContent {
-	log := logging.GetLogger().WithString("component", "delegatetask-isolated")
-
 	var sb strings.Builder
 	sb.WriteString(systemPrompt)
-	for _, skillName := range skillsToLoad {
-		skill, err := skills.GetLoader().GetSkill(skillName)
-		if err != nil {
-			log.WithString("skill", skillName).
-				WithString("error_category", lightweight.SafeErrorCategory(err)).
-				Warn("skill not found for agent, skipping")
-			continue
-		}
-		fmt.Fprintf(&sb, "\n\n<loaded_skill name=\"%s\">\n%s\n</loaded_skill>", skillName, skill.Content)
+	for _, block := range renderSkills(skillsToLoad) {
+		fmt.Fprintf(&sb, "\n\n%s", block)
 	}
-
 	return mgr.BuildMinimal(sb.String(), prompt)
 }
 

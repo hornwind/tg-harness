@@ -340,11 +340,11 @@ func TestUnsolicitedToolCallsAreBounded(t *testing.T) {
 	pool := newRealPool(t)
 	adapter := newTestAdapter(t, pool, name, name, nil, nil)
 	_, err := adapter.Generate(t.Context(), llm.TierDefault, baseMessages(), testSchema())
-	require.ErrorIs(t, err, agent.ErrMaxIterationsExceeded)
+	require.ErrorIs(t, err, agent.ErrUnexpectedToolCalls)
 	ge, ok := errors.AsType[*grapherr.Error](err)
 	require.True(t, ok)
 	assert.Equal(t, grapherr.KindQuery, ge.Kind)
-	assert.EqualValues(t, 2, calls.Load())
+	assert.EqualValues(t, 1, calls.Load())
 	assert.EqualValues(t, 1, pool.Stats().SubmittedTasks)
 	assert.EqualValues(t, 1, pool.Stats().CompletedTasks)
 }

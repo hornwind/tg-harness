@@ -133,7 +133,7 @@ func (c *CallTool) Call(ctx context.Context, input string) (string, error) {
 		log.WithString("scope", "main").
 			Debug("no tool-scope marker on the context; falling back to the main surface")
 	}
-	if excludedOnSurface(c.set, target, scope) {
+	if excludedOnSurface(c.set, target, scope) || excludedByParent(ctx, c.set, target) {
 		callResult = resultCallExcludedOnSurface
 		return c.reject(log, target, callResult, callErrorCodeExcluded, fmt.Sprintf(
 			"tool %q is not available on this execution surface; do not retry it through another bridge or surface", target), start)

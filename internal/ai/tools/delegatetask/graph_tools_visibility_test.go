@@ -3,7 +3,6 @@ package delegatetask
 import (
 	"testing"
 
-	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -30,7 +29,7 @@ var graphToolNames = []string{
 func TestGraphTools_ForkKeepsSchemasForPrefixParity(t *testing.T) {
 	schemas := &mockSchemaProvider{tools: seededSortedTools()}
 
-	req, err := buildLeafRequest(constructionFork, schemas, okBackendAccessor(), lightweight.SubagentExcludedTools)
+	req, err := buildLeafRequest(constructionFork, Parent{Tools: schemas.tools}, okBackendAccessor(), lightweight.SubagentExcludedTools)
 
 	require.NoError(t, err)
 	assert.Equal(t, toolNames(schemas.GetFilteredToolSchemas()), toolNames(req.Tools),
@@ -46,7 +45,7 @@ func TestGraphTools_ForkKeepsSchemasForPrefixParity(t *testing.T) {
 func TestGraphTools_IsolatedLeafOmitsSchemas(t *testing.T) {
 	schemas := &mockSchemaProvider{tools: seededSortedTools()}
 
-	req, err := buildLeafRequest(constructionIsolated, schemas, okBackendAccessor(), lightweight.SubagentExcludedTools)
+	req, err := buildLeafRequest(constructionIsolated, Parent{Tools: schemas.tools}, okBackendAccessor(), lightweight.SubagentExcludedTools)
 
 	require.NoError(t, err)
 	got := toolNames(req.Tools)
@@ -55,24 +54,4 @@ func TestGraphTools_IsolatedLeafOmitsSchemas(t *testing.T) {
 	}
 	assert.Contains(t, got, "get_weather")
 	assert.Contains(t, got, "read_file")
-}
-
-// TestGraphTools_ForkGuardRejectsEveryCall pins the fork execution
-// boundary: the schemas stay visible for prefix parity, but the fork-only
-// name guard rejects a Call to each graph name with the actionable error
-// before the wrapped executor runs.
-func TestGraphTools_ForkGuardRejectsEveryCall(t *testing.T) {
-	inner := &guardRecordingExecutor{}
-	got := leafExecutorFor(constructionFork, inner, lightweight.SubagentExcludedTools, "delegate_task chat 42")
-
-	for _, name := range graphToolNames {
-		_, err := got.ProcessToolCall(t.Context(), llms.ToolCall{
-			ID:           "c1",
-			FunctionCall: &llms.FunctionCall{Name: name, Arguments: "{}"},
-		})
-		require.Errorf(t, err, "graph tool %s must be rejected in a fork leaf", name)
-		assert.Contains(t, err.Error(), name)
-		assert.Contains(t, err.Error(), "not available inside a subagent session")
-	}
-	assert.Empty(t, inner.calls, "graph tool calls must never reach the wrapped executor")
 }

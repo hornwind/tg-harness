@@ -1,7 +1,6 @@
 package delegatetask
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -13,12 +12,15 @@ import (
 	"github.com/hornwind/tg-harness/internal/ai/core"
 	"github.com/hornwind/tg-harness/internal/models"
 	"github.com/hornwind/tg-harness/pkg/config"
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
+	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func TestDelegateTask_AgentModelSelection(t *testing.T) {
 	setupForkConfig(t)
+	seedForkSkills(t, map[string]string{"present-skill": "PRESENT-BODY"})
 	dir := t.TempDir()
 	for name, purpose := range map[string]string{
 		"review":     "  SPECIAL-ROUTING-PURPOSE  ",
@@ -26,7 +28,7 @@ func TestDelegateTask_AgentModelSelection(t *testing.T) {
 		"standard":   "  DEFAULT ",
 		"clientless": "clientless-purpose",
 	} {
-		file := fmt.Sprintf("---\nname: %s\ndescription: Review changes\nmodel: %q\n---\n\nAGENT-INSTRUCTIONS\n", name, purpose)
+		file := fmt.Sprintf("---\nname: %s\ndescription: Review changes\nmodel: %q\nskills: [missing-skill, present-skill]\n---\n\nAGENT-INSTRUCTIONS\n", name, purpose)
 		require.NoError(t, os.WriteFile(filepath.Join(dir, fmt.Sprintf("%s.md", name)), []byte(file), 0o600))
 	}
 	loader := agents.NewAgentLoader(dir)
@@ -55,30 +57,24 @@ func TestDelegateTask_AgentModelSelection(t *testing.T) {
 	require.NoError(t, err)
 
 	const historyMarker = "INHERITED-CHAT-HISTORY"
-	bucket := newForkBucket()
-	bucket.messages = []*models.Message{{Role: "user", Text: historyMarker}}
-	ready := &mockRepo{bucket: bucket}
-	ctx := contextWithChatID(7777)
-	withParent := core.WithToolBackend(ctx, parent, parent.GetScaledParameters(0))
+	history := []llms.MessageContent{llms.TextParts(llms.ChatMessageTypeHuman, historyMarker)}
 	obs := captureLogs(t)
 	for _, tt := range []struct {
 		name        string
 		definition  string
-		ctx         context.Context
-		repo        models.Repository
 		fork        bool
 		wantBackend string
 		wantMiss    string
 		wantHistory bool
 	}{
-		{name: "isolated uses file purpose", definition: "review", ctx: ctx, wantBackend: reviewName},
-		{name: "fork fallback uses file purpose", definition: "review", ctx: withParent, fork: true, wantBackend: reviewName},
-		{name: "missing file purpose uses agent purpose", definition: "unknown", ctx: ctx, wantBackend: agentName, wantMiss: "missing-routing-purpose"},
-		{name: "missing definition uses standard instructions and agent purpose", definition: "absent", ctx: ctx, wantBackend: agentName},
-		{name: "explicit default uses named default ahead of agent purpose", definition: "standard", ctx: ctx, wantBackend: "default", wantMiss: "default"},
-		{name: "true fork ignores conflicting file purpose", definition: "review", ctx: withParent, repo: ready, fork: true, wantBackend: parentName, wantHistory: true},
-		{name: "true fork ignores missing file purpose without warning", definition: "unknown", ctx: withParent, repo: ready, fork: true, wantBackend: parentName, wantHistory: true},
-		{name: "selected backend without client does not fall back", definition: "clientless", ctx: ctx},
+		{name: "isolated uses file purpose", definition: "review", wantBackend: reviewName},
+		{name: "fork fallback uses file purpose", definition: "review", fork: true, wantBackend: reviewName},
+		{name: "missing file purpose uses agent purpose", definition: "unknown", wantBackend: agentName, wantMiss: "missing-routing-purpose"},
+		{name: "missing definition uses standard instructions and agent purpose", definition: "absent", wantBackend: agentName},
+		{name: "explicit default uses named default ahead of agent purpose", definition: "standard", wantBackend: "default", wantMiss: "default"},
+		{name: "true fork ignores conflicting file purpose", definition: "review", fork: true, wantBackend: parentName, wantHistory: true},
+		{name: "true fork ignores missing file purpose without warning", definition: "unknown", fork: true, wantBackend: parentName, wantHistory: true},
+		{name: "selected backend without client does not fall back", definition: "clientless"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			_ = obs.TakeAll()
@@ -86,11 +82,18 @@ func TestDelegateTask_AgentModelSelection(t *testing.T) {
 			for name, capture := range captures {
 				previous[name] = len(capture.all())
 			}
-			tool := NewDelegateTaskTool(&mockSchemaProvider{repo: tt.repo, tools: seededSortedTools()})
-			tool.getLoader = func() *agents.AgentLoader { return loader }
+			exec := &mockSchemaProvider{tools: seededSortedTools()}
+			parent := Parent{Backend: parent, Tools: exec.tools, ReplayReasoning: true}
+			executor := NewExecutionExecutor(parent, exec).(lightweight.ToolRoundBinder)
+			round := lightweight.ToolRound{}
+			if tt.wantHistory {
+				round.History = history
+			}
+			bound := executor.BindToolRound(round).(*boundExecutor)
+			tool := &delegateTaskTool{bound: bound, getLoader: func() *agents.AgentLoader { return loader }}
 			input := fmt.Sprintf(`{"prompt":"delegate task instructions","subagent_type":%q,"fork_context":%t}`, tt.definition, tt.fork)
 
-			_, err := tool.Call(tt.ctx, input)
+			_, err := tool.Call(t.Context(), input)
 
 			if tt.wantBackend == "" {
 				require.ErrorContains(t, err, "could not prepare")
@@ -116,7 +119,17 @@ func TestDelegateTask_AgentModelSelection(t *testing.T) {
 					assert.Contains(t, bodies[0], "AGENT-INSTRUCTIONS")
 				}
 				if tt.wantHistory {
-					assert.Contains(t, bodies[0], historyMarker)
+					messages := decodeModelSelectionMessages(t, bodies[0])
+					require.Len(t, messages, 4)
+					assert.Equal(t, historyMarker, messages[0].Content)
+					assert.Equal(t, "system", messages[1].Role)
+					assert.Contains(t, messages[1].Content, "AGENT-INSTRUCTIONS")
+					assert.Equal(t, "system", messages[2].Role)
+					assert.Contains(t, messages[2].Content, "<loaded_skill name=\"present-skill\">")
+					assert.Contains(t, messages[2].Content, "PRESENT-BODY")
+					assert.Equal(t, "delegate task instructions", messages[3].Content)
+					assert.NotContains(t, bodies[0], "missing-skill")
+					assert.True(t, warnField(obs, "skill", "missing-skill"))
 				} else {
 					assert.NotContains(t, bodies[0], historyMarker)
 				}
@@ -130,4 +143,13 @@ func TestDelegateTask_AgentModelSelection(t *testing.T) {
 			assert.Equal(t, tt.wantMiss, warnings[0].ContextMap()["requested_purpose"])
 		})
 	}
+}
+
+func decodeModelSelectionMessages(t *testing.T, body string) []leafWireMessage {
+	t.Helper()
+	var request struct {
+		Messages []leafWireMessage
+	}
+	require.NoError(t, json.Unmarshal([]byte(body), &request))
+	return request.Messages
 }

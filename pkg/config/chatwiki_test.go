@@ -30,6 +30,7 @@ func TestChatWikiConfigValidation(t *testing.T) {
 			name: "valid defaults",
 			config: Config{
 				TgToken:  "test-token",
+				Aletheia: DefaultAletheiaConfig(),
 				ChatWiki: DefaultChatWikiConfig(),
 				Worker:   DefaultWorkerConfig(),
 			},
@@ -38,8 +39,9 @@ func TestChatWikiConfigValidation(t *testing.T) {
 		{
 			name: "valid custom wiki dir",
 			config: Config{
-				Worker:  DefaultWorkerConfig(),
-				TgToken: "test-token",
+				Worker:   DefaultWorkerConfig(),
+				TgToken:  "test-token",
+				Aletheia: DefaultAletheiaConfig(),
 				ChatWiki: func() ChatWikiConfig {
 					cfg := DefaultChatWikiConfig()
 					cfg.WikiDir = "/home/user/wiki"
@@ -52,8 +54,9 @@ func TestChatWikiConfigValidation(t *testing.T) {
 		{
 			name: "empty wiki dir is allowed",
 			config: Config{
-				Worker:  DefaultWorkerConfig(),
-				TgToken: "test-token",
+				Worker:   DefaultWorkerConfig(),
+				TgToken:  "test-token",
+				Aletheia: DefaultAletheiaConfig(),
 				ChatWiki: func() ChatWikiConfig {
 					cfg := DefaultChatWikiConfig()
 					cfg.WikiDir = ""
@@ -68,6 +71,7 @@ func TestChatWikiConfigValidation(t *testing.T) {
 			config: Config{
 				Worker:   DefaultWorkerConfig(),
 				TgToken:  "test-token",
+				Aletheia: DefaultAletheiaConfig(),
 				ChatWiki: func() ChatWikiConfig { cfg := DefaultChatWikiConfig(); cfg.WikiDir = "relative/path"; return cfg }(),
 			},
 			expectError: false,
@@ -77,6 +81,7 @@ func TestChatWikiConfigValidation(t *testing.T) {
 			config: Config{
 				Worker:   DefaultWorkerConfig(),
 				TgToken:  "test-token",
+				Aletheia: DefaultAletheiaConfig(),
 				ChatWiki: func() ChatWikiConfig { cfg := DefaultChatWikiConfig(); cfg.WikiDir = "/"; return cfg }(),
 			},
 			expectError:   true,
@@ -87,6 +92,7 @@ func TestChatWikiConfigValidation(t *testing.T) {
 			config: Config{
 				Worker:   DefaultWorkerConfig(),
 				TgToken:  "test-token",
+				Aletheia: DefaultAletheiaConfig(),
 				ChatWiki: func() ChatWikiConfig { cfg := DefaultChatWikiConfig(); cfg.WikiDir = "/etc"; return cfg }(),
 			},
 			expectError:   true,
@@ -97,6 +103,7 @@ func TestChatWikiConfigValidation(t *testing.T) {
 			config: Config{
 				Worker:   DefaultWorkerConfig(),
 				TgToken:  "test-token",
+				Aletheia: DefaultAletheiaConfig(),
 				ChatWiki: func() ChatWikiConfig { cfg := DefaultChatWikiConfig(); cfg.WikiDir = "/usr"; return cfg }(),
 			},
 			expectError:   true,
@@ -107,6 +114,7 @@ func TestChatWikiConfigValidation(t *testing.T) {
 			config: Config{
 				Worker:   DefaultWorkerConfig(),
 				TgToken:  "test-token",
+				Aletheia: DefaultAletheiaConfig(),
 				ChatWiki: func() ChatWikiConfig { cfg := DefaultChatWikiConfig(); cfg.SparseThreshold = 0; return cfg }(),
 			},
 			expectError:   true,
@@ -117,6 +125,7 @@ func TestChatWikiConfigValidation(t *testing.T) {
 			config: Config{
 				Worker:   DefaultWorkerConfig(),
 				TgToken:  "test-token",
+				Aletheia: DefaultAletheiaConfig(),
 				ChatWiki: func() ChatWikiConfig { cfg := DefaultChatWikiConfig(); cfg.SparseThreshold = -5; return cfg }(),
 			},
 			expectError:   true,
@@ -127,6 +136,7 @@ func TestChatWikiConfigValidation(t *testing.T) {
 			config: Config{
 				Worker:   DefaultWorkerConfig(),
 				TgToken:  "test-token",
+				Aletheia: DefaultAletheiaConfig(),
 				ChatWiki: func() ChatWikiConfig { cfg := DefaultChatWikiConfig(); cfg.SparseThreshold = 1; return cfg }(),
 			},
 			expectError: false,
@@ -136,6 +146,7 @@ func TestChatWikiConfigValidation(t *testing.T) {
 			config: Config{
 				Worker:   DefaultWorkerConfig(),
 				TgToken:  "test-token",
+				Aletheia: DefaultAletheiaConfig(),
 				ChatWiki: func() ChatWikiConfig { cfg := DefaultChatWikiConfig(); cfg.WikiDir = "/var"; return cfg }(),
 			},
 			expectError:   true,
@@ -146,6 +157,7 @@ func TestChatWikiConfigValidation(t *testing.T) {
 			config: Config{
 				Worker:   DefaultWorkerConfig(),
 				TgToken:  "test-token",
+				Aletheia: DefaultAletheiaConfig(),
 				ChatWiki: func() ChatWikiConfig { cfg := DefaultChatWikiConfig(); cfg.WikiDir = "/sys"; return cfg }(),
 			},
 			expectError:   true,
@@ -156,6 +168,7 @@ func TestChatWikiConfigValidation(t *testing.T) {
 			config: Config{
 				Worker:   DefaultWorkerConfig(),
 				TgToken:  "test-token",
+				Aletheia: DefaultAletheiaConfig(),
 				ChatWiki: func() ChatWikiConfig { cfg := DefaultChatWikiConfig(); cfg.WikiDir = "/proc"; return cfg }(),
 			},
 			expectError:   true,
@@ -166,6 +179,7 @@ func TestChatWikiConfigValidation(t *testing.T) {
 			config: Config{
 				Worker:   DefaultWorkerConfig(),
 				TgToken:  "test-token",
+				Aletheia: DefaultAletheiaConfig(),
 				ChatWiki: func() ChatWikiConfig { cfg := DefaultChatWikiConfig(); cfg.WikiDir = "/dev"; return cfg }(),
 			},
 			expectError:   true,
@@ -176,6 +190,7 @@ func TestChatWikiConfigValidation(t *testing.T) {
 			config: Config{
 				Worker:   DefaultWorkerConfig(),
 				TgToken:  "test-token",
+				Aletheia: DefaultAletheiaConfig(),
 				ChatWiki: func() ChatWikiConfig { cfg := DefaultChatWikiConfig(); cfg.WikiDir = "/bin"; return cfg }(),
 			},
 			expectError:   true,
@@ -186,6 +201,7 @@ func TestChatWikiConfigValidation(t *testing.T) {
 			config: Config{
 				Worker:   DefaultWorkerConfig(),
 				TgToken:  "test-token",
+				Aletheia: DefaultAletheiaConfig(),
 				ChatWiki: func() ChatWikiConfig { cfg := DefaultChatWikiConfig(); cfg.WikiDir = "/sbin"; return cfg }(),
 			},
 			expectError:   true,
@@ -196,6 +212,7 @@ func TestChatWikiConfigValidation(t *testing.T) {
 			config: Config{
 				Worker:   DefaultWorkerConfig(),
 				TgToken:  "test-token",
+				Aletheia: DefaultAletheiaConfig(),
 				ChatWiki: func() ChatWikiConfig { cfg := DefaultChatWikiConfig(); cfg.WikiDir = "/var/lib/wiki"; return cfg }(),
 			},
 			expectError: false,
@@ -203,8 +220,9 @@ func TestChatWikiConfigValidation(t *testing.T) {
 		{
 			name: "valid auto compile interval",
 			config: Config{
-				Worker:  DefaultWorkerConfig(),
-				TgToken: "test-token",
+				Worker:   DefaultWorkerConfig(),
+				TgToken:  "test-token",
+				Aletheia: DefaultAletheiaConfig(),
 				ChatWiki: func() ChatWikiConfig {
 					cfg := DefaultChatWikiConfig()
 					cfg.WikiDir = "/opt/wiki"
@@ -217,8 +235,9 @@ func TestChatWikiConfigValidation(t *testing.T) {
 		{
 			name: "invalid auto compile interval format",
 			config: Config{
-				Worker:  DefaultWorkerConfig(),
-				TgToken: "test-token",
+				Worker:   DefaultWorkerConfig(),
+				TgToken:  "test-token",
+				Aletheia: DefaultAletheiaConfig(),
 				ChatWiki: func() ChatWikiConfig {
 					cfg := DefaultChatWikiConfig()
 					cfg.WikiDir = "/opt/wiki"
@@ -232,8 +251,9 @@ func TestChatWikiConfigValidation(t *testing.T) {
 		{
 			name: "auto compile interval too short",
 			config: Config{
-				Worker:  DefaultWorkerConfig(),
-				TgToken: "test-token",
+				Worker:   DefaultWorkerConfig(),
+				TgToken:  "test-token",
+				Aletheia: DefaultAletheiaConfig(),
 				ChatWiki: func() ChatWikiConfig {
 					cfg := DefaultChatWikiConfig()
 					cfg.WikiDir = "/opt/wiki"
@@ -247,8 +267,9 @@ func TestChatWikiConfigValidation(t *testing.T) {
 		{
 			name: "auto compile interval exactly 1 minute",
 			config: Config{
-				Worker:  DefaultWorkerConfig(),
-				TgToken: "test-token",
+				Worker:   DefaultWorkerConfig(),
+				TgToken:  "test-token",
+				Aletheia: DefaultAletheiaConfig(),
 				ChatWiki: func() ChatWikiConfig {
 					cfg := DefaultChatWikiConfig()
 					cfg.WikiDir = "/opt/wiki"
@@ -261,8 +282,9 @@ func TestChatWikiConfigValidation(t *testing.T) {
 		{
 			name: "auto compile interval empty is allowed",
 			config: Config{
-				Worker:  DefaultWorkerConfig(),
-				TgToken: "test-token",
+				Worker:   DefaultWorkerConfig(),
+				TgToken:  "test-token",
+				Aletheia: DefaultAletheiaConfig(),
 				ChatWiki: func() ChatWikiConfig {
 					cfg := DefaultChatWikiConfig()
 					cfg.WikiDir = "/opt/wiki"

@@ -1,6 +1,7 @@
 package toolsearch
 
 import (
+	"context"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 )
@@ -60,7 +61,7 @@ var wikiScopeExclusions = []string{
 	"agent",
 	"orchestrator_status",
 	"orchestrator_stop",
-	"aletheia_solve",
+	"aletheia",
 	// Image generation is main/fork-only; wiki agents must not start billed
 	// provider work.
 	"image_generation",
@@ -107,4 +108,23 @@ var wikiScopeExclusions = []string{
 	// surface, so the pair never appears in wiki tool declarations.
 	"search_tools",
 	"call_tool",
+}
+
+type inheritedScopeKey struct{}
+
+// InheritScope retains the original surface across nested leaf scope stamps.
+func InheritScope(ctx context.Context) context.Context {
+	if ctx.Value(inheritedScopeKey{}) != nil {
+		return ctx
+	}
+	scope, ok := requeststate.ToolScopeFromContext(ctx)
+	if !ok {
+		return ctx
+	}
+	return context.WithValue(ctx, inheritedScopeKey{}, scope)
+}
+
+func excludedByParent(ctx context.Context, set *DeferredSet, name string) bool {
+	parent, ok := ctx.Value(inheritedScopeKey{}).(requeststate.ToolScope)
+	return ok && excludedOnSurface(set, name, parent)
 }

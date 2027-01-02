@@ -96,6 +96,11 @@ type nestedSendProbe struct {
 }
 
 func (*nestedSendProbe) Name() string { return "nested_send_probe" }
+func (p *nestedSendProbe) GetOpenAISchema() llms.Tool {
+	schema := p.Tool.GetOpenAISchema()
+	schema.Function.Name = p.Name()
+	return schema
+}
 func (p *nestedSendProbe) Call(ctx context.Context, _ string) (string, error) {
 	p.check(ctx)
 	return "checked", nil

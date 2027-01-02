@@ -288,9 +288,12 @@ func (o *routerOptions) Run(ctx context.Context) (err error) {
 	// Initialize message handler
 	// Tool factories are registered internally in MessageHandler constructor,
 	// eliminating the need for manual deferred registration.
-	msghandler.NewMessageHandler(o.DB)
+	handler := msghandler.NewMessageHandler(o.DB)
+	if err := handler.InitError(); err != nil {
+		return fmt.Errorf("failed to initialize message handler: %w", err)
+	}
 	logger.Info("Message handler initialized with tool factories")
-	if executor := msghandler.GetMessageHandler().GetToolExecutor(); executor != nil {
+	if executor := handler.GetToolExecutor(); executor != nil {
 		initializeStickerTool(cfg.StickerSet, bot.StickerSet, executor.RegisterTool)
 	}
 

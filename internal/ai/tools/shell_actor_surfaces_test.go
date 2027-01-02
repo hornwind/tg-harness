@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/hornwind/tg-harness/internal/ai/agents/aletheia"
 	"github.com/hornwind/tg-harness/internal/ai/requeststate"
 	"github.com/hornwind/tg-harness/internal/ai/tools/orchestrator"
 	"github.com/hornwind/tg-harness/internal/ai/tools/toolsearch"
@@ -270,7 +269,7 @@ func TestShellActorSurfacesAuthorizationMatrix(t *testing.T) {
 // appended summarization scope identity, and scope-exclusion behavior for the
 // native shell tools.
 func TestShellActorSurfacesKeepAccess(t *testing.T) {
-	executor, adapters, _ := newShellActorTestExecutor(t)
+	_, adapters, _ := newShellActorTestExecutor(t)
 
 	assert.Equal(t, requeststate.ToolScope(0), requeststate.ScopeMain)
 	assert.Equal(t, requeststate.ToolScope(1), requeststate.ScopeSubagentLeaf)
@@ -302,31 +301,7 @@ func TestShellActorSurfacesKeepAccess(t *testing.T) {
 		assert.NotContains(t, excluded, "shell_info", "scope %d must keep shell access", scope)
 	}
 
-	aletheiaTools := executor.aletheiaTools()
-	aletheiaNames := make([]string, 0, len(aletheiaTools))
-	for _, tool := range aletheiaTools {
-		aletheiaNames = append(aletheiaNames, tool.Name())
-	}
-	assert.Contains(t, aletheiaNames, "execute_command")
-	assert.Contains(t, aletheiaNames, "shell_info")
-
 	leafCtx := requeststate.WithToolScope(t.Context(), requeststate.ScopeSubagentLeaf)
-	adapter := aletheia.NewToolExecutorAdapter(aletheiaTools)
-	result, err := adapter.ProcessToolCall(leafCtx, llms.ToolCall{
-		ID:   "aletheia-shell-info",
-		Type: "function",
-		FunctionCall: &llms.FunctionCall{
-			Name:      "shell_info",
-			Arguments: `{"environment":"default"}`,
-		},
-	})
-	require.NoError(t, err)
-	text, ok := result.(string)
-	require.True(t, ok, "the Aletheia adapter returns the raw tool result string")
-	var info map[string]any
-	require.NoError(t, json.Unmarshal([]byte(text), &info))
-	assert.Equal(t, "host", info["runtime"])
-
 	out, err := adapters["shell_info"].Call(leafCtx, `{"environment":"default"}`)
 	require.NoError(t, err)
 	var directInfo map[string]any

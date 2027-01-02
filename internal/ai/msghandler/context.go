@@ -108,12 +108,12 @@ func (mh *MessageHandler) calculateScaledParameters(chatID int64, backend *core.
 	return scaledParams, nil
 }
 
-func (mh *MessageHandler) ctxBuild(ctx context.Context, chatID int64, injectEphemeralSkills []string, extraOpts ...ctxbuild.Option) ([]llms.MessageContent, error) {
+func (mh *MessageHandler) ctxBuild(ctx context.Context, chatID int64, injectEphemeralSkills []string, extraOpts ...ctxbuild.Option) ([]llms.MessageContent, ctxbuild.Composition, error) {
 	ctxManager := ctxwiring.NewManager(mh.storage, config.GetConfig().EnableMerkleCompaction, requeststate.ScopeMain, extraOpts...)
 
 	buldResult, err := ctxManager.Build(ctx, chatID)
 	if err != nil {
-		return nil, err
+		return nil, ctxbuild.Composition{}, err
 	}
 
 	// Honor the discriminated-union contract documented in pkg/ctxbuild/doc.go.
@@ -122,20 +122,20 @@ func (mh *MessageHandler) ctxBuild(ctx context.Context, chatID int64, injectEphe
 	// commit the compaction, then re-Build to obtain the compacted history.
 	if buldResult.Status == ctxbuild.BuildStatusPendingCompaction {
 		if err := mh.summarizeAndCommit(ctx, ctxManager, chatID, buldResult.PendingCompaction); err != nil {
-			return nil, fmt.Errorf(
+			return nil, ctxbuild.Composition{}, fmt.Errorf(
 				"failed to summarize and commit static-context compaction: %w. The chat history was not modified; the next request will retry change detection",
 				err,
 			)
 		}
 		buldResult, err = ctxManager.Build(ctx, chatID)
 		if err != nil {
-			return nil, err
+			return nil, ctxbuild.Composition{}, err
 		}
 		// Guard: if the rebuild STILL returns PendingCompaction, something went
 		// wrong (e.g., CommitCompaction failed silently). Return an error rather
 		// than returning nil messages.
 		if buldResult.Status == ctxbuild.BuildStatusPendingCompaction {
-			return nil, fmt.Errorf(
+			return nil, ctxbuild.Composition{}, fmt.Errorf(
 				"static-context compaction did not converge: Build returned PendingCompaction again after summarizeAndCommit. The compaction commit succeeded (history was compacted) but the merkle envelope was not persisted, so change detection re-fired. The next request will retry envelope persistence",
 			)
 		}
@@ -163,7 +163,9 @@ func (mh *MessageHandler) ctxBuild(ctx context.Context, chatID int64, injectEphe
 		}
 	}
 
-	return history, nil
+	c := buldResult.Composition
+	c.EligibleInherited += len(history) - len(buldResult.Messages)
+	return history, c, nil
 }
 
 func (mh *MessageHandler) buildContext(chatID int64, addSkills []string) ([]llms.ChatMessage, error) {

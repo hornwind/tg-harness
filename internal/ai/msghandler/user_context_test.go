@@ -148,7 +148,7 @@ func TestHandleImmediateResponse_UserContextNotPersisted(t *testing.T) {
 				})
 			}))
 
-			replay, err := mh.ctxBuild(t.Context(), chatID, nil)
+			replay, _, err := mh.ctxBuild(t.Context(), chatID, nil)
 			require.NoError(t, err)
 			encodedReplay, err := json.Marshal(replay)
 			require.NoError(t, err)

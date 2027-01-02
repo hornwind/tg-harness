@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/hornwind/tg-harness/internal/ai/tools/delegatetask"
+	"github.com/hornwind/tg-harness/internal/ai/tools/toolsearch"
 	"math/rand"
 	"strconv"
 	"sync"
@@ -44,6 +46,9 @@ type MessageHandler struct {
 	storage models.Repository
 	// executor for long-liing tools
 	toolExecutor *tools.ToolExecutor
+	// initErr records a tool executor construction failure so startup can
+	// abort instead of running without any tools.
+	initErr error
 	// state manager for request-scoped disposable tools
 	stateManager      requeststate.RequestStateManager
 	userContextMu     sync.RWMutex
@@ -54,9 +59,10 @@ func NewMessageHandler(storage models.Repository) *MessageHandler {
 	once.Do(func() {
 		// Initialize tool executor with repository
 		toolExecutor, err := tools.NewToolExecutor(storage)
+		var initErr error
 		if err != nil {
 			log.WithError(err).Error("Failed to initialize tool executor")
-			// Continue without tool executor - tools won't be available
+			initErr = err
 			toolExecutor = nil
 		}
 
@@ -67,6 +73,7 @@ func NewMessageHandler(storage models.Repository) *MessageHandler {
 		handlerStorage = &MessageHandler{
 			storage:      storage,
 			toolExecutor: toolExecutor,
+			initErr:      initErr,
 			stateManager: stateManager,
 		}
 		log.Info("initialized message handler singleton with request-scoped state management")
@@ -102,6 +109,15 @@ func GetMessageHandler() *MessageHandler {
 // GetToolExecutor returns the tool executor instance for external tool registration
 func (mh *MessageHandler) GetToolExecutor() *tools.ToolExecutor {
 	return mh.toolExecutor
+}
+
+// InitError returns the tool executor initialization failure recorded by
+// NewMessageHandler, or nil when initialization succeeded.
+func (mh *MessageHandler) InitError() error {
+	if mh == nil {
+		return nil
+	}
+	return mh.initErr
 }
 
 // CloseToolExecutor closes the ToolExecutor and cleans up MCP connections
@@ -151,7 +167,7 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 	if backendErr == nil && backend != nil {
 		buildOpts = append(buildOpts, ctxbuild.WithChatTarget(backend.ChatOrigin()))
 	}
-	msgs, err := mh.ctxBuild(ctx, chatID, injectAdditionalSkills, buildOpts...)
+	msgs, composition, err := mh.ctxBuild(ctx, chatID, injectAdditionalSkills, buildOpts...)
 	if err != nil {
 		// Fail closed: without the built rules and history a turn must never
 		// look normal. Skip enrichment, backend lookup, generation, tools,
@@ -161,6 +177,7 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 			chatID, err,
 		)
 	}
+	prefixLen := len(msgs)
 	if backendErr != nil {
 		return nil, backendErr
 	}
@@ -247,6 +264,7 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 			Warn("backend name empty; falling back to unknown")
 	}
 	stage := newTurnStage(backend.ChatOrigin())
+	stage.prefixLen, stage.composition = prefixLen, composition
 	llmStart := time.Now()
 	log.WithInt64("chatID", chatID).Debug("LLM call started")
 	resp0, err := trackLLMCall(chatID, backendName, true, func() (*llms.ContentResponse, error) {
@@ -266,6 +284,10 @@ func (mh *MessageHandler) HandleImmediateResponse(ctx context.Context, chatID in
 
 	_ = mh.storeContextLength(chatID, resp0tt)
 
+	// Bind the main scope before selecting the catalog for isolated delegates.
+	if _, ok := requeststate.ToolScopeFromContext(ctx); !ok {
+		ctx = requeststate.WithToolScope(ctx, requeststate.ScopeMain)
+	}
 	resp, err := mh.toolCallHandler(ctx, chatID, backend, historyptr, &toolsList, resp0, params, true, steeringRun, stage, generateOnChatWorker)
 	if err != nil {
 		return nil, fmt.Errorf("process failed in toolCallHandler: %w", err)
@@ -413,6 +435,15 @@ func logMainReasoningContent(chatID int64, backendName string, resp *llms.Conten
 }
 
 func (mh *MessageHandler) toolCallHandler(ctx context.Context, chatID int64, backend *core.Backend, historyptr *[]llms.MessageContent, toolsList *[]llms.Tool, firstResp *llms.ContentResponse, params core.ScaledParameters, recordTokens bool, steeringRun *chatSteeringRun, stage *turnStage, generate generationFunc) (*llms.ContentResponse, error) {
+	c := ctxbuild.Composition{ProtectedStatic: len(*historyptr)}
+	n := len(*historyptr)
+	if stage != nil && recordTokens {
+		c, n = stage.composition, stage.prefixLen
+	}
+	return mh.runToolRounds(ctx, chatID, backend, historyptr, toolsList, firstResp, params, recordTokens, steeringRun, stage, generate, c, n)
+}
+
+func (mh *MessageHandler) runToolRounds(ctx context.Context, chatID int64, backend *core.Backend, historyptr *[]llms.MessageContent, toolsList *[]llms.Tool, firstResp *llms.ContentResponse, params core.ScaledParameters, recordTokens bool, steeringRun *chatSteeringRun, stage *turnStage, generate generationFunc, composition ctxbuild.Composition, prefixLen int) (*llms.ContentResponse, error) {
 	if firstResp == nil || len(firstResp.Choices) == 0 || firstResp.Choices[0] == nil {
 		return nil, fmt.Errorf("LLM returned no response choices")
 	}
@@ -437,7 +468,7 @@ func (mh *MessageHandler) toolCallHandler(ctx context.Context, chatID int64, bac
 		if isBothEmptyChoice(retryResp.Choices[0]) {
 			return nil, fmt.Errorf("LLM returned empty response after retry")
 		}
-		return mh.toolCallHandler(ctx, chatID, backend, historyptr, toolsList, retryResp, params, recordTokens, steeringRun, stage, generate)
+		return mh.runToolRounds(ctx, chatID, backend, historyptr, toolsList, retryResp, params, recordTokens, steeringRun, stage, generate, composition, prefixLen)
 	}
 
 	var pending *stagedGeneration
@@ -478,11 +509,18 @@ func (mh *MessageHandler) toolCallHandler(ctx context.Context, chatID int64, bac
 	// Execute tool calls from first response. Known per-tool failures are
 	// recorded as error responses, while infrastructure errors or missing
 	// outcomes fail closed before any continuation request.
-	dispatchCtx := ctx
-	if scope, ok := requeststate.ToolScopeFromContext(ctx); !ok || scope == requeststate.ScopeMain {
-		dispatchCtx = core.WithToolBackend(ctx, backend, params)
+	c := composition
+	if assistantIndex < prefixLen {
+		c.EligibleInherited = -1
+	} else {
+		c.EligibleInherited += assistantIndex - prefixLen
 	}
-	outcomes, err := executeToolCallsWithOutcomes(dispatchCtx, sendingProcessor{processor: mh.toolExecutor, sender: senderForRun(steeringRun), stickerSender: stickerSenderForRun(steeringRun)}, toolCalls, historyptr)
+	parent := delegatetask.Parent{Tools: *toolsList, Backend: backend, Sampling: params, ReplayReasoning: true}
+	if scope, ok := requeststate.ToolScopeFromContext(ctx); ok && scope == requeststate.ScopeMain {
+		parent.Catalog = toolsearch.ActiveSet().Catalog(requeststate.ScopeSubagentLeaf)
+	}
+	processor := delegatetask.BindChatRound(parent, mh.toolExecutor, (*historyptr)[:assistantIndex], c)
+	outcomes, err := executeToolCallsWithOutcomes(ctx, sendingProcessor{processor: processor, sender: senderForRun(steeringRun), stickerSender: stickerSenderForRun(steeringRun)}, toolCalls, historyptr)
 	if err != nil {
 		log.WithError(err).Error("Failed to execute tool calls")
 		return nil, fmt.Errorf("failed to execute tool calls: %w", err)
@@ -526,13 +564,13 @@ func (mh *MessageHandler) toolCallHandler(ctx context.Context, chatID int64, bac
 	// A both-empty continuation is another superseded attempt: route it
 	// through the same discard-and-retry path instead of staging it.
 	if isBothEmptyChoice(finalResp.Choices[0]) {
-		return mh.toolCallHandler(ctx, chatID, backend, historyptr, toolsList, finalResp, params, recordTokens, steeringRun, stage, generate)
+		return mh.runToolRounds(ctx, chatID, backend, historyptr, toolsList, finalResp, params, recordTokens, steeringRun, stage, generate, composition, prefixLen)
 	}
 
 	// If we have more tool calls, execute them recursively
 	if len(finalResp.Choices[0].ToolCalls) > 0 {
 		log.Debug("More tool calls in final response, recursing...")
-		return mh.toolCallHandler(ctx, chatID, backend, historyptr, toolsList, finalResp, params, recordTokens, steeringRun, stage, generate)
+		return mh.runToolRounds(ctx, chatID, backend, historyptr, toolsList, finalResp, params, recordTokens, steeringRun, stage, generate, composition, prefixLen)
 	}
 
 	// Terminal response: final answers update the usage view too, but

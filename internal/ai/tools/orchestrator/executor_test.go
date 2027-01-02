@@ -2,19 +2,23 @@ package orchestrator
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/hornwind/tg-harness/pkg/langchaingo/llms"
 
+	"github.com/hornwind/tg-harness/internal/ai/tools/delegatetask"
 	"github.com/hornwind/tg-harness/internal/models"
+	lightweight "github.com/hornwind/tg-harness/pkg/lightweight-agent"
 )
 
 // mockBridge is a scripted registry executor: it records every forwarded
@@ -30,7 +34,13 @@ type mockBridge struct {
 }
 
 func (m *mockBridge) GetFilteredToolSchemas(excludeTools ...string) []llms.Tool {
-	return nil
+	var schemas []llms.Tool
+	for name := range m.results {
+		if !slices.Contains(excludeTools, name) {
+			schemas = append(schemas, llms.Tool{Type: "function", Function: &llms.FunctionDefinition{Name: name}})
+		}
+	}
+	return schemas
 }
 
 func (m *mockBridge) GetRepository() models.Repository { return nil }
@@ -66,10 +76,38 @@ func delegateCall(id, args string) llms.ToolCall {
 	}
 }
 
+// mockSessionExecutor lets accounting tests control the outcome of an admitted call.
+type mockSessionExecutor struct {
+	*sessionExecutor
+	bridge *mockBridge
+}
+
+func (e *mockSessionExecutor) ProcessToolCall(ctx context.Context, tc llms.ToolCall) (string, error) {
+	var args delegatetask.DelegateTaskInput
+	if err := json.Unmarshal([]byte(tc.FunctionCall.Arguments), &args); err != nil {
+		return "", err
+	}
+	return e.interceptDelegateTask(tc.ID, args, func() (string, error) {
+		result, err := e.bridge.ProcessToolCall(ctx, tc)
+		text, _ := result.(string)
+		return text, err
+	})
+}
+
+func (e *mockSessionExecutor) boundExecutor() lightweight.ToolExecutor {
+	schemas := append(e.bridge.GetFilteredToolSchemas("delegate_task"), delegatetask.NewDelegateTaskTool(e.bridge).GetOpenAISchema())
+	return delegatetask.NewExecutionExecutor(delegatetask.Parent{Tools: schemas, Intercept: e.interceptDelegateTask}, e.bridge)
+}
+
+func (e *mockSessionExecutor) snapshot() DispatchSnapshot {
+	return e.session.dispatches.snapshot(e.session.Key, e.session.StartedAt)
+}
+
 // newExecutorWith builds a session + registry + executor around a bridge.
-func newExecutorWith(t *testing.T, bridge *mockBridge, maxDispatches int) *sessionExecutor {
+func newExecutorWith(t *testing.T, bridge *mockBridge, maxDispatches int) *mockSessionExecutor {
 	t.Helper()
 	_, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
 	s := &Session{
 		Key:        newSessionKey(7),
 		ChatID:     7,
@@ -77,7 +115,7 @@ func newExecutorWith(t *testing.T, bridge *mockBridge, maxDispatches int) *sessi
 		StartedAt:  time.Now(),
 		dispatches: newDispatchRegistry(maxDispatches),
 	}
-	return newSessionExecutor(s, bridge)
+	return &mockSessionExecutor{sessionExecutor: newSessionExecutor(s), bridge: bridge}
 }
 
 // TestExecutor_NonDelegateForwardsUnchanged: any other tool call reaches
@@ -91,7 +129,7 @@ func TestExecutor_NonDelegateForwardsUnchanged(t *testing.T) {
 	ctx := context.WithValue(t.Context(), marker{}, "present")
 	tc := llms.ToolCall{ID: "w1", FunctionCall: &llms.FunctionCall{Name: "websearch", Arguments: "{}"}}
 
-	res, err := exec.ProcessToolCall(ctx, tc)
+	res, err := exec.boundExecutor().ProcessToolCall(ctx, tc)
 	require.NoError(t, err)
 	assert.Equal(t, "FOUND", res)
 
@@ -113,7 +151,7 @@ func TestExecutor_ForkGuardRejected(t *testing.T) {
 	bridge := &mockBridge{}
 	exec := newExecutorWith(t, bridge, 16)
 
-	_, err := exec.ProcessToolCall(t.Context(), delegateCall("f1", `{"prompt": "p", "fork_context": true}`))
+	_, err := exec.boundExecutor().ProcessToolCall(t.Context(), delegateCall("f1", `{"prompt": "p", "fork_context": true}`))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "fork_context is disabled during orchestration; resubmit without it")
 	assert.Equal(t, 0, bridge.forwarded(), "the registry executor must not be invoked")
@@ -126,10 +164,11 @@ func TestExecutor_MalformedArgsRejected(t *testing.T) {
 	bridge := &mockBridge{}
 	exec := newExecutorWith(t, bridge, 16)
 
-	_, err := exec.ProcessToolCall(t.Context(), delegateCall("m1", "this is not json"))
+	_, err := exec.boundExecutor().ProcessToolCall(t.Context(), delegateCall("m1", "this is not json"))
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "not valid JSON")
+	assert.Contains(t, err.Error(), "invalid JSON input")
 	assert.Contains(t, err.Error(), "delegate_task")
+	assert.Contains(t, err.Error(), "non-empty prompt")
 	assert.Equal(t, 0, bridge.forwarded())
 	assert.Empty(t, exec.snapshot().Entries)
 }
@@ -193,10 +232,8 @@ func TestExecutor_VerbatimResults(t *testing.T) {
 
 	res, err := exec.ProcessToolCall(t.Context(), delegateCall("v1", `{"prompt": "p"}`))
 	require.NoError(t, err)
-	got, ok := res.(string)
-	require.True(t, ok)
-	assert.Len(t, got, 3*1024*1024)
-	assert.Equal(t, huge, got)
+	assert.Len(t, res, 3*1024*1024)
+	assert.Equal(t, huge, res)
 }
 
 // TestExecutor_PendingVisibleWhileInFlight: a blocked forward keeps its
@@ -230,6 +267,74 @@ func TestExecutor_PendingVisibleWhileInFlight(t *testing.T) {
 	snap := exec.snapshot()
 	assert.Equal(t, 0, snap.Pending)
 	assert.Equal(t, 1, snap.Done)
+}
+
+func TestExecutor_ReusedProviderCallID(t *testing.T) {
+	for _, order := range []struct {
+		name  string
+		first int
+	}{
+		{name: "success first", first: 0},
+		{name: "failure first", first: 1},
+	} {
+		t.Run(order.name, func(t *testing.T) {
+			leafErr := errors.New("child dispatch failed")
+			prompts := []string{"parent work", "child work"}
+			bridges := []*mockBridge{
+				{block: make(chan struct{})},
+				{block: make(chan struct{}), errs: map[string]error{"delegate_task": leafErr}},
+			}
+			exec := newExecutorWith(t, &mockBridge{}, 2)
+			var release [2]func()
+			var finished [2]chan error
+			for i, bridge := range bridges {
+				release[i] = sync.OnceFunc(func() { close(bridge.block) })
+				t.Cleanup(release[i])
+				finished[i] = make(chan error, 1)
+				leafExecutor := &mockSessionExecutor{sessionExecutor: newSessionExecutor(exec.session), bridge: bridge}
+				call := delegateCall("call_1", fmt.Sprintf(`{"prompt": %q}`, prompts[i]))
+				go func() {
+					_, err := leafExecutor.ProcessToolCall(t.Context(), call)
+					finished[i] <- err
+				}()
+				require.Eventually(t, func() bool { return bridge.forwarded() == 1 }, 2*time.Second, 5*time.Millisecond)
+			}
+
+			pending := exec.snapshot()
+			assert.Equal(t, 2, pending.Pending)
+			require.Len(t, pending.Entries, 2)
+			for i, entry := range pending.Entries {
+				assert.Equal(t, "call_1", entry.ToolCallID)
+				assert.Equal(t, prompts[i], entry.PromptSummary)
+			}
+			_, err := exec.ProcessToolCall(t.Context(), delegateCall("call_2", `{"prompt": "third work"}`))
+			require.ErrorContains(t, err, "at most 2 delegate_task dispatches")
+
+			for _, i := range []int{order.first, 1 - order.first} {
+				release[i]()
+				select {
+				case err := <-finished[i]:
+					if i == 0 {
+						assert.NoError(t, err)
+					} else {
+						assert.ErrorIs(t, err, leafErr)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatal("released dispatch did not finish")
+				}
+			}
+
+			completed := exec.snapshot()
+			assert.Equal(t, 0, completed.Pending)
+			assert.Equal(t, 1, completed.Done)
+			assert.Equal(t, 1, completed.Failed)
+			require.Len(t, completed.Entries, 2)
+			assert.Equal(t, statusDone, completed.Entries[0].Status)
+			assert.Empty(t, completed.Entries[0].ErrorText)
+			assert.Equal(t, statusFailed, completed.Entries[1].Status)
+			assert.Equal(t, leafErr.Error(), completed.Entries[1].ErrorText)
+		})
+	}
 }
 
 // TestExecutor_RaceSafety: the B9 topology - 16 parallel writer goroutines

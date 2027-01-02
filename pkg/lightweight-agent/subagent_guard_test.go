@@ -98,7 +98,7 @@ func TestSubagentExcludedTools_CanonicalContents(t *testing.T) {
 		"agent",
 		"orchestrator_status",
 		"orchestrator_stop",
-		"aletheia_solve",
+		"aletheia",
 		"image_generation",
 		"context_compaction",
 		"attach_files",

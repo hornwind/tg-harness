@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/hornwind/tg-harness/pkg/ctxbuild"
 	"strings"
 	"time"
 
@@ -34,8 +35,10 @@ type stagedGeneration struct {
 // turnStage collects accepted generations and known tool outcomes for one
 // main turn. Nothing is written until the complete batch validates.
 type turnStage struct {
-	origin messagestorage.Origin
-	groups []*stagedGeneration
+	composition ctxbuild.Composition
+	prefixLen   int
+	origin      messagestorage.Origin
+	groups      []*stagedGeneration
 }
 
 func newTurnStage(origin messagestorage.Origin) *turnStage {

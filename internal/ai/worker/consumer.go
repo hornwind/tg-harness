@@ -834,11 +834,13 @@ type accumulationNormalizer interface {
 }
 
 // oldestAccumulation returns the oldest stored record timestamp, parsing
-// RFC1123Z after durable normalization. Records with an empty timestamp
-// never authorize expiry (normalization assigns them before this runs, and
-// a skipped empty simply cannot be old). An unparseable NONEMPTY timestamp
-// is an observable error: the records are retained, never cleaned up on a
-// guess. The oldest parsed time is chosen independent of record order.
+// RFC1123Z after durable normalization, plus the legacy RFC3339 stamps
+// older synthetic delivery carriages persisted. Records with an empty
+// timestamp never authorize expiry (normalization assigns them before this
+// runs, and a skipped empty simply cannot be old). An unparseable NONEMPTY
+// timestamp is an observable error: the records are retained, never cleaned
+// up on a guess. The oldest parsed time is chosen independent of record
+// order.
 func oldestAccumulation(records []*models.Message) (time.Time, bool, error) {
 	var oldest time.Time
 	found := false
@@ -849,9 +851,9 @@ func oldestAccumulation(records []*models.Message) (time.Time, bool, error) {
 		if msg.Timestamp == "" {
 			continue
 		}
-		ts, err := time.Parse(time.RFC1123Z, msg.Timestamp)
+		ts, err := parseAccumulationTimestamp(msg.Timestamp)
 		if err != nil {
-			return time.Time{}, false, fmt.Errorf("record timestamp %q is not RFC1123Z: %w", msg.Timestamp, err)
+			return time.Time{}, false, fmt.Errorf("record timestamp %q is neither RFC1123Z nor legacy RFC3339: %w", msg.Timestamp, err)
 		}
 		if !found || ts.Before(oldest) {
 			oldest = ts
@@ -859,6 +861,19 @@ func oldestAccumulation(records []*models.Message) (time.Time, bool, error) {
 		}
 	}
 	return oldest, found, nil
+}
+
+// parseAccumulationTimestamp parses canonical RFC1123Z stamps and accepts
+// the legacy RFC3339 stamps already persisted in accumulation buckets.
+func parseAccumulationTimestamp(raw string) (time.Time, error) {
+	ts, err := time.Parse(time.RFC1123Z, raw)
+	if err == nil {
+		return ts, nil
+	}
+	if legacy, legacyErr := time.Parse(time.RFC3339, raw); legacyErr == nil {
+		return legacy, nil
+	}
+	return time.Time{}, err
 }
 
 // cleanupAccumulation clears the accumulated records through the injected
